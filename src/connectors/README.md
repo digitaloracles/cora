@@ -27,7 +27,7 @@ that is not authorised for a connector does not even see its tool.
 | `earendil.js` | Eärendil studio: the studio's own MCP server (`earendil.studio/api/mcp`, stateless Streamable HTTP) with an agent key `earendil_…`; its tools discovered on connection and offered as `earendil_<name>`, audio and pictures saved on the agent's computer. |
 | `higgsfield.js` | Higgsfield: the official remote MCP server (`mcp.higgsfield.ai/mcp`) with the owner's account, through OAuth on Higgsfield's Clerk with a dynamically registered public client, PKCE and refresh tokens; its catalog (over 200 tools) read on connection; the main tools are offered whole as `higgsfield_<name>`, the others through `higgsfield_tool_info` and `higgsfield_call`; pictures saved on the agent's computer. The MCP server takes no API key. |
 | `remote-mcp.js` | Shared JSON/SSE transport, sessions, recovery and image files for Lovable and Firecrawl. |
-| `lovable.js` | Lovable: the official MCP server (`mcp.lovable.dev`), reached by Cora as an MCP client with the owner's OAuth token; 31 `lovable_` actions (projects, the project agent's messages, diffs and files, knowledge, skills, database, deploy, analytics, uploads) and `lovable_mcp`. |
+| `lovable.js` | Lovable: the official MCP server (`mcp.lovable.dev`), reached by Cora as an MCP client with the owner's OAuth token; 31 `lovable_` actions (projects, the project agent's messages, diffs and files, knowledge, skills, database, deploy, analytics, uploads) and `lovable_mcp`. The account's workspaces are kept on the record; the owner picks a default one in the card, which tools use when the agent names none (`settle`, `dress`, `prepare` hooks). |
 | `google.js` | Google: accounts connected through Cora's OAuth broker (`GoogleConnector`); 14 `gmail_` actions (send, reply, search, read, attachments, labels, archive, drafts) and `gmail_api`. |
 | `outlook.js` | Outlook: Microsoft accounts (Outlook.com, Hotmail, Microsoft 365) connected through Cora's broker on usecora.space; 12 `outlook_` actions on Microsoft Graph (search, read, conversations, send, reply, drafts, categories, flags, moves, folders, attachments) and `outlook_api`. |
 | `google-drive.js` | Google Drive on the same accounts: 16 `drive_` actions (search, file details, read as text, download and export, upload, create Docs/Sheets/Slides/text, rename/move/new version, folders, copy, trash, share/unshare, permissions, comments, shared drives) and `drive_api`. |
@@ -81,6 +81,9 @@ the UI, so add the English for each new text there.
        async run(args, ctx) { /* returns the data the agent reads; fail("…") to refuse */ },
      }],
      context(ctx) { return { ...ctx, acme: client(ctx) }; },  // optional: a client every run shares
+     settle(checked, previous) { /* optional: what a (re)connection keeps, e.g. the owner's default workspace */ },
+     dress(definition, record) { /* optional: the agent-facing definition for this record, e.g. a default named */ },
+     prepare(tool, args, record) { /* optional: args before run, e.g. the default workspace or a name → id */ },
    };
    ```
 
@@ -100,6 +103,7 @@ card: {
   icon: "list",                 // an icon name from web/app.js
   description: "…",             // the catalogue card
   meta: "Acme · Progetti",      // the line under it
+  workspacePicker: true,        // optional: once connected, a «Workspace predefinito» select from record.workspaces
   intro: "…",                   // the first paragraph of the detail, also once connected
   modes: [{                     // one form per way to connect; two or more get a switch
     id: "key",                  // compared with the record's mode to open the right one
