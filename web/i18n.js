@@ -1,6 +1,16 @@
 // English for the panel. The UI is written in Italian; keys are the Italian texts,
 // with {placeholders} for the parts that change.
 export const EN = {
+  "Ollama su questo computer: i pesi stanno qui e niente esce.": "Ollama on this computer: the weights stay here and nothing leaves.",
+  "I modelli cloud di Ollama, con la chiave dello space.": "Ollama's cloud models, with the space key.",
+  "Chiedi al proprietario di salvare la chiave {provider} in Impostazioni → Chiavi API.": "Ask the owner to save the {provider} key in Settings → API keys.",
+  "Salvo e controllo…": "Saving and checking…",
+  "Chiave {provider}": "{provider} key",
+  "Vale per tutti gli agenti dello space; la cambi in Impostazioni → Chiavi API.": "It is used by every agent in the space; change it in Settings → API keys.",
+  "Dove trova il modello": "Where it finds the model",
+  "L'harness di Cora è già qui: gli manca solo un modello. Collegane uno e l'agente può partire.": "Cora's harness is already here: it only needs a model. Connect one and the agent can start.",
+  "L'harness di Cora non ha ancora un modello: collega Ollama o salva una chiave qui sopra.": "Cora's harness has no model yet: connect Ollama or save a key above.",
+  "integrato": "built in",
   "Ultimi thread": "Latest threads",
   "In app": "In app",
   "Chat privata": "Private chat",
