@@ -75,6 +75,7 @@ const SETTINGS_FIELDS = {
   useResidentSubscriptions: bool("Use the CLI logins already on the server."),
   harnessAutoUpdate: bool("Keep the harness CLIs updated."),
   conversationIdleMinutes: int("Minutes of silence before an agent asks whether to stay."),
+  conversationReleaseHours: int("Hours of silence after which agents stop listening to a conversation; null never.", { minimum: 1 }),
   maxRepliesPerRound: int("Agent replies per round, 1-6.", { minimum: 1, maximum: 6 }),
   historySize: int("Messages of history per turn, 5-100.", { minimum: 5, maximum: 100 }),
   sleepHour: int("Hour of the nightly memory sleep, 0-23.", { minimum: 0, maximum: 23 }),
