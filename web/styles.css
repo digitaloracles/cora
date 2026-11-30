@@ -657,7 +657,7 @@ input[type=color] { width: 64px; height: 44px; padding: 4px; background: var(--w
 .harness-group-label { display: flex; align-items: center; gap: 8px; color: var(--muted); font: 600 12px/1.2 var(--body); }
 .harness-count { display: inline-grid; place-items: center; min-width: 20px; height: 18px; padding: 0 6px; border-radius: 9px; background: var(--panel-2); border: 1px solid var(--line); color: var(--faint); font: 600 11px/1 var(--body); }
 .harness-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(196px, 1fr)); gap: 10px; }
-.harness-option { position: relative; display: flex; flex-direction: column; gap: 10px; padding: 12px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--panel); box-shadow: inset 0 1px 0 var(--hi), 0 1px 2px var(--shade); transition: border-color .15s, box-shadow .15s, transform .15s; }
+.harness-option { position: relative; display: flex; flex-direction: column; gap: 10px; padding: 12px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--panel); box-shadow: 0 1px 2px var(--shade); transition: border-color .15s, box-shadow .15s, transform .15s; }
 .harness-option:hover { border-color: var(--line-strong); }
 .harness-option.on { border-color: var(--amber); background: linear-gradient(180deg, var(--amber-wash), transparent 70%), var(--panel); box-shadow: 0 0 0 3px var(--amber-wash), 0 0 0 1px var(--amber) inset; }
 .harness-option.missing { background: var(--well); box-shadow: none; border-style: dashed; }
