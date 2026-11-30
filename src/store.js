@@ -256,6 +256,14 @@ function clampNumber(value, min, max, fallback) {
   return Math.min(max, Math.max(min, number));
 }
 
+/** How fast a voice speaks in a call (0.5–2, 1 natural); null leaves it to the next level down. */
+export function cleanVoiceSpeed(value) {
+  if (value === null || value === undefined || value === "") return null;
+  const number = Number(value);
+  if (!Number.isFinite(number) || number < 0.5 || number > 2) return null;
+  return Math.round(number * 100) / 100;
+}
+
 function cleanIds(value, pattern = /^\d{5,25}$/) {
   if (!Array.isArray(value)) return [];
   return [...new Set(value.map((item) => String(item).trim()).filter((item) => pattern.test(item)))];
@@ -350,6 +358,7 @@ export function sanitizeAgent(input, previous = {}, { avatarBase = "" } = {}) {
     gender: GENDERS.includes(merged.gender) ? merged.gender : "",
     voice: cleanText(merged.voice, 40).replace(/[^\w .-]/g, "").trim(),
     voiceLanguage: VOICE_LANGUAGES.includes(merged.voiceLanguage) ? merged.voiceLanguage : "",
+    voiceSpeed: cleanVoiceSpeed(merged.voiceSpeed),
     // The language its instructions are written in (src/prompt-lang.js); empty means the instance's language.
     language: ["it", "en", "es", "de"].includes(merged.language) ? merged.language : "",
     lastSleepAt: previous.lastSleepAt || null,
@@ -458,6 +467,7 @@ export function sanitizeSettings(input, previous = DEFAULT_SETTINGS) {
   return {
     guildIds: cleanIds(merged.guildIds),
     ownerIds: cleanIds(merged.ownerIds),
+    voiceSpeed: cleanVoiceSpeed(merged.voiceSpeed),
     conversationIdleMinutes: cleanIdleMinutes(merged.conversationIdleMinutes),
     maxRepliesPerRound: Math.round(clampNumber(merged.maxRepliesPerRound, 1, 6, 2)),
     historySize: Math.round(clampNumber(merged.historySize, 5, 100, 30)),
