@@ -1219,7 +1219,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
         const thread = byId.get(record.id);
         const last = store.recentMessages(record.id, 1)[0];
         return {
-          id: record.id, name: record.name, createdAt: record.createdAt, lastAt: thread?.lastAt || record.createdAt, closed: Boolean(thread?.closed),
+          id: record.id, name: record.name, ...(record.kind ? { kind: record.kind } : {}), createdAt: record.createdAt, lastAt: thread?.lastAt || (last?.at ? new Date(last.at).toISOString() : record.createdAt), closed: Boolean(thread?.closed),
           agents: record.agentIds.map((id) => store.agent(id)).filter(Boolean).map((agent) => ({ id: agent.id, name: agent.name, color: agent.color || "#f2a93b", enabled: agent.enabled })),
           working: Boolean(thread?.flows.some((flow) => flow.status === "active")),
           last: last ? { authorName: last.authorName, content: String(last.content || "").slice(0, 160), at: last.at } : null,
@@ -1572,13 +1572,13 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
 
     // The voices agents can speak with, and a sample of one, for the agent's Voice panel.
     if (path === "/api/voices" && method === "GET") {
-      // With Fish connected agents speak with a Fish voice in calls and in voice messages: those are the ones to pick.
-      if (voiceCalls?.speaks) return send(res, 200, { configured: true, provider: "fish", languages: VOICE_LANGUAGES, voices: FISH_CATALOG.map(({ id, name, gender, description }) => ({ id, name, gender, languages: ["it"], description })) });
+      // Agents speak with Soniox when it is connected; with only Fish they speak with a Fish voice: those are the ones to pick.
+      if (voiceCalls?.speaks && voiceCalls.speechProvider === "fish") return send(res, 200, { configured: true, provider: "fish", languages: VOICE_LANGUAGES, voices: FISH_CATALOG.map(({ id, name, gender, description }) => ({ id, name, gender, languages: ["it"], description })) });
       if (!voice?.enabled) return send(res, 200, { configured: false, languages: VOICE_LANGUAGES, voices: [] });
       try { return send(res, 200, { configured: true, languages: VOICE_LANGUAGES, voices: await voice.voices() }); }
       catch (error) { throw new HttpError(502, error.message); }
     }
-    if (path === "/api/voices/preview" && method === "POST" && voiceCalls?.speaks) {
+    if (path === "/api/voices/preview" && method === "POST" && voiceCalls?.speaks && voiceCalls.speechProvider === "fish") {
       const body = await readJson(req, 4096);
       const language = VOICE_LANGUAGES.includes(body.language) ? body.language : "it";
       const picked = FISH_CATALOG.find((item) => item.id === body.voice);

@@ -283,7 +283,7 @@ export function startCora(overrides = {}) {
   };
   push.loadApns();
   const voiceCalls = new VoiceCalls({
-    store, bots, llm, fish, log: activity, emit: live, language: (agent) => agent.voiceLanguage || store.settings.language || "it",
+    store, bots, llm, fish, voice, log: activity, emit: live, language: (agent) => agent.voiceLanguage || store.settings.language || "it",
     // In a call the agent knows what it knows in writing, and every call is written down in a thread of its own.
     context: (agent, options) => brain.callContext(agent, options),
     transcript: { open: (options) => orchestrator.callTranscript(options), write: (channelId, lines, options) => orchestrator.writeTranscript(channelId, lines, options) },

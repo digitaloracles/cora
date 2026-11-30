@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { VoiceCalls, namedAgent, fishVoiceFor, agentVoice, spokenReply, splitWork, voiceGain, FISH_CATALOG, FISH_VOICES } from "../src/voice-calls.js";
+import { VoiceCalls, namedAgent, fishVoiceFor, agentVoice, sonioxVoiceFor, spokenReply, splitWork, voiceGain, FISH_CATALOG, FISH_VOICES } from "../src/voice-calls.js";
 import { Upsampler, toMono, peakOf } from "../src/discord-voice.js";
 
 const GUILD = "g1";
@@ -130,6 +130,56 @@ test("voice calls: an agent joins where the person asking is, and refuses what i
   off.fish.enabled = false;
   await assert.rejects(off.calls.join(radix, { channelId: VOICE }), /Fish Audio is not connected/);
   off.calls.stop();
+});
+
+test("voice calls: with Soniox connected agents speak through Soniox in distinct Italian voices, Fish only listens", async (t) => {
+  const { calls, fish, links, asked } = setup({ replies: { Ada: "Sto provando la voce nuova.", Radix: "PASS" } });
+  t.after(() => calls.stop());
+  const catalog = [
+    { id: "Marco", gender: "male", languages: ["it"] },
+    { id: "Riccardo", gender: "male", languages: ["it"] },
+    { id: "Massimo", gender: "male", languages: ["it"] },
+    { id: "Giulia", gender: "female", languages: ["it"] },
+    { id: "Grace", gender: "female", languages: ["en"] },
+  ];
+  const soniox = { enabled: true, ttss: [], voices: async () => catalog, openTts(options) { const tts = new FakeTts(options); this.ttss.push(tts); return tts; } };
+  calls.voice = soniox;
+  assert.equal(calls.speechProvider, "soniox");
+  await calls.join(radix, { channelId: VOICE });
+  await calls.join(ada, { channelId: VOICE });
+  links[0].emit("audio", SEB, speech16(8000));
+  await until(() => fish.stts.length === 1, "Seb's stream on Fish");
+  fish.stts[0].emit("committed", { text: "Ada, come suona adesso?", user_turn: true });
+  await until(() => soniox.ttss.length === 1, "Ada speaks on Soniox", 4000);
+  assert.equal(fish.ttss.length, 0, "Fish no longer speaks");
+  assert.equal(soniox.ttss[0].text, "Sto provando la voce nuova.");
+  assert.equal(soniox.ttss[0].options.voice, "Giulia", "a female agent takes the Italian female voice");
+  assert.equal(soniox.ttss[0].options.language, "it");
+  assert.equal(soniox.ttss[0].options.speed, 1.15, "Soniox speaks a little faster than natural, inside its range");
+  assert.equal(calls.calls.get(VOICE).members.get(radix.id).voice, "Riccardo", "the measured Italian voice comes first");
+  const pcm = await calls.speech(ada, "Ciao.");
+  assert.ok(pcm.length >= 480, "voice messages speak with the same Soniox voice");
+  assert.equal(soniox.ttss.at(-1).options.voice, "Giulia");
+  assert.ok(asked.length >= 1);
+});
+
+test("voice calls: Soniox voices are the agent's own choice, else different between colleagues of a gender", () => {
+  const catalog = [
+    { id: "Marco", gender: "male", languages: ["it"] },
+    { id: "Riccardo", gender: "male", languages: ["it"] },
+    { id: "Massimo", gender: "male", languages: ["it"] },
+    { id: "Daniel", gender: "male", languages: ["en"] },
+  ];
+  const one = { id: "a1", gender: "male", createdAt: "2026-01-01" };
+  const two = { id: "a2", gender: "male", createdAt: "2026-01-02" };
+  const three = { id: "a3", gender: "male", createdAt: "2026-01-03", voice: "Riccardo" };
+  const fishChoice = { id: "a4", gender: "male", createdAt: "2026-01-04", voice: FISH_VOICES.male[0] };
+  const agents = [one, two, three, fishChoice];
+  assert.equal(sonioxVoiceFor(three, agents, catalog), "Riccardo", "a Soniox voice picked in the panel wins");
+  const voices = [one, two, fishChoice].map((agent) => sonioxVoiceFor(agent, agents, catalog));
+  assert.deepEqual(voices, ["Massimo", "Marco", "Massimo"], "free Italian voices in order, a colleague's choice skipped, a Fish choice ignored");
+  assert.equal(sonioxVoiceFor(one, [one], catalog, "en"), "Daniel", "an English agent takes a voice native in English");
+  assert.equal(sonioxVoiceFor(one, [one], []), "Riccardo", "without the catalog the preferred Italian voices still serve");
 });
 
 test("voice calls: one speech-to-text stream per person, through the first agent's bot only, never for the call's own agents or silence", async (t) => {
@@ -723,9 +773,9 @@ test("voice calls: an agent has one voice, the same in every call and in its voi
 
   await calls.join(radix, { channelId: VOICE });
   const member = [...calls.calls.get(VOICE).members.values()][0];
-  assert.equal(member.voice, calls.voiceOf(radix), "in a call the agent speaks with its own voice, not one picked by who else is there");
+  assert.equal(member.voice, await calls.voiceOf(radix), "in a call the agent speaks with its own voice, not one picked by who else is there");
   await calls.join(ada, { channelId: VOICE });
-  assert.equal(member.voice, calls.voiceOf(radix));
+  assert.equal(member.voice, await calls.voiceOf(radix));
 
   const pcm = await calls.speech(radix, "Ciao Seb.", "it");
   const note = fish.ttss.at(-1).options;
