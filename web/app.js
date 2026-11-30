@@ -11471,7 +11471,8 @@ function sharedMeetSettings() {
     return h("section", { class: "meet-howto", "aria-label": tr("Come invitare un agente") },
       h("b", {}, "Come invitare un agente"),
       h("ol", {},
-        h("li", {}, tr("Copia il suo indirizzo e aggiungilo agli invitati dell’evento in Google Calendar: l’invito arriva nella casella condivisa {email}.", { email: account.email })),
+        calendar?.on ? h("li", {}, tr("Una volta sola: nel Google Calendar di {email}, in Impostazioni → Generali → Impostazioni evento, metti «Aggiungi inviti al mio calendario» su «Da tutti». Altrimenti gli inviti di chi Google non conosce restano nella posta.", { email: account.email })) : null,
+        h("li", {}, tr("Copia il suo indirizzo e aggiungilo agli invitati dell’evento in Google Calendar insieme a {email}: Google mette l’evento nel calendario condiviso solo se tra gli invitati c’è anche {email}.", { email: account.email })),
         h("li", {}, calendar?.on ? "All’ora d’inizio l’agente entra da solo e ti scrive nella sua chat. Puoi sempre mandarlo anche a mano: link di Meet in chat, oppure «Entra in riunione» nella sua pagina Google Meet."
           : "Quando la riunione comincia, manda all’agente in chat il link di Meet e chiedigli di entrare, oppure usa «Entra in riunione» nella sua pagina Google Meet."),
         h("li", {}, tr("In riunione compare con il nome dell’account condiviso ({name}). Se la riunione non ammette chi arriva da fuori, fallo entrare dalla sala d’attesa.", { name: account.name || account.email }))));

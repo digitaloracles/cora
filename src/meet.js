@@ -193,6 +193,13 @@ export class Meet {
     return `${local.split("+")[0]}+${duplicate ? tag + "-" + agent.id : tag}@${domain}`;
   }
 
+  /** What an agent tells people who want it in a call: the shared address, its own, and whether a calendar invitation brings it in. */
+  inviteFor(agent) {
+    const seat = this.sharedSeat(agent.brainOwnerId);
+    if (!seat) return null;
+    return { shared: seat.email, alias: this.inviteAlias(agent, seat.email), calendar: Boolean(this.google.meetIdentity(agent.brainOwnerId)?.calendar) };
+  }
+
   /** The agents sitting in this owner's shared seat, each with the address that invites it. */
   roster(ownerId, agents) {
     const seat = this.sharedSeat(ownerId);

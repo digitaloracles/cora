@@ -191,6 +191,27 @@ test("all agents of one owner share the same browser and keep separate invitatio
   assert.equal(meet.view(fab).account.name, meet.view(ada).account.name);
 });
 
+test("an agent with Meet knows how people invite it: the shared address and its own, and why the calendar may miss them", async (t) => {
+  const f = await knowledgeWorld();
+  t.after(f.close);
+  const { meet, store, brain, googleConnector } = f.app;
+  meet.stopCalendar();
+  const fab = store.createAgent({ name: "Fab", brainOwnerId: f.alice.user.id, tools: true, enabled: true, model: "ollama/test-model" });
+  const ada = store.createAgent({ name: "Ada", brainOwnerId: f.alice.user.id, tools: true, enabled: true, model: "ollama/test-model" });
+  const section = (agent) => brain.systemPrompt(store.agent(agent.id), { place: "" }).split("\n## ").find((part) => part.startsWith("Google Meet"));
+  meet.save(fab.id, { enabled: true });
+  assert.equal(section(fab), undefined);
+  store.setValue(googleConnector.meetIdentityKey(f.alice.user.id), { email: "team@gmail.com", name: "Cora Team", subject: "team" });
+  assert.match(section(fab), /team@gmail\.com quando ti mandano il link: usa meet_join/);
+  assert.match(section(fab), /Ricollega con il calendario/);
+  store.setValue(googleConnector.meetIdentityKey(f.alice.user.id), { email: "team@gmail.com", name: "Cora Team", subject: "team", calendar: true });
+  const text = section(fab);
+  assert.match(text, /il tuo indirizzo per gli inviti è team\+fab@gmail\.com/);
+  assert.match(text, /sia team@gmail\.com sia team\+fab@gmail\.com/);
+  assert.match(text, /«Da tutti»/);
+  assert.equal(section(ada), undefined);
+});
+
 test("updated Meet captions produce one timed turn per block", () => {
   const partial = { at: 2, block: 4, speaker: "Host", text: "Hello" };
   assert.deepEqual(captionTurns([partial, { ...partial, at: 30, text: "Hello. Goodbye." }]), [{ name: "Host", start: 2, text: "Hello" }, { name: "Host", start: 30, text: "Goodbye." }]);
