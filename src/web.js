@@ -1346,11 +1346,41 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
         };
       }).filter((thread) => thread && thread.lastAt).sort((a, b) => String(b.lastAt).localeCompare(String(a.lastAt)));
     };
+    // Pinned threads stay on top of the sidebar in the person's own order, closed or not.
+    const sidePinnedKey = `sidePinnedThreads:${user.id}`;
+    const sidePinned = () => store.value(sidePinnedKey, []).map(String);
     if (path === "/api/threads/recent" && method === "GET") {
       const limit = Math.min(Math.max(Number(url.searchParams.get("limit")) || 200, 1), 500);
       const hidden = sideHidden();
-      const threads = (await recentThreads()).slice(0, limit).map((thread) => hidden.has(thread.id) ? { ...thread, hidden: true } : thread);
+      const pins = new Map(sidePinned().map((id, index) => [id, index]));
+      const threads = (await recentThreads()).filter((thread, index) => index < limit || pins.has(thread.id)).map((thread) => {
+        if (pins.has(thread.id)) return { ...thread, pin: pins.get(thread.id) };
+        return hidden.has(thread.id) ? { ...thread, hidden: true } : thread;
+      });
       return send(res, 200, { threads });
+    }
+    if (path === "/api/side-threads/pinned" && method === "POST") {
+      const body = await readJson(req, 20000);
+      const known = new Set((await recentThreads()).map((thread) => thread.id));
+      let pins = sidePinned().filter((id) => known.has(id));
+      if (Array.isArray(body.ids)) {
+        const order = [...new Set(body.ids.map(String))];
+        if (order.length !== pins.length || order.some((id) => !pins.includes(id))) throw new HttpError(400, "ids: i thread fissati, tutti, nel nuovo ordine");
+        pins = order;
+      } else {
+        const id = String(body.id || "");
+        if (!known.has(id)) throw new HttpError(404, "thread non trovato");
+        pins = pins.filter((entry) => entry !== id);
+        if (body.pinned !== false) {
+          if (pins.length >= 50) throw new HttpError(400, "Al massimo 50 thread fissati.");
+          const at = Number.isInteger(body.index) ? Math.min(Math.max(body.index, 0), pins.length) : pins.length;
+          pins.splice(at, 0, id);
+          const hidden = Object.fromEntries(sideHidden());
+          if (hidden[id]) { delete hidden[id]; store.setValue(sideHiddenKey, hidden); }
+        }
+      }
+      store.setValue(sidePinnedKey, pins);
+      return send(res, 200, { pinned: pins });
     }
     if (path === "/api/side-threads/hidden" && method === "POST") {
       const body = await readJson(req, 2000);

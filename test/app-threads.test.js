@@ -139,3 +139,51 @@ test("a person hides a thread from the latest threads, only for themselves, unti
   assert.equal(shown.data.hidden, false);
   assert.equal((await row(f.alice)).hidden, undefined);
 });
+
+test("a person pins threads on top of the sidebar, in their own order, only for themselves", async (t) => {
+  const f = await knowledgeWorld({ ownerMemory: false }); t.after(f.close);
+  f.state.answer = () => ({ content: "PIN_TEST_REPLY" });
+  const ada = (await f.request(f.alice, "/api/agents", { method: "POST", body: { name: "Ada", model: "ollama/test-model", tools: false } })).data;
+  const ids = [];
+  for (const name of ["Primo", "Secondo", "Terzo"]) {
+    const id = (await f.request(f.alice, "/api/app-threads", { method: "POST", body: { name, agentIds: [ada.id] } })).data.id;
+    await f.request(f.alice, `/api/rooms/${id}/messages`, { method: "POST", body: { text: `Messaggio in ${name}` } });
+    ids.push(id);
+  }
+  const [first, second, third] = ids;
+  const rows = async (actor) => (await f.request(actor, "/api/threads/recent")).data.threads;
+  const pinOf = async (actor, id) => (await rows(actor)).find((thread) => thread.id === id)?.pin;
+  assert.ok((await rows(f.alice)).every((thread) => thread.pin === undefined));
+
+  // Somebody else's thread, or one that does not exist, cannot be pinned.
+  assert.equal((await f.request(f.bob, "/api/side-threads/pinned", { method: "POST", body: { id: first } })).status, 404);
+  assert.equal((await f.request(f.alice, "/api/side-threads/pinned", { method: "POST", body: { id: "web-t-000000000000" } })).status, 404);
+
+  // A hidden thread that gets pinned is shown again.
+  await f.request(f.alice, "/api/side-threads/hidden", { method: "POST", body: { id: first } });
+  let pinned = await f.request(f.alice, "/api/side-threads/pinned", { method: "POST", body: { id: first } });
+  assert.equal(pinned.status, 200, JSON.stringify(pinned.data));
+  assert.deepEqual(pinned.data.pinned, [first]);
+  const firstRow = (await rows(f.alice)).find((thread) => thread.id === first);
+  assert.equal(firstRow.pin, 0);
+  assert.equal(firstRow.hidden, undefined);
+  await f.request(f.alice, "/api/side-threads/pinned", { method: "POST", body: { id: third } });
+  pinned = await f.request(f.alice, "/api/side-threads/pinned", { method: "POST", body: { id: second, index: 0 } });
+  assert.deepEqual(pinned.data.pinned, [second, first, third], "pinned at the place it was dropped");
+  assert.equal(await pinOf(f.admin, first), undefined, "pins are the person's own");
+
+  // A new order must name exactly the pinned threads.
+  assert.equal((await f.request(f.alice, "/api/side-threads/pinned", { method: "POST", body: { ids: [third, second] } })).status, 400);
+  pinned = await f.request(f.alice, "/api/side-threads/pinned", { method: "POST", body: { ids: [third, second, first] } });
+  assert.deepEqual(pinned.data.pinned, [third, second, first]);
+  assert.deepEqual([await pinOf(f.alice, third), await pinOf(f.alice, second), await pinOf(f.alice, first)], [0, 1, 2]);
+
+  // A pinned thread stays listed even past the limit of the latest threads.
+  const latest = (await f.request(f.alice, "/api/threads/recent?limit=1")).data.threads;
+  assert.deepEqual(new Set(latest.filter((thread) => thread.pin !== undefined).map((thread) => thread.id)), new Set(ids));
+
+  // Unpinned, it goes back among the latest threads.
+  pinned = await f.request(f.alice, "/api/side-threads/pinned", { method: "POST", body: { id: second, pinned: false } });
+  assert.deepEqual(pinned.data.pinned, [third, first]);
+  assert.equal(await pinOf(f.alice, second), undefined);
+});
