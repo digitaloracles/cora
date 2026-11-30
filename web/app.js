@@ -4788,7 +4788,7 @@ async function renderAgent() {
     }
   } });
   const compact = tab === "chat";
-  const workspaceTab = ["email", "memoria", "impostazioni", "cervello", "routine", "skill"].includes(tab);
+  const workspaceTab = ["email", "memoria", "impostazioni", "cervello", "routine", "skill", "embed"].includes(tab);
   shell([
     h("section", { class: `hero${compact ? " compact" : ""}`, vars: { "--ring": agent.color || "#f2a93b" } },
       avatar(agent, compact ? "" : "lg"),
@@ -4839,35 +4839,74 @@ async function embedTab(agent, isCurrent) {
   let data = await guard(api(url));
   if (!data) return panel({ icon: "alert", title: "Embed non disponibile" }, btn("Riprova", { icon: "refresh", onclick: renderAgent }));
   if (data.encryptionRequired) return panel({ icon: "lock", title: "Embed non disponibile", hint: "Lo spazio è cifrato: le conversazioni dei visitatori non possono restare in chiaro." });
-  const root = h("div", { class: "stack embed-tab" });
+  const root = h("div", { class: "embed-tab" });
   const copy = (text) => navigator.clipboard?.writeText(text).then(() => toast("Copiato"), () => toast("Non riesco a copiare: selezionalo a mano", true));
+  let rows = {};
+  // Every field saves as it changes, like Settings: the row says «salvato», a refusal comes back as a toast.
+  const put = async (body, key, { redraw = false, quiet = false } = {}) => {
+    try {
+      data = await api(url, { method: "PUT", body });
+    } catch (error) {
+      if (!quiet) toast(tr(error.message), true);
+      return false;
+    }
+    if (redraw) draw(); else railHints();
+    flashSaved(rows[key]);
+    return true;
+  };
+  const ASK = [["name", "Nome"], ["email", "Email"], ["phone", "Cellulare"]];
+  const unlimited = (value) => value ? String(value) : tr("senza limite");
+  const messages = (count) => count === 1 ? tr("1 messaggio") : tr("{count} messaggi", { count });
+  const today = () => tr("Ultime 24 ore: {visitors}, {messages}.", { visitors: data.visitorsToday === 1 ? tr("1 visitatore") : tr("{count} visitatori", { count: data.visitorsToday }), messages: messages(data.messagesToday) });
+  // What each section of the rail says under its name: it follows every save.
+  const hints = () => ({
+    chat: data.enabled ? tr("Attiva · {mode}", { mode: tr(data.mode === "floating" ? "Flottante" : "Sempre aperta") }) : tr("Spenta"),
+    siti: data.domains.length === 1 ? tr("1 sito ammesso") : data.domains.length ? tr("{count} siti ammessi", { count: data.domains.length }) : tr("Qualsiasi sito"),
+    visitatore: ASK.some(([key]) => data.ask[key] !== "off") ? ASK.filter(([key]) => data.ask[key] !== "off").map(([, label]) => tr(label)).join(", ") : tr("Non chiede niente"),
+    limiti: tr("{perVisitor} a visitatore · {perAgent} all'agente", { perVisitor: unlimited(data.limits.perVisitorDay), perAgent: unlimited(data.limits.perAgentDay) }),
+    aspetto: tr("Come la vedono i visitatori"),
+    conversazioni: today(),
+  });
+  const railHints = () => { for (const [id, text] of Object.entries(hints())) { const small = root.querySelector(`#section-tab-${id} .rail-name small`); if (small) small.textContent = text; } };
+  // Text saves a moment after the last keystroke, and at once when the field is left.
+  const autosave = (control, key, body, { delay = 700, after = () => {}, ready = () => true } = {}) => {
+    // While typing a half-written value is not an error: only leaving the field reports a refusal.
+    let timer = 0, sent = control.value;
+    const flush = async (typing = false) => {
+      clearTimeout(timer);
+      const value = control.value;
+      if (value === sent || (typing && !ready(value))) return;
+      if (await put(body(value), key, { quiet: typing })) { sent = value; after(); }
+    };
+    control.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(() => flush(true), delay); });
+    control.addEventListener("change", () => flush(false));
+    return control;
+  };
   const draw = () => {
     if (!isCurrent()) return;
+    rows = {};
+    const row = (key, ...args) => (rows[key] = setRow(...args));
     const link = `${location.origin}${data.path}`;
     const snippet = embedSnippet(agent, data.path, data.mode);
     const modes = h("div", { class: "segmented embed-mode", role: "radiogroup", "aria-label": tr("Come compare") }, [["inline", "Sempre aperta"], ["floating", "Flottante"]].map(([mode, text]) => h("button", {
       type: "button", role: "radio", class: data.mode === mode ? "on" : "", "aria-checked": String(data.mode === mode),
-      onclick: async () => {
-        if (data.mode === mode) return;
-        const next = await guard(api(url, { method: "PUT", body: { mode } }), "Salvato");
-        if (next) { data = next; draw(); }
-      } }, tr(text))));
+      onclick: () => data.mode !== mode && put({ mode }, "mode", { redraw: true }) }, tr(text))));
     const enabled = switchInput("embed-enabled", "", data.enabled);
     enabled.querySelector("input").addEventListener("change", async (event) => {
-      const next = await guard(api(url, { method: "PUT", body: { enabled: event.target.checked } }), event.target.checked ? "Chat pubblica attiva" : "Chat pubblica spenta");
-      if (next) data = next; else event.target.checked = data.enabled;
-      draw();
+      if (!(await put({ enabled: event.target.checked }, "enabled", { redraw: true }))) event.target.checked = data.enabled;
     });
-    const code = h("textarea", { class: "embed-code", readonly: true, rows: 4, spellcheck: "false", "aria-label": "Codice da incollare", onfocus: (event) => event.target.select() });
+    const code = h("textarea", { class: "embed-code", readonly: true, rows: 4, spellcheck: "false", "aria-label": tr("Codice da incollare"), onfocus: (event) => event.target.select() });
     code.value = snippet;
-    const domains = h("textarea", { rows: 3, placeholder: "esempio.it\n*.esempio.it", spellcheck: "false" });
+    const domains = h("textarea", { rows: 4, placeholder: "esempio.it\n*.esempio.it", spellcheck: "false", "aria-label": tr("Siti ammessi") });
     domains.value = data.domains.join("\n");
-    const brief = h("textarea", { rows: 8, maxlength: 6000, placeholder: "Chi siamo, cosa offriamo, orari, prezzi, come contattarci, che tono usare." });
+    autosave(domains, "domains", (value) => ({ domains: value.split(/[\s,]+/).filter(Boolean) }), {
+      ready: (value) => value.split(/[\s,]+/).filter(Boolean).every((host) => /^(https?:\/\/)?((\*\.)?([a-z0-9-]+\.)+[a-z]{2,}|localhost)(:\d+)?\/?$/i.test(host)),
+      after: () => { if (document.activeElement !== domains) domains.value = data.domains.join("\n"); } });
+    const brief = h("textarea", { rows: 10, maxlength: 6000, placeholder: tr("Chi siamo, cosa offriamo, orari, prezzi, come contattarci, che tono usare."), "aria-label": tr("Cosa sa per i visitatori") });
     brief.value = data.brief;
-    const save = btn("Salva", { icon: "check", cls: "primary", onclick: async () => {
-      const next = await guard(api(url, { method: "PUT", body: { domains: domains.value.split(/[\s,]+/).filter(Boolean), brief: brief.value } }), "Salvato");
-      if (next) { data = next; draw(); }
-    } });
+    autosave(brief, "brief", (value) => ({ brief: value }));
+    const privacy = h("input", { type: "url", inputmode: "url", placeholder: "https://esempio.it/privacy", spellcheck: "false", autocomplete: "off", value: data.privacyUrl || "", "aria-label": tr("Informativa privacy") });
+    autosave(privacy, "privacy", (value) => ({ privacyUrl: value.trim() }), { delay: 1200, ready: (value) => !value.trim() || /^https?:\/\/[^\s/]+\.[^\s/]+/i.test(value.trim()) });
     const rotate = btn("Rigenera il link", { icon: "refresh", cls: "sm ghost", onclick: async () => {
       if (!confirm(tr("Il codice già incollato nei siti smetterà di funzionare. Rigenerare il link?"))) return;
       const next = await guard(api(`${url}/token`, { method: "POST" }), "Nuovo link pronto");
@@ -4878,32 +4917,38 @@ async function embedTab(agent, isCurrent) {
     const paint = () => preview?.contentWindow?.postMessage({ type: "cora-embed-theme", theme }, location.origin);
     preview?.addEventListener("load", paint);
     const COLORS = [["accent", "Accento", "Pulsante e messaggi del visitatore"], ["background", "Sfondo", "Dietro la conversazione"], ["card", "Fumetti", "Messaggi dell'agente e campo di scrittura"], ["text", "Testo", "Scritte e titoli"]];
-    const pickers = Object.fromEntries(COLORS.map(([key]) => [key, h("input", { type: "color", value: theme[key], "aria-label": tr(COLORS.find((item) => item[0] === key)[1]) })]));
-    const setTheme = (next) => { theme = { ...theme, ...next }; for (const [key, input] of Object.entries(pickers)) input.value = theme[key]; paint(); };
-    for (const [key, input] of Object.entries(pickers)) input.addEventListener("input", () => setTheme({ [key]: input.value }));
+    const pickers = Object.fromEntries(COLORS.map(([key, label]) => [key, h("input", { type: "color", value: theme[key], "aria-label": tr(label) })]));
+    let themeTimer = 0;
+    const saveTheme = (delay) => { clearTimeout(themeTimer); themeTimer = setTimeout(() => put({ theme }, "theme"), delay); };
+    const setTheme = (next, delay = 500) => { theme = { ...theme, ...next }; for (const [key, input] of Object.entries(pickers)) input.value = theme[key]; paint(); saveTheme(delay); };
+    for (const [key, input] of Object.entries(pickers)) {
+      input.addEventListener("input", () => setTheme({ [key]: input.value }));
+      input.addEventListener("change", () => setTheme({ [key]: input.value }, 0));
+    }
     const agentAccent = /^#[0-9a-f]{6}$/i.test(agent.color || "") ? agent.color.toLowerCase() : "#264cd6";
     const PRESETS = [
       ["Chiaro", { accent: "#264cd6", background: "#f5f3ec", card: "#ffffff", text: "#0f1a3d" }],
       ["Scuro", { accent: "#7c9bff", background: "#0f1420", card: "#1b2232", text: "#eef1f8" }],
       ["Colore dell'agente", { accent: agentAccent, background: "#f5f3ec", card: "#ffffff", text: "#0f1a3d" }],
     ];
-    const saveTheme = btn("Salva i colori", { icon: "check", cls: "primary", onclick: async () => {
-      const next = await guard(api(url, { method: "PUT", body: { theme } }), "Colori salvati");
-      if (next) { data = next; draw(); }
-    } });
-    const ASK = [["name", "Nome"], ["email", "Email"], ["phone", "Cellulare"]];
     const MODES = [["off", "Non chiedere"], ["optional", "Facoltativo"], ["required", "Obbligatorio"]];
     const askControl = (key, label) => h("div", { class: "segmented embed-ask", role: "radiogroup", "aria-label": tr(label) }, MODES.map(([mode, text]) => h("button", {
       type: "button", role: "radio", class: data.ask[key] === mode ? "on" : "", "aria-checked": String(data.ask[key] === mode),
-      onclick: async () => {
-        if (data.ask[key] === mode) return;
-        const next = await guard(api(url, { method: "PUT", body: { ask: { [key]: mode } } }), "Salvato");
-        if (next) { data = next; draw(); }
-      } }, tr(text))));
+      onclick: () => data.ask[key] !== mode && put({ ask: { [key]: mode } }, `ask-${key}`, { redraw: true }) }, tr(text))));
     const asked = ASK.filter(([key]) => data.ask[key] !== "off");
     const askHint = !asked.length ? "Oggi la chat non chiede niente: il visitatore scrive subito ed è anonimo."
       : ASK.some(([key]) => data.ask[key] === "required") ? "Prima del primo messaggio il visitatore compila il modulo: senza i dati obbligatori non può scrivere."
         : "Prima del primo messaggio il visitatore vede il modulo e può saltarlo.";
+    const LIMITS = [["perVisitorDay", "Messaggi al giorno per visitatore", "Quanti messaggi può mandare ogni visitatore in 24 ore. 0: nessun limite."], ["perAgentDay", "Messaggi al giorno per l'agente", "Quanti messaggi riceve l'agente in 24 ore da tutti i visitatori insieme. 0: nessun limite."]];
+    const limitInput = (key, label) => {
+      const input = h("input", { type: "number", class: "num embed-limit", min: "0", max: "100000", step: "1", inputmode: "numeric", value: String(data.limits[key]), "aria-label": tr(label) });
+      // An empty box is not a number: leaving it puts back the saved limit instead of sending it.
+      input.addEventListener("change", (event) => { if (input.value.trim() === "") { event.stopImmediatePropagation(); input.value = String(data.limits[key]); } });
+      autosave(input, `limit-${key}`, (value) => ({ limits: { [key]: Number(value) } }), {
+        ready: (value) => /^\d+$/.test(value.trim()),
+        after: () => { if (document.activeElement !== input) input.value = String(data.limits[key]); } });
+      return input;
+    };
     const who = (item) => [item.name, item.email, item.phone].filter(Boolean);
     const list = h("div", { class: "embed-convos" });
     const openConversation = async (row, item) => {
@@ -4920,33 +4965,45 @@ async function embedTab(agent, isCurrent) {
       const row = h("button", { type: "button", class: "embed-convo", "aria-expanded": "false" },
         who(item).length ? h("span", { class: "embed-who" }, who(item).map((value) => h("span", {}, raw(value)))) : null,
         h("span", { class: "embed-opener" }, raw(item.opener || "…")),
-        h("small", {}, raw(fmtTime(item.last, true)), " · ", tr("{count} messaggi", { count: item.count })));
+        h("small", {}, raw(fmtTime(item.last, true)), " · ", messages(item.count),
+          item.consentAt ? [" · ", tr("consenso privacy {when}", { when: fmtTime(item.consentAt, true) })] : null));
       row.addEventListener("click", () => openConversation(row, item));
       return row;
     }) : [h("p", { class: "muted" }, "Nessun visitatore ha ancora scritto.")]));
-    root.replaceChildren(
-      panel({ icon: "code", title: "Embed agent", hint: tr("La chat di {name} dentro qualsiasi sito: copia il codice e incollalo nella pagina.", { name: agent.name }) },
-        setRows(
-          setRow("Chat pubblica attiva", agent.enabled === false ? "L'agente è muto: i visitatori vedono la chat ma non possono scrivere." : data.enabled ? "Chi apre il codice o il link parla con l'agente." : "Spenta: il codice e il link non aprono niente.", enabled),
-          setRow("Come compare", data.mode === "floating" ? "Un bottone in basso a destra apre e chiude la chat, su ogni pagina dove incolli il codice. Sul telefono si apre a tutto schermo." : "La chat resta aperta dentro la pagina, nel punto dove incolli il codice.", modes),
-          setRow("Codice da incollare", data.mode === "floating" ? "Una riga: incollala nell'HTML del sito, prima di </body>." : "Un iframe: incollalo nell'HTML della pagina, dove vuoi che compaia la chat.", h("div", { class: "embed-snippet" }, code, btn("Copia codice", { icon: "copy", cls: "sm", onclick: () => copy(snippet) })), { stack: true }),
-          setRow("Link diretto", "La stessa chat a pagina intera.", h("div", { class: "embed-row" }, codeLine(link), btn("Apri", { icon: "external", cls: "sm ghost", href: link, target: "_blank" })), { stack: true }),
-          setRow("Nuovo link", "Il codice già incollato smette di funzionare.", rotate))),
-      panel({ icon: "globe", title: "Siti e risposte", hint: "Dove può comparire la chat e cosa l'agente sa dire ai visitatori." },
-        field("Siti ammessi", domains, "Uno per riga. Vuoto: qualsiasi sito può mostrare la chat."),
-        field("Cosa sa per i visitatori", brief, "Con i visitatori l'agente usa il suo carattere e questo testo, nient'altro: niente strumenti, memorie, Brain, file o altre chat."),
-        h("div", { class: "embed-row" }, save)),
-      panel({ icon: "user", title: "Dati del visitatore", hint: "Cosa chiedere a chi apre la chat, prima del primo messaggio. Li trovi nelle conversazioni qui sotto." },
-        setRows(...ASK.map(([key, label]) => setRow(label, null, askControl(key, label)))),
-        h("p", { class: "muted embed-ask-hint" }, tr(askHint))),
-      panel({ icon: "eye", title: "Colori e anteprima", hint: "Scegli i colori della chat: l'anteprima cambia subito, i siti dopo il salvataggio." },
-        h("div", { class: "embed-look" },
-          h("div", { class: "embed-colors" },
-            h("div", { class: "embed-presets" }, PRESETS.map(([label, colors]) => btn(label, { cls: "sm ghost", onclick: () => setTheme(colors) }))),
-            COLORS.map(([key, label, hint]) => h("label", { class: "embed-color" }, pickers[key], h("span", {}, h("b", {}, label), h("small", {}, hint)))),
-            h("div", { class: "embed-row" }, saveTheme)),
-          preview ? h("div", { class: "embed-preview" }, preview) : h("p", { class: "muted embed-preview-off" }, "Attiva la chat pubblica per vederla qui."))),
-      panel({ icon: "users", title: "Conversazioni dei visitatori", hint: tr("Ultime 24 ore: {visitors} visitatori, {messages} messaggi. Limiti: {perVisitor} messaggi al giorno per visitatore, {perAgent} per l'agente.", { visitors: data.visitorsToday, messages: data.messagesToday, perVisitor: data.limits.perVisitorDay, perAgent: data.limits.perAgentDay }) }, list));
+    root.replaceChildren(sectionWorkspace({ title: "Embed", base: `#/agent/${agent.id}/embed`, current: route()[3], entries: [
+      ["chat", "Chat pubblica", "code", hints().chat, [
+        panel({ icon: "code", title: "Chat pubblica", hint: tr("La chat di {name} dentro qualsiasi sito: copia il codice e incollalo nella pagina.", { name: agent.name }) },
+          setRows(
+            row("enabled", "Chat pubblica attiva", agent.enabled === false ? "L'agente è muto: i visitatori vedono la chat ma non possono scrivere." : data.enabled ? "Chi apre il codice o il link parla con l'agente." : "Spenta: il codice e il link non aprono niente.", enabled),
+            row("mode", "Come compare", data.mode === "floating" ? "Un bottone in basso a destra apre e chiude la chat, su ogni pagina dove incolli il codice. Sul telefono si apre a tutto schermo." : "La chat resta aperta dentro la pagina, nel punto dove incolli il codice.", modes),
+            setRow("Codice da incollare", data.mode === "floating" ? "Una riga: incollala nell'HTML del sito, prima di </body>." : "Un iframe: incollalo nell'HTML della pagina, dove vuoi che compaia la chat.", h("div", { class: "embed-snippet" }, code, btn("Copia codice", { icon: "copy", cls: "sm", onclick: () => copy(snippet) })), { stack: true }),
+            setRow("Link diretto", "La stessa chat a pagina intera.", h("div", { class: "embed-row" }, codeLine(link), btn("Apri", { icon: "external", cls: "sm ghost", href: link, target: "_blank" })), { stack: true }),
+            setRow("Nuovo link", "Il codice già incollato smette di funzionare.", rotate)))]],
+      ["siti", "Siti e risposte", "globe", hints().siti, [
+        panel({ icon: "globe", title: "Siti e risposte", hint: "Dove può comparire la chat e cosa l'agente sa dire ai visitatori. Si salva mentre scrivi." },
+          setRows(
+            row("domains", "Siti ammessi", "Uno per riga. Vuoto: qualsiasi sito può mostrare la chat.", domains, { stack: true }),
+            row("brief", "Cosa sa per i visitatori", "Con i visitatori l'agente usa il suo carattere e questo testo, nient'altro: niente strumenti, memorie, Brain, file o altre chat.", brief, { stack: true })))]],
+      ["visitatore", "Dati e privacy", "user", hints().visitatore, [
+        panel({ icon: "user", title: "Dati del visitatore", hint: "Cosa chiedere a chi apre la chat, prima del primo messaggio. Li trovi nelle conversazioni." },
+          setRows(...ASK.map(([key, label]) => row(`ask-${key}`, label, null, askControl(key, label)))),
+          h("p", { class: "muted embed-ask-hint" }, tr(askHint))),
+        panel({ icon: "shield", title: "Privacy", hint: "Chi lascia i suoi dati deve accettare l'informativa: senza la spunta il modulo non parte. Data e informativa accettata restano con la conversazione." },
+          setRows(row("privacy", "Informativa privacy", "Il link della tua informativa, che il modulo apre accanto alla casella del consenso.", privacy, { stack: true })))]],
+      ["limiti", "Limiti", "clock", hints().limiti, [
+        panel({ icon: "clock", title: "Limiti giornalieri", hint: tr("Quanti messaggi accetta la chat pubblica in 24 ore. Oltre il limite il visitatore legge che ha finito i messaggi di oggi. {today}", { today: today() }) },
+          setRows(...LIMITS.map(([key, label, hint]) => row(`limit-${key}`, label, hint, limitInput(key, label)))))]],
+      ["aspetto", "Colori e anteprima", "eye", hints().aspetto, [
+        panel({ icon: "eye", title: "Colori e anteprima", hint: "Scegli i colori della chat: l'anteprima cambia subito e i siti li ricevono appena salvati." },
+          rows.theme = h("div", { class: "embed-look" },
+            h("div", { class: "embed-colors" },
+              h("div", { class: "set-text embed-theme-saved" }, h("b", {}, tr("Colori"), h("span", { class: "set-saved", "aria-live": "polite" }))),
+              h("div", { class: "embed-presets" }, PRESETS.map(([label, colors]) => btn(label, { cls: "sm ghost", onclick: () => setTheme(colors, 0) }))),
+              COLORS.map(([key, label, hint]) => h("label", { class: "embed-color" }, pickers[key], h("span", {}, h("b", {}, label), h("small", {}, hint))))),
+            preview ? h("div", { class: "embed-preview" }, preview) : h("p", { class: "muted embed-preview-off" }, "Attiva la chat pubblica per vederla qui.")))]],
+      ["conversazioni", "Conversazioni", "users", hints().conversazioni, [
+        panel({ icon: "users", title: "Conversazioni dei visitatori", hint: today() }, list)]],
+    ] }));
   };
   draw();
   return root;
