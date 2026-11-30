@@ -1785,6 +1785,13 @@ const HERMES_PLACES = {
   kimi: ["Kimi", "I modelli dell'abbonamento Kimi, con l'account scelto qui sotto.", "layers"],
 };
 
+/** Where Cora's own harness can find a model, while it has none yet. */
+const CORA_PLACES = {
+  local: ["Su questa macchina", "Ollama su questo computer: i pesi stanno qui e niente esce.", "chip"],
+  ollama: ["Ollama Cloud", "I modelli cloud di Ollama, con la chiave dello space.", "layers"],
+  orcarouter: ["OrcaRouter", "I modelli del router, con la chiave dello space.", "swap"],
+};
+
 const PI_PLACES = {
   deepseek: ["DeepSeek", "I modelli DeepSeek, con la tua chiave o quella dello space.", "spark"],
   ollama: ["Ollama Cloud", "I modelli cloud di Ollama, con la tua chiave o quella dello space.", "layers"],
@@ -1870,12 +1877,14 @@ function brainPanel(agent) {
     const error = !ready && !installing ? harnessInfo(key)?.error : "";
     const version = harnessVersion(key);
     const maker = tr(HARNESS_MARKS[key]?.maker || "");
-    return h("div", { class: `harness-option${on ? " on" : ""}${ready ? "" : " missing"}${installing ? " installing" : ""}`, "data-harness": key },
+    // Cora's own harness is part of Cora: never shown as missing, only as waiting for a model.
+    const builtIn = key === "cora";
+    return h("div", { class: `harness-option${on ? " on" : ""}${ready || builtIn ? "" : " missing"}${installing ? " installing" : ""}`, "data-harness": key },
       h("button", { type: "button", class: "harness-choice", role: "radio", "aria-checked": String(on), onclick: () => chooseHarness(key) },
         harnessMark(key),
         h("span", { class: "harness-choice-text" },
           h("b", {}, tr(HARNESSES[key].label)),
-          h("small", {}, raw([maker, version].filter(Boolean).join(" · ")))),
+          h("small", {}, raw([maker, builtIn ? tr("integrato") : version].filter(Boolean).join(" · ")))),
         on ? h("span", { class: "harness-check", "aria-hidden": "true" }, icon("check")) : h("span", { class: "harness-dot", "aria-hidden": "true" })),
       error ? h("small", { class: "harness-error" }, raw(error)) : null,
       ready ? null : h("div", { class: "harness-foot" }, harnessAction(key)));
@@ -1884,8 +1893,9 @@ function brainPanel(agent) {
   function drawHarness() {
     // The ones this machine runs first, in their usual order; then the ones it still lacks.
     const keys = Object.keys(HARNESSES);
-    const ready = keys.filter((key) => harnessReady(key));
-    const missing = keys.filter((key) => !harnessReady(key));
+    const here = (key) => key === "cora" || harnessReady(key);
+    const ready = keys.filter(here);
+    const missing = keys.filter((key) => !here(key));
     const group = (label, list) => list.length
       ? h("div", { class: "harness-group" }, h("span", { class: "harness-group-label" }, tr(label), h("span", { class: "harness-count" }, String(list.length))), h("div", { class: "harness-grid" }, ...list.map(harnessCard)))
       : null;
@@ -2285,6 +2295,31 @@ function brainPanel(agent) {
     return out;
   }
 
+  /** The space key Cora's harness needs, saved from here as in Settings → API keys. */
+  function spaceKeySide(provider) {
+    const name = provider === "orcarouter" ? "OrcaRouter" : "Ollama Cloud";
+    if (S.data.currentUser?.role !== "owner") return [h("p", { class: "notice" }, icon("key"), h("span", {}, tr("Chiedi al proprietario di salvare la chiave {provider} in Impostazioni → Chiavi API.", { provider: name })))];
+    const key = h("input", { type: "password", autocomplete: "new-password", autocapitalize: "off", spellcheck: "false", "aria-label": tr("Chiave API {provider}", { provider: name }), placeholder: tr("Incolla la chiave API") });
+    const status = h("small", { class: "muted", role: "status" });
+    const save = btn("Salva chiave", { icon: "check", cls: "primary", onclick: async () => {
+      if (!key.value.trim()) { key.focus(); return; }
+      save.disabled = true;
+      const value = key.value;
+      key.value = "";
+      status.textContent = tr("Salvo e controllo…");
+      const result = await guard(api(`/api/providers/${provider}/key`, { method: "PUT", body: { key: value } }), "Chiave salvata");
+      if (!result) { save.disabled = false; status.textContent = ""; return; }
+      await guard(loadState());
+      place = "";
+      drawHarness();
+      drawRight();
+    } });
+    key.addEventListener("keydown", (event) => { if (event.key === "Enter") { event.preventDefault(); save.click(); } });
+    return [h("div", { class: "field" }, h("span", { class: "label" }, tr("Chiave {provider}", { provider: name })),
+      h("div", { class: "input-row" }, key, save),
+      h("small", { class: "muted" }, tr("Vale per tutti gli agenti dello space; la cambi in Impostazioni → Chiavi API.")), status)];
+  }
+
   function routerSide() {
     const models = (S.data.models || []).filter((model) => String(model.id).startsWith("hermes/orcarouter/"));
     if (!models.length) return [h("small", { class: "muted" }, "Nessun modello del router.")];
@@ -2295,6 +2330,24 @@ function brainPanel(agent) {
 
   function drawRight() {
     const out = [];
+    if (harness === "cora" && !harnessReady(harness)) {
+      // Cora's harness is part of Cora: it only needs somewhere to find a model.
+      const ends = Object.keys(CORA_PLACES);
+      if (!ends.includes(place)) place = "local";
+      const switcher = h("div", { class: "segmented hermes-places", role: "tablist", "aria-label": "Dove trova il modello" });
+      for (const key of ends) {
+        switcher.append(h("button", {
+          type: "button", role: "tab", class: `hermes-end${place === key ? " on" : ""}`, "aria-selected": String(place === key),
+          onclick: () => { place = key; problem = ""; drawRight(); },
+        }, icon(CORA_PLACES[key][2]), h("span", {}, tr(CORA_PLACES[key][0]))));
+      }
+      out.push(h("p", { class: "notice" }, icon("info"), h("span", {}, tr("L'harness di Cora è già qui: gli manca solo un modello. Collegane uno e l'agente può partire."))));
+      out.push(h("div", { class: "field" }, h("span", { class: "label" }, "Dove trova il modello"), switcher, h("small", {}, tr(CORA_PLACES[place][1]))));
+      if (problem) out.push(h("p", { class: "notice warn", role: "alert" }, icon("alert"), h("span", {}, problem)));
+      out.push(...(place === "local" ? localSide() : spaceKeySide(place)));
+      right.replaceChildren(...out.filter(Boolean));
+      return;
+    }
     if (!harnessReady(harness)) {
       // Nothing to choose until the harness exists: no list, no default, no free-text id.
       const installable = harnessInstallable(harness) || harnessInstalling(harness);
@@ -2367,12 +2420,20 @@ function brainPanel(agent) {
     right.replaceChildren(...out.filter(Boolean));
   }
 
-  const loadHardware = () => api("/api/hardware").then((data) => { hardware = data; if (place === "local") drawRight(); }).catch(() => {});
+  const loadHardware = () => api("/api/hardware").then(async (data) => {
+    hardware = data;
+    if (harness === "cora" && !harnessReady("cora") && (data?.hosts || []).some((host) => host.reachable)) {
+      await guard(loadState());
+      drawHarness();
+      drawRight();
+    } else if (place === "local") drawRight();
+  }).catch(() => {});
 
   /** The save is refused here, in words, rather than storing a brain that cannot think. */
   const validate = () => {
     const typed = custom.value.trim();
-    if (!harnessReady(harness)) problem = tr("{harness} non è installato su questa macchina: scegli un altro harness.", { harness: tr(HARNESSES[harness].label) });
+    if (harness === "cora" && !harnessReady(harness)) problem = tr("L'harness di Cora non ha ancora un modello: collega Ollama o salva una chiave qui sopra.");
+    else if (!harnessReady(harness)) problem = tr("{harness} non è installato su questa macchina: scegli un altro harness.", { harness: tr(HARNESSES[harness].label) });
     else if (typed) problem = harnessOf(typed) === harness ? "" : tr("L'id scritto appartiene a un altro harness.");
     else if (!chosen && !(fallback && harnessOf(fallback) === harness && usableModel(fallback))) problem = tr("Scegli un modello: quello predefinito dell'istanza non gira con questo harness.");
     else if (chosen && !usableModel(chosen) && !chosen.startsWith("ollama/") && !chosen.startsWith("hermes/") && !chosen.startsWith("pi/")) problem = tr("Questo modello non è disponibile su questa macchina.");
