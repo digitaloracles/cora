@@ -3398,7 +3398,7 @@ a.skill-source:hover { color: var(--amber); }
   .panel-title h2 { font-size: 15.5px; }
 }
 
-/* The makers' logos sit on white, the ground they are drawn for, in every theme. */
+/* The makers' logos sit on white, the ground they are drawn for, on a light theme. */
 img.ico.brand-logo { object-fit: contain; stroke: none; -webkit-user-drag: none; }
 .rail .rail-item .rail-mark:has(> .brand-logo), .rail-mark:has(> .brand-logo) { background: #ffffff; border-color: rgb(15 26 61 / 0.12); }
 .rail .rail-item.active .rail-mark:has(> .brand-logo) { background: #ffffff; border-color: var(--amber); box-shadow: 0 0 0 2px var(--amber-wash); }
@@ -3408,6 +3408,15 @@ img.ico.brand-logo { object-fit: contain; stroke: none; -webkit-user-drag: none;
 .quota-tab .ico.brand-logo { box-sizing: content-box; width: 14px; height: 14px; padding: 3px; border-radius: 6px; background: #ffffff; box-shadow: inset 0 0 0 1px rgb(15 26 61 / 0.1); }
 .panel-ico:has(> .brand-logo) { background: #ffffff; border-color: rgb(15 26 61 / 0.12); color: #0f1a3d; }
 .panel-ico > .brand-logo { width: 18px; height: 18px; }
+/* On a dark theme the logos sit on the same dark tiles as every other icon; the black ones turn white. */
+:root[data-mode="dark"] .rail .rail-item .rail-mark:has(> .brand-logo), :root[data-mode="dark"] .rail-mark:has(> .brand-logo),
+:root[data-mode="dark"] .panel-ico:has(> .brand-logo) { background: var(--well); border-color: var(--line); }
+:root[data-mode="dark"] .rail .rail-item.active .rail-mark:has(> .brand-logo) { background: var(--amber-wash); border-color: var(--amber-line); box-shadow: none; }
+:root[data-mode="dark"] .subscription-mark:has(> .brand-logo) { background: var(--panel-2); border-color: var(--line-strong); }
+:root[data-mode="dark"] .quota-tab .ico.brand-logo { background: transparent; box-shadow: none; }
+:root[data-mode="dark"] .harness-mark { background: var(--panel-2); color: var(--text); box-shadow: inset 0 0 0 1px var(--line-strong); }
+:root[data-mode="dark"] img.brand-logo.mono { filter: invert(1) hue-rotate(180deg); }
+:root[data-mode="dark"] .harness-mark > img:not(.brand-logo) { filter: invert(1); mix-blend-mode: lighten; }
 
 /* Settings › Google Meet: the agents sitting in the shared account, read one at a time */
 .meet-roll-box { display: flex; flex-direction: column; gap: 10px; padding-top: 16px; border-top: 1px solid var(--line); }
