@@ -75,6 +75,65 @@ const harnessName = (key) => {
   return `${tr(HARNESSES[key]?.label || key)}${version ? ` ${version}` : ""}`;
 };
 
+/** What the server knows of a harness's program: its state, and whether the panel can install it. */
+const harnessInfo = (key) => S.data?.harnesses?.find((item) => item.provider === HARNESSES[key]?.providers[0]) || null;
+const harnessInstallable = (key) => Boolean(harnessInfo(key)?.installable) && S.data?.currentUser?.role === "owner";
+const harnessInstalling = (key) => harnessInfo(key)?.state === "installing";
+
+/** The server installs a missing harness; its progress comes back as harness-versions events. */
+async function installHarness(key) {
+  const provider = HARNESSES[key].providers[0];
+  const info = harnessInfo(key);
+  if (info) { info.state = "installing"; info.error = ""; }
+  refreshHarnessViews();
+  const accepted = await guard(api(`/api/harnesses/${provider}/install`, { method: "POST" }));
+  if (accepted?.harnesses) S.data.harnesses = accepted.harnesses;
+  else if (info) info.state = "missing";
+  refreshHarnessViews();
+}
+
+function refreshHarnessViews() {
+  refreshHarnessPane();
+  for (const node of document.querySelectorAll(".brain")) node.refreshHarness?.();
+}
+
+/** The makers' own logos, served from the panel's assets (from @lobehub/icons and Simple Icons, the Slack mark from Slack). */
+const BRAND_FILES = { soniox: "brand-soniox.png" };
+function brandLogo(name, cls = "") {
+  return h("img", { class: `ico brand-logo${cls ? ` ${cls}` : ""}`, src: panelAsset(BRAND_FILES[name] || `brand-${name}.svg`), alt: "", "aria-hidden": "true", draggable: "false" });
+}
+
+/** Each harness with its maker and the logo it ships with; Cora's own harness wears the planet. */
+const HARNESS_MARKS = {
+  cora: { maker: "Cora", planet: true },
+  claude: { maker: "Anthropic", brand: "claudecode" },
+  codex: { maker: "OpenAI", brand: "codex" },
+  grok: { maker: "xAI", brand: "grok" },
+  muse: { maker: "Meta", brand: "meta" },
+  gemini: { maker: "Google", brand: "antigravity" },
+  kimi: { maker: "Moonshot AI", brand: "kimi" },
+  pi: { maker: "Earendil", brand: "pi" },
+  hermes: { maker: "Nous Research", brand: "hermes" },
+  deepseek: { maker: "DeepSeek", brand: "deepseek" },
+};
+
+function harnessMark(key) {
+  const mark = HARNESS_MARKS[key];
+  const tile = h("span", { class: "harness-mark", "aria-hidden": "true" });
+  if (mark?.planet) tile.append(h("img", { src: panelAsset("cora-mark.svg"), alt: "" }));
+  else if (mark?.brand) tile.append(brandLogo(mark.brand));
+  else tile.append(h("b", {}, String(HARNESSES[key]?.label || key || "?").slice(0, 1)));
+  return tile;
+}
+
+/** The action next to a harness that is not here: install it, follow the install, or say it is missing. */
+function harnessAction(key, { primary = false } = {}) {
+  if (harnessInstalling(key)) return h("span", { class: "harness-installing", role: "status" }, h("span", { class: "subscription-spinner", "aria-hidden": "true" }), h("span", {}, tr("Installazione…")));
+  if (harnessInstallable(key)) return btn(primary ? tr("Installa {harness}", { harness: tr(HARNESSES[key].label) }) : harnessInfo(key)?.error ? "Riprova" : "Installa", { icon: "download", cls: primary ? "primary" : "sm primary", onclick: () => installHarness(key) });
+  // Cora's own harness has nothing to install: it waits for an Ollama or a router key.
+  return tag(key === "cora" ? "da collegare" : "non installato");
+}
+
 const PROVIDER_GROUPS = {
   "ollama-local": "Ollama su questa macchina",
   ollama: "Ollama Cloud",
@@ -111,7 +170,7 @@ const PROVIDER_HINTS = {
 };
 const PROVIDER_SHORT = { claude: "Claude", codex: "ChatGPT", grok: "Grok", muse: "Meta", gemini: "Gemini", kimi: "Kimi", pi: "Pi", ollama: "Ollama", orcarouter: "OrcaRouter", hermes: "Hermes", deepseek: "DeepSeek" };
 /** Each subscription's mark, so two accounts are told apart at a glance. */
-const SUBSCRIPTION_ICONS = { claude: "spark", codex: "chip", grok: "terminal", muse: "layers", gemini: "spark", kimi: "layers", pi: "terminal" };
+const SUBSCRIPTION_ICONS = { claude: "brand:claude", codex: "brand:openai", grok: "brand:grok", muse: "brand:meta", gemini: "brand:gemini", kimi: "brand:kimi", pi: "brand:pi", ollama: "brand:ollama", deepseek: "brand:deepseek" };
 /** The account's name and the program that uses it, as Settings lists them. */
 const SUBSCRIPTION_NAMES = { claude: "Claude", codex: "ChatGPT / Codex", grok: "Grok / Grok Build", muse: "Meta / Muse Code", gemini: "Gemini / Antigravity", kimi: "Kimi / Kimi Code", pi: "Pi" };
 /** The services a Pi account signs in to itself, as the server names them. */
@@ -141,9 +200,9 @@ const SALOTTO = "web";
 const TRACE_KIND = { chat: "conversazione", routine: "routine", reminder: "reminder", verification: "verifica", sleep: "sonno" };
 const TRACE_STATUS = { running: ["in corso", "agent"], done: ["ha risposto", "ok"], pass: ["passa", ""], error: ["errore", "err"], interrupted: ["interrotto", "err"], stopped: ["fermato", ""] };
 const TRANSPORTS = {
-  discord: { label: "Discord", icon: "hash" },
-  telegram: { label: "Telegram", icon: "send" },
-  slack: { label: "Slack", icon: "slack" },
+  discord: { label: "Discord", icon: "hash", brand: "brand:discord" },
+  telegram: { label: "Telegram", icon: "send", brand: "brand:telegram" },
+  slack: { label: "Slack", icon: "slack", brand: "brand:slack" },
 };
 const STATE_LABEL = {
   ready: "in onda", connecting: "si collega…", reconnecting: "si ricollega…", idle: "pronto", stopped: "spento",
@@ -276,6 +335,7 @@ function h(tag, attrs, ...kids) {
 }
 
 function icon(name, cls = "") {
+  if (String(name).startsWith("brand:")) return brandLogo(name.slice(6), cls);
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   svg.setAttribute("viewBox", "0 0 24 24");
   svg.setAttribute("class", `ico${cls ? ` ${cls}` : ""}`);
@@ -798,12 +858,12 @@ function connectEvents() {
       if (S.data && Array.isArray(entry.harnesses)) {
         S.data.harnesses = entry.harnesses;
         S.data.harnessProgress = entry.progress;
-        refreshHarnessPane();
+        refreshHarnessViews();
       }
       return;
     }
     if (entry.type === "models") {
-      guard(loadState()).then(refreshHarnessPane);
+      guard(loadState()).then(refreshHarnessViews);
       return;
     }
     if (entry.type === "subscription-usage") {
@@ -1471,7 +1531,7 @@ function subscriptionUsagePanel() {
         event.preventDefault();
         const at = records.findIndex((item) => item.id === record.id), next = event.key === "Home" ? 0 : event.key === "End" ? records.length - 1 : (at + (event.key === "ArrowLeft" ? -1 : 1) + records.length) % records.length;
         select(records[next].id); buttons.get(records[next].id).focus();
-      } }, icon(SUBSCRIPTION_ICONS[record.provider] || (record.provider === "ollama" ? "globe" : "chip")),
+      } }, icon(SUBSCRIPTION_ICONS[record.provider] || "chip"),
       h("span", { class: "quota-tab-label" }, h("span", {}, raw(labels[record.provider])), identity ? h("small", { class: "quota-tab-account" }, raw(identity)) : null));
     const slot = h("article", { class: "quota-account", id: `quota-${record.id}`, role: "tabpanel", "aria-labelledby": `quota-tab-${record.id}`, "data-subscription": record.id });
     slots.set(record.id, slot); buttons.set(record.id, button); body.append(slot); tabs.append(button); paint(record, record.usage);
@@ -1762,7 +1822,7 @@ function brainPanel(agent) {
     placeholder: "provider/modello, es. orcarouter/deepseek/deepseek-v4.1-flash",
   });
   const subscription = subscriptionPicker(agent.subscriptionId);
-  const harnessInput = h("select", { "aria-label": "Harness" });
+  const harnessInput = h("div", { class: "harness-pick", role: "radiogroup", "aria-label": "Harness" });
   const harnessHint = h("small", { class: "muted" });
   const right = h("div", { class: "stack-sm brain-side" });
 
@@ -1803,15 +1863,33 @@ function brainPanel(agent) {
     drawHarness();
     drawRight();
   };
-  harnessInput.addEventListener("change", () => chooseHarness(harnessInput.value));
+  function harnessCard(key) {
+    const ready = harnessReady(key);
+    const on = key === harness;
+    const installing = harnessInstalling(key);
+    const error = !ready && !installing ? harnessInfo(key)?.error : "";
+    const version = harnessVersion(key);
+    const maker = tr(HARNESS_MARKS[key]?.maker || "");
+    return h("div", { class: `harness-option${on ? " on" : ""}${ready ? "" : " missing"}${installing ? " installing" : ""}`, "data-harness": key },
+      h("button", { type: "button", class: "harness-choice", role: "radio", "aria-checked": String(on), onclick: () => chooseHarness(key) },
+        harnessMark(key),
+        h("span", { class: "harness-choice-text" },
+          h("b", {}, tr(HARNESSES[key].label)),
+          h("small", {}, raw([maker, version].filter(Boolean).join(" · ")))),
+        on ? h("span", { class: "harness-check", "aria-hidden": "true" }, icon("check")) : h("span", { class: "harness-dot", "aria-hidden": "true" })),
+      error ? h("small", { class: "harness-error" }, raw(error)) : null,
+      ready ? null : h("div", { class: "harness-foot" }, harnessAction(key)));
+  }
 
   function drawHarness() {
-    harnessInput.replaceChildren(...Object.entries(HARNESSES).map(([key, item]) => {
-      const ready = harnessReady(key);
-      const status = ready ? "" : tr("non installato");
-      return h("option", { value: key, selected: key === harness }, raw(harnessName(key) + (status ? ` · ${status}` : "")));
-    }));
-    harnessInput.value = harness;
+    // The ones this machine runs first, in their usual order; then the ones it still lacks.
+    const keys = Object.keys(HARNESSES);
+    const ready = keys.filter((key) => harnessReady(key));
+    const missing = keys.filter((key) => !harnessReady(key));
+    const group = (label, list) => list.length
+      ? h("div", { class: "harness-group" }, h("span", { class: "harness-group-label" }, tr(label), h("span", { class: "harness-count" }, String(list.length))), h("div", { class: "harness-grid" }, ...list.map(harnessCard)))
+      : null;
+    harnessInput.replaceChildren(...[group("Pronti su questa macchina", ready), group("Non ancora pronti", missing)].filter(Boolean));
     harnessHint.textContent = tr(HARNESSES[harness].hint);
   }
 
@@ -2219,8 +2297,12 @@ function brainPanel(agent) {
     const out = [];
     if (!harnessReady(harness)) {
       // Nothing to choose until the harness exists: no list, no default, no free-text id.
+      const installable = harnessInstallable(harness) || harnessInstalling(harness);
       out.push(h("div", { class: "notice warn" }, icon("alert"), h("div", { class: "stack-sm" },
-        ...harnessMissing(harness).map((line) => h("span", {}, raw(line))),
+        ...(installable
+          ? [h("span", {}, tr("{harness} non è ancora installato su questa macchina: Cora lo installa per te.", { harness: tr(HARNESSES[harness].label) }))]
+          : harnessMissing(harness).map((line) => h("span", {}, raw(line)))),
+        installable ? h("div", { class: "harness-install-row" }, harnessAction(harness, { primary: true })) : null,
         SUBSCRIPTION_HARNESSES.includes(harness)
           ? h("span", { class: "muted" }, tr("Dopo l'installazione l'account si collega qui, o in Impostazioni → Abbonamenti."))
           : null)));
@@ -2308,6 +2390,15 @@ function brainPanel(agent) {
       setRows(setRow("Harness", "Chi guida il modello e gli passa gli strumenti.", h("div", { class: "stack-sm brain-harness" }, harnessInput, harnessHint), { stack: true })),
       h("div", { class: "stack-sm" }, h("span", { class: "label" }, "Modello"), right),
       modelInput, hostInput);
+  node.refreshHarness = () => {
+    if (!node.isConnected) return;
+    if (harnessReady(harness) && !chosen) {
+      const next = opening(harness);
+      if (next) { chosen = next; modelInput.value = chosen; place = placeOfModel(next); }
+    }
+    drawHarness();
+    drawRight();
+  };
   node.refreshModels = () => {
     if (harness !== "gemini") return;
     if (!chosen) { chosen = opening(harness) || ""; modelInput.value = chosen; place = "cloud"; }
@@ -10341,11 +10432,11 @@ function instanceAccessPanel() {
 
 /** The connections, by name: what each account or key is for, and whether it works here. */
 const CONNECTION_KEYS = [
-  ["ollama", "Ollama", "globe"],
+  ["ollama", "Ollama", "brand:ollama"],
   ["orcarouter", "OrcaRouter", "share"],
-  ["deepseek", "DeepSeek", "search"],
-  ["typesafe", "TypeSafe", "shield"],
-  ["soniox", "Soniox", "mic"],
+  ["deepseek", "DeepSeek", "brand:deepseek"],
+  ["typesafe", "TypeSafe", "brand:typesafe"],
+  ["soniox", "Soniox", "brand:soniox"],
 ];
 
 /**
@@ -10766,6 +10857,7 @@ const HARNESS_STATES = {
   failed: ["Aggiornamento non riuscito", "err", "alert"],
   self: ["Si aggiorna da solo", "on", "check"],
   missing: ["Non installato", "", "close"],
+  installing: ["Installazione…", "warn", "download"],
   unknown: ["Da controllare", "", "info"],
 };
 const HARNESS_PHASES = {
@@ -10847,7 +10939,9 @@ function harnessPane() {
         item.updatedAt && item.previous ? tr("da {previous} il {when}", { previous: item.previous, when: fmtTime(item.updatedAt, true) }) : "",
         item.checkedAt ? tr("controllato {when}", { when: fmtTime(item.checkedAt, true) }) : "",
       ].filter(Boolean).join(" · ");
+      const key = Object.keys(HARNESSES).find((name) => HARNESSES[name].providers[0] === item.provider) || item.provider;
       return h("div", { class: `harness-row${item.state === "missing" ? " off" : ""}`, "data-harness": item.provider },
+        harnessMark(key),
         h("div", { class: "harness-name" },
           h("b", {}, raw(item.product || item.provider)),
           h("span", { class: "harness-version mono" }, raw(item.version || "—"), behind ? h("span", { class: "harness-next" }, raw(` → ${item.latest}`)) : null),
@@ -10857,7 +10951,9 @@ function harnessPane() {
           meta ? h("small", {}, raw(meta)) : null,
           item.state === "current" && item.verifiedVersion === item.version ? h("small", { class: "harness-verified" }, tr("Riavvio verificato")) : null,
           item.error ? h("small", { class: "harness-error" }, raw(item.error)) : null),
-        badge(tr(label), cls, mark));
+        item.state === "installing" ? harnessAction(key)
+          : item.state === "missing" && item.installable && manage ? btn(item.error ? "Riprova" : "Installa", { icon: "download", cls: "sm", onclick: () => installHarness(item.provider) })
+            : badge(tr(label), cls, mark));
     }));
   };
   const toggle = switchInput("harnessAutoUpdate", "", S.data.settings.harnessAutoUpdate !== false);
@@ -11538,7 +11634,7 @@ function renderSettings() {
   const keyCount = settings.sshKeys.length;
   entries = [
     { id: "contesto", group: "Contesto", label: "Contesto degli agenti", mark: "book", href: "#/contesto", state: () => [null, tr("istruzioni e file che tutti leggono")] },
-    ...["discord", "telegram", "slack"].map((kind) => ({ id: kind, group: "Canali", label: TRANSPORTS[kind].label, mark: TRANSPORTS[kind].icon, state: () => channelState(kind) })),
+    ...["discord", "telegram", "slack"].map((kind) => ({ id: kind, group: "Canali", label: TRANSPORTS[kind].label, mark: TRANSPORTS[kind].brand, state: () => channelState(kind) })),
     { id: "google-meet", group: "Canali", label: "Google Meet", mark: "mic", state: () => [null, tr("Account condiviso")] },
     { id: "email", group: "Canali", label: "E-mail", mark: "mail", state: () => [null, tr("Ricezione e regole")] },
     { id: "connettori", group: "Connettori", label: "Connettori", mark: "link", state: () => [null, tr("Google e account esterni")] },

@@ -652,6 +652,48 @@ input[type=color] { width: 64px; height: 44px; padding: 4px; background: var(--w
 .model-row:disabled { opacity: 0.45; cursor: not-allowed; }
 .brain { display: grid; gap: 20px; }
 .brain-harness select { width: 100%; }
+.harness-pick { display: grid; gap: 18px; }
+.harness-group { display: grid; gap: 10px; }
+.harness-group-label { display: flex; align-items: center; gap: 8px; color: var(--muted); font: 600 12px/1.2 var(--body); }
+.harness-count { display: inline-grid; place-items: center; min-width: 20px; height: 18px; padding: 0 6px; border-radius: 9px; background: var(--panel-2); border: 1px solid var(--line); color: var(--faint); font: 600 11px/1 var(--body); }
+.harness-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(196px, 1fr)); gap: 10px; }
+.harness-option { position: relative; display: flex; flex-direction: column; gap: 10px; padding: 12px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--panel); box-shadow: inset 0 1px 0 var(--hi), 0 1px 2px var(--shade); transition: border-color .15s, box-shadow .15s, transform .15s; }
+.harness-option:hover { border-color: var(--line-strong); }
+.harness-option.on { border-color: var(--amber); background: linear-gradient(180deg, var(--amber-wash), transparent 70%), var(--panel); box-shadow: 0 0 0 3px var(--amber-wash), 0 0 0 1px var(--amber) inset; }
+.harness-option.missing { background: var(--well); box-shadow: none; border-style: dashed; }
+.harness-option.missing.on { border-style: solid; }
+.harness-choice { display: flex; align-items: center; gap: 12px; width: 100%; min-width: 0; padding: 0; background: none; border: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.harness-choice::after { content: ""; position: absolute; inset: 0; border-radius: inherit; }
+.harness-choice:focus-visible { outline: none; }
+.harness-option:has(.harness-choice:focus-visible) { outline: 2px solid var(--amber); outline-offset: 2px; }
+.harness-mark { display: grid; place-items: center; flex: none; width: 40px; height: 40px; border-radius: 11px; background: #ffffff; color: #0f1a3d; box-shadow: inset 0 0 0 1px rgb(15 26 61 / 0.1), 0 1px 3px rgb(15 26 61 / 0.16); }
+.harness-mark .brand-logo { width: 24px; height: 24px; }
+.harness-mark img { width: 30px; height: 30px; }
+.harness-mark b { font: 600 19px/1 var(--display); }
+.harness-option.missing .harness-mark { filter: saturate(0.35); opacity: 0.6; }
+.harness-option.missing:hover .harness-mark, .harness-option.missing.on .harness-mark, .harness-option.installing .harness-mark { filter: none; opacity: 1; }
+.harness-choice-text { display: grid; gap: 3px; flex: 1; min-width: 0; }
+.harness-choice-text b { font: 700 14px/1.25 var(--body); overflow-wrap: anywhere; }
+.harness-choice-text small { color: var(--faint); font: 400 12px/1.3 var(--mono); overflow-wrap: anywhere; }
+.harness-option.missing .harness-choice-text b { color: var(--text-soft); }
+.harness-dot { flex: none; align-self: flex-start; width: 18px; height: 18px; border: 1.5px solid var(--line-strong); border-radius: 50%; background: var(--panel); }
+.harness-option.missing .harness-dot { visibility: hidden; }
+.harness-option.missing.on .harness-dot { visibility: visible; border: 5px solid var(--amber); }
+.harness-check { flex: none; align-self: flex-start; display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: var(--amber); color: var(--on-accent); }
+.harness-check .ico { width: 13px; height: 13px; stroke-width: 2.6; }
+.harness-option > .harness-error { color: var(--red); font: 400 11px/1.4 var(--mono); overflow-wrap: anywhere; }
+.harness-foot { position: relative; z-index: 1; display: flex; align-items: center; margin-top: auto; padding-top: 10px; border-top: 1px dashed var(--line); }
+.harness-foot > .btn { width: 100%; justify-content: center; }
+.harness-foot > .tag { color: var(--faint); }
+.harness-installing { display: inline-flex; align-items: center; gap: 8px; color: var(--amber); font: 500 12px/1.3 var(--mono); }
+.harness-install-row { display: flex; flex-wrap: wrap; gap: 8px; }
+.harness-row > .harness-mark { width: 34px; height: 34px; border-radius: 9px; }
+.harness-row > .harness-mark .brand-logo { width: 20px; height: 20px; }
+.harness-row > .harness-mark img { width: 22px; height: 22px; }
+.harness-row > .harness-mark b { font-size: 16px; }
+.harness-row.off > .harness-mark { filter: saturate(0.35); opacity: 0.6; }
+@media (prefers-reduced-motion: reduce) { .harness-option { transition: none; } }
+.harness-row > .btn, .harness-row > .harness-installing { flex: none; }
 .brain-side { min-width: 0; }
 .brain-side.dim > .rows, .brain-side.dim > .field { opacity: 0.4; pointer-events: none; }
 /* The card the local models run on, as one line above them. */
@@ -942,7 +984,7 @@ input.num { width: 92px; text-align: right; font-family: var(--mono); }
 .harness-list { display: grid; margin-top: 14px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--well); overflow: hidden; }
 .harness-row { display: flex; align-items: center; gap: 14px; padding: 12px 14px; }
 .harness-row + .harness-row { border-top: 1px solid var(--line); }
-.harness-row.off { opacity: 0.55; }
+.harness-row.off > .harness-name, .harness-row.off > .badge { opacity: 0.55; }
 .harness-name { display: grid; gap: 3px; flex: 1; min-width: 0; }
 .harness-name b { font: 600 15px/1.3 var(--body); }
 .harness-version { font: 500 13px/1.3 var(--mono); color: var(--text); }
@@ -3355,6 +3397,17 @@ a.skill-source:hover { color: var(--amber); }
   .page-title h1 { font-size: 28px; }
   .panel-title h2 { font-size: 15.5px; }
 }
+
+/* The makers' logos sit on white, the ground they are drawn for, in every theme. */
+img.ico.brand-logo { object-fit: contain; stroke: none; -webkit-user-drag: none; }
+.rail .rail-item .rail-mark:has(> .brand-logo), .rail-mark:has(> .brand-logo) { background: #ffffff; border-color: rgb(15 26 61 / 0.12); }
+.rail .rail-item.active .rail-mark:has(> .brand-logo) { background: #ffffff; border-color: var(--amber); box-shadow: 0 0 0 2px var(--amber-wash); }
+.rail-mark > .brand-logo { width: 18px; height: 18px; }
+.subscription-mark:has(> .brand-logo) { background: #ffffff; border-color: rgb(15 26 61 / 0.12); }
+.subscription-mark > .brand-logo { width: 26px; height: 26px; }
+.quota-tab .ico.brand-logo { box-sizing: content-box; width: 14px; height: 14px; padding: 3px; border-radius: 6px; background: #ffffff; box-shadow: inset 0 0 0 1px rgb(15 26 61 / 0.1); }
+.panel-ico:has(> .brand-logo) { background: #ffffff; border-color: rgb(15 26 61 / 0.12); color: #0f1a3d; }
+.panel-ico > .brand-logo { width: 18px; height: 18px; }
 
 /* Settings › Google Meet: the agents sitting in the shared account, read one at a time */
 .meet-roll-box { display: flex; flex-direction: column; gap: 10px; padding-top: 16px; border-top: 1px solid var(--line); }

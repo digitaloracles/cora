@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
-import { existsSync, lstatSync, readFileSync, realpathSync, unlinkSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { processesWithEnv, stopProcesses } from "./process-scan.js";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 
@@ -22,6 +22,17 @@ export const HARNESS_SOURCES = {
   hermes: { product: "Hermes", git: true },
   deepseek: { product: "DeepSeek Harness", package: "@deepseek-ai/dsh" },
 };
+
+/**
+ * How a missing harness is installed from the panel: its npm package into Cora's own prefix,
+ * or its maker's installer. The others (Muse, Antigravity) come with their own setup.
+ */
+export const HARNESS_INSTALLERS = {
+  ...Object.fromEntries(Object.entries(HARNESS_SOURCES).filter(([, source]) => source.package).map(([provider, source]) => [provider, { package: source.package }])),
+  hermes: { script: "https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh", args: ["--non-interactive", "--skip-browser", "--skip-computer-use"] },
+};
+
+const lastLine = (text) => String(text || "").trim().split("\n").map((line) => line.trim()).filter(Boolean).pop() || "";
 
 const CHECK_MS = 6 * 60 * 60 * 1000;
 const RETRY_MS = 15 * 60 * 1000;
@@ -108,6 +119,82 @@ export class HarnessUpdates {
     this.running = null;
     this.progress = null;
     this.installations = new Map();
+    this.installing = new Map();
+    // Where the panel installs a missing harness: the Mac app's own folder, or ~/.local here.
+    this.prefix = env.CORA_HARNESS_PREFIX || join(env.HOME || homedir(), ".local");
+    this.npmCli = env.CORA_NPM_CLI || "";
+    const installBin = join(this.prefix, "bin");
+    if (!String(env.PATH || "").split(":").includes(installBin)) env.PATH = [env.PATH, installBin].filter(Boolean).join(":");
+    for (const state of Object.values(this.states)) {
+      if (state.state === "installing") state.state = "missing";
+    }
+  }
+
+  installable(provider) {
+    return Boolean(HARNESS_INSTALLERS[provider]);
+  }
+
+  emitStatus() {
+    this.emit({ type: "harness-versions", harnesses: this.status(), progress: this.progress });
+  }
+
+  /** Installs a missing harness once, however many times it is asked while it runs. */
+  install(provider) {
+    if (!this.installable(provider)) return Promise.reject(new Error("questo harness non si installa dal pannello"));
+    if (this.installing.has(provider)) return this.installing.get(provider);
+    const job = this.installOne(provider).finally(() => this.installing.delete(provider));
+    this.installing.set(provider, job);
+    return job;
+  }
+
+  async installOne(provider) {
+    if (which(this.bins[provider], this.env.PATH)) return this.checkOne(provider, { update: false });
+    const recipe = HARNESS_INSTALLERS[provider];
+    this.set(provider, { state: "installing", error: "" });
+    this.emitStatus();
+    let result;
+    try {
+      result = recipe.package ? await this.npmInstall(recipe.package) : await this.scriptInstall(provider, recipe);
+    } catch (error) {
+      result = { code: -1, output: error.message };
+    }
+    if (!which(this.bins[provider], this.env.PATH)) {
+      const detail = result.code !== 0
+        ? (/ENOENT/.test(result.output) && recipe.package ? "npm non è installato sul server" : lastLine(result.output) || "uscito con codice " + result.code)
+        : "installato, ma il comando non è nel PATH del server";
+      this.set(provider, { state: "missing", version: "", error: ("installazione non riuscita: " + detail).slice(0, 300) });
+      this.emitStatus();
+      return this.states[provider];
+    }
+    try {
+      await this.checkOne(provider, { update: false });
+    } catch (error) {
+      this.set(provider, { state: "unknown", error: error.message });
+    }
+    this.set(provider, { installedAt: new Date().toISOString() });
+    await this.changed(provider);
+    this.emitStatus();
+    return this.states[provider];
+  }
+
+  npmInstall(pkg) {
+    mkdirSync(this.prefix, { recursive: true });
+    const args = ["install", "--global", "--prefix", this.prefix, "--no-audit", "--no-fund", `${pkg}@latest`];
+    const [command, before] = this.npmCli ? [process.execPath, [this.npmCli]] : ["npm", []];
+    return this.run(command, [...before, ...args], { timeoutMs: this.commandTimeoutMs, env: { npm_config_update_notifier: "false" } });
+  }
+
+  async scriptInstall(provider, recipe) {
+    const response = await this.fetchImpl(recipe.script);
+    if (!response.ok) return { code: -1, output: `installer non scaricato: HTTP ${response.status}` };
+    const dir = mkdtempSync(join(tmpdir(), `cora-install-${provider}-`));
+    const file = join(dir, "install.sh");
+    writeFileSync(file, await response.text(), { mode: 0o700 });
+    try {
+      return await this.run("/bin/bash", [file, ...recipe.args], { timeoutMs: this.commandTimeoutMs, env: { TERM: "dumb" } });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   }
 
   enabled() {
@@ -118,7 +205,7 @@ export class HarnessUpdates {
     // Where a CLI lives on the server stays on the server.
     return Object.keys(HARNESS_SOURCES).map((provider) => {
       const { path: _path, ...state } = this.states[provider] || { state: "unknown" };
-      return { provider, product: HARNESS_SOURCES[provider].product, ...state };
+      return { provider, product: HARNESS_SOURCES[provider].product, installable: this.installable(provider), ...state };
     });
   }
 
@@ -431,6 +518,7 @@ export class HarnessUpdates {
     const deferred = [];
     let done = 0;
     const check = async (provider) => {
+      if (this.installing.has(provider)) return this.states[provider];
       this.publishProgress({ active: true, provider, phase: "checking", done, total: providers.length });
       try {
         return await this.checkOne(provider, { update, interrupt: waitForTurns });

@@ -63,6 +63,24 @@ const STATIC = {
   "/assets/styles.css": ["styles.css", "text/css; charset=utf-8"],
   "/assets/favicon.svg": ["favicon.svg", "image/svg+xml"],
   "/assets/cora-mark.svg": ["cora-mark.svg", "image/svg+xml"],
+  "/assets/brand-claude.svg": ["brand-claude.svg", "image/svg+xml"],
+  "/assets/brand-claudecode.svg": ["brand-claudecode.svg", "image/svg+xml"],
+  "/assets/brand-openai.svg": ["brand-openai.svg", "image/svg+xml"],
+  "/assets/brand-codex.svg": ["brand-codex.svg", "image/svg+xml"],
+  "/assets/brand-grok.svg": ["brand-grok.svg", "image/svg+xml"],
+  "/assets/brand-meta.svg": ["brand-meta.svg", "image/svg+xml"],
+  "/assets/brand-gemini.svg": ["brand-gemini.svg", "image/svg+xml"],
+  "/assets/brand-antigravity.svg": ["brand-antigravity.svg", "image/svg+xml"],
+  "/assets/brand-kimi.svg": ["brand-kimi.svg", "image/svg+xml"],
+  "/assets/brand-pi.svg": ["brand-pi.svg", "image/svg+xml"],
+  "/assets/brand-hermes.svg": ["brand-hermes.svg", "image/svg+xml"],
+  "/assets/brand-deepseek.svg": ["brand-deepseek.svg", "image/svg+xml"],
+  "/assets/brand-ollama.svg": ["brand-ollama.svg", "image/svg+xml"],
+  "/assets/brand-typesafe.svg": ["brand-typesafe.svg", "image/svg+xml"],
+  "/assets/brand-discord.svg": ["brand-discord.svg", "image/svg+xml"],
+  "/assets/brand-telegram.svg": ["brand-telegram.svg", "image/svg+xml"],
+  "/assets/brand-slack.svg": ["brand-slack.svg", "image/svg+xml"],
+  "/assets/brand-soniox.png": ["brand-soniox.png", "image/png"],
   "/assets/manifest.webmanifest": ["manifest.webmanifest", "application/manifest+json"],
   "/manifest.webmanifest": ["manifest.webmanifest", "application/manifest+json"],
   "/assets/icon-192.png": ["icon-192.png", "image/png"],
@@ -1519,6 +1537,17 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       }
       await harnessUpdates.checkAll({ update: true });
       return send(res, 200, harnessUpdates.status());
+    }
+    const installMatch = /^\/api\/harnesses\/([a-z]+)\/install$/.exec(path);
+    if (installMatch && method === "POST") {
+      if (user.role !== "owner") throw new HttpError(403, "Solo il proprietario installa gli harness.");
+      if (!harnessUpdates) throw new HttpError(404, "installazione degli harness non disponibile");
+      const provider = installMatch[1];
+      if (!harnessUpdates.installable(provider)) throw new HttpError(400, "Questo harness non si installa dal pannello.");
+      void harnessUpdates.install(provider).then((state) => {
+        if (state?.state === "missing") activity({ type: "error", text: `${provider}: ${state.error}` });
+      }, (error) => activity({ type: "error", text: `installazione ${provider}: ${error.message}` }));
+      return send(res, 202, { harnesses: harnessUpdates.status() });
     }
     if (path === "/api/subscriptions" && method === "GET") return send(res, 200, subscriptions.list().filter((entry) => !knowledge?.ownerMemory || entry.connectedBy?.id === user.id));
     if (path === "/api/subscriptions" && method === "POST") {
