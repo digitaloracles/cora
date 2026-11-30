@@ -162,3 +162,44 @@ esac
   await cache.sync();
   assert.equal(stops().length, 1);
 });
+
+test("a legacy desktop worker from an older scope gives way to the new one", () => {
+  const worker = fileURLToPath(new URL("../src/desktop-cache.py", import.meta.url));
+  const script = `
+import json, os, runpy, socket, sys, tempfile, threading, time
+from pathlib import Path
+with tempfile.TemporaryDirectory() as root:
+    os.environ['HOME'] = root
+    state = Path(root) / '.local/state/cora'
+    state.mkdir(parents=True)
+    (state / 'desktop-cache.json').write_text(json.dumps(dict(completed=int(time.time()), categories={})))
+    code = runpy.run_path(sys.argv[1])
+    code['CONTROL'] = '\\0cora-desktop-cache-test-' + str(os.getpid())
+    for name in ('stop_running', 'configure'):
+        code[name].__globals__['CONTROL'] = code['CONTROL']
+    old = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    old.bind(code['CONTROL'])
+    old.listen(1)
+    stopped = threading.Event()
+    def legacy():
+        conn, _ = old.accept()
+        if conn.recv(8) == b'stop':
+            conn.sendall(b'ok')
+            conn.close()
+            old.close()
+            stopped.set()
+    threading.Thread(target=legacy, daemon=True).start()
+    pid = os.getpid()
+    code['configure']('on')
+    if os.getpid() != pid:
+        os._exit(0)
+    assert stopped.wait(5)
+    deadline = time.time() + 10
+    while time.time() < deadline and json.loads((state / 'desktop-cache.json').read_text()).get('scope') != 2:
+        time.sleep(0.1)
+    assert json.loads((state / 'desktop-cache.json').read_text())['scope'] == 2
+    code['stop_running']()
+`;
+  const result = spawnSync("python3", ["-I", "-c", script, worker], { encoding: "utf8", timeout: 30000 });
+  assert.equal(result.status, 0, result.stderr);
+});
