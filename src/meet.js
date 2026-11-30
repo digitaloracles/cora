@@ -182,6 +182,14 @@ export class Meet {
     return `${local.split("+")[0]}+${duplicate ? tag + "-" + agent.id : tag}@${domain}`;
   }
 
+  /** The agents sitting in this owner's shared seat, each with the address that invites it. */
+  roster(ownerId, agents) {
+    const seat = this.sharedSeat(ownerId);
+    const key = this.google.meetIdentityKey(ownerId);
+    return agents.filter((agent) => this.google.meetIdentityKey(agent.brainOwnerId) === key)
+      .map((agent) => ({ id: agent.id, name: agent.name, enabled: this.config(agent.id).enabled, alias: seat ? this.inviteAlias(agent, seat.email) : null }));
+  }
+
   sessions(agentId) { return this.store.value(`meetSessions:${agentId}`, []); }
 
   session(agentId) { return this.sessions(agentId).find((item) => ACTIVE.has(item.phase)) || null; }

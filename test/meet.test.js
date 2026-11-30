@@ -20,7 +20,7 @@ test("Meet OAuth saves one shared identity without giving agents a Gmail connect
   assert.equal(authorize.searchParams.get("access_type"), "online");
   assert.deepEqual((await instance.call(path)).data.account, { email: "robin+google@ambox.dev", name: "Shared Meet QA" });
   assert.equal(instance.app.googleConnector.records().length, 0);
-  assert.deepEqual((await instance.call(path, { method: "DELETE" })).data, { account: null });
+  assert.equal((await instance.call(path, { method: "DELETE" })).data.account, null);
 });
 
 test("Meet actions enforce agent and folder access and deliver a reviewed transcript to private chat", async (t) => {
@@ -61,7 +61,12 @@ test("Meet actions enforce agent and folder access and deliver a reviewed transc
   const view = (await f.request(f.alice, path)).data;
   assert.equal(view.alias, "shared+meetingassistant@gmail.com");
   assert.equal(view.account.name, "Shared QA");
-  assert.equal((await f.request(f.bob, "/api/settings/google-meet")).data.account, null);
+  const roster = (await f.request(f.alice, "/api/settings/google-meet")).data.agents;
+  assert.deepEqual(roster.find((item) => item.id === agent.id), { id: agent.id, name: "Meeting assistant", enabled: true, alias: "shared+meetingassistant@gmail.com" });
+  assert.ok(roster.every((item) => store.agent(item.id).brainOwnerId === f.alice.user.id));
+  const bobView = (await f.request(f.bob, "/api/settings/google-meet")).data;
+  assert.equal(bobView.account, null);
+  assert.equal(bobView.agents.some((item) => item.id === agent.id), false);
   assert.equal((await call("/join", { ...input, folder: "meetings/foreign" })).status, 404);
   const responses = await Promise.all([call("/join", input), call("/join", input)]);
   assert.deepEqual(responses.map((r) => r.status).sort(), [200, 409]);
