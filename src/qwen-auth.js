@@ -90,6 +90,20 @@ export async function qwenDevice({ fetchImpl = fetch } = {}) {
   return { ...data, interval: Number(data.interval) > 0 ? Number(data.interval) : 5, expiresAt: Date.now() + (Number(data.expires_in) > 0 ? Number(data.expires_in) : 600) * 1000 };
 }
 
+/**
+ * The page a subscription's code is confirmed on, as the CLI opens it: chat.qwen.ai/authorize with
+ * the code and the CLI's own entry. The service's generic verification_uri_complete (/device) only
+ * opens the chat.
+ */
+export function qwenAuthorizeUrl(userCode) {
+  const url = new URL("/authorize", "https://chat.qwen.ai");
+  url.searchParams.set("user_code", userCode);
+  url.searchParams.set("client", "cli");
+  url.searchParams.set("entry", "qwen_code");
+  url.searchParams.set("paywallScene", "cli");
+  return url.toString();
+}
+
 /** The tokens, once the owner has confirmed the code; slow_down widens the wait as the service asks. */
 export async function qwenPoll(device, { fetchImpl = fetch, signal } = {}) {
   let interval = device.interval * 1000;

@@ -210,7 +210,7 @@ test("a Qwen account signs in with chat.qwen.ai's device code, says who it is, l
   const created = await request("/api/subscriptions", { method: "POST", body: { provider: "qwen", label: "Qwen" } });
   assert.equal(created.status, 201);
   const started = await request(`/api/subscriptions/${created.data.id}/login`, { method: "POST" });
-  assert.equal(started.data.login.url, "https://chat.qwen.ai/device?user_code=TEST-ONLY");
+  assert.equal(started.data.login.url, "https://chat.qwen.ai/authorize?user_code=TEST-ONLY&client=cli&entry=qwen_code&paywallScene=cli");
   assert.equal(started.data.login.userCode, "TEST-ONLY");
   assert.equal(started.data.login.manualCode, false);
   await waitFor(() => app.store.subscription(created.data.id).status === "ready", { what: "Qwen account ready" });
