@@ -104,3 +104,38 @@ test("in a shared space a thread in app stays its person's: other members neithe
   assert.ok(!(await f.request(f.bob, "/api/threads/recent")).data.threads.some((thread) => thread.id === id));
   assert.match(JSON.stringify((await f.request(f.admin, `/api/rooms/${id}/messages`)).data), /ALICE_IN_APP_SECRET/, "the space owner keeps the view of a shared space");
 });
+
+test("a person hides a thread from the latest threads, only for themselves, until someone writes there again", async (t) => {
+  const f = await knowledgeWorld({ ownerMemory: false }); t.after(f.close);
+  f.state.answer = () => ({ content: "HIDE_TEST_REPLY" });
+  const ada = (await f.request(f.alice, "/api/agents", { method: "POST", body: { name: "Ada", model: "ollama/test-model", tools: false } })).data;
+  const id = (await f.request(f.alice, "/api/app-threads", { method: "POST", body: { name: "Da nascondere", agentIds: [ada.id] } })).data.id;
+  await f.request(f.alice, `/api/rooms/${id}/messages`, { method: "POST", body: { text: "Primo messaggio" } });
+  await waitFor(async () => JSON.stringify((await f.request(f.alice, `/api/rooms/${id}/messages`)).data).includes("HIDE_TEST_REPLY"), { what: "Ada answers" });
+  const row = async (actor) => (await f.request(actor, "/api/threads/recent")).data.threads.find((thread) => thread.id === id);
+  assert.equal((await row(f.alice)).hidden, undefined);
+
+  // Somebody else's thread, or one that does not exist, cannot be hidden.
+  assert.equal((await f.request(f.bob, "/api/side-threads/hidden", { method: "POST", body: { id } })).status, 404);
+  assert.equal((await f.request(f.alice, "/api/side-threads/hidden", { method: "POST", body: { id: "web-t-000000000000" } })).status, 404);
+
+  const hid = await f.request(f.alice, "/api/side-threads/hidden", { method: "POST", body: { id } });
+  assert.equal(hid.status, 200, JSON.stringify(hid.data));
+  assert.equal(hid.data.hidden, true);
+  assert.equal((await row(f.alice)).hidden, true, "still listed, marked hidden, so a search finds it");
+  assert.equal((await row(f.admin)).hidden, undefined, "hiding is the person's own: the space owner still sees it in the list");
+
+  // An agent writing there does not bring it back; a person writing does.
+  f.app.store.appendArchive(id, { id: "agent-after-hide", at: Date.now() + 1000, authorName: "Ada", kind: "agent", agentId: ada.id, content: "Nota di Ada" });
+  assert.equal((await row(f.alice)).hidden, true);
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  await f.request(f.alice, `/api/rooms/${id}/messages`, { method: "POST", body: { text: "Ci riscrivo" } });
+  assert.equal((await row(f.alice)).hidden, undefined, "a new message from a person brings it back");
+
+  // Hidden again, then shown again by hand.
+  await f.request(f.alice, "/api/side-threads/hidden", { method: "POST", body: { id } });
+  assert.equal((await row(f.alice)).hidden, true);
+  const shown = await f.request(f.alice, "/api/side-threads/hidden", { method: "POST", body: { id, hidden: false } });
+  assert.equal(shown.data.hidden, false);
+  assert.equal((await row(f.alice)).hidden, undefined);
+});

@@ -216,6 +216,7 @@ const ICONS = {
   maximize: '<path d="M8 3.5H3.5V8M16 3.5h4.5V8M8 20.5H3.5V16M16 20.5h4.5V16"/>',
   search: '<circle cx="11" cy="11" r="7"/><path d="m20.5 20.5-4.5-4.5"/>',
   eye: '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
+  "eye-off": '<path d="M10.6 5.1A10.7 10.7 0 0 1 12 5c6.4 0 10 7 10 7a17.6 17.6 0 0 1-2.9 3.9M6.6 6.6C3.7 8.5 2 12 2 12s3.6 7 10 7a9.7 9.7 0 0 0 5.4-1.6M9.9 9.9a3 3 0 0 0 4.2 4.2M3 3l18 18"/>',
   code: '<path d="M16 18l6-6-6-6M8 6l-6 6 6 6"/>',
   globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>',
   mail: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 6 9 7 9-7"/>',
@@ -6262,8 +6263,8 @@ function paintSideThreads() {
     return;
   }
   const words = plainText(side.search.value).split(/\s+/).filter(Boolean);
-  // A closed thread leaves the latest threads; a search still finds it, and a new message brings it back.
-  const open = side.items.filter((thread) => !thread.closed);
+  // A closed or hidden thread leaves the latest threads; a search still finds it, and a new message brings it back.
+  const open = side.items.filter((thread) => !thread.closed && !thread.hidden);
   const matching = (words.length ? side.items : open).filter((thread) => !words.length || words.every((word) => plainText([thread.name, thread.parentName, sideThreadPlace(thread), ...thread.agents.map((agent) => agent.name)].join(" ")).includes(word)));
   const shown = matching.slice(0, words.length ? 40 : 14);
   const here = location.hash.split("?")[0];
@@ -6274,15 +6275,59 @@ function paintSideThreads() {
     side.list.replaceChildren(...shown.map((thread) => {
       const href = sideThreadHref(thread);
       const active = here === href;
-      return h("a", { class: `side-thread${active ? " active" : ""}${thread.closed ? " closed" : ""}`, href, title: thread.name, "aria-current": active ? "page" : null },
-        sideThreadMark(thread),
-        h("span", { class: "grow" }, h("b", {}, raw(thread.name)), h("small", {}, raw(sideThreadPlace(thread)))),
-        thread.working ? h("span", { class: "typing", title: tr("Sta rispondendo") }, h("i"), h("i"), h("i")) : null);
+      const label = thread.hidden ? tr("Mostra di nuovo {name}", { name: thread.name }) : tr("Nascondi {name}", { name: thread.name });
+      return h("div", { class: "side-row", oncontextmenu: (event) => { event.preventDefault(); sideThreadMenu(thread, event.clientX, event.clientY); } },
+        h("a", { class: `side-thread${active ? " active" : ""}${thread.closed || thread.hidden ? " closed" : ""}`, href, title: thread.name, "aria-current": active ? "page" : null },
+          sideThreadMark(thread),
+          h("span", { class: "grow" }, h("b", {}, raw(thread.name)), h("small", {}, raw(sideThreadPlace(thread)))),
+          thread.working ? h("span", { class: "typing", title: tr("Sta rispondendo") }, h("i"), h("i"), h("i")) : null),
+        h("button", { type: "button", class: "side-thread-hide", title: label, "aria-label": label, onclick: () => void hideSideThread(thread, !thread.hidden) }, icon(thread.hidden ? "eye" : "close")));
     }));
   }
   side.node.classList.toggle("no-threads", !open.length && !words.length);
   side.none.hidden = Boolean(shown.length);
   side.none.textContent = tr(words.length ? "Nessun thread con questo nome." : "Ancora nessun thread: aprine uno.");
+}
+
+/** Hide a thread from the latest threads (only for this person) or show it again; a new message from someone brings it back anyway. */
+async function hideSideThread(thread, hidden) {
+  closeSideThreadMenu();
+  const item = S.side?.items?.find((entry) => entry.id === thread.id);
+  if (!item) return;
+  item.hidden = hidden;
+  paintSideThreads();
+  if (await guard(api("/api/side-threads/hidden", { method: "POST", body: { id: thread.id, hidden } }), hidden ? tr("«{name}» nascosto dagli ultimi thread", { name: thread.name }) : tr("«{name}» di nuovo negli ultimi thread", { name: thread.name }))) return;
+  item.hidden = !hidden;
+  paintSideThreads();
+}
+
+function closeSideThreadMenu() {
+  const menu = S.side?.menu;
+  if (!menu) return;
+  S.side.menu = null;
+  menu.off();
+  menu.node.remove();
+}
+
+/** Right click on a thread of the sidebar: a small menu at the pointer. */
+function sideThreadMenu(thread, x, y) {
+  closeSideThreadMenu();
+  const choose = h("button", { type: "button", role: "menuitem", onclick: () => void hideSideThread(thread, !thread.hidden) },
+    icon(thread.hidden ? "eye" : "eye-off"), h("span", {}, tr(thread.hidden ? "Mostra di nuovo" : "Nascondi")));
+  const node = h("div", { class: "side-thread-menu", role: "menu", "aria-label": thread.name }, choose);
+  document.body.append(node);
+  const box = node.getBoundingClientRect();
+  node.style.left = `${Math.max(8, Math.min(x, innerWidth - box.width - 8))}px`;
+  node.style.top = `${Math.max(8, Math.min(y, innerHeight - box.height - 8))}px`;
+  const away = (event) => {
+    if (event.type === "keydown" && event.key !== "Escape") return;
+    if (event.type === "pointerdown" && node.contains(event.target)) return;
+    closeSideThreadMenu();
+  };
+  const listeners = [[document, "pointerdown", true], [document, "keydown", true], [window, "resize", false], [window, "hashchange", false], [window, "blur", false], [S.side.list, "scroll", false]];
+  for (const [target, type, capture] of listeners) target.addEventListener(type, away, capture);
+  S.side.menu = { node, off: () => { for (const [target, type, capture] of listeners) target.removeEventListener(type, away, capture); } };
+  choose.focus();
 }
 
 /** The agents of a thread to choose, one chip each with its picture. */

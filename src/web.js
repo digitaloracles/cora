@@ -594,7 +594,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       const routineId = /^\/api\/routines\/(rt_[\w-]+)(?:\/|$)/.exec(url.pathname)?.[1];
       const routine = routineId && store.routine(routineId);
       if (routine && !knowledge?.canManage(store.agent(routine.agentId), user)) throw new HttpError(404, "Routine non trovata.");
-      if (user.role !== "owner" && method !== "GET" && (url.pathname === "/api/subscriptions/resident/check" || !/^\/api\/(?:agents|agent-imports|routines|brain|subscriptions|connectors|artifacts|secrets|rooms|app-threads|push)(?:\/|$)/.test(url.pathname))) throw new HttpError(403, "Solo il proprietario gestisce le impostazioni dello spazio.");
+      if (user.role !== "owner" && method !== "GET" && (url.pathname === "/api/subscriptions/resident/check" || !/^\/api\/(?:agents|agent-imports|routines|brain|subscriptions|connectors|artifacts|secrets|rooms|app-threads|side-threads|push)(?:\/|$)/.test(url.pathname))) throw new HttpError(403, "Solo il proprietario gestisce le impostazioni dello spazio.");
     },
   });
 
@@ -1304,11 +1304,17 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       return send(res, 200, board);
     }
     // The sidebar's latest threads: every conversation this person sees, light, newest first.
-    if (path === "/api/threads/recent" && method === "GET") {
+    // A thread the person hid stays out of the list until someone writes there again.
+    const sideHiddenKey = `sideHiddenThreads:${user.id}`;
+    const sideHidden = () => {
+      const hidden = store.value(sideHiddenKey, {});
+      const back = store.lastPersonMessages(Object.keys(hidden));
+      return new Map(Object.entries(hidden).filter(([id, at]) => !(back.get(id) > Date.parse(at))));
+    };
+    const recentThreads = async () => {
       const board = await orchestrator.threadBoard({ ...threadScope, usage: false });
-      const limit = Math.min(Math.max(Number(url.searchParams.get("limit")) || 200, 1), 500);
       const people = (ids) => ids.map((id) => store.agent(id)).filter(Boolean).map((agent) => ({ id: agent.id, name: agent.name, color: agent.color || "#f2a93b" }));
-      const threads = board.threads.filter((thread) => !thread.app || appThreadUsable(thread.id)).map((thread) => {
+      return board.threads.filter((thread) => !thread.app || appThreadUsable(thread.id)).map((thread) => {
         const agentId = roomAgentId(thread.id);
         const agentIds = thread.app ? thread.agentIds : agentId ? [agentId] : [...new Set([...thread.flows.map((flow) => flow.agentId), ...(thread.listening || []).map((agent) => agent.id)])];
         if (agentId && !store.agent(agentId)) return null;
@@ -1320,8 +1326,24 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
           working: thread.flows.some((flow) => flow.status === "active"),
           agents: people(agentIds).slice(0, 6),
         };
-      }).filter((thread) => thread && thread.lastAt).sort((a, b) => String(b.lastAt).localeCompare(String(a.lastAt))).slice(0, limit);
+      }).filter((thread) => thread && thread.lastAt).sort((a, b) => String(b.lastAt).localeCompare(String(a.lastAt)));
+    };
+    if (path === "/api/threads/recent" && method === "GET") {
+      const limit = Math.min(Math.max(Number(url.searchParams.get("limit")) || 200, 1), 500);
+      const hidden = sideHidden();
+      const threads = (await recentThreads()).slice(0, limit).map((thread) => hidden.has(thread.id) ? { ...thread, hidden: true } : thread);
       return send(res, 200, { threads });
+    }
+    if (path === "/api/side-threads/hidden" && method === "POST") {
+      const body = await readJson(req, 2000);
+      const id = String(body.id || "");
+      if (!(await recentThreads()).some((thread) => thread.id === id)) throw new HttpError(404, "thread non trovato");
+      const hidden = Object.fromEntries(sideHidden());
+      if (body.hidden === false) delete hidden[id];
+      else hidden[id] = new Date().toISOString();
+      const kept = Object.entries(hidden).sort((a, b) => b[1].localeCompare(a[1])).slice(0, 500);
+      store.setValue(sideHiddenKey, Object.fromEntries(kept));
+      return send(res, 200, { id, hidden: body.hidden !== false });
     }
     if (path === "/api/plans" && method === "GET") {
       const status = url.searchParams.get("status") || "open";
