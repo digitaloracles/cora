@@ -131,7 +131,8 @@ function textSteps(onStep) {
 /** Antigravity drops the largest MCP tools past about 63 KB of schemas: stay under it. */
 const GEMINI_TOOLS_BUDGET = 60000;
 
-const GEMINI_THOUGHT_LEVELS = { low: "low", medium: "medium", high: "high", xhigh: "high", max: "high" };
+// Antigravity's thought_level values; which of them a model has, its catalog says (Cora clamps before the run).
+const GEMINI_THOUGHT_LEVELS = new Set(["low", "medium", "high", "xhigh"]);
 
 /**
  * Antigravity over ACP: the only mode that streams its thoughts. Each run gets its own
@@ -185,9 +186,8 @@ export async function runGemini({ bin, model, system, prompt, mcp, toolNames, wo
       });
       request(io, "session/set_model", { sessionId, modelId: model }, (error) => {
         if (error) return fail(io, error);
-        const level = GEMINI_THOUGHT_LEVELS[effort];
-        if (!level) return ask();
-        request(io, "session/set_config_option", { sessionId, configId: "thought_level", value: level }, () => ask());
+        if (!GEMINI_THOUGHT_LEVELS.has(effort)) return ask();
+        request(io, "session/set_config_option", { sessionId, configId: "thought_level", value: effort }, () => ask());
       });
     });
   });
@@ -428,7 +428,10 @@ function hermesSteps({ home, input, since, onStep }) {
  * call Cora's tools with that first turn's token. So `home` holds the configuration and each turn
  * runs on a copy of it of its own, whose gateway (and lock root) ends with the turn.
  */
-export async function runHermes({ bin, model, system, prompt, mcp, toolNames, workDir, timeoutMs, home, baseUrl, apiKey = "", vision = false, onStep, beforeTool, signal }) {
+// Hermes' --reasoning levels; its "none" is Pi's and dsh's "off".
+const HERMES_EFFORTS = new Set(["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]);
+
+export async function runHermes({ bin, model, system, prompt, mcp, toolNames, workDir, timeoutMs, home, baseUrl, apiKey = "", vision = false, effort = "", onStep, beforeTool, signal }) {
   mkdirSync(workDir, { recursive: true, mode: 0o700 });
   mkdirSync(home, { recursive: true, mode: 0o700 });
   const configFile = join(home, "config.yaml");
@@ -454,9 +457,11 @@ export async function runHermes({ bin, model, system, prompt, mcp, toolNames, wo
   const usageFile = join(workDir, `hermes-usage-${randomBytes(6).toString("hex")}.json`);
   // In one-shot mode an MCP server's toolset is named after the server, and -t is the complete list.
   let streamed = Buffer.byteLength(input, "utf8") >= 64 * 1024;
+  const level = effort === "off" ? "none" : effort;
+  const reasoning = HERMES_EFFORTS.has(level) ? ["--reasoning", level] : [];
   const args = () => streamed
-    ? ["chat", "--query-file", "-", "--quiet", "--oneshot", "-m", model, "--provider", "cora-endpoint", "--ignore-rules", "-t", tools ? "cora" : "clarify"]
-    : ["-z", input, "-m", model, "--provider", "cora-endpoint", "--ignore-rules", "-t", tools ? "cora" : "clarify", "--usage-file", usageFile];
+    ? ["chat", "--query-file", "-", "--quiet", "--oneshot", "-m", model, "--provider", "cora-endpoint", ...reasoning, "--ignore-rules", "-t", tools ? "cora" : "clarify"]
+    : ["-z", input, "-m", model, "--provider", "cora-endpoint", ...reasoning, "--ignore-rules", "-t", tools ? "cora" : "clarify", "--usage-file", usageFile];
   const env = { HERMES_HOME: turnHome, HERMES_GATEWAY_LOCK_DIR: join(turnHome, "gateway-locks"), CORA_MODEL_VISION: vision ? "1" : "0", ...(apiKey ? { CORA_ENDPOINT_KEY: apiKey } : {}), ...(tools ? { CORA_BRIDGE_URL: mcp.url, CORA_BRIDGE_TOKEN: mcp.token } : {}) };
   const steps = hermesSteps({ home: turnHome, input, since: Date.now() / 1000 - 5, onStep });
   const poll = onStep ? setInterval(() => steps.read(), 1000) : null;
@@ -545,8 +550,8 @@ export const DSH_OFF = [
   "agent-instructions", "tool-goal", "mcp-resources", "session-title-llm",
   "session-persistence-jsonl", "session-projection-cache", "session-checkpoint-policy",
 ];
-// Cora's effort levels on DeepSeek's: "" leaves DeepSeek's default (high).
-const DSH_EFFORTS = { low: "low", medium: "high", high: "max" };
+// DeepSeek's own levels, as dsh's catalog names them: "" leaves dsh's default.
+const DSH_EFFORTS = new Set(["off", "low", "high", "max"]);
 
 /**
  * The overlay one dsh run boots with, on top of its headless profile. The system
@@ -559,7 +564,7 @@ export function dshPatch({ model, effort = "", mcp = false, workDir }) {
     "  config:",
     "    provider: deepseek-official",
     `    model: ${JSON.stringify(model)}`,
-    ...(DSH_EFFORTS[effort] ? [`    reasoningEffort: ${DSH_EFFORTS[effort]}`] : []),
+    ...(DSH_EFFORTS.has(effort) ? [`    reasoningEffort: ${effort}`] : []),
     "- id: system-prompt",
     "  config:",
     "    personaPrefix: You are an agent of Cora, running on the {{model}} model through DeepSeek Harness.",
@@ -955,18 +960,20 @@ const KIMI_TOOL_ATTEMPTS = 3;
  * token is the account's for every later turn and parallel turns refresh under the same lock.
  * An empty HOME keeps the owner's ~/.agents (instructions, skills, agents) out.
  */
-export async function runKimi({ bin, model, system, prompt, mcp, toolNames, workDir, timeoutMs, onStep, authEnv, residentAuth = false, signal }) {
+const KIMI_EFFORTS = new Set(["low", "medium", "high", "max"]);
+
+export async function runKimi({ bin, model, system, prompt, mcp, toolNames, workDir, timeoutMs, onStep, effort = "", authEnv, residentAuth = false, signal }) {
   if (!authEnv || (!authEnv.KIMI_CODE_HOME && !residentAuth)) throw new Error("subscription da collegare");
   const tools = Boolean(mcp && toolNames.length);
   for (let attempt = 1; ; attempt += 1) {
-    const result = await kimiAttempt({ bin, model, system, prompt, mcp, tools, workDir, timeoutMs, onStep, authEnv, signal });
+    const result = await kimiAttempt({ bin, model, system, prompt, mcp, tools, workDir, timeoutMs, onStep, effort, authEnv, signal });
     if (!tools || result.toolCount !== 0) return { text: result.text, usage: { in: 0, out: 0 } };
     if (attempt >= KIMI_TOOL_ATTEMPTS) throw new Error("kimi: Cora's tools did not load in Kimi Code");
     onStep?.({ type: "note", text: "Kimi Code è partito senza gli strumenti di Cora: riparto il turno." });
   }
 }
 
-async function kimiAttempt({ bin, model, system, prompt, mcp, tools, workDir, timeoutMs, onStep, authEnv, signal }) {
+async function kimiAttempt({ bin, model, system, prompt, mcp, tools, workDir, timeoutMs, onStep, effort = "", authEnv, signal }) {
   const account = authEnv.KIMI_CODE_HOME || join(homedir(), ".kimi-code");
   const id = randomBytes(6).toString("hex");
   const runHome = join(workDir, `kimi-${id}`);
@@ -986,6 +993,8 @@ async function kimiAttempt({ bin, model, system, prompt, mcp, tools, workDir, ti
     HOME: empty, KIMI_CODE_HOME: runHome, KIMI_DISABLE_TELEMETRY: "1", KIMI_CODE_NO_AUTO_UPDATE: "1",
     KIMI_CODE_WATCH: "0", KIMI_CODE_BUILTIN_PRODUCT_SKILLS: "0", KIMI_CODE_GLOBAL_SEARCH: "0",
     CORA_BRIDGE_URL: tools ? mcp.url : "", CORA_BRIDGE_TOKEN: tools ? mcp.token : "",
+    // Kimi Code reads the level from its environment; which ones a model has, /models says.
+    ...(KIMI_EFFORTS.has(effort) ? { KIMI_MODEL_THINKING_EFFORT: effort } : {}),
   };
   // Steps wait until the attempt is known to have had its tools: a toolless attempt's words are dropped.
   const held = [];
@@ -1032,7 +1041,7 @@ async function kimiAttempt({ bin, model, system, prompt, mcp, tools, workDir, ti
 }
 
 /** Pi's thinking levels for Cora's efforts. */
-const PI_THINKING = { low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: "max" };
+const PI_THINKING = { off: "off", none: "off", minimal: "minimal", low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: "max" };
 
 /**
  * Pi's agent dir for one run: Cora's MCP server with its tools declared to the model, no

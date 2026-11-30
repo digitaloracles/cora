@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmdirSync, statSync, unlinkSync, utimesSync, writeFileSync, writeSync } from "node:fs";
 import { hostname, release } from "node:os";
 import { join } from "node:path";
+import { kimiEfforts } from "./reasoning.js";
 
 /**
  * A Kimi Code account as the official CLI keeps it in its home (KIMI_CODE_HOME): the
@@ -206,6 +207,7 @@ export async function kimiModels(home, { fetchImpl = fetch } = {}) {
     .map((model) => ({
       name: String(model.id || ""), label: String(model.display_name || model.name || model.id || ""),
       vision: model.supports_image_in === true || (Array.isArray(model.modalities?.input) && model.modalities.input.includes("image")),
+      ...kimiEfforts(model),
     }))
     .filter((model) => /^[\w.:-]{1,80}$/.test(model.name));
 }

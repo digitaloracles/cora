@@ -687,12 +687,41 @@ if (flavor === "gemini" && argv.includes("/usage")) {
   process.stdout.write(JSON.stringify(options.geminiUsage || { status: "SUCCESS", response: "Account: fixture@example.test" }));
   process.exit(options.geminiUsageFailed ? 1 : 0);
 }
+if (flavor === "claude" && argv.includes("--input-format") && !argv.includes("--model")) {
+  // Claude Code's answer to initialize, as 2.1 gives it: each model with the levels it takes.
+  fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ flavor: "claude-catalog", argv, home: process.env.CLAUDE_CONFIG_DIR }) + "\\n");
+  let pending = "";
+  process.stdin.on("data", (chunk) => {
+    pending += chunk;
+    if (!pending.includes("\\n")) return;
+    const request = JSON.parse(pending.slice(0, pending.indexOf("\\n")));
+    const levels = ["low", "medium", "high", "xhigh", "max"];
+    process.stdout.write(JSON.stringify({ type: "control_response", response: { subtype: "success", request_id: request.request_id, response: { models: [
+      { value: "default", resolvedModel: "claude-opus-5-5", supportsEffort: true, supportedEffortLevels: levels, supportsThinkingOff: false },
+      { value: "opus", resolvedModel: "claude-opus-5-5", supportsEffort: true, supportedEffortLevels: levels, supportsThinkingOff: false },
+      { value: "haiku", resolvedModel: "claude-haiku-5-5", supportsEffort: true, supportedEffortLevels: ["low", "medium", "high"], supportsThinkingOff: true },
+    ] } } }) + "\\n");
+  });
+  setTimeout(() => process.exit(0), 20000);
+  return;
+}
 if (flavor === "codex" && argv.includes("debug") && argv.includes("models")) {
   fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ flavor: "codex-catalog", argv, home: process.env.CODEX_HOME }) + "\\n");
-  process.stdout.write(JSON.stringify({ models: [{ slug: "gpt-6.1-terra", display_name: "GPT-6.1 Terra", visibility: "list", priority: 1 }, { slug: "gpt-6-sol", display_name: "GPT-6-Sol", visibility: "list", priority: 2 }, { slug: "gpt-reserve", display_name: "GPT-Reserve", visibility: "hide", priority: 3 }] }));
+  const levels = (list) => list.map((effort) => ({ effort, description: effort }));
+  process.stdout.write(JSON.stringify({ models: [
+    { slug: "gpt-6.1-terra", display_name: "GPT-6.1 Terra", visibility: "list", priority: 1, default_reasoning_level: "low", supported_reasoning_levels: levels(["low", "medium", "high", "xhigh", "max", "ultra"]) },
+    { slug: "gpt-6-sol", display_name: "GPT-6-Sol", visibility: "list", priority: 2, default_reasoning_level: "medium", supported_reasoning_levels: levels(["low", "medium", "high", "xhigh", "max"]) },
+    { slug: "gpt-reserve", display_name: "GPT-Reserve", visibility: "hide", priority: 3 },
+  ] }));
   process.exit(0);
 }
 if (flavor === "grok" && argv[0] === "models") {
+  // Grok Build refreshes its cache beside the login, where each model says its levels.
+  const effort = (value, isDefault = false) => ({ id: value, value, label: value, default: isDefault });
+  if (process.env.GROK_HOME) fs.writeFileSync(path.join(process.env.GROK_HOME, "models_cache.json"), JSON.stringify({ models: {
+    "grok-4.8": { info: { name: "Grok 4.8", supports_reasoning_effort: true, reasoning_effort: "high", reasoning_efforts: [effort("xhigh"), effort("high", true), effort("medium"), effort("low")] } },
+    "grok-4.7-build-fast": { info: { name: "Grok 4.7 Build Fast", supports_reasoning_effort: true, reasoning_effort: "high", reasoning_efforts: [effort("high", true), effort("medium"), effort("low")] } },
+  } }));
   process.stdout.write("You are logged in with grok.com.\\nDefault model: grok-4.8\\nAvailable models:\\n  * grok-4.8 (default)\\n  - grok-4.7-build-fast\\n");
   process.exit(0);
 }
@@ -705,13 +734,13 @@ if (flavor === "muse" && argv[0] === "serve") {
       const message = JSON.parse(pending.slice(0, end));
       pending = pending.slice(end + 1);
       if (message.method === "initialize") process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: {} }) + "\\n");
-      if (message.method === "model/list") process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { source: "providerCatalog", models: [{ modelId: "muse-wonder-1.1", displayLabel: "Muse Wonder 1.1" }] } }) + "\\n");
+      if (message.method === "model/list") process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { source: "providerCatalog", models: [{ modelId: "muse-wonder-1.1", displayLabel: "Muse Wonder 1.1", variants: ["minimal", "low", "medium", "high", "xhigh", "max"], defaultReasoningEffort: "high" }] } }) + "\\n");
     }
   });
   return;
 }
 if (flavor === "gemini" && argv[0] === "models") {
-  process.stdout.write("gemini-4-argon-high  Gemini 4 Argon (High)\\ngemini-3.8-flash-medium  Gemini 3.8 Flash (Medium)\\n");
+  process.stdout.write("gemini-4-argon-high  Gemini 4 Argon (High)\\ngemini-4-argon-low  Gemini 4 Argon (Low)\\ngemini-4-argon-medium  Gemini 4 Argon (Medium)\\ngemini-3.8-flash-medium  Gemini 3.8 Flash (Medium)\\n");
   process.exit(0);
 }
 const countCalls = (file, kind) => {

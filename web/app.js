@@ -1838,9 +1838,13 @@ function brainPanel(agent) {
   const harnessHint = h("small", { class: "muted" });
   const right = h("div", { class: "stack-sm brain-side" });
 
+  // The reasoning levels beside the picker follow the model it holds.
+  const modelWatchers = [];
+  const announceModel = () => { for (const watch of modelWatchers) watch(); };
   custom.addEventListener("input", () => {
     modelInput.disabled = Boolean(custom.value.trim());
     right.classList.toggle("dim", modelInput.disabled);
+    announceModel();
   });
 
   const pick = (id) => {
@@ -1851,6 +1855,7 @@ function brainPanel(agent) {
     problem = "";
     right.classList.remove("dim");
     drawRight();
+    announceModel();
   };
 
   /** The model a harness opens on: the agent's own if it belongs here, else the first that works. */
@@ -1874,6 +1879,7 @@ function brainPanel(agent) {
     problem = "";
     drawHarness();
     drawRight();
+    announceModel();
   };
   function harnessCard(key) {
     const ready = harnessReady(key);
@@ -2502,33 +2508,90 @@ function brainPanel(agent) {
     }
     drawHarness();
     drawRight();
+    announceModel();
   };
   node.refreshModels = () => {
     if (harness !== "gemini") return;
     if (!chosen) { chosen = opening(harness) || ""; modelInput.value = chosen; place = "cloud"; }
     drawHarness();
     drawRight();
+    announceModel();
   };
   return {
     node,
     validate,
+    model: () => custom.value.trim() || chosen || fallback,
+    onModel: (watch) => modelWatchers.push(watch),
     subscriptionId: () => subscription.value(),
     credentialId: () => credentialFor(custom.value.trim() || chosen),
   };
 }
 
-/** How long an agent thinks before it answers: the same four levels wherever it is chosen. */
-function effortSelect(agent) {
-  return h("select", { name: "effort", "aria-label": tr("Ragionamento") },
-    [["", "Automatico"], ["low", "Basso"], ["medium", "Medio"], ["high", "Alto"]].map(([value, label]) =>
-      h("option", { value, selected: (agent.effort || (agent.think ? "high" : "")) === value }, label)));
+/** The reasoning levels in their order, as the harnesses name them ("off" is Pi's and dsh's "none"). */
+const EFFORT_LADDER = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
+const EFFORT_NAMES = { off: "Spento", none: "Spento", minimal: "Minimo", low: "Basso", medium: "Medio", high: "Alto", xhigh: "Molto alto", max: "Massimo", ultra: "Ultra" };
+const GENERIC_EFFORTS = ["low", "medium", "high"];
+const effortRank = (level) => (level === "off" ? 0 : EFFORT_LADDER.indexOf(level));
+
+/** The level a model would really run on: the one asked, else the nearest it has above, else below (as the server does). */
+function clampEffort(levels, wanted) {
+  if (!wanted || !levels.length) return "";
+  if (levels.includes(wanted)) return wanted;
+  const twin = { off: "none", none: "off" }[wanted];
+  if (twin && levels.includes(twin)) return twin;
+  const above = levels.filter((level) => effortRank(level) > effortRank(wanted)).sort((a, b) => effortRank(a) - effortRank(b));
+  return above[0] || [...levels].sort((a, b) => effortRank(b) - effortRank(a))[0];
+}
+
+/** A model's levels as its harness gives them; an older Antigravity id with the level in it reads its model's. */
+function modelEfforts(id) {
+  const models = S.data?.models || [];
+  let known = models.find((item) => item.id === id);
+  const variant = !known && String(id).match(/^gemini\/(.+)-(low|medium|high|xhigh)$/);
+  if (variant) known = models.find((item) => item.id === `gemini/${variant[1]}`);
+  return { known, levels: Array.isArray(known?.efforts) ? known.efforts : null, fallback: known?.defaultEffort || "", variant: variant ? variant[2] : "" };
+}
+
+/**
+ * How long an agent thinks before it answers: the levels the chosen model really has, as its
+ * harness lists them, and its default in Automatico. It follows the model picked beside it.
+ */
+function effortSelect(agent, modelOf = () => agent.model || S.data.settings.defaultModel) {
+  let wanted = agent.effort || (agent.think ? "high" : "");
+  const select = h("select", { name: "effort", "aria-label": tr("Ragionamento") });
+  const note = h("span", { class: "effort-note" });
+  const draw = () => {
+    const id = modelOf();
+    const { known, levels, fallback, variant } = modelEfforts(id);
+    const list = levels ?? GENERIC_EFFORTS;
+    const current = clampEffort(list, wanted);
+    const automatic = fallback || variant;
+    select.replaceChildren(
+      h("option", { value: "", selected: !current }, automatic ? tr("Automatico ({level})", { level: tr(EFFORT_NAMES[automatic]) }) : tr("Automatico")),
+      ...list.map((level) => h("option", { value: level, selected: level === current }, EFFORT_NAMES[level] || level)));
+    select.disabled = Boolean(levels) && !levels.length;
+    const name = known?.label || String(id).split("/").slice(1).join("/") || id;
+    const harness = tr(HARNESSES[harnessOf(id)]?.label || "");
+    note.textContent = !levels
+      ? tr("{harness} non dice quali livelli ha {model}: restano i tre generici.", { harness, model: name })
+      : !levels.length
+        ? tr("{model} non ha livelli da scegliere: ragiona come decide {harness}.", { model: name, harness })
+        : wanted && current !== wanted
+          ? tr("{model} non ha «{wanted}»: userà «{level}».", { model: name, wanted: tr(EFFORT_NAMES[wanted] || wanted), level: tr(EFFORT_NAMES[current]) })
+          : tr("I livelli di {model}, come li dà {harness}.", { model: name, harness });
+  };
+  select.addEventListener("change", () => { wanted = select.value; draw(); });
+  draw();
+  return { select, note, refresh: draw };
 }
 
 function brainTab(agent) {
   const brain = brainPanel(agent);
+  const effort = effortSelect(agent, brain.model);
+  brain.onModel(effort.refresh);
   const model = panel({ icon: "chip", title: "Modello e account", hint: "Chi guida il ciclo, dove gira il modello e quale." }, brain.node);
-  const reasoning = panel({ icon: "spark", title: "Ragionamento" }, setRows(
-    setRow("Ragionamento", "Quanto pensa prima di rispondere: più alto è più accurato ma più lento.", effortSelect(agent))));
+  const reasoning = panel({ icon: "spark", title: "Ragionamento", hint: "Quanto pensa prima di rispondere: più alto è più accurato ma più lento." }, setRows(
+    setRow("Livello", effort.note, effort.select)));
   const computer = panel({ icon: "monitor", title: "Computer" }, setRows(
     setRow("Usa il suo computer", "Un desktop Linux tutto suo, che vedi anche tu.", switchInput("tools", "", agent.tools ?? true))));
   const form = h("form", { id: `agent-brain-${agent.id}`, class: "agent-settings-save" },
@@ -3314,11 +3377,12 @@ function agentForm(agent, { only = "", knowledge = null } = {}) {
     h("option", { value: key, selected: key === harness }, raw(harnessName(key))))) : null;
   const harnessHint = wantsBrain ? h("span", {}, tr(HARNESSES[harness].hint)) : null;
   const subscription = wantsBrain ? subscriptionPicker(agent.subscriptionId, { isNew }) : null;
+  const pickedNow = () => model.querySelector("input").value.trim() || model.querySelector("select").value || S.data.settings.defaultModel;
+  const effort = wantsBrain ? effortSelect(agent, pickedNow) : null;
   if (wantsBrain) {
     const syncSubscription = () => {
-      const select = model.querySelector("select");
-      const typed = model.querySelector("input");
-      subscription.setProvider((typed.value.trim() || select.value || S.data.settings.defaultModel).split("/")[0]);
+      subscription.setProvider(pickedNow().split("/")[0]);
+      effort.refresh();
     };
     model.addEventListener("change", syncSubscription);
     model.addEventListener("input", syncSubscription);
@@ -3348,7 +3412,7 @@ function agentForm(agent, { only = "", knowledge = null } = {}) {
         setRow("Harness", harnessHint, harnessPick),
         setRow("Modello", "Il modello che pensa, per l'harness scelto.", model, { stack: true }),
         h("div", { class: "set-row stack" }, subscription.node),
-        setRow("Ragionamento", "Quanto pensa prima di rispondere: più alto è più accurato ma più lento.", effortSelect(agent)),
+        setRow("Ragionamento", effort.note, effort.select),
         setRow("Usa il suo computer", "Un desktop Linux tutto suo, che vedi anche tu.", switchInput("tools", "", agent.tools ?? true)))) : null,
     isNew ? panel({ icon: "lock", title: "Isolamento" }, setRows(setRow("Agente sigillato",
       "Parte senza Brain condiviso. Ricorda solo le sue conversazioni e usa le risorse assegnate per nome. Computer e artefatti restano isolati.",
