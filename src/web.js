@@ -911,16 +911,16 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       return send(res, 200, { viewer: "/box/meet-account/vnc.html?autoconnect=true&resize=scale&path=box/meet-account/websockify" });
     }
     const meetIdentityRoute = path === "/api/settings/google-meet";
-    if (meetIdentityRoute && (method === "GET" || method === "DELETE")) {
+    if (meetIdentityRoute && (method === "GET" || method === "DELETE" || method === "PUT")) {
       if (!knowledge?.ownerMemory && user.role !== "owner") throw new HttpError(403, "Solo il proprietario gestisce Google Meet.");
-      if (method === "DELETE") {
-        googleConnector.store.setValue(googleConnector.meetIdentityKey(user.id), null);
-        for (const [key, pending] of googleConnector.pending) {
-          if (pending.meet && googleConnector.meetIdentityKey(pending.userId) === googleConnector.meetIdentityKey(user.id)) googleConnector.pending.delete(key);
-        }
+      if (method === "DELETE") googleConnector.forgetMeet(user.id);
+      if (method === "PUT") {
+        if (!meet) throw new HttpError(409, "Google Meet non è attivo su questo spazio.");
+        meet.setCalendarFolder(user, (await readJson(req)).folder);
       }
       const account = googleConnector.meetIdentity(user.id);
-      return send(res, 200, { account: account && { email: account.email, name: account.name }, agents: meet ? meet.roster(user.id, store.agents().filter((agent) => canManagePlan(agent, user))) : [] });
+      return send(res, 200, { account: account && { email: account.email, name: account.name }, agents: meet ? meet.roster(user.id, store.agents().filter((agent) => canManagePlan(agent, user))) : [],
+        calendar: meet && account ? meet.calendarView(user) : null });
     }
     if ((path === "/api/connectors/google" || meetIdentityRoute) && method === "POST") {
       if (!knowledge?.ownerMemory && user.role !== "owner") throw new HttpError(403, "Solo il proprietario collega account Google.");
