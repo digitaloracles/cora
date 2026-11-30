@@ -259,24 +259,40 @@ def run_daily(home, listener, policy=None):
             os.replace(out.name, receipt)
 
 
-def configure(mode):
+def stop_running():
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
-        if mode == 'off':
-            try:
-                channel.settimeout(30)
-                channel.connect(CONTROL)
-            except ConnectionRefusedError:
-                return
-            channel.sendall(b'stop')
-            if channel.recv(2) != b'ok':
-                raise RuntimeError('Desktop worker did not stop')
+        try:
+            channel.settimeout(30)
+            channel.connect(CONTROL)
+        except ConnectionRefusedError:
             return
+        channel.sendall(b'stop')
+        if channel.recv(2) != b'ok':
+            raise RuntimeError('Desktop worker did not stop')
+
+
+def receipt_scope(home):
+    try:
+        return json.loads((home / '.local/state/cora/desktop-cache.json').read_text()).get('scope')
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def configure(mode):
+    if mode == 'off':
+        stop_running()
+        return
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as channel:
         try:
             channel.bind(CONTROL)
         except OSError as error:
-            if error.errno == errno.EADDRINUSE:
+            if error.errno != errno.EADDRINUSE:
+                raise
+            if mode == 'desktop' or receipt_scope(Path.home()) == SCOPE:
                 return
-            raise
+            stop_running()
+            time.sleep(0.2)
+            channel.bind(CONTROL)
         channel.listen(4)
         if mode == 'desktop':
             run_daily(Path.home(), channel, Path('/opt/cora/desktop-cache/policy'))
