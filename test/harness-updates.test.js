@@ -250,6 +250,7 @@ test("a missing harness is installed from the panel into Cora's own prefix, once
   const listed = Object.fromEntries(updates.status().map((item) => [item.provider, item.installable]));
   assert.equal(listed.codex, true);
   assert.equal(listed.hermes, true);
+  assert.equal(listed.gemini, true, "Antigravity has Google's own installer");
   assert.equal(listed.muse, false, "Muse comes with its own setup");
 
   const [first, second] = await Promise.all([updates.install("codex"), updates.install("codex")]);

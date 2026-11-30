@@ -25,11 +25,13 @@ export const HARNESS_SOURCES = {
 
 /**
  * How a missing harness is installed from the panel: its npm package into Cora's own prefix,
- * or its maker's installer. The others (Muse, Antigravity) come with their own setup.
+ * or its maker's installer. Muse comes with its own setup.
  */
 export const HARNESS_INSTALLERS = {
   ...Object.fromEntries(Object.entries(HARNESS_SOURCES).filter(([, source]) => source.package).map(([provider, source]) => [provider, { package: source.package }])),
   hermes: { script: "https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh", args: ["--non-interactive", "--skip-browser", "--skip-computer-use"] },
+  // Google's installer for macOS and Linux: agy goes where the server already looks.
+  gemini: { script: "https://antigravity.google/cli/install.sh", args: (prefix) => ["--dir", join(prefix, "bin")] },
 };
 
 const lastLine = (text) => String(text || "").trim().split("\n").map((line) => line.trim()).filter(Boolean).pop() || "";
@@ -191,7 +193,8 @@ export class HarnessUpdates {
     const file = join(dir, "install.sh");
     writeFileSync(file, await response.text(), { mode: 0o700 });
     try {
-      return await this.run("/bin/bash", [file, ...recipe.args], { timeoutMs: this.commandTimeoutMs, env: { TERM: "dumb" } });
+      const args = typeof recipe.args === "function" ? recipe.args(this.prefix) : recipe.args;
+      return await this.run("/bin/bash", [file, ...args], { timeoutMs: this.commandTimeoutMs, env: { TERM: "dumb" } });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }

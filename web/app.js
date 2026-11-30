@@ -2034,7 +2034,9 @@ function brainPanel(agent) {
   function localSide() {
     if (!hardware) return [h("small", { class: "muted" }, tr("Guardo la macchina…"))];
     const out = [];
-    const hosts = hardware.hosts || [];
+    // Ollama Cloud is the other side of the switch: here only the servers of this machine count.
+    const every = hardware.hosts || [];
+    const hosts = every.some((item) => item.local) ? every.filter((item) => item.local) : every;
     const cards = hardware.gpus || [];
     const host = hosts.find((item) => item.url === hostInput.value) || hosts[0] || null;
     const card = host?.gpu ? cards.find((item) => item.uuid === host.gpu) : cards.length === 1 ? cards[0] : null;
@@ -2092,29 +2094,65 @@ function brainPanel(agent) {
     });
     out.push(h("div", { class: "field full" }, h("span", { class: "label" }, "Modelli su questa macchina"),
       rows.length ? h("div", { class: "rows", role: "radiogroup", "aria-label": "Modello" }, defaultRow(), ...rows)
-        : h("small", { class: "muted" }, "Nessun modello installato qui.")));
+        : h("small", { class: "muted" }, "Nessun modello installato qui: scegline uno dall'elenco qui sotto.")));
 
-    const name = h("input", { type: "text", placeholder: tr("nome del modello, es. qwen3:14b"), autocomplete: "off", spellcheck: "false" });
-    const status = h("small", { class: "muted" });
-    const install = btn("Scarica", { icon: "upgrade", onclick: async () => {
-      const wanted = name.value.trim();
+    const status = h("small", { class: "muted", role: "status" });
+    const pulling = new Map();
+    const download = async (wanted) => {
       if (!wanted || !host) return;
       if (!confirm(tr("Scarico {model} su {card}? Ollama lo installa e lo configura da sé; l'avanzamento lo vedi qui.", { model: wanted, card: card?.name || host.label || tr("questa macchina") }))) return;
       status.textContent = tr("comincio…");
-      await guard(api("/api/ollama/pull", { method: "POST", body: { model: wanted, host: host.url } }), tr("Scarico {model}", { model: wanted }));
-    } });
+      pulling.get(wanted)?.setAttribute("disabled", "");
+      const answer = await guard(api("/api/ollama/pull", { method: "POST", body: { model: wanted, host: host.url } }), tr("Scarico {model}", { model: wanted }));
+      if (!answer) pulling.get(wanted)?.removeAttribute("disabled");
+    };
+
+    // The library's models an agent can work with, those that fit first: picking beats typing a name.
+    const have = new Set((host?.models || []).filter((model) => model.local).map((model) => model.name));
+    const wanted = (hardware.catalog || []).filter((model) => !have.has(model.name) && !have.has(`${model.name}:latest`))
+      .filter((model) => harness !== "hermes" || model.context >= HERMES_MIN_CONTEXT);
+    const judged = wanted.map((model) => ({ model, fit: fitOf(model, card, held) }));
+    const fits = judged.filter((item) => !item.fit || item.fit.kind !== "err");
+    const tooBig = judged.length - fits.length;
+    // The biggest that fits with room to spare is the one to suggest.
+    const roomy = fits.filter((item) => item.fit?.kind === "on");
+    const suggested = roomy.length ? roomy[roomy.length - 1].model.name : "";
+    const catalogRow = ({ model, fit }) => {
+      const get = btn("Scarica", { icon: "download", cls: model.name === suggested ? "primary sm" : "ghost sm", onclick: () => download(model.name) });
+      pulling.set(model.name, get);
+      return h("div", { class: "model-row catalog-row" },
+        h("div", { class: "row-text full" },
+          h("span", { class: "row-title" }, raw(model.name), model.name === suggested ? badge("consigliato", "on", "check") : null),
+          h("span", { class: "row-meta" },
+            h("span", {}, raw(tr("{size} GB · {about}", { size: gbFromBytes(model.size), about: tr(model.about) }))),
+            fit ? badge(fit.text, fit.kind, fit.kind === "on" ? "check" : "alert") : null,
+            model.vision ? tag("vede") : null,
+            model.thinking ? tag("ragiona") : null)),
+        get);
+    };
+    if (host?.reachable && judged.length) {
+      out.push(h("div", { class: "field full" }, h("span", { class: "label" }, card?.unified ? "Da scaricare per questo Mac" : "Da scaricare per questa macchina"),
+        h("div", { class: "rows catalog" }, [...fits.filter((item) => item.model.name === suggested), ...fits.filter((item) => item.model.name !== suggested)].map(catalogRow)),
+        tooBig ? h("small", { class: "muted" }, tr("{count} modelli più grandi non entrano nella memoria di {card}.", { count: tooBig, card: card?.name || tr("questa macchina") })) : null,
+        status));
+    }
+
+    const name = h("input", { type: "text", placeholder: tr("nome del modello, es. qwen3:14b"), autocomplete: "off", spellcheck: "false" });
+    const install = btn("Scarica", { icon: "upgrade", onclick: () => download(name.value.trim()) });
     S.onPull = (event) => {
       if (!host || event.host !== host.url) return;
       if (event.done) {
         status.textContent = event.ok ? tr("{model} è pronto.", { model: event.model }) : tr("{model}: {error}", { model: event.model, error: event.error });
         if (event.ok) loadHardware();
+        else pulling.get(event.model)?.removeAttribute("disabled");
         return;
       }
+      pulling.get(event.model)?.setAttribute("disabled", "");
       const percent = event.total ? Math.round((event.completed / event.total) * 100) : 0;
       status.textContent = `${event.model}: ${event.status}${event.total ? ` ${percent}%` : ""}`;
     };
-    out.push(h("details", { class: "brain-custom" }, h("summary", {}, tr("Installa un altro modello")),
-      h("div", { class: "stack-sm" }, h("div", { class: "input-row" }, name, install), status)));
+    out.push(h("details", { class: "brain-custom" }, h("summary", {}, tr("Scarica un modello per nome")),
+      h("div", { class: "stack-sm" }, h("div", { class: "input-row" }, name, install), judged.length ? null : status)));
     return out;
   }
 

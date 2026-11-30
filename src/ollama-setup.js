@@ -7,6 +7,30 @@ import { join } from "node:path";
 export const INSTALL_COMMAND = "curl -fsSL https://ollama.com/install.sh | sh";
 
 const MiB = 1_048_576;
+const GB = 1_000_000_000;
+
+/**
+ * Models from the Ollama library that an agent can work with: they call tools and
+ * hold at least the 64K of context Hermes asks for. Sizes are the default download
+ * (q4), so the panel can say which fit before anything is fetched.
+ */
+export const LOCAL_CATALOG = [
+  { name: "ministral-3:3b", size: 3.0 * GB, context: 262144, tools: true, vision: true, about: "Mistral, piccolo e veloce" },
+  { name: "qwen3.5:4b", size: 3.3 * GB, context: 262144, tools: true, vision: true, thinking: true, about: "Qwen, piccolo con ragionamento" },
+  { name: "llama3.1:8b", size: 4.9 * GB, context: 131072, tools: true, about: "Meta, generalista" },
+  { name: "ministral-3:8b", size: 6.0 * GB, context: 262144, tools: true, vision: true, about: "Mistral, equilibrato" },
+  { name: "qwen3.5:9b", size: 6.6 * GB, context: 262144, tools: true, vision: true, thinking: true, about: "Qwen, equilibrato con ragionamento" },
+  { name: "ministral-3:14b", size: 9.1 * GB, context: 262144, tools: true, vision: true, about: "Mistral, più capace" },
+  { name: "gpt-oss:20b", size: 14 * GB, context: 131072, tools: true, thinking: true, about: "OpenAI, open weights" },
+  { name: "devstral:24b", size: 14 * GB, context: 131072, tools: true, about: "Mistral, per il codice" },
+  { name: "mistral-small3.2:24b", size: 15 * GB, context: 131072, tools: true, vision: true, about: "Mistral, generalista" },
+  { name: "qwen3.5:27b", size: 17 * GB, context: 262144, tools: true, vision: true, thinking: true, about: "Qwen, il più forte sotto i 20 GB" },
+  { name: "qwen3-coder:30b", size: 19 * GB, context: 262144, tools: true, about: "Qwen, per il codice" },
+  { name: "glm-4.7-flash", size: 19 * GB, context: 202752, tools: true, thinking: true, about: "Z.ai, agenti e codice" },
+  { name: "qwen3.5:35b", size: 22 * GB, context: 262144, tools: true, vision: true, thinking: true, about: "Qwen, MoE veloce" },
+  { name: "gpt-oss:120b", size: 65 * GB, context: 131072, tools: true, thinking: true, about: "OpenAI, il più grande" },
+  { name: "qwen3.5:122b", size: 81 * GB, context: 262144, tools: true, vision: true, thinking: true, about: "Qwen, il più grande" },
+];
 const LOOPBACK = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?(\/|$)/i;
 
 /** The machine itself, for a panel that has no card or no Ollama to talk about yet. */
