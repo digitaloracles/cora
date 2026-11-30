@@ -483,8 +483,8 @@ export class ConnectorError extends Error {
   constructor(message, status = 400) { super(message); this.status = status; }
 }
 export class GoogleConnector {
-  constructor({ store, broker, space, storeSecret, tokenFor, enabled = true, access = "send", api = "https://gmail.googleapis.com/gmail/v1/users/me", driveApi = "https://www.googleapis.com/drive/v3" }) {
-    Object.assign(this, { store, enabled, mailAccess: connectorAccess(access), broker: String(broker || "").replace(/\/$/, ""), space, storeSecret, tokenFor, api, driveApi });
+  constructor({ store, broker, space, storeSecret, tokenFor, enabled = true, access = "send", api = "https://gmail.googleapis.com/gmail/v1/users/me", driveApi = "https://www.googleapis.com/drive/v3", calendarApi = "https://www.googleapis.com/calendar/v3" }) {
+    Object.assign(this, { store, enabled, mailAccess: connectorAccess(access), broker: String(broker || "").replace(/\/$/, ""), space, storeSecret, tokenFor, api, driveApi, calendarApi });
     this.pending = new Map(); this.bundles = new Map(); this.access = new Map(); this.names = new Map();
     this.stopped = false;
     if (store?.db) {
@@ -509,13 +509,40 @@ export class GoogleConnector {
   }
   meetIdentityKey(ownerId) { return this.knowledge?.ownerMemory ? `meetIdentity:${ownerId}` : "meetIdentity"; }
   meetIdentity(ownerId) { return this.store.value(this.meetIdentityKey(ownerId), null); }
+  /** The shared Meet account's calendar access, held like a Gmail connection under an id of its own. */
+  meetCalendar(ownerId) {
+    const identity = this.meetIdentity(ownerId);
+    return identity?.calendar ? { id: this.meetCalendarId(ownerId), email: identity.email } : null;
+  }
+  meetCalendarId(ownerId) { return `meet${createHash("sha256").update(this.meetIdentityKey(ownerId)).digest("hex").slice(0, 16)}`; }
+  forgetMeet(ownerId) {
+    const calendar = this.meetCalendar(ownerId);
+    if (calendar) { this.bundles.delete(calendar.id); this.access.delete(calendar.id); }
+    this.store.setValue(this.meetIdentityKey(ownerId), null);
+    for (const [key, pending] of this.pending) if (pending.meet && this.meetIdentityKey(pending.userId) === this.meetIdentityKey(ownerId)) this.pending.delete(key);
+  }
+  /** The shared account's events between two times, one by one even when they repeat; null when it did not grant its calendar. */
+  async meetEvents(ownerId, { from, to }) {
+    const connection = this.meetCalendar(ownerId);
+    if (!connection) return null;
+    const url = new URL(`${this.calendarApi}/calendars/primary/events`);
+    url.search = new URLSearchParams({ timeMin: new Date(from).toISOString(), timeMax: new Date(to).toISOString(), singleEvents: "true", orderBy: "startTime", maxResults: "50",
+      fields: "items(id,status,summary,hangoutLink,conferenceData/entryPoints,start,end,attendees(email,responseStatus),organizer(email,displayName))" });
+    const access = await this.token(connection);
+    let response;
+    try { response = await fetch(url, { headers: { Authorization: `Bearer ${access}`, Accept: "application/json" }, signal: AbortSignal.timeout(30000) }); }
+    catch { throw new ConnectorError("Google Calendar non risponde.", 502); }
+    if (response.status === 401 || response.status === 403) { this.access.delete(connection.id); throw new ConnectorError("Google Calendar ha rifiutato la lettura: ricollega l’account in Impostazioni → Google Meet.", 409); }
+    if (!response.ok) throw new ConnectorError(`Google Calendar ha risposto ${response.status}.`, 502);
+    return (await response.json()).items || [];
+  }
   begin(user, { meet = false } = {}) {
     if (!this.enabled || !this.broker || !this.space) throw new ConnectorError("Il collegamento Google non è disponibile.", 409);
     for (const [key, value] of this.pending) if (value.expires < Date.now()) this.pending.delete(key);
     const nonce = randomBytes(32).toString("base64url"), verifier = randomBytes(32).toString("base64url");
     this.pending.set(nonce, { userId: user.id, verifier, meet, expires: Date.now() + 900000 });
     const url = new URL(`${this.broker}/connectors/google/start`);
-    const access = meet ? "meet-identity" : this.mailAccess;
+    const access = meet ? "meet-calendar" : this.mailAccess;
     url.search = new URLSearchParams({ space: this.space, nonce, challenge: hash(verifier), ...(access !== "send" ? { access } : {}) });
     return { url: url.href, nonce };
   }
@@ -536,8 +563,18 @@ export class GoogleConnector {
     const result = await this.relay("exchange", { state, code, verifier: pending.verifier });
     if (pending.meet) {
       if (result.purpose !== "meet-identity" || !EMAIL.test(result.email || "") || !result.subject) throw new ConnectorError("Google non ha confermato l’identità Meet.");
-      const identity = { email: result.email, name: result.name || "", subject: result.subject };
+      const identity = { email: result.email.toLowerCase(), name: result.name || "", subject: result.subject, connectedBy: user.id, calendar: false };
+      const previous = this.meetCalendar(user.id);
+      if (previous) { this.bundles.delete(previous.id); this.access.delete(previous.id); }
       this.store.setValue(this.meetIdentityKey(user.id), identity);
+      if (result.calendar && result.refresh_token && result.grant) {
+        const calendar = { ...identity, calendar: true }, id = this.meetCalendarId(user.id);
+        const bundle = { refresh_token: result.refresh_token, grant: result.grant };
+        await this.storeSecret(SECRET(id), JSON.stringify(bundle));
+        this.bundles.set(id, bundle);
+        this.store.setValue(this.meetIdentityKey(user.id), calendar);
+        return calendar;
+      }
       return identity;
     }
     if (!result.refresh_token || !result.grant || !/^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(result.email || "")) throw new ConnectorError("Google non ha confermato l'indirizzo.");

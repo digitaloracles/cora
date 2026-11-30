@@ -10941,12 +10941,39 @@ function sharedMeetSettings() {
     return box;
   }
 
-  function howTo(account) {
+  // Invitations: whether the shared calendar is read, where their transcripts go, the last check and what it found.
+  function calendarRows(calendar, reconnect) {
+    if (!calendar?.on) {
+      return setRows(setRow("Ingresso da invito", "Spento: l’account è collegato senza il calendario. Ricollegalo e consenti a Google la lettura degli eventi: l’agente invitato entrerà da solo.",
+        btn("Ricollega con il calendario", { cls: "sm primary", onclick: reconnect })));
+    }
+    const checked = calendar.error ? h("small", { class: "meet-cal-error" }, calendar.error)
+      : h("small", {}, calendar.checkedAt ? tr("Ultimo controllo alle {time}.", { time: fmtTime(calendar.checkedAt) }) : tr("Primo controllo entro un minuto."));
+    const auto = setRow("Ingresso da invito", "Attivo: Cora legge il calendario ogni minuto. Quando un evento con link Meet invita l’indirizzo di un agente, l’agente entra da solo all’ora d’inizio.", h("span", { class: `meet-cal-state ${calendar.error ? "err" : "on"}` }, h("span", { class: "led", "aria-hidden": "true" }), tr(calendar.error ? "Errore" : "Attivo")));
+    auto.querySelector(".set-text").append(checked);
+    const folderRow = calendar.folders.length
+      ? setRow("Trascrizioni degli inviti", "La cartella in cui l’agente salva la trascrizione delle riunioni a cui entra da invito.", h("select", { "aria-label": tr("Trascrizioni degli inviti"), onchange: async (event) => {
+        try { await api(endpoint, { method: "PUT", body: { folder: event.target.value } }); flashSaved(folderRow); } catch (error) { toast(error.message, true); }
+      } }, calendar.folders.map((item) => h("option", { value: item.path, selected: item.path === calendar.folder }, raw(item.path)))))
+      : setRow("Trascrizioni degli inviti", "Nessuna cartella meetings/: creane una in Artefatti, per esempio meetings/team, altrimenti l’agente non entra.", btn("Apri Artefatti", { cls: "sm", href: "#/artefatti" }));
+    const rows = setRows(auto, folderRow);
+    if (calendar.invitations.length) {
+      rows.append(h("div", { class: "meet-cal-list" }, h("b", {}, "Inviti trovati"),
+        h("ul", {}, calendar.invitations.map((item) => h("li", {},
+          h("span", { class: "meet-cal-when" }, fmtTime(item.start, true)),
+          h("span", {}, h("b", {}, raw(item.agent)), " · ", raw(item.title || item.link)),
+          item.by ? h("small", {}, tr("da {name}", { name: item.by })) : null)))));
+    }
+    return rows;
+  }
+
+  function howTo(account, calendar) {
     return h("section", { class: "meet-howto", "aria-label": tr("Come invitare un agente") },
       h("b", {}, "Come invitare un agente"),
       h("ol", {},
         h("li", {}, tr("Copia il suo indirizzo e aggiungilo agli invitati dell’evento in Google Calendar: l’invito arriva nella casella condivisa {email}.", { email: account.email })),
-        h("li", {}, "Quando la riunione comincia, manda all’agente in chat il link di Meet e chiedigli di entrare, oppure usa «Entra in riunione» nella sua pagina Google Meet."),
+        h("li", {}, calendar?.on ? "All’ora d’inizio l’agente entra da solo e ti scrive nella sua chat. Puoi sempre mandarlo anche a mano: link di Meet in chat, oppure «Entra in riunione» nella sua pagina Google Meet."
+          : "Quando la riunione comincia, manda all’agente in chat il link di Meet e chiedigli di entrare, oppure usa «Entra in riunione» nella sua pagina Google Meet."),
         h("li", {}, tr("In riunione compare con il nome dell’account condiviso ({name}). Se la riunione non ammette chi arriva da fuori, fallo entrare dalla sala d’attesa.", { name: account.name || account.email }))));
   }
 
@@ -10982,9 +11009,9 @@ function sharedMeetSettings() {
       if (account) actions.append(btn("Scollega account", { cls: "sm ghost", onclick: () => request("DELETE") }));
       const agents = data.agents || [];
       body.replaceChildren(setRows(setRow("Account condiviso", account ? raw([account.name, account.email].filter(Boolean).join(" · ")) : "Scegli il Gmail da usare per le riunioni.", actions)));
-      if (account) body.append(browserCheck());
+      if (account) body.append(calendarRows(data.calendar, () => request("POST")), browserCheck());
       body.append(roster(agents.filter((item) => item.enabled), agents.filter((item) => !item.enabled), account));
-      if (account) body.append(howTo(account));
+      if (account) body.append(howTo(account, data.calendar));
       status.textContent = "";
     } catch (error) { status.replaceChildren(error.message, " ", btn("Riprova", { onclick: () => request() })); }
     finally { body.inert = false; }

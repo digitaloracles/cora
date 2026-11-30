@@ -11,6 +11,14 @@ const ACTIVE = new Set(["starting", "waiting", "joined", "transcribing"]);
 const FOLDER = /^meetings\/[a-z0-9]+(?:-[a-z0-9]+)*(?:\/[a-z0-9]+(?:-[a-z0-9]+)*){0,3}$/;
 const AUDIO_LIMIT = 300 * 1024 * 1024;
 const KEEP = 12;
+// An invitation is read up to a day ahead; the agent goes in from a minute before the start until fifteen minutes after it.
+const CALENDAR_AHEAD = 24 * 3600000, JOIN_EARLY = 60000, JOIN_LATE = 15 * 60000;
+/** The Meet link of a calendar event, from its conference or its hangoutLink. */
+export function eventMeetLink(event) {
+  const entry = (event?.conferenceData?.entryPoints || []).find((item) => item.entryPointType === "video" && MEET_LINK.test(item.uri || ""));
+  const link = entry?.uri || event?.hangoutLink || "";
+  return MEET_LINK.test(link) ? link.split(/[?#]/)[0] : "";
+}
 export class MeetError extends Error {
   constructor(message, status = 400) {
     super(message);
@@ -129,7 +137,7 @@ export function captionTurns(captions) {
 }
 
 export class Meet {
-  constructor({ store, boxes, googleConnector, voice = null, artifacts = null, log = () => {}, emit = () => {}, notice = null, thread = null, instanceUrl = "", timezone = "Europe/Rome", pollMs = 4000, limits = {} }) {
+  constructor({ store, boxes, googleConnector, voice = null, artifacts = null, log = () => {}, emit = () => {}, notice = null, thread = null, instanceUrl = "", timezone = "Europe/Rome", pollMs = 4000, calendarMs = 60000, limits = {} }) {
     this.store = store;
     this.boxes = boxes;
     this.google = googleConnector;
@@ -143,6 +151,9 @@ export class Meet {
     this.instanceUrl = instanceUrl;
     this.timezone = timezone;
     this.pollMs = pollMs;
+    this.calendarMs = calendarMs;
+    this.calendarTimer = null;
+    this.calendarRunning = null;
     this.limits = { waitMinutes: 10, aloneSeconds: 90, maxMinutes: 240, ...limits };
     this.timer = null;
     this.busy = new Set();
@@ -188,6 +199,124 @@ export class Meet {
     const key = this.google.meetIdentityKey(ownerId);
     return agents.filter((agent) => this.google.meetIdentityKey(agent.brainOwnerId) === key)
       .map((agent) => ({ id: agent.id, name: agent.name, enabled: this.config(agent.id).enabled, alias: seat ? this.inviteAlias(agent, seat.email) : null }));
+  }
+
+  calendarKey(ownerId) { return `meetCalendar:${this.google.meetIdentityKey(ownerId)}`; }
+
+  /** The meetings/ folders the owner can put calendar transcripts in. */
+  calendarFolders(user) {
+    return (this.artifacts ? this.store.artifactFolders() : []).filter((folder) => FOLDER.test(folder.path) && !encryptedFolder(this.store, folder.id) && this.artifacts.canUpload(folder, user))
+      .map((folder) => ({ id: folder.id, path: folder.path, title: folder.title })).sort((a, b) => a.path.localeCompare(b.path));
+  }
+
+  setCalendarFolder(user, folder) {
+    const path = String(folder || "").trim().toLowerCase();
+    if (path && !this.calendarFolders(user).some((item) => item.path === path)) throw new MeetError("Scegli una cartella meetings/ disponibile.", 404);
+    this.store.setValue(this.calendarKey(user.id), { ...this.store.value(this.calendarKey(user.id), {}), folder: path });
+  }
+
+  /** What Settings › Google Meet shows of the calendar: whether it is read, where transcripts go, the last check and the invitations it found. */
+  calendarView(user) {
+    const identity = this.google.meetIdentity(user.id);
+    const state = this.store.value(this.calendarKey(user.id), {});
+    const folders = this.calendarFolders(user);
+    const folder = folders.find((item) => item.path === state.folder) ? state.folder : folders[0]?.path || "";
+    const names = new Map(this.store.agents().map((agent) => [agent.id, agent.name]));
+    return { on: Boolean(identity?.calendar), folder, folders, checkedAt: state.checkedAt || 0, error: state.error || "",
+      invitations: (state.invitations || []).filter((item) => names.has(item.agentId)).map((item) => ({ ...item, agent: names.get(item.agentId) })) };
+  }
+
+  startCalendar() {
+    if (this.calendarTimer) return;
+    this.calendarTimer = setInterval(() => { void this.checkCalendars(); }, this.calendarMs);
+    this.calendarTimer.unref?.();
+    void this.checkCalendars();
+  }
+
+  stopCalendar() {
+    clearInterval(this.calendarTimer);
+    this.calendarTimer = null;
+  }
+
+  /** Each owner's shared account calendar, read in turn; a check already running is not started twice. */
+  async checkCalendars(now = Date.now()) {
+    if (this.calendarRunning) return this.calendarRunning;
+    this.calendarRunning = (async () => {
+      const owners = new Map();
+      for (const agent of this.store.agents()) {
+        const key = this.google.meetIdentityKey(agent.brainOwnerId);
+        if (!owners.has(key)) owners.set(key, { ownerId: agent.brainOwnerId, agents: [] });
+        owners.get(key).agents.push(agent);
+      }
+      for (const { ownerId, agents } of owners.values()) {
+        try { await this.checkCalendar(ownerId, agents, now); }
+        catch (error) { this.log({ type: "error", text: `Meet: calendario non letto (${error.message})` }); }
+      }
+    })();
+    try { await this.calendarRunning; } finally { this.calendarRunning = null; }
+  }
+
+  /** An event with a Meet link that invites an agent's alias sends that agent in when it starts, once per event. */
+  async checkCalendar(ownerId, agents, now) {
+    const identity = this.google.meetIdentity(ownerId);
+    const seat = this.sharedSeat(ownerId);
+    if (!identity?.calendar || !seat) return;
+    const key = this.calendarKey(ownerId);
+    const state = this.store.value(key, {});
+    let events;
+    try { events = await this.google.meetEvents(ownerId, { from: now - JOIN_LATE, to: now + CALENDAR_AHEAD }); }
+    catch (error) {
+      const message = String(error.message || error).slice(0, 300);
+      if (message !== state.error) this.log({ type: "error", text: `Meet: calendario di ${seat.email} non letto (${message})` });
+      this.store.setValue(key, { ...this.store.value(key, {}), checkedAt: now, error: message });
+      return;
+    }
+    const aliases = new Map(agents.map((agent) => [this.inviteAlias(agent, seat.email), agent]));
+    const invitations = [], due = [];
+    for (const event of events || []) {
+      const link = eventMeetLink(event);
+      const start = Date.parse(event.start?.dateTime || ""), end = Date.parse(event.end?.dateTime || "") || start + 3600000;
+      if (event.status === "cancelled" || !link || !Number.isFinite(start) || end <= now) continue;
+      for (const attendee of event.attendees || []) {
+        const agent = aliases.get(String(attendee.email || "").toLowerCase());
+        if (!agent || attendee.responseStatus === "declined") continue;
+        const invitation = { id: `${event.id}@${start}`, agentId: agent.id, title: String(event.summary || "").slice(0, 200), start, end, link, by: String(event.organizer?.displayName || event.organizer?.email || "").slice(0, 200) };
+        invitations.push(invitation);
+        if (now >= start - JOIN_EARLY && now < Math.min(end, start + JOIN_LATE)) due.push({ agent, invitation });
+      }
+    }
+    const member = this.store.panelUser(identity.connectedBy);
+    const folder = member && !member.blocked ? this.calendarView(member).folder : "";
+    for (const { agent, invitation } of due) await this.joinInvited(agent, invitation, { folder, memberUserId: member?.id || "", seat });
+    this.store.setValue(key, { ...this.store.value(key, {}), checkedAt: now, error: "", invitations: invitations.slice(0, 20) });
+  }
+
+  async joinInvited(agent, invitation, { folder, memberUserId, seat }) {
+    const seenKey = `meetInvites:${agent.id}`;
+    const seen = this.store.value(seenKey, []);
+    if (seen.includes(invitation.id)) return;
+    const off = !this.available(agent) ? (agent.enabled && agent.tools ? "Google Meet è spento per questo agente" : "l’agente o il suo computer sono spenti") : "";
+    // The shared browser holds one meeting at a time: the invitation waits for the next check.
+    if (!off && (this.seatInUse(seat.id) || this.starting.has(agent.id))) return;
+    this.store.setValue(seenKey, [invitation.id, ...seen].slice(0, 50));
+    const when = new Intl.DateTimeFormat(this.language === "it" ? "it-IT" : "en-GB", { timeStyle: "short", timeZone: this.timezone }).format(new Date(invitation.start));
+    const title = invitation.title ? `«${invitation.title}» ` : "";
+    const channelId = privateRoom(agent.id);
+    try {
+      if (off) throw new MeetError(off, 409);
+      if (!folder) throw new MeetError("non c’è una cartella meetings/ per la trascrizione: scegline una in Impostazioni → Google Meet.", 409);
+      await this.join(agent, { link: invitation.link, folder, by: { kind: "calendar", id: invitation.id, name: invitation.by || "Google Calendar" }, channelId, memberUserId });
+      this.log({ type: "meet", agentId: agent.id, text: `${agent.name} entra in ${invitation.link} su invito del calendario` });
+      await this.tell({ agentId: agent.id, channelId }, this.language === "it"
+        ? `📅 ${agent.name} entra nella riunione ${title}delle ${when} (${invitation.link}), su invito${invitation.by ? ` di ${invitation.by}` : ""}. La trascrizione andrà in **${folder}**.`
+        : `📅 ${agent.name} is joining the meeting ${title}at ${when} (${invitation.link})${invitation.by ? `, invited by ${invitation.by}` : ""}. The transcript will go to **${folder}**.`);
+    } catch (error) {
+      const why = String(error.message || error).replace(/\.$/, "");
+      this.log({ type: "error", agentId: agent.id, text: `Meet: ${agent.name} non entra in ${invitation.link} su invito (${why})` });
+      await this.tell({ agentId: agent.id, channelId }, this.language === "it"
+        ? `📅 ${agent.name} era invitato alla riunione ${title}delle ${when} (${invitation.link}), ma non è entrato: ${why}.`
+        : `📅 ${agent.name} was invited to the meeting ${title}at ${when} (${invitation.link}) but did not join: ${why}.`);
+    }
   }
 
   sessions(agentId) { return this.store.value(`meetSessions:${agentId}`, []); }
