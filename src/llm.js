@@ -10,6 +10,7 @@ import { DEEPSEEK_CATALOG, HERMES_ENDS, hermesKeyBackend, hermesRemoteModel } fr
 import { imageMime } from "./images.js";
 import { LOCAL_CATALOG, machineInfo, ollamaBinary, runOllamaSetup, setupState } from "./ollama-setup.js";
 import { routerUsage } from "./usage.js";
+import { GENERIC_EFFORTS, PI_EFFORTS, clampEffort, codexEfforts, geminiVariant, grokEfforts } from "./reasoning.js";
 
 const RESTART_NOTE = "[Cora] Your previous attempt at this turn was stopped halfway to update the harness you run on. Check what you already did (messages, files, tool results) before repeating any action, then continue from where you were.";
 const REQUEST_TIMEOUT_MS = 240000;
@@ -210,13 +211,60 @@ const VISION = /(gpt-4o|gpt-4\.1|gpt-5|o3|o4|claude|gemini|grok-4|pixtral|vision
 // The models DeepSeek's API and dsh both answer as.
 const DEEPSEEK_MODELS = DEEPSEEK_CATALOG;
 
+// Claude Code 2.1 gives every one of them low…max, none switched off; its answer to initialize, when there is one, wins.
+const CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 const CLAUDE_MODELS = [
   { name: "claude-opus-5-5", label: "Opus 5.5" },
   { name: "claude-sonnet-5-5", label: "Sonnet 5.5" },
   { name: "claude-haiku-5-5", label: "Haiku 5.5" },
   { name: "claude-fable-5-2", label: "Fable 5.2" },
   { name: "claude-fable-5-1", label: "Fable 5.1" },
-];
+].map((model) => ({ ...model, efforts: CLAUDE_EFFORTS }));
+
+/** A catalog row's levels, carried as they are onto the model Cora lists. */
+const effortFields = (model) => ({
+  ...(Array.isArray(model?.efforts) ? { efforts: model.efforts } : {}),
+  ...(model?.defaultEffort ? { defaultEffort: model.defaultEffort } : {}),
+});
+
+/**
+ * The levels of the models whose harness reaches another's: Hermes and Pi take the levels of
+ * the model behind them (DeepSeek's, Kimi's, Ollama's, a Claude or ChatGPT account's), the
+ * routers the generic three when the model declares reasoning. Pi has no ultra, Hermes no off.
+ */
+export function deriveEfforts(models) {
+  const byId = new Map(models.map((model) => [model.id, model]));
+  const deepseek = new Map(DEEPSEEK_CATALOG.map((model) => [model.name, model]));
+  const ollama = (name) => {
+    const known = byId.get(`ollama/${name}`) || byId.get(`ollama/${name.replace(/[:-]cloud$/i, "")}`);
+    return known ? (known.thinking ? GENERIC_EFFORTS : []) : GENERIC_EFFORTS;
+  };
+  for (const model of models) {
+    if (Array.isArray(model.efforts)) continue;
+    const { provider, name } = splitModel(model.id);
+    let source;
+    if (provider === "ollama") source = { efforts: model.thinking ? GENERIC_EFFORTS : [] };
+    else if (ROUTERS[provider]) source = { efforts: model.reasoning ? GENERIC_EFFORTS : [] };
+    else if (provider === "deepseek") source = deepseek.get(name);
+    else if (provider === "hermes" || provider === "pi") {
+      const slash = name.indexOf("/");
+      const head = slash > 0 ? name.slice(0, slash) : "";
+      const rest = slash > 0 ? name.slice(slash + 1) : name;
+      if (head === "deepseek") source = deepseek.get(rest);
+      else if (head === "kimi") source = byId.get(`kimi/${rest}`);
+      else if (head === "anthropic") source = byId.get(`claude/${rest}`) || { efforts: CLAUDE_EFFORTS };
+      else if (head === "openai-codex") source = byId.get(`codex/${rest}`);
+      else if (ROUTERS[head]) source = byId.get(`${head}/${rest}`);
+      else source = { efforts: ollama(head === "ollama" ? rest : name) };
+      if (source && provider === "pi" && Array.isArray(source.efforts)) source = { efforts: source.efforts.map((level) => (level === "none" ? "off" : level)).filter((level) => PI_EFFORTS.includes(level)), defaultEffort: source.defaultEffort };
+      if (source && provider === "hermes" && Array.isArray(source.efforts)) source = { efforts: source.efforts.map((level) => (level === "off" ? "none" : level)), defaultEffort: source.defaultEffort };
+    }
+    if (!source || !Array.isArray(source.efforts)) continue;
+    model.efforts = source.efforts;
+    if (source.defaultEffort && source.efforts.includes(source.defaultEffort)) model.defaultEffort = source.defaultEffort;
+  }
+  return models;
+}
 
 /** What Grok runs when its own cache has not been written yet. */
 const GROK_MODELS = [
@@ -629,8 +677,8 @@ export class LLM {
     // what this machine knew before stays as the fallback while no account has answered.
     const fallback = {
       claude: () => CLAUDE_MODELS,
-      codex: () => this.codexModels().map((slug) => ({ name: slug, label: slug })),
-      grok: () => this.grokModels().map((model) => ({ name: model.id, label: model.label })),
+      codex: () => this.codexModels(),
+      grok: () => this.grokModels().map((model) => ({ name: model.id, label: model.label, ...effortFields(model) })),
       muse: () => MUSE_MODELS,
       gemini: () => [],
       kimi: () => KIMI_MODELS,
@@ -638,12 +686,14 @@ export class LLM {
     const catalogs = await Promise.all(Object.keys(fallback).map(async (provider) => {
       if (!available[provider]) return [provider, []];
       const live = await this.subscriptions?.models(provider, { fresh }).catch(() => []) || [];
+      // Claude's answer carries only the levels of the models Cora lists itself.
+      if (provider === "claude") return [provider, CLAUDE_MODELS.map((model) => ({ ...model, ...effortFields(live.find((item) => item.name === model.name)) }))];
       return [provider, live.length ? live : fallback[provider]()];
     }));
     for (const [provider, listed] of catalogs) {
       for (const model of listed) {
         const traits = { ...(CLI_TRAITS[provider] || { vision: !/^gpt-oss-/i.test(model.name), thinking: true }), ...(typeof model.vision === "boolean" ? { vision: model.vision } : {}) };
-        models.push({ ...(provider === "gemini" ? model : {}), id: `${provider}/${model.name}`, provider, label: model.label, tools: true, ...traits });
+        models.push({ ...(provider === "gemini" ? model : {}), id: `${provider}/${model.name}`, provider, label: model.label, tools: true, ...traits, ...effortFields(model) });
       }
     }
     if (available.deepseek) {
@@ -698,7 +748,9 @@ export class LLM {
           if (!model.id || ids.has(model.id)) continue;
           if (Array.isArray(model.supported_endpoint_types) && !model.supported_endpoint_types.includes("openai")) continue;
           ids.add(model.id);
-          models.push({ id: `${provider}/${model.id}`, provider, label: model.id, tools: true, vision: VISION.test(model.id), thinking: false });
+          const params = Array.isArray(model.supported_parameters) ? model.supported_parameters : null;
+          models.push({ id: `${provider}/${model.id}`, provider, label: model.id, tools: true, vision: VISION.test(model.id), thinking: false,
+            ...(params ? { reasoning: params.includes("reasoning") || params.includes("reasoning_effort") } : {}) });
         }
       } catch {}
       const auto = ROUTERS[provider].auto;
@@ -763,18 +815,21 @@ export class LLM {
       const listed = await this.subscriptions?.piModels?.({ fresh }).catch(() => []) || [];
       for (const model of listed) models.push({ id: `pi/${model.name}`, provider: "pi", label: model.label, via: model.via, service: model.service, local: false, tools: true, vision: true, thinking: true });
     }
+    deriveEfforts(models);
     this.cache = { at: Date.now(), models, accounts };
     return models;
   }
 
+  /** What Codex last told this machine it runs, with each model's levels, from its own cache. */
   codexModels() {
     try {
       const data = JSON.parse(readFileSync(this.codexModelsFile, "utf8"));
       const list = Array.isArray(data) ? data : data.models || [];
-      const slugs = list.filter((model) => (model.visibility || "list") === "list").map((model) => model.slug || model.id).filter(Boolean);
-      if (slugs.length) return slugs;
+      const rows = list.filter((model) => (model.visibility || "list") === "list" && (model.slug || model.id))
+        .map((model) => ({ name: model.slug || model.id, label: model.slug || model.id, ...(model.supported_reasoning_levels ? codexEfforts(model) : {}) }));
+      if (rows.length) return rows;
     } catch {}
-    return ["gpt-6-sol", "gpt-6-luna"];
+    return ["gpt-6-sol", "gpt-6-luna"].map((slug) => ({ name: slug, label: slug }));
   }
 
   /** What Grok last told this machine it can run, from its own cache: Cora's home first, then the owner's. */
@@ -783,7 +838,7 @@ export class LLM {
       try {
         const listed = Object.entries(JSON.parse(readFileSync(file, "utf8")).models || {})
           .filter(([, model]) => !model?.info?.hidden)
-          .map(([id, model]) => ({ id, label: String(model?.info?.name || id) }));
+          .map(([id, model]) => ({ id, label: String(model?.info?.name || id), ...grokEfforts(model?.info) }));
         if (listed.length) return listed;
       } catch {}
     }
@@ -791,9 +846,14 @@ export class LLM {
   }
 
   async capabilities(model, host = "") {
-    const known = (await this.listModels({ host })).find((item) => item.id === model);
+    const listed = await this.listModels({ host });
+    const known = listed.find((item) => item.id === model);
     if (known) return known;
-    const { provider } = splitModel(model);
+    const { provider, name } = splitModel(model);
+    // An Antigravity id with the level in it, as agents saved it before Cora grouped them: its model's levels.
+    const variant = provider === "gemini" ? geminiVariant(name) : null;
+    const base = variant && listed.find((item) => item.id === `gemini/${variant.name}`);
+    if (base) return { ...base, id: model, variantEffort: variant.effort };
     return { id: model, provider, tools: true, vision: provider !== "ollama" && !/^gemini\/gpt-oss-/i.test(model), thinking: false };
   }
 
@@ -801,12 +861,26 @@ export class LLM {
    * A full agent turn on a subscription CLI. `tools` are cora's tool definitions,
    * `execute(name, args)` runs one of them; both reach the CLI through MCP.
    */
+  /**
+   * The level a run sends: the agent's, moved onto the nearest one this model has, or none
+   * when the model has no levels. Antigravity is always told one: its default, or the level
+   * an older id carried in its name.
+   */
+  async effortFor(model, effort = "", host = "") {
+    if (!effort && splitModel(model).provider !== "gemini") return "";
+    const caps = await this.capabilities(model, host).catch(() => null);
+    const level = clampEffort(caps?.efforts, effort);
+    if (level || splitModel(model).provider !== "gemini") return level;
+    return caps?.variantEffort || caps?.defaultEffort || "";
+  }
+
   async runAgent({ model, subscriptionId, credentialId = "", system, prompt, tools, execute, timeoutMs, onStep, onUsage, effort = "", goal = "", signal, host = "", vision = false }) {
     const { provider, name } = splitModel(model);
     // The account the model runs on: its own CLI's, or a Kimi Code account for Hermes and Pi on Kimi.
     const account = subscriptionProviderOf(model);
     subscriptionId ||= account ? this.subscriptions?.defaultId(account) : "";
     if (account && (!this.subscriptions || !subscriptionId)) throw new Error("subscription da collegare");
+    effort = await this.effortFor(model, effort, host);
     const runSignal = timeoutMs ? AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(timeoutMs)]) : signal;
     // A failed attempt is only retried when the agent had not started working: re-running a
     // turn that already used a tool would do its side effects twice.
@@ -967,7 +1041,7 @@ export class LLM {
 
   async chatOnce({ model, messages, tools = [], effort = "", signal, host = "" }) {
     const { provider, name } = splitModel(model);
-    if (this.routers[provider]) return this.routerChat(provider, name, model, { messages, tools, signal });
+    if (this.routers[provider]) return this.routerChat(provider, name, model, { messages, tools, effort, signal });
     if (provider !== "ollama") throw new Error(`unknown model provider: ${provider}`);
     // An agent put on a card talks to that card's Ollama; everyone else to the instance's own.
     const url = host || this.ollamaUrl;
@@ -996,8 +1070,10 @@ export class LLM {
     if (tools.length && caps.tools) {
       body.tools = tools.map((tool) => ({ type: "function", function: { name: tool.name, description: tool.description, parameters: tool.parameters } }));
     }
-    // Ollama: no level = the model's default; "low" turns thinking off; gpt-oss takes the level itself.
-    if (caps.thinking && effort) body.think = effort === "low" ? false : /gpt-oss/i.test(name) ? effort : true;
+    // Ollama: no level = the model's default; a thinking model takes low, medium or high as it is
+    // (false does not stop one that always thinks, so no level here turns thinking off).
+    const think = caps.thinking ? clampEffort(caps.efforts || GENERIC_EFFORTS, effort) : "";
+    if (think) body.think = think;
     const response = await fetch(`${url}/api/chat`, {
       method: "POST",
       headers: { "Content-Type": "application/json", ...this.ollamaHeaders() },
@@ -1019,7 +1095,7 @@ export class LLM {
    * One model call through a router that speaks the OpenAI chat format
    * (OrcaRouter): same messages and tools as Ollama, same {text, thinking, toolCalls}.
    */
-  async routerChat(provider, name, model, { messages, tools, signal }) {
+  async routerChat(provider, name, model, { messages, tools, effort = "", signal }) {
     const router = this.routers[provider];
     if (!router.key) throw new Error(`${ROUTERS[provider].label}: no API key (CORA_${provider.toUpperCase()}_API_KEY in hush)`);
     const caps = await this.capabilities(model);
@@ -1043,6 +1119,9 @@ export class LLM {
       }
     }
     const body = { model: name, messages: out, temperature: 0.8 };
+    // OpenRouter's shape, which OrcaRouter takes for the models that declare reasoning.
+    const level = clampEffort(caps.efforts ?? [], effort);
+    if (level) body.reasoning = { effort: level };
     if (tools.length && caps.tools) {
       body.tools = tools.map((tool) => ({ type: "function", function: { name: tool.name, description: tool.description, parameters: tool.parameters } }));
     }

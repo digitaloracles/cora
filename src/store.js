@@ -12,6 +12,7 @@ import { modelKeyBackend } from "./hermes-keys.js";
 import { VOICE_LANGUAGES } from "./voice.js";
 import { aggregateMeters } from "./usage.js";
 import { ThreadPlans } from "./thread-plans.js";
+import { EFFORTS } from "./reasoning.js";
 
 export const SHARED = "_shared";
 export const CONTEXT_LIMITS = { fileChars: 30000, totalChars: 60000, files: 20 };
@@ -117,7 +118,7 @@ const AGENT_DEFAULTS = {
   think: false,
   effort: "",
 };
-const EFFORTS = ["", "low", "medium", "high"];
+
 /** How an agent speaks of itself, and the voice it gets; empty means not said. */
 export const GENDERS = ["male", "female", "neutral"];
 

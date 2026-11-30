@@ -31,6 +31,16 @@ class Element {
   set className(value) { this.attributes.class = value; }
   get id() { return this.attributes.id || ""; }
   set id(value) { this.attributes.id = String(value); }
+  /** data-* attributes under their camelCase names, read and written as a browser does. */
+  get dataset() {
+    const key = (name) => `data-${String(name).replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}`;
+    return new Proxy({}, {
+      get: (_, name) => this.attributes[key(name)],
+      set: (_, name, value) => { this.attributes[key(name)] = String(value); return true; },
+      has: (_, name) => key(name) in this.attributes,
+      deleteProperty: (_, name) => { delete this.attributes[key(name)]; return true; },
+    });
+  }
   get classList() {
     const names = () => this.className.split(" ").filter(Boolean);
     const write = (list) => { this.className = [...new Set(list)].join(" "); };

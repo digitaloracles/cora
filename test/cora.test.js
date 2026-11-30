@@ -8112,7 +8112,10 @@ describe("what runs the models", () => {
     // Choosing one and saving sends only the brain's half of the agent.
     here.click();
     sections[1].click();
-    panel.app.querySelector("form").elements.effort.value = "high";
+    // test-model does not reason: the levels follow the model just picked, and there are none to choose.
+    const effort = panel.app.querySelector("form").elements.effort;
+    assert.equal(effort.disabled, true);
+    assert.match(panel.app.querySelector(".effort-note").textContent, /has no levels to choose/);
     sections[2].click();
     panel.app.querySelector("form").elements.tools.checked = true;
     sections[0].click();
@@ -8120,7 +8123,7 @@ describe("what runs the models", () => {
     const saveForm = panel.app.querySelector("form");
     saveForm.dispatch("submit");
     await waitFor(() => app.store.agent(agent.id).model === "ollama/test-model");
-    assert.equal(app.store.agent(agent.id).effort, "high");
+    assert.equal(app.store.agent(agent.id).effort, "", "a model without levels keeps none");
     assert.equal(app.store.agent(agent.id).tools, true);
     assert.equal(app.store.agent(agent.id).name, "Cervellone", "the profile is a different tab and a different save");
     await waitFor(() => panel.app.querySelector("form") !== saveForm);

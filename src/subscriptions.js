@@ -10,6 +10,7 @@ import { geminiScope, prepareGeminiProfile } from "./gemini-profile.js";
 import { geminiQuotaMessage } from "./gemini-quota.js";
 import { nodeCli } from "./cli.js";
 import { VERSION } from "./version.js";
+import { claudeEfforts, codexEfforts, grokEfforts, groupGeminiModels, museEfforts } from "./reasoning.js";
 
 const LOGIN_MS = 10 * 60 * 1000;
 // How long a provider's model list holds before Cora asks again; an older one is shown while it does.
@@ -723,7 +724,7 @@ export class Subscriptions {
    * on disk too, so a slow or failed check never empties the list.
    */
   async models(provider, { fresh = false } = {}) {
-    if (provider === "claude" || provider === "pi") return [];
+    if (provider === "pi") return [];
     const record = this.catalogAccount(provider);
     if (!record || !this.installed(provider)) return [];
     if (!this.catalogs) {
@@ -826,7 +827,18 @@ export class Subscriptions {
       return (Array.isArray(data) ? data : data.models || [])
         .filter((model) => model.slug && (model.visibility || "list") === "list")
         .sort((a, b) => (a.priority ?? 0) - (b.priority ?? 0))
-        .map((model) => ({ name: model.slug, label: String(model.display_name || model.slug) }));
+        .map((model) => ({ name: model.slug, label: String(model.display_name || model.slug), ...codexEfforts(model) }));
+    }
+    if (provider === "claude") {
+      // Claude keeps Cora's own list of models: its answer to initialize gives only each model's levels.
+      return this.catalogCommand(record, ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--no-session-persistence", "--tools", ""], {
+        input: `${JSON.stringify({ type: "control_request", request_id: "cora-models", request: { subtype: "initialize" } })}\n`,
+        open: true,
+        onLine: (message) => {
+          if (message.type !== "control_response" || message.response?.request_id !== "cora-models") return null;
+          return claudeEfforts(message.response.response?.models);
+        },
+      });
     }
     if (provider === "grok") {
       const output = await this.catalogCommand(record, ["models"]);
@@ -835,7 +847,10 @@ export class Subscriptions {
         const name = line.match(/^\s*[*-]\s+([a-z0-9][a-z0-9._:-]*)/i)?.[1];
         if (name && !seen.has(name)) seen.set(name, { name, label: name.split("-").map((part) => `${part[0].toUpperCase()}${part.slice(1)}`).join(" ") });
       }
-      return [...seen.values()];
+      // `grok models` refreshes the cache beside the login, where each model says its levels.
+      let cached = {};
+      try { cached = JSON.parse(readFileSync(join(this.directory(record), "models_cache.json"), "utf8")).models || {}; } catch {}
+      return [...seen.values()].map((model) => ({ ...model, ...grokEfforts(cached[model.name]?.info) }));
     }
     if (provider === "muse") {
       // Muse lists its provider's catalog over MSP, the protocol of `muse serve`.
@@ -850,7 +865,7 @@ export class Subscriptions {
           if (message.id === 1 && message.error) return [];
           if (message.id !== 2) return null;
           return (message.result?.models || []).filter((model) => model.modelId)
-            .map((model) => ({ name: model.modelId, label: String(model.displayLabel || model.modelId) }));
+            .map((model) => ({ name: model.modelId, label: String(model.displayLabel || model.modelId), ...museEfforts(model) }));
         },
       });
     }
@@ -873,7 +888,7 @@ export class Subscriptions {
         const match = line.match(/^\s*[*·-]?\s*((?:gemini|claude|gpt)-[a-z0-9.-]+)\s+(.+?)\s*$/i);
         if (match) models.set(match[1], { name: match[1], label: match[2] });
       }
-      return [...models.values()];
+      return groupGeminiModels([...models.values()]);
     }
     return [];
   }

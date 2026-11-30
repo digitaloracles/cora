@@ -125,7 +125,7 @@ const fs = require("node:fs"), path = require("node:path");
 const argv = process.argv.slice(2), home = process.env.KIMI_CODE_HOME;
 const files = Object.fromEntries(fs.readdirSync(home).map((name) => [name, fs.lstatSync(path.join(home, name)).isSymbolicLink() ? "link" : "file"]));
 fs.writeFileSync(${JSON.stringify(record)}, JSON.stringify({ argv, files, homeEmpty: fs.readdirSync(process.env.HOME).length === 0, agent: fs.readFileSync(argv[argv.indexOf("--agent-file") + 1], "utf8"),
-  mcp: files["mcp.json"] ? JSON.parse(fs.readFileSync(path.join(home, "mcp.json"), "utf8")) : null, bridge: Boolean(process.env.CORA_BRIDGE_TOKEN), telemetry: process.env.KIMI_DISABLE_TELEMETRY, update: process.env.KIMI_CODE_NO_AUTO_UPDATE, token: fs.readFileSync(path.join(home, "credentials", "kimi-code-env-fixture.json"), "utf8").includes("fixture-access-1") }));
+  mcp: files["mcp.json"] ? JSON.parse(fs.readFileSync(path.join(home, "mcp.json"), "utf8")) : null, bridge: Boolean(process.env.CORA_BRIDGE_TOKEN), telemetry: process.env.KIMI_DISABLE_TELEMETRY, update: process.env.KIMI_CODE_NO_AUTO_UPDATE, effort: process.env.KIMI_MODEL_THINKING_EFFORT || "", token: fs.readFileSync(path.join(home, "credentials", "kimi-code-env-fixture.json"), "utf8").includes("fixture-access-1") }));
 const line = (value) => process.stdout.write(JSON.stringify(value) + "\\n");
 // Kimi's own session log says how many tools the first step had; the toolless modes reproduce its MCP race.
 const counter = path.join(${JSON.stringify(root)}, "attempts");
@@ -147,7 +147,7 @@ line({ role: "assistant", content: "Fatto: radix." });
   const steps = [];
   const big = `richiesta ${"x".repeat(100 * 1024)}`;
   try {
-    const out = await runKimi({ bin, model: "k3", system: "Sei Prova. ${cwd} resta così.", prompt: "Che host?", mcp: run, toolNames: TOOLS.map((tool) => tool.name), workDir, timeoutMs: 20000, onStep: (step) => steps.push(step), authEnv: subscriptionEnvironment("kimi", account) });
+    const out = await runKimi({ bin, model: "k3", system: "Sei Prova. ${cwd} resta così.", prompt: "Che host?", mcp: run, toolNames: TOOLS.map((tool) => tool.name), workDir, timeoutMs: 20000, onStep: (step) => steps.push(step), effort: "max", authEnv: subscriptionEnvironment("kimi", account) });
     assert.equal(out.text, "Fatto: radix.");
     assert.deepEqual(steps, [{ type: "text", text: "Guardo il nome host." }], "text before a tool call is its reasoning");
     const seen = JSON.parse(readFileSync(record, "utf8"));
@@ -157,6 +157,7 @@ line({ role: "assistant", content: "Fatto: radix." });
     assert.equal(seen.telemetry, "1");
     assert.equal(seen.update, "1");
     assert.equal(seen.bridge, true);
+    assert.equal(seen.effort, "max", "Kimi Code reads the level from KIMI_MODEL_THINKING_EFFORT");
     assert.equal(seen.token, true, "the account's login is read through the link");
     for (const name of ["credentials", "oauth", "device_id", "config.toml"]) assert.equal(seen.files[name], "link", `${name} is the account's`);
     assert.equal(seen.mcp.mcpServers.cora.url, `${run.url}/mcp`, "Cora's tools over HTTP, from the run's own bridge");

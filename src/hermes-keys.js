@@ -10,8 +10,9 @@ export const HERMES_ENDS = {
 };
 
 export const DEEPSEEK_CATALOG = [
-  { name: "deepseek-flash", label: "DeepSeek V4.1 Flash", vision: true },
-  { name: "deepseek-v4-pro", label: "DeepSeek V4 Pro", vision: false },
+  // Levels as dsh's and Pi's catalog (pi-ai) gives them: V4 Pro has no low.
+  { name: "deepseek-flash", label: "DeepSeek V4.1 Flash", vision: true, efforts: ["off", "low", "high", "max"] },
+  { name: "deepseek-v4-pro", label: "DeepSeek V4 Pro", vision: false, efforts: ["off", "high", "max"] },
 ];
 
 /**

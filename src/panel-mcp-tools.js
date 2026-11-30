@@ -1,3 +1,4 @@
+import { EFFORTS } from "./reasoning.js";
 /**
  * The panel MCP's tools: one per panel action, each with its own input schema. Every
  * tool calls the same native panel route the browser calls, as the person who owns the
@@ -41,7 +42,7 @@ const AGENT_FIELDS = {
   subscriptionId: str("Subscription that runs the model (sub_…), from cora_subscriptions_list; empty for the space's."),
   credentialId: str("Your own API key (key_…) for Hermes on Ollama Cloud or DeepSeek, from cora_credentials_list; empty for the space key."),
   ollamaHost: str("Ollama server URL for local models, from cora_hardware."),
-  effort: { type: "string", enum: ["", "low", "medium", "high"], description: "Reasoning effort for models that support it." },
+  effort: { type: "string", enum: EFFORTS, description: "Reasoning effort, in the harness's own words; the levels each model takes are its efforts in the models list (an unsupported one moves to the nearest)." },
   think: bool("Show and use extended thinking where supported."),
   tools: bool("Give the agent its computer and tools."),
   enabled: bool("false mutes the agent everywhere."),
