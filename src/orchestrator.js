@@ -35,7 +35,9 @@ const SLACK_SUBTYPES = new Set(["bot_message", "file_share", "me_message", "thre
 
 const isAudio = (type) => String(type || "").startsWith("audio/");
 const slackAudio = (file) => isAudio(file.mimetype) || file.subtype === "slack_audio" || file.media_display_type === "audio";
-const slackFileLabel = (file) => String(file.mimetype || "").startsWith("image/") ? "[immagine]" : slackAudio(file) ? "[messaggio vocale]" : `[allegato: ${file.name || "file"}]`;
+const slackClip = (file) => file.subtype === "slack_audio";
+const slackAudioLabel = (file) => slackClip(file) ? "[messaggio vocale]" : `[file audio: ${file.name || "audio"}]`;
+const slackFileLabel = (file) => String(file.mimetype || "").startsWith("image/") ? "[immagine]" : slackAudio(file) ? slackAudioLabel(file) : `[allegato: ${file.name || "file"}]`;
 const slackShares = (event) => (event.attachments || []).filter((item) => item?.is_share || item?.is_msg_unfurl);
 
 function normalize(text) {
@@ -677,8 +679,10 @@ export class Orchestrator {
    * A voice message, heard: Fish writes down what was said (Soniox only where Fish is not
    * connected) and the agents read those words where the attachment was. The message is
    * marked as spoken, and a spoken message gets a spoken answer. With neither it stays an attachment.
+   * An audio file someone uploaded (a recording, a song) is not a voice message: it stays an
+   * attachment the agents can download, its words are added beside it, and the answer is written.
    */
-  async hear(state, item, { placeholder, filename, size = 0, read }) {
+  async hear(state, item, { placeholder, filename, size = 0, read, file = false }) {
     if (item.kind !== "owner" && item.kind !== "human") return;
     const ears = this.callVoice?.speaks ? this.callVoice : this.voice?.enabled ? this.voice : null;
     if (!ears) return;
@@ -690,23 +694,32 @@ export class Orchestrator {
       const heard = await ears.transcribe(audio, { filename, languages: this.languagesFor(state), reference: item.id });
       item.spokenIn = heard.language;
       const words = heard.text.length > TRANSCRIPT_LIMIT ? `${heard.text.slice(0, TRANSCRIPT_LIMIT)}…` : heard.text;
-      line = words ? `[messaggio vocale: «${words}»]` : "[messaggio vocale senza parole]";
+      if (file) line = words ? `[trascrizione del file audio: «${words}»]` : "[file audio senza parole]";
+      else line = words ? `[messaggio vocale: «${words}»]` : "[messaggio vocale senza parole]";
     } catch (error) {
-      this.log({ type: "error", channelId: state.id, text: `vocale: ${error.message}` });
-      line = `[messaggio vocale che non sono riuscito ad ascoltare: ${error.message.slice(0, 160)}]`;
+      this.log({ type: "error", channelId: state.id, text: `${file ? "file audio" : "vocale"}: ${error.message}` });
+      line = file
+        ? `[file audio che non sono riuscito a trascrivere: ${error.message.slice(0, 160)}]`
+        : `[messaggio vocale che non sono riuscito ad ascoltare: ${error.message.slice(0, 160)}]`;
+    }
+    if (file) {
+      delete item.spokenIn;
+      item.content = item.content.includes(placeholder) ? item.content.replace(placeholder, () => `${placeholder} ${line}`) : `${item.content} ${placeholder} ${line}`.trim();
+      return;
     }
     item.voice = true;
     item.content = item.content.includes(placeholder) ? item.content.replace(placeholder, () => line) : `${item.content} ${line}`.trim();
     item.replyMode = await this.brain.voiceReplyMode(item.content);
   }
 
-  /** A Discord voice message (or any audio file) in a message. */
+  /** A Discord voice message, or an audio file uploaded to a message. */
   async hearDiscord(state, item, raw) {
     const attachments = raw.attachments || [];
-    const audio = (raw.flags & VOICE_MESSAGE) ? attachments[0] : attachments.find((attachment) => isAudio(attachment.content_type));
+    const spoken = Boolean(raw.flags & VOICE_MESSAGE);
+    const audio = spoken ? attachments[0] : attachments.find((attachment) => isAudio(attachment.content_type));
     if (!audio?.url) return;
     await this.hear(state, item, {
-      placeholder: `[allegato: ${audio.filename} ${audio.url}]`, filename: audio.filename, size: audio.size,
+      placeholder: `[allegato: ${audio.filename} ${audio.url}]`, filename: audio.filename, size: audio.size, file: !spoken,
       read: async () => {
         const response = await fetch(audio.url, { signal: AbortSignal.timeout(30000) });
         return response.ok ? Buffer.from(await response.arrayBuffer()) : null;
@@ -972,7 +985,8 @@ export class Orchestrator {
     if (text) parts.push(text);
     if (message.photo) parts.push("[foto]");
     if (message.document) parts.push(`[allegato: ${message.document.file_name || "file"}]`);
-    if (message.voice || message.audio) parts.push("[messaggio vocale]");
+    if (message.voice) parts.push("[messaggio vocale]");
+    if (message.audio) parts.push(`[file audio: ${message.audio.file_name || "audio"}]`);
     if (message.video || message.video_note) parts.push("[video]");
     if (message.sticker) parts.push(`[sticker ${message.sticker.emoji || ""}]`.replace(" ]", "]"));
     if (message.location) parts.push(`[posizione: ${message.location.latitude}, ${message.location.longitude}]`);
@@ -1043,7 +1057,8 @@ export class Orchestrator {
     const audio = message.voice || message.audio;
     if (audio?.file_id) {
       await this.hear(state, item, {
-        placeholder: "[messaggio vocale]", filename: message.voice ? "voice.ogg" : audio.file_name || "audio.mp3", size: audio.file_size,
+        placeholder: message.voice ? "[messaggio vocale]" : `[file audio: ${audio.file_name || "audio"}]`,
+        filename: message.voice ? "voice.ogg" : audio.file_name || "audio.mp3", size: audio.file_size, file: !message.voice,
         read: () => client.download(audio.file_id, AUDIO_LIMIT_BYTES),
       });
     }
@@ -1252,7 +1267,7 @@ export class Orchestrator {
   async hearSlack(state, item, event, client) {
     const audio = (event.files || []).find(slackAudio);
     if (!audio) return;
-    await this.hear(state, item, { placeholder: "[messaggio vocale]", filename: audio.name || "audio.webm", size: audio.size, read: () => client.download(audio, AUDIO_LIMIT_BYTES) });
+    await this.hear(state, item, { placeholder: slackAudioLabel(audio), filename: audio.name || "audio.webm", size: audio.size, file: !slackClip(audio), read: () => client.download(audio, AUDIO_LIMIT_BYTES) });
   }
 
   /**
