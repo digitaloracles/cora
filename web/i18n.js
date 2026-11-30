@@ -29,6 +29,8 @@ export const EN = {
   "integrato": "built in",
   "Ultimi thread": "Latest threads",
   "In app": "In app",
+  "Vocali": "Voice",
+  "Chiamata vocale": "Voice call",
   "Chat privata": "Private chat",
   "Sta rispondendo": "Replying",
   "Nessun thread con questo nome.": "No thread with this name.",

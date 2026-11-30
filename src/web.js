@@ -1343,7 +1343,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
         const agentIds = thread.app ? thread.agentIds : agentId ? [agentId] : [...new Set([...thread.flows.map((flow) => flow.agentId), ...(thread.listening || []).map((agent) => agent.id)])];
         if (agentId && !store.agent(agentId)) return null;
         return {
-          id: thread.id, kind: thread.kind, app: Boolean(thread.app), thread: thread.thread, direct: thread.direct, closed: thread.closed,
+          id: thread.id, kind: thread.kind, app: Boolean(thread.app), ...(thread.voice ? { voice: true } : {}), thread: thread.thread, direct: thread.direct, closed: thread.closed,
           room: isSalotto(thread.id) ? "salotto" : agentId ? "private" : thread.app ? "app" : "",
           name: isSalotto(thread.id) ? "Salotto" : agentId ? store.agent(agentId).name : thread.name,
           parentName: thread.parentName, lastAt: thread.lastAt,

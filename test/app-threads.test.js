@@ -187,3 +187,23 @@ test("a person pins threads on top of the sidebar, in their own order, only for 
   assert.deepEqual(pinned.data.pinned, [third, first]);
   assert.equal(await pinOf(f.alice, second), undefined);
 });
+
+test("a call written down is a voice thread: the Thread page and the sidebar mark it, and only its person sees it", async (t) => {
+  const f = await knowledgeWorld(); t.after(f.close);
+  const ada = (await f.request(f.alice, "/api/agents", { method: "POST", body: { name: "Ada", model: "ollama/test-model", tools: false } })).data;
+  const voice = f.app.orchestrator.appThreads.create({ name: "🎙️ Vocale · Generale · 30/11, 11:27", agentIds: [ada.id], ownerId: f.alice.user.id, kind: "voice", origin: "1575785973424328704", callChannelId: "1571459917741555742" });
+  const plain = (await f.request(f.alice, "/api/app-threads", { method: "POST", body: { agentIds: [ada.id] } })).data;
+  f.app.store.appendArchive(voice.id, { id: "voice-line-1", at: Date.now(), authorId: f.alice.user.id, authorName: "alice", kind: "owner", agentId: null, content: "Come siamo messi con le app?" });
+
+  const board = (await f.request(f.alice, "/api/threads")).data.threads;
+  assert.equal(board.find((thread) => thread.id === voice.id)?.voice, true);
+  assert.equal(board.find((thread) => thread.id === plain.id)?.voice, undefined, "a thread written in app is not a voice thread");
+  const recent = (await f.request(f.alice, "/api/threads/recent")).data.threads;
+  assert.equal(recent.find((thread) => thread.id === voice.id)?.voice, true);
+  assert.equal(recent.find((thread) => thread.id === plain.id)?.voice, undefined);
+  assert.equal((await f.request(f.alice, "/api/app-threads")).data.threads.find((thread) => thread.id === voice.id)?.kind, "voice");
+
+  assert.ok(!(await f.request(f.bob, "/api/threads")).data.threads.some((thread) => thread.id === voice.id));
+  assert.ok(!(await f.request(f.bob, "/api/threads/recent")).data.threads.some((thread) => thread.id === voice.id));
+  assert.equal((await f.request(f.bob, `/api/rooms/${voice.id}/messages`)).status, 404);
+});

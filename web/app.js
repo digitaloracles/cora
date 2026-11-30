@@ -6456,7 +6456,7 @@ function sideThreadPlace(thread) {
 
 function sideThreadMark(thread) {
   if (thread.room === "private" && thread.agents[0]) return avatar(S.data?.agents.find((agent) => agent.id === thread.agents[0].id) || thread.agents[0], "xs");
-  const name = thread.app || thread.kind === "web" ? "chat" : thread.kind === "slack" ? "slack" : thread.kind === "telegram" ? "send" : "hash";
+  const name = thread.voice ? "mic" : thread.app || thread.kind === "web" ? "chat" : thread.kind === "slack" ? "slack" : thread.kind === "telegram" ? "send" : "hash";
   return h("span", { class: `side-thread-ico${thread.app ? " in-app" : ""}` }, icon(name));
 }
 
@@ -12223,6 +12223,7 @@ function threadHref(id) {
 
 function threadPlace(thread) {
   const where = thread.kind === "slack" ? "Slack" : thread.kind === "web" ? tr("Pannello") : thread.kind === "telegram" ? "Telegram" : "Discord";
+  if (thread.voice) return tr("Chiamata vocale");
   if (thread.app) return tr("In app");
   if (thread.direct) return `${where} · ${tr("privato")}`;
   if (!thread.thread) return `${where} · ${tr(thread.kind === "telegram" ? "gruppo" : "canale")}`;
@@ -12325,9 +12326,10 @@ function threadCreator() {
   return node;
 }
 
-const THREAD_PLATFORMS = [["", "Tutti"], ["web", "In app"], ["discord", "Discord"], ["slack", "Slack"], ["telegram", "Telegram"]];
+const THREAD_PLATFORMS = [["", "Tutti"], ["web", "In app"], ["voice", "Vocali"], ["discord", "Discord"], ["slack", "Slack"], ["telegram", "Telegram"]];
 
 function threadPlatform(thread) {
+  if (thread.voice) return "voice";
   return ["slack", "telegram", "web"].includes(thread.kind) ? thread.kind : "discord";
 }
 
@@ -12393,7 +12395,7 @@ function threadCard(thread) {
   const idle = flows.length ? "" : thread.listening?.length ? tr("In ascolto: {names}", { names: thread.listening.map((agent) => agent.name).join(", ") }) : tr("Nessuna sessione attiva");
   return h("article", { class: `thread-card${thread.closed ? " closed" : ""}${flows.length ? "" : " idle"}` },
     h("header", {},
-      h("span", { class: "thread-ico" }, icon(thread.kind === "slack" ? "slack" : thread.kind === "telegram" ? "send" : thread.kind === "web" ? "chat" : "hash")),
+      h("span", { class: "thread-ico" }, icon(thread.voice ? "mic" : thread.kind === "slack" ? "slack" : thread.kind === "telegram" ? "send" : thread.kind === "web" ? "chat" : "hash")),
       h("div", { class: "thread-head" },
         threadName(thread),
         h("p", { class: "thread-meta", title: [threadPlace(thread), idle].filter(Boolean).join(" · ") }, raw([threadPlace(thread), idle].filter(Boolean).join(" · ")))),
@@ -12415,7 +12417,7 @@ function threadPast(thread, open) {
   const line = last.status === "error" && last.error ? last.error : last.reasoning;
   const details = h("details", { class: `thread-past${thread.closed ? " closed" : ""}`, open },
     h("summary", {},
-      h("span", { class: "thread-ico" }, icon(thread.kind === "slack" ? "slack" : thread.kind === "telegram" ? "send" : thread.kind === "web" ? "chat" : "hash")),
+      h("span", { class: "thread-ico" }, icon(thread.voice ? "mic" : thread.kind === "slack" ? "slack" : thread.kind === "telegram" ? "send" : thread.kind === "web" ? "chat" : "hash")),
       h("div", { class: "thread-head" },
         threadName(thread),
         h("p", { class: "thread-meta" }, raw([threadPlace(thread), `${total} ${tr(total === 1 ? "sessione" : "sessioni")}`, threadWhen(last.endedAt || last.startedAt)].join(" · "))),

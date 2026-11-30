@@ -2915,7 +2915,7 @@ label.perm-row:hover { background: var(--panel-2); }
 /* Platform tabs over the thread list, each with its count, and the search under them at full width. */
 .thread-filter { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .thread-filter[hidden] { display: none; }
-.thread-tabs { display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 2px; padding: 2px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--well); }
+.thread-tabs { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); gap: 2px; padding: 2px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--well); }
 .thread-tab { display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-width: 0; height: 32px; padding: 0 6px; border: 0; border-radius: calc(var(--r-md) - 3px); background: none; color: var(--muted); cursor: pointer; font: 600 10.5px/1 var(--body); }
 .thread-tab span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .thread-tab .count { flex: none; padding: 2px 5px; border-radius: 999px; background: var(--panel-2); color: var(--text); font-style: normal; font-size: 10px; letter-spacing: 0; font-variant-numeric: tabular-nums; }
@@ -2925,6 +2925,7 @@ label.perm-row:hover { background: var(--panel-2); }
 .thread-tab:focus-visible { outline: 2px solid var(--amber); outline-offset: 1px; }
 input.thread-search { height: 38px; }
 @media (max-width: 760px) {
+  .thread-tabs { grid-auto-flow: row; grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .thread-tab { gap: 4px; padding: 0 3px; letter-spacing: 0.02em; }
 }
 /* New thread sits below the desktop rail and at the end of the phone rail. */

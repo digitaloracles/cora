@@ -3107,7 +3107,7 @@ export class Orchestrator {
         closed: closed.has(id),
         open: Boolean(channel || app) && !closed.has(id),
         flows: [],
-        ...(app ? { app: true, agentIds: app.agentIds, createdAt: app.createdAt } : {}),
+        ...(app ? { app: true, agentIds: app.agentIds, createdAt: app.createdAt, ...(app.kind === "voice" ? { voice: true } : {}) } : {}),
       };
       groups.set(id, group);
       return group;
