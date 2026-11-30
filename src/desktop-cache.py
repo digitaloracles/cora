@@ -288,7 +288,7 @@ def configure(mode):
         except OSError as error:
             if error.errno != errno.EADDRINUSE:
                 raise
-            if mode == 'desktop' or receipt_scope(Path.home()) == SCOPE:
+            if mode != 'desktop' and receipt_scope(Path.home()) == SCOPE:
                 return
             stop_running()
             time.sleep(0.2)

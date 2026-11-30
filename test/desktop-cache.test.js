@@ -147,7 +147,7 @@ echo "$*" >> "${calls}"
 case "$1" in
   ps) echo "cora-box-a|native"; echo "cora-box-b|native" ;;
   inspect) echo "/cora-box-a|2026-11-30T10:00:00Z|true"; echo "/cora-box-b|2026-11-30T10:00:00Z|true" ;;
-  exec) case "$*" in *cora-box-a*cat*) cat "${version}" ;; *cora-box-b*cat*) echo ${hash} ;; *) cat > /dev/null ;; esac ;;
+  exec) case "$*" in *cora-box-a*cat*) cat "${version}"; echo; echo running ;; *cora-box-b*cat*) echo ${hash}; echo running ;; *) cat > /dev/null ;; esac ;;
 esac
 `);
   chmodSync(docker, 0o755);
@@ -199,6 +199,67 @@ with tempfile.TemporaryDirectory() as root:
         time.sleep(0.1)
     assert json.loads((state / 'desktop-cache.json').read_text())['scope'] == 2
     code['stop_running']()
+`;
+  const result = spawnSync("python3", ["-I", "-c", script, worker], { encoding: "utf8", timeout: 30000 });
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test("Cora starts a detached worker on a desktop whose supervised worker gave up", async () => {
+  const root = mkdtempSync(join(tmpdir(), "desktop-cache-"));
+  const calls = join(root, "calls");
+  const docker = join(root, "docker");
+  writeFileSync(docker, `#!/bin/sh
+echo "$*" >> "${calls}"
+case "$1" in
+  ps) echo "cora-box-c|native" ;;
+  inspect) echo "/cora-box-c|2026-11-30T10:00:00Z|true" ;;
+  exec) case "$*" in *cat*) echo ;; *) cat > /dev/null ;; esac ;;
+esac
+`);
+  chmodSync(docker, 0o755);
+  const store = { home: root, value: () => ({}), agents: () => [{ id: "c" }] };
+  const boxes = { name: (id) => "cora-box-" + id, execArgs: (id, argv) => ["exec", "cora-box-" + id, ...argv] };
+  await new DesktopCache({ store, boxes, docker, log: () => {} }).sync();
+  const runs = readFileSync(calls, "utf8").split("\n").filter(line => line.startsWith("exec cora-box-c python3"));
+  assert.deepEqual(runs, ["exec cora-box-c python3 -I - on"]);
+});
+
+test("a supervised desktop worker takes the place of a detached one instead of exiting", () => {
+  const worker = fileURLToPath(new URL("../src/desktop-cache.py", import.meta.url));
+  const script = `
+import json, os, runpy, socket, sys, tempfile, threading, time
+from pathlib import Path
+with tempfile.TemporaryDirectory() as root:
+    os.environ['HOME'] = root
+    state = Path(root) / '.local/state/cora'
+    state.mkdir(parents=True)
+    (state / 'desktop-cache.json').write_text(json.dumps(dict(completed=int(time.time()), scope=2, categories={})))
+    code = runpy.run_path(sys.argv[1])
+    code['CONTROL'] = '\\0cora-desktop-cache-test-' + str(os.getpid())
+    for name in ('stop_running', 'configure'):
+        code[name].__globals__['CONTROL'] = code['CONTROL']
+    old = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    old.bind(code['CONTROL'])
+    old.listen(1)
+    stopped = threading.Event()
+    def legacy():
+        conn, _ = old.accept()
+        if conn.recv(8) == b'stop':
+            conn.sendall(b'ok')
+            conn.close()
+            old.close()
+            stopped.set()
+    threading.Thread(target=legacy, daemon=True).start()
+    supervised = threading.Thread(target=code['configure'], args=('desktop',), daemon=True)
+    supervised.start()
+    assert stopped.wait(5), 'the detached worker was not asked to stop'
+    deadline = time.time() + 10
+    while time.time() < deadline and not (state / 'desktop-cache.version').exists():
+        time.sleep(0.1)
+    assert supervised.is_alive() and (state / 'desktop-cache.version').exists()
+    code['stop_running']()
+    supervised.join(10)
+    assert not supervised.is_alive()
 `;
   const result = spawnSync("python3", ["-I", "-c", script, worker], { encoding: "utf8", timeout: 30000 });
   assert.equal(result.status, 0, result.stderr);
