@@ -3,7 +3,7 @@ import { join } from "node:path";
 
 const DAY = 86400000;
 const nightly = /^(?:cora-\d{4}-\d{2}-\d{2}\.db(?:-wal|-shm|-journal)?|brain-\d{4}-\d{2}-\d{2}\.json)$/;
-const runFolder = /^(?:grok|gemini|kimi|pi)-[0-9a-f]{12}$/;
+const runFolder = /^(?:grok|gemini|kimi|qwen|pi)-[0-9a-f]{12}$/;
 const runFile = /^(?:mcp|codex|muse|dsh|hermes-usage)-[0-9a-f]{12}\.(?:json|txt|md|yml)$/;
 
 // Size and newest change of a tree, without following links.

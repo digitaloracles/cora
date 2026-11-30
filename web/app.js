@@ -43,6 +43,7 @@ const PROVIDERS = {
   muse: "Meta Muse (abbonamento)",
   gemini: "Gemini (abbonamento)",
   kimi: "Kimi (abbonamento)",
+  qwen: "Qwen (abbonamento)",
   ollama: "Ollama Cloud",
   orcarouter: "OrcaRouter",
   hermes: "Hermes Agent",
@@ -50,7 +51,7 @@ const PROVIDERS = {
   pi: "Pi",
 };
 // Who runs the loop is one choice; which model thinks is another. Cora's own harness
-// drives Ollama and the routers; Claude Code, Codex, Grok Build, Muse Code, Hermes and DeepSeek Harness drive themselves.
+// drives Ollama and the routers; Claude Code, Codex, Grok Build, Muse Code, Kimi Code, Qwen Code, Hermes and DeepSeek Harness drive themselves.
 const HARNESSES = {
   cora: { label: "Harness di Cora", hint: "Cora guida il modello e gli passa gli strumenti.", providers: ["ollama", "orcarouter"] },
   claude: { label: "Claude Code", hint: "Claude guida sé stesso con l'account scelto qui sotto.", providers: ["claude"] },
@@ -59,6 +60,7 @@ const HARNESSES = {
   muse: { label: "Muse Code", hint: "Muse guida sé stesso con l'account Meta scelto qui sotto.", providers: ["muse"] },
   gemini: { label: "Antigravity CLI", hint: "Gemini usa l'abbonamento Google AI dell'account scelto qui sotto.", providers: ["gemini"] },
   kimi: { label: "Kimi Code", hint: "Kimi Code guida sé stesso con l'abbonamento Kimi scelto qui sotto.", providers: ["kimi"] },
+  qwen: { label: "Qwen Code", hint: "Qwen Code guida sé stesso con l'abbonamento Qwen scelto qui sotto.", providers: ["qwen"] },
   pi: { label: "Pi", hint: "Pi guida sé stesso: con una chiave DeepSeek o Ollama Cloud, o con un abbonamento Kimi, Claude o ChatGPT.", providers: ["pi"] },
   hermes: { label: "Hermes", hint: "Hermes guida sé stesso: su questa macchina, su Ollama Cloud, su DeepSeek o con l'abbonamento Kimi.", providers: ["hermes"] },
   deepseek: { label: "DeepSeek Harness", hint: "dsh, l'harness di DeepSeek, guida sé stesso con la tua chiave DeepSeek o quella dello space.", providers: ["deepseek"] },
@@ -114,6 +116,7 @@ const HARNESS_MARKS = {
   muse: { maker: "Meta", brand: "meta" },
   gemini: { maker: "Google", brand: "antigravity" },
   kimi: { maker: "Moonshot AI", brand: "kimi" },
+  qwen: { maker: "Alibaba", brand: "qwen" },
   pi: { maker: "Earendil", brand: "pi" },
   hermes: { maker: "Nous Research", brand: "hermes" },
   deepseek: { maker: "DeepSeek", brand: "deepseek" },
@@ -151,6 +154,7 @@ const CONNECTIONS = [
   ["muse", "Muse Code"],
   ["gemini", "Antigravity CLI"],
   ["kimi", "Kimi Code"],
+  ["qwen", "Qwen Code"],
   ["hermes", "Hermes Agent"],
   ["pi", "Pi"],
   ["deepseek", "DeepSeek Harness"],
@@ -162,6 +166,7 @@ const PROVIDER_HINTS = {
   muse: "Muse Code non trovato su questa macchina",
   gemini: "Antigravity CLI non trovato su questa macchina",
   kimi: "Kimi Code non trovato su questa macchina",
+  qwen: "Qwen Code non trovato su questa macchina",
   pi: "Pi non trovato su questa macchina",
   ollama: "questa macchina non è collegata a Ollama Cloud, e manca CORA_OLLAMA_API_KEY in hush",
   ollamaLocal: "nessun Ollama in ascolto su questa macchina",
@@ -170,11 +175,11 @@ const PROVIDER_HINTS = {
   hermes: "Hermes non trovato su questa macchina",
   deepseek: "serve dsh su questa macchina e una chiave DeepSeek, tua o dello space",
 };
-const PROVIDER_SHORT = { claude: "Claude", codex: "ChatGPT", grok: "Grok", muse: "Meta", gemini: "Gemini", kimi: "Kimi", pi: "Pi", ollama: "Ollama", orcarouter: "OrcaRouter", hermes: "Hermes", deepseek: "DeepSeek" };
+const PROVIDER_SHORT = { claude: "Claude", codex: "ChatGPT", grok: "Grok", muse: "Meta", gemini: "Gemini", kimi: "Kimi", qwen: "Qwen", pi: "Pi", ollama: "Ollama", orcarouter: "OrcaRouter", hermes: "Hermes", deepseek: "DeepSeek" };
 /** Each subscription's mark, so two accounts are told apart at a glance. */
-const SUBSCRIPTION_ICONS = { claude: "brand:claude", codex: "brand:openai", grok: "brand:grok", muse: "brand:meta", gemini: "brand:gemini", kimi: "brand:kimi", pi: "brand:pi", ollama: "brand:ollama", deepseek: "brand:deepseek" };
+const SUBSCRIPTION_ICONS = { claude: "brand:claude", codex: "brand:openai", grok: "brand:grok", muse: "brand:meta", gemini: "brand:gemini", kimi: "brand:kimi", qwen: "brand:qwen", pi: "brand:pi", ollama: "brand:ollama", deepseek: "brand:deepseek" };
 /** The account's name and the program that uses it, as Settings lists them. */
-const SUBSCRIPTION_NAMES = { claude: "Claude", codex: "ChatGPT / Codex", grok: "Grok / Grok Build", muse: "Meta / Muse Code", gemini: "Gemini / Antigravity", kimi: "Kimi / Kimi Code", pi: "Pi" };
+const SUBSCRIPTION_NAMES = { claude: "Claude", codex: "ChatGPT / Codex", grok: "Grok / Grok Build", muse: "Meta / Muse Code", gemini: "Gemini / Antigravity", kimi: "Kimi / Kimi Code", qwen: "Qwen / Qwen Code", pi: "Pi" };
 /** The services a Pi account signs in to itself, as the server names them. */
 const PI_SERVICES = { anthropic: "Claude", "openai-codex": "ChatGPT" };
 const PRESETS = [
@@ -1479,7 +1484,7 @@ function subscriptionUsagePanel() {
   const body = h("div", { class: "quota-accounts" });
   const tabs = h("div", { class: "quota-tabs", role: "tablist", "aria-label": "Abbonamenti" });
   const slots = new Map(), snapshots = new Map(), buttons = new Map();
-  const labels = { claude: "Claude", codex: "ChatGPT", gemini: "Gemini", grok: "Grok", muse: "Muse", kimi: "Kimi", pi: "Pi", ollama: "Ollama", deepseek: "DeepSeek" };
+  const labels = { claude: "Claude", codex: "ChatGPT", gemini: "Gemini", grok: "Grok", muse: "Muse", kimi: "Kimi", qwen: "Qwen", pi: "Pi", ollama: "Ollama", deepseek: "DeepSeek" };
   const names = { ...SUBSCRIPTION_NAMES, ollama: "Ollama Cloud", deepseek: "DeepSeek API" };
   const date = (value) => Number.isFinite(Date.parse(value)) ? new Date(value).toLocaleString(LOCALE, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "";
   const foot = (data) => [h("span", {}, data.fetchedAt ? tr("Lettura {date}", { date: date(data.fetchedAt) }) : tr("Nessuna lettura disponibile")),
@@ -1686,6 +1691,7 @@ const HARNESS_NEEDS = {
   muse: "Muse Code non è installato su questa macchina: installalo sul server con l'utente di Cora.",
   gemini: "Antigravity CLI non è installato su questa macchina: installalo sul server con l'utente di Cora.",
   kimi: "Kimi Code non è installato su questa macchina: installalo sul server con l'utente di Cora (npm i -g @moonshot-ai/kimi-code).",
+  qwen: "Qwen Code non è installato su questa macchina: installalo sul server con l'utente di Cora (npm i -g @qwen-code/qwen-code).",
   pi: "Pi non è installato su questa macchina: installalo sul server con l'utente di Cora (npm i -g @earendil-works/pi-coding-agent).",
   hermes: "Hermes non è installato su questa macchina: installalo sul server con l'utente di Cora.",
   deepseek: "DeepSeek Harness ha bisogno di dsh sul server (npm i -g @deepseek-ai/dsh) e di una chiave DeepSeek: la tua, oppure quella dello space in Impostazioni → DeepSeek.",
@@ -1707,7 +1713,7 @@ const HERMES_MIN_CONTEXT = 64000;
 const HERMES_TOO_SHORT = "troppo poco contesto per Hermes, che ne vuole almeno 64K";
 
 /** The harnesses that run on someone's subscription: the account is part of the choice. */
-const SUBSCRIPTION_HARNESSES = ["claude", "codex", "grok", "muse", "gemini", "kimi"];
+const SUBSCRIPTION_HARNESSES = ["claude", "codex", "grok", "muse", "gemini", "kimi", "qwen"];
 /** Every account Settings lists, Pi's own sign-ins included. */
 const ACCOUNT_HARNESSES = [...SUBSCRIPTION_HARNESSES, "pi"];
 
@@ -2692,7 +2698,7 @@ function pickedModel(data, name) {
 }
 
 /** The program each subscription runs through, which is what has to be installed. */
-const CLI_NAMES = { claude: "Claude Code", codex: "Codex", grok: "Grok Build", muse: "Muse Code", gemini: "Antigravity CLI", kimi: "Kimi Code", pi: "Pi" };
+const CLI_NAMES = { claude: "Claude Code", codex: "Codex", grok: "Grok Build", muse: "Muse Code", gemini: "Antigravity CLI", kimi: "Kimi Code", qwen: "Qwen Code", pi: "Pi" };
 const SUBSCRIPTION_STATES = { disconnected: "Da collegare", connecting: "Accesso in corso", ready: "Collegata", error: "Accesso non riuscito" };
 
 function subscriptionDisplay(record) {
@@ -5271,7 +5277,7 @@ async function embedTab(agent, isCurrent) {
 
 /* ---------- skills ---------- */
 const SKILL_RISK = { safe: "ok", low: "ok", medium: "warn", high: "err", critical: "err" };
-const SKILL_HARNESS_ALL = "Claude, Codex, Gemini, Grok, Kimi, Hermes, DeepSeek, Pi, Muse, Ollama";
+const SKILL_HARNESS_ALL = "Claude, Codex, Gemini, Grok, Kimi, Qwen, Hermes, DeepSeek, Pi, Muse, Ollama";
 const SKILL_STATE = {
   server: { ok: ["Integra", "ok"], broken: ["Danneggiata", "err"] },
   desktop: { ok: ["Allineata", "ok"], changed: ["Diversa", "warn"], missing: ["Assente", "err"], off: ["Desktop spento", ""], error: ["Errore", "err"], disabled: ["Disattivata", ""], left: ["Ancora presente", "warn"] },

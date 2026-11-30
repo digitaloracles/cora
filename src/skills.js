@@ -7,7 +7,7 @@ const DESKTOP_SCRIPT = readFileSync(new URL("./desktop-skills.py", import.meta.u
 export const SKILL_NAME = /^[a-z0-9][a-z0-9._-]{0,63}$/;
 /** Where each harness looks on the desktop: one canonical copy, the others link to it (as `npx skills add -g` does). */
 export const SKILL_HOMES = [
-  { dir: ".agents/skills", harnesses: ["Codex", "Kimi", "Pi"] },
+  { dir: ".agents/skills", harnesses: ["Codex", "Kimi", "Qwen", "Pi"] },
   { dir: ".claude/skills", harnesses: ["Claude Code"] },
   { dir: ".grok/skills", harnesses: ["Grok"] },
   { dir: ".hermes/skills", harnesses: ["Hermes"] },

@@ -7,10 +7,11 @@ import { onPath } from "./llm.js";
 import { HARNESSES, PI_SERVICES, SUBSCRIPTION_PROVIDERS, codexCredentialStore } from "./harnesses.js";
 import { kimiAccessToken, kimiAccount, kimiEnds, kimiModels, kimiSignedIn, kimiUsage } from "./kimi-auth.js";
 import { geminiScope, prepareGeminiProfile } from "./gemini-profile.js";
+import { qwenAccount, qwenDevice, qwenPoll, qwenSaveLogin } from "./qwen-auth.js";
 import { geminiQuotaMessage } from "./gemini-quota.js";
 import { nodeCli } from "./cli.js";
 import { VERSION } from "./version.js";
-import { claudeEfforts, codexEfforts, grokEfforts, groupGeminiModels, museEfforts } from "./reasoning.js";
+import { claudeEfforts, codexEfforts, grokEfforts, groupGeminiModels, museEfforts, qwenEfforts } from "./reasoning.js";
 
 const LOGIN_MS = 10 * 60 * 1000;
 // How long a provider's model list holds before Cora asks again; an older one is shown while it does.
@@ -57,6 +58,7 @@ export function subscriptionEnvironment(provider, directory, source = process.en
     env.KIMI_CODE_NO_AUTO_UPDATE = "1";
   }
   if (provider === "pi") env.PI_TELEMETRY = "0";
+  if (provider === "qwen") env.QWEN_TELEMETRY_ENABLED = "false";
   if (provider === "gemini") {
     env.ANTIGRAVITY_CREDENTIAL_SCOPE = geminiScope(directory);
     env.AGY_CLI_DISABLE_AUTO_UPDATE = "1";
@@ -159,14 +161,14 @@ class CodexAccount {
 
 /** The database selects an identity; the official CLI owns its protected credentials. */
 export class Subscriptions {
-  constructor({ store, claudeBin, codexBin, grokBin = "grok", museBin = "muse", geminiBin = "agy", kimiBin = "kimi", piBin = "pi", timezone = "UTC", residentDirectories = {}, ownerScoped = false, emit = () => {}, fetchImpl = null }) {
+  constructor({ store, claudeBin, codexBin, grokBin = "grok", museBin = "muse", geminiBin = "agy", kimiBin = "kimi", qwenBin = "qwen", piBin = "pi", timezone = "UTC", residentDirectories = {}, ownerScoped = false, emit = () => {}, fetchImpl = null }) {
     this.fetchImpl = fetchImpl;
     this.store = store;
     this.ownerScoped = Boolean(ownerScoped);
     this.timezone = timezone;
     this.residentOverrides = residentDirectories;
     this.residentDirectories = Object.fromEntries(SUBSCRIPTION_PROVIDERS.map((provider) => [provider, residentDirectories[provider] || HARNESSES[provider].resident()]));
-    this.bins = { claude: claudeBin, codex: codexBin, grok: grokBin, muse: museBin, gemini: geminiBin, kimi: kimiBin, pi: piBin };
+    this.bins = { claude: claudeBin, codex: codexBin, grok: grokBin, muse: museBin, gemini: geminiBin, kimi: kimiBin, qwen: qwenBin, pi: piBin };
     this.emit = emit;
     this.logins = new Map();
     this.stopping = new Map();
@@ -221,9 +223,9 @@ export class Subscriptions {
     return env;
   }
 
-  /** The command and leading arguments a provider's CLI starts with: Kimi Code and Pi on Cora's own Node. */
+  /** The command and leading arguments a provider's CLI starts with: Kimi Code, Qwen Code and Pi on Cora's own Node. */
   command(provider, args) {
-    if (provider !== "kimi" && provider !== "pi") return [this.bins[provider], args];
+    if (provider !== "kimi" && provider !== "pi" && provider !== "qwen") return [this.bins[provider], args];
     const cli = nodeCli(this.bins[provider]);
     return [cli.command, [...cli.args, ...args]];
   }
@@ -440,6 +442,26 @@ export class Subscriptions {
           if (!login.url || !login.userCode) throw new Error("invalid device authorization");
           ready();
         }
+      } else if (record.provider === "qwen") {
+        // Qwen Code signs a subscription in with a device code on chat.qwen.ai; Cora runs that flow
+        // itself and writes the login where and as the CLI keeps it.
+        const fetchImpl = this.fetchImpl || fetch;
+        const stop = new AbortController();
+        login.close = () => stop.abort();
+        const device = await qwenDevice({ fetchImpl });
+        if (this.logins.get(id) !== login) return this.view(id);
+        login.url = allowedLoginUrl(device.verification_uri_complete, "qwen");
+        login.userCode = /^[A-Z0-9]{4,8}-[A-Z0-9]{4,8}$/i.test(device.user_code) ? device.user_code : "";
+        if (!login.url || !login.userCode) throw new Error("invalid device authorization");
+        ready();
+        qwenPoll(device, { fetchImpl, signal: stop.signal })
+          .then(async (tokens) => {
+            if (this.logins.get(id) !== login) return;
+            await qwenSaveLogin(directory, tokens);
+            const details = await this.readQwen(record);
+            if (this.logins.get(id) === login) this.finish(id, details ? "ready" : "error", details || {});
+          })
+          .catch(() => { if (this.logins.get(id) === login) this.finish(id, "error"); });
       } else if (record.provider === "pi") {
         // Pi asks in a terminal: a device page and code for ChatGPT, a page whose code is pasted back for Claude.
         if (!PI_SERVICES[record.service]) throw new Error("Pi account without a service");
@@ -576,7 +598,7 @@ export class Subscriptions {
       } finally { signal?.removeEventListener("abort", abort); await rpc.close(); }
     }
     if (record.provider === "claude" && !await this.readClaude(record, signal)) throw unavailable("AUTH_REQUIRED");
-    if (record.provider === "pi") throw unavailable("UNSUPPORTED");
+    if (record.provider === "pi" || record.provider === "qwen") throw unavailable("UNSUPPORTED");
     if (record.provider === "kimi") {
       try { return await kimiUsage(this.kimiHome(record), { fetchImpl: this.fetchImpl || fetch }); }
       catch (error) { throw unavailable(error.code === "KIMI_AUTH" ? "AUTH_REQUIRED" : "UNAVAILABLE"); }
@@ -614,6 +636,7 @@ export class Subscriptions {
     if (record.provider === "claude") return this.readClaude(record, signal);
     if (record.provider === "gemini") return this.readGemini(record, signal);
     if (record.provider === "kimi") return this.readKimi(record);
+    if (record.provider === "qwen") return this.readQwen(record);
     if (record.provider === "pi") return this.readPi(record, signal);
     const args = record.provider === "grok" ? ["models"] : ["usage"];
     return new Promise((resolve, reject) => {
@@ -631,6 +654,13 @@ export class Subscriptions {
         resolve(code === 0 && tier && !AUTH_FAILURE.test(output) ? { email: "", plan: tier.slice(0, 80) } : null);
       });
     });
+  }
+
+  /** Who a Qwen Code account is, from the subscription's own userinfo with the account's token. */
+  async readQwen(record) {
+    const home = record.resident ? resolvePath(this.residentDirectories.qwen) : this.directory(record);
+    try { return await qwenAccount(home, { fetchImpl: this.fetchImpl || fetch }); }
+    catch (error) { if (error.code === "QWEN_AUTH") return null; throw error; }
   }
 
   /** The Kimi home a record's login lives in. */
@@ -870,6 +900,52 @@ export class Subscriptions {
       });
     }
     if (provider === "kimi") return kimiModels(this.kimiHome(record), { fetchImpl: this.fetchImpl || fetch });
+    if (provider === "qwen") {
+      // Qwen Code's ACP session lists the account's models, and for each model the reasoning levels it takes.
+      const models = [];
+      let options = [];
+      let index = 0;
+      let sessionId = "";
+      const choices = (option) => (option?.options || []).flatMap((choice) => ("value" in choice ? [choice] : choice.options || []));
+      const next = (write) => {
+        const value = choices(options.find((item) => item.id === "model"))[index]?.value;
+        if (!value) return models;
+        write({ jsonrpc: "2.0", id: 100 + index, method: "session/set_config_option", params: { sessionId, configId: "model", value } });
+        return null;
+      };
+      const row = (value, configOptions) => {
+        const choice = choices(options.find((item) => item.id === "model")).find((item) => item.value === value);
+        const name = String(value).replace(/\([^()]*\)$/, "");
+        if (/^[\w.:-]{1,100}$/.test(name) && !models.some((model) => model.name === name)) {
+          models.push({ name, label: String(choice?.name || name).replace(/\s*\([^()]*\)$/, "") || name, ...qwenEfforts(configOptions.find((item) => item.id === "reasoning_effort")) });
+        }
+      };
+      return this.catalogCommand(record, ["--acp"], {
+        input: `${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: 1, clientCapabilities: {} } })}\n`,
+        open: true,
+        onLine: (message, write) => {
+          if (message.method && message.id !== undefined) { write({ jsonrpc: "2.0", id: message.id, error: { code: -32601, message: "not supported by Cora" } }); return null; }
+          if (message.id === 1) {
+            if (message.error) return [];
+            write({ jsonrpc: "2.0", id: 2, method: "session/new", params: { cwd: this.directory(record), mcpServers: [] } });
+            return null;
+          }
+          if (message.id === 2) {
+            if (message.error || !message.result?.sessionId) return [];
+            sessionId = message.result.sessionId;
+            options = message.result.configOptions || [];
+            return next(write) || null;
+          }
+          if (typeof message.id === "number" && message.id >= 100) {
+            const value = choices(options.find((item) => item.id === "model"))[message.id - 100]?.value;
+            if (value && !message.error) row(value, message.result?.configOptions || []);
+            index += 1;
+            return next(write);
+          }
+          return null;
+        },
+      });
+    }
     if (provider === "pi") {
       // Pi lists the models its signed-in services can run: a Pi account's, by service.
       const output = await this.catalogCommand(record, ["--list-models"]);

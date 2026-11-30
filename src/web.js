@@ -72,6 +72,7 @@ const STATIC = {
   "/assets/brand-gemini.svg": ["brand-gemini.svg", "image/svg+xml"],
   "/assets/brand-antigravity.svg": ["brand-antigravity.svg", "image/svg+xml"],
   "/assets/brand-kimi.svg": ["brand-kimi.svg", "image/svg+xml"],
+  "/assets/brand-qwen.svg": ["brand-qwen.svg", "image/svg+xml"],
   "/assets/brand-pi.svg": ["brand-pi.svg", "image/svg+xml"],
   "/assets/brand-hermes.svg": ["brand-hermes.svg", "image/svg+xml"],
   "/assets/brand-deepseek.svg": ["brand-deepseek.svg", "image/svg+xml"],

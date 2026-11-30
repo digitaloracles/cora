@@ -18,6 +18,7 @@ export const HARNESS_SOURCES = {
   gemini: { product: "Antigravity CLI", selfUpdate: ["update"] },
   muse: { product: "Muse Code", self: true },
   kimi: { product: "Kimi Code", package: "@moonshot-ai/kimi-code" },
+  qwen: { product: "Qwen Code", package: "@qwen-code/qwen-code" },
   pi: { product: "Pi", package: "@earendil-works/pi-coding-agent" },
   hermes: { product: "Hermes", git: true },
   deepseek: { product: "DeepSeek Harness", package: "@deepseek-ai/dsh" },
