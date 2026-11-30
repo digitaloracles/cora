@@ -8,7 +8,7 @@ const GMAIL = "https://www.googleapis.com/auth/gmail.";
  * whole Google Drive). Each part asks for one scope, the narrowest that covers its features.
  * The person may leave some out on Google's screen; at least one must be granted.
  */
-const CALENDAR = "https://www.googleapis.com/auth/calendar.events.readonly";
+const CALENDAR = "https://www.googleapis.com/auth/calendar.readonly";
 /** The shared Google Meet account: "meet-identity" proves who it is and keeps nothing; "meet-calendar" also keeps reading its calendar, so an agent invited by its alias joins on its own. */
 const MEET = { "meet-identity": ["profile"], "meet-calendar": ["profile", CALENDAR] };
 const ACCESS = { send: [`${GMAIL}send`], mail: [`${GMAIL}modify`], drive: ["https://www.googleapis.com/auth/drive"] };
