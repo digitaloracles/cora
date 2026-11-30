@@ -361,7 +361,9 @@ test("a whole channel with agents listening stays on the live list between turns
   const card = (thread) => panel.run(`threadCard(${JSON.stringify(thread)})`);
   const listening = card(channel({ listening: [{ id: "li", name: "LinkedIn" }, { id: "db", name: "Dbase" }] }));
   assert.ok(listening, "a channel someone listens in is live even when no turn is running");
-  assert.match(listening.querySelector(".thread-idle").textContent, /LinkedIn, Dbase/);
+  assert.match(listening.querySelector(".thread-meta").textContent, /In ascolto: LinkedIn, Dbase/);
+  assert.equal(listening.querySelector(".thread-flows"), null, "a listening thread without a running turn takes one row");
+  assert.ok(listening.classList.contains("idle"));
   assert.equal(card(channel({ listening: [], open: false })), null, "a channel nobody listens in goes to the history");
   assert.equal(card(channel({ listening: [], open: true })), null, "an open channel without listeners is not live by itself");
   assert.ok(card(channel({ kind: "discord", id: "1572259042540261507", listening: [{ id: "li", name: "LinkedIn" }] })), "the same on Discord");

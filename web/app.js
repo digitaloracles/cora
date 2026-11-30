@@ -12388,20 +12388,20 @@ function threadCard(thread) {
   // A whole channel with agents listening stays live like a thread: between turns it is neither working nor finished.
   if (!flows.length && !(thread.open && (thread.thread || thread.kind === "telegram" || thread.listening?.length))) return null;
   const manage = S.data?.currentUser?.role === "owner" || S.data?.access?.canManage;
-  return h("article", { class: `thread-card${thread.closed ? " closed" : ""}` },
+  // A thread where agents only listen fits on one row: who is listening joins the place.
+  const idle = flows.length ? "" : thread.listening?.length ? tr("In ascolto: {names}", { names: thread.listening.map((agent) => agent.name).join(", ") }) : tr("Nessuna sessione attiva");
+  return h("article", { class: `thread-card${thread.closed ? " closed" : ""}${flows.length ? "" : " idle"}` },
     h("header", {},
       h("span", { class: "thread-ico" }, icon(thread.kind === "slack" ? "slack" : thread.kind === "telegram" ? "send" : thread.kind === "web" ? "chat" : "hash")),
       h("div", { class: "thread-head" },
         threadName(thread),
-        h("p", { class: "thread-meta" }, raw(threadPlace(thread)))),
+        h("p", { class: "thread-meta", title: [threadPlace(thread), idle].filter(Boolean).join(" · ") }, raw([threadPlace(thread), idle].filter(Boolean).join(" · ")))),
       h("div", { class: "thread-actions" },
         threadDiscord(thread),
         thread.app ? btn("", { icon: "chat", cls: "sm ghost", href: `#/chat/${thread.id}`, title: "Apri la chat" }) : null,
         (manage || thread.app) && thread.thread ? btn("", { icon: "stop", cls: "sm ghost", title: "Chiudi il thread", onclick: () => guard(api("/api/threads/close", { method: "POST", body: { id: thread.id } }), "Thread chiuso").then(threadsRefresh) }) : null,
         btn("", { icon: "next", cls: "sm ghost", href: threadHref(thread.id), title: "Tutto il ragionamento" }))),
-    flows.length
-      ? h("div", { class: "thread-flows" }, flows.map((flow) => threadFlow({ ...flow, channelId: thread.id })))
-      : h("p", { class: "thread-meta thread-idle" }, thread.listening?.length ? tr("In ascolto: {names}", { names: thread.listening.map((agent) => agent.name).join(", ") }) : tr("Nessuna sessione attiva")));
+    flows.length ? h("div", { class: "thread-flows" }, flows.map((flow) => threadFlow({ ...flow, channelId: thread.id }))) : null);
 }
 
 /** One finished thread on one row: who worked there, when, and the last thing said. Opening it lists its sessions. */
