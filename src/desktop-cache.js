@@ -84,7 +84,7 @@ export class DesktopCache {
   // A supervised desktop worker loads its code once: when Cora ships a new one, ask the old worker to stop and supervisord starts the new file.
   // When supervisord gave up on it, Cora starts a detached worker so the desktop is still cleaned until the next restart.
   async refresh(agent, enabled) {
-    const read = await runProcess(this.docker, this.boxes.execArgs(agent.id, ["sh", "-c", 'cat "$HOME/.local/state/cora/desktop-cache.version" 2>/dev/null; echo; ps -eo args | grep -q "[d]esktop-cache/worker.py desktop" && echo running']), { timeoutMs: 10000, maxBytes: 256 });
+    const read = await runProcess(this.docker, this.boxes.execArgs(agent.id, ["sh", "-c", 'cat "$HOME/.local/state/cora/desktop-cache.version" 2>/dev/null; echo; if ps -eo args | grep -q "[d]esktop-cache/worker.py desktop"; then echo running; fi']), { timeoutMs: 10000, maxBytes: 256 });
     if (read.code !== 0) return false;
     const [version, running] = read.stdout.toString().split("\n").map(line => line.trim());
     if (running !== "running") {
