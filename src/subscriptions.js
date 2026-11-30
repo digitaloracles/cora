@@ -7,7 +7,7 @@ import { onPath } from "./llm.js";
 import { HARNESSES, PI_SERVICES, SUBSCRIPTION_PROVIDERS, codexCredentialStore } from "./harnesses.js";
 import { kimiAccessToken, kimiAccount, kimiEnds, kimiModels, kimiSignedIn, kimiUsage } from "./kimi-auth.js";
 import { geminiScope, prepareGeminiProfile } from "./gemini-profile.js";
-import { qwenAccount, qwenDevice, qwenPoll, qwenSaveLogin } from "./qwen-auth.js";
+import { qwenAccount, qwenAuthorizeUrl, qwenDevice, qwenPoll, qwenSaveLogin } from "./qwen-auth.js";
 import { geminiQuotaMessage } from "./gemini-quota.js";
 import { nodeCli } from "./cli.js";
 import { VERSION } from "./version.js";
@@ -450,8 +450,8 @@ export class Subscriptions {
         login.close = () => stop.abort();
         const device = await qwenDevice({ fetchImpl });
         if (this.logins.get(id) !== login) return this.view(id);
-        login.url = allowedLoginUrl(device.verification_uri_complete, "qwen");
         login.userCode = /^[A-Z0-9]{4,8}-[A-Z0-9]{4,8}$/i.test(device.user_code) ? device.user_code : "";
+        login.url = login.userCode ? allowedLoginUrl(qwenAuthorizeUrl(login.userCode), "qwen") : "";
         if (!login.url || !login.userCode) throw new Error("invalid device authorization");
         ready();
         qwenPoll(device, { fetchImpl, signal: stop.signal })
