@@ -243,7 +243,7 @@ async function readJson(req, limit = 256 * 1024) {
   }
 }
 
-export function createWeb({ storage, config, store, subscriptions, discord, telegram, slack = null, channels, boxes, llm, orchestrator, brain, bots, tgBots, skBots = null, activity, storeSecret, traces, push = null, voice = null, companyBrain = null, librarian = null, slackApps = null, syncMainSlackApp = null, artifacts = null, vault = null, credentials = null, github = null, mailDomains = null, email = null, googleConnector = null, keyConnectors = null, knowledge = null, agentTransfer = null, voiceCalls = null, harnessUpdates = null, skills = null, meet = null }) {
+export function createWeb({ storage, config, store, subscriptions, discord, telegram, slack = null, channels, boxes, llm, orchestrator, brain, bots, tgBots, skBots = null, activity, storeSecret, traces, push = null, voice = null, companyBrain = null, librarian = null, slackApps = null, syncMainSlackApp = null, artifacts = null, vault = null, credentials = null, github = null, mailDomains = null, email = null, googleConnector = null, keyConnectors = null, knowledge = null, agentTransfer = null, voiceCalls = null, harnessUpdates = null, skills = null, meet = null, appPages = null }) {
   // Tries of a doc rule across the brains in use: they take a while, so the panel follows them.
   const ruleTests = new Map();
   const encrypted = encryptedSpaceFor(store, { llm, knowledge, artifacts, publicOrigin: config.publicHost ? `https://${config.publicHost}` : "" });
@@ -754,6 +754,12 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       try { return send(res, 200, choice[2] ? orchestrator.dismissChoice(record.id, { user }) : await orchestrator.answerChoice(record.id, body.index, { user })); }
       catch (error) { throw new HttpError(error.status || 400, error.message); }
     }
+    const pageResult = /^\/app\/v1\/pages\/(pc_[a-f0-9]{16})$/.exec(path);
+    if (pageResult && method === "POST") {
+      if (!appPages) throw new HttpError(404, "not found");
+      const body = await readJson(req, 512 * 1024);
+      return appPages.answer(pageResult[1], device.id, body) ? send(res, 200, { ok: true }) : send(res, 404, { error: "command not found" });
+    }
     const closePlan = /^\/app\/v1\/(threads\/[\w:.%-]{3,160}\/plans\/[a-f0-9-]{36}\/close)$/.exec(path);
     if (method === "POST" && closePlan) return api(req, res, new URL("/api/" + closePlan[1], "http://cora.internal"), user);
     if (method !== "GET") throw new HttpError(405, "Metodo non consentito.");
@@ -764,8 +770,10 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       res.write(`data: ${JSON.stringify({ type: "hello", at: new Date().toISOString() })}\n\n`);
       const stream = { res, user, deviceId: device.id, close: () => { appStreams.delete(stream); accessConnections.delete(stream); res.write(`data: ${JSON.stringify({ type: "access-revoked" })}\n\n`); res.end(); } };
       appStreams.add(stream); accessConnections.add(stream);
+      // An app that can show pages beside the panel takes an agent's commands for them on this stream.
+      const detach = appPages && req.headers["x-cora-pages"] === "1" ? appPages.attach(stream) : () => {};
       const ping = setInterval(() => res.write(": ping\n\n"), 25000);
-      req.on("close", () => { clearInterval(ping); appStreams.delete(stream); accessConnections.delete(stream); });
+      req.on("close", () => { clearInterval(ping); detach(); appStreams.delete(stream); accessConnections.delete(stream); });
       return;
     }
     // The rest reads through the panel's own routes, as this person.

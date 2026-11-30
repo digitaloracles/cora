@@ -7,6 +7,7 @@ import { AgentBots } from "./agent-bots.js";
 import { FishLive } from "./fish-live.js";
 import { VoiceCalls } from "./voice-calls.js";
 import { Artifacts } from "./artifacts.js";
+import { AppPages } from "./app-pages.js";
 import { Vault } from "./vault.js";
 import { GithubApps } from "./github-apps.js";
 import { Channels } from "./channels.js";
@@ -232,6 +233,9 @@ export function startCora(overrides = {}) {
   });
   artifacts.knowledge = knowledge;
   brain.artifacts = artifacts;
+  // The pages beside the panel in the person's Cora app, which an agent may drive on the owner's word.
+  const appPages = new AppPages({ log: activity });
+  brain.appPages = appPages;
   const meet = new Meet({ store, boxes, googleConnector, voice, artifacts, log: activity, instanceUrl, timezone: cfg.timezone,
     notice: (channelId, text) => orchestrator.notice(channelId, text),
     // A meeting is written down in a thread of its own too, beside the conversation that sent the agent.
@@ -312,7 +316,7 @@ export function startCora(overrides = {}) {
   // Cora's own app on Slack keeps its name and wears Cora's mark, served by this instance.
   const syncMainSlackApp = (options) => slackApps.sync({ key: "main", botToken: slack.botToken, name: "Cora", iconUrl: instanceUrl ? `${instanceUrl}/assets/icon-512.png` : "" }, options);
   const agentTransfer = new AgentTransfer({ store, knowledge, companyBrain, vault, keyConnectors, activity, timezone: cfg.timezone, allowLocal: cfg.agentImportAllowLocal === true });
-  web = createWeb({ storage, config: { ...cfg, filesDir }, store, subscriptions, discord, telegram, slack, channels, boxes, llm, orchestrator, brain, bots, tgBots, skBots, activity, storeSecret, traces, push, voice, companyBrain, librarian, slackApps, syncMainSlackApp, artifacts, vault, credentials, github, mailDomains, email, googleConnector, keyConnectors, knowledge, agentTransfer, voiceCalls, harnessUpdates, skills, meet });
+  web = createWeb({ storage, config: { ...cfg, filesDir }, store, subscriptions, discord, telegram, slack, channels, boxes, llm, orchestrator, brain, bots, tgBots, skBots, activity, storeSecret, traces, push, voice, companyBrain, librarian, slackApps, syncMainSlackApp, artifacts, vault, credentials, github, mailDomains, email, googleConnector, keyConnectors, knowledge, agentTransfer, voiceCalls, harnessUpdates, skills, meet, appPages });
 
   discord.on("message", (message) => {
     // An agent already receives guild messages on its own gateway.
@@ -482,7 +486,7 @@ export function startCora(overrides = {}) {
     await companyBrain.close();
     store.close();
   };
-  return { ready, stop, store, agentTransfer, subscriptions, discord, telegram, slack, channels, orchestrator, scheduler, brain, boxes, llm, bridge, bots, tgBots, skBots, traces, push, voice, companyBrain, librarian, artifacts, vault, github, mailDomains, email, googleConnector, keyConnectors, knowledge, harnessUpdates, skills, meet, server: web.server };
+  return { ready, stop, store, appPages, agentTransfer, subscriptions, discord, telegram, slack, channels, orchestrator, scheduler, brain, boxes, llm, bridge, bots, tgBots, skBots, traces, push, voice, companyBrain, librarian, artifacts, vault, github, mailDomains, email, googleConnector, keyConnectors, knowledge, harnessUpdates, skills, meet, server: web.server };
 }
 
 const isMain = (() => {
