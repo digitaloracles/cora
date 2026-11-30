@@ -56,15 +56,43 @@ function orchestratorFixture({ openThread }) {
   return { orchestrator, archived, posted };
 }
 
-test("voice transcript: a thread «🎙️ Vocale» beside the conversation that called the agent, else the voice channel's chat", async () => {
-  const asked = [];
-  const { orchestrator } = orchestratorFixture({ openThread: async (who, currentId, { name }) => { asked.push({ who: who.id, currentId, name }); return { id: "thread-1" }; } });
-  const id = await orchestrator.callTranscript({ agent, origin: "1575785973424328704", callChannelId: "1560000000000000000", callName: "Generale", startedAt: Date.parse("2026-11-27T10:00:00Z") });
-  assert.equal(id, "thread-1");
-  assert.deepEqual(asked, [{ who: agent.id, currentId: "1575785973424328704", name: "🎙️ Vocale · Generale · 27/11, 11:00" }]);
-  const refused = orchestratorFixture({ openThread: async () => { throw new Error("no"); } }).orchestrator;
-  assert.equal(await refused.callTranscript({ agent, origin: "1575785973424328704", callChannelId: "1560000000000000000", callName: "Generale" }), "1560000000000000000");
-  assert.equal(await refused.callTranscript({ agent, origin: "web:salotto", callChannelId: "" }), "");
+test("voice transcript: a call opens a panel thread «🎙️ Vocale» for the owner with the agents of the call, never a Discord thread", async () => {
+  const { orchestrator } = orchestratorFixture({ openThread: async () => { throw new Error("a Discord thread must not be opened"); } });
+  const made = [];
+  orchestrator.store.agent = (id) => (["ag_radix", "ag_buzz"].includes(id) ? { id } : null);
+  orchestrator.store.panelUsers = () => [{ id: "u-member", role: "member" }, { id: "u-seb", role: "owner" }];
+  orchestrator.appThreads = { create: (record) => { made.push(record); return { id: "web-t-000000000001" }; } };
+  const id = await orchestrator.callTranscript({ agent, origin: "1575785973424328704", callChannelId: "1560000000000000000", callName: "Generale", startedAt: Date.parse("2026-11-27T10:00:00Z"), agentIds: ["ag_buzz", "ag_ghost"] });
+  assert.equal(id, "web-t-000000000001");
+  assert.deepEqual(made, [{ name: "🎙️ Vocale · Generale · 27/11, 11:00", agentIds: ["ag_radix", "ag_buzz"], ownerId: "u-seb", kind: "voice", origin: "1575785973424328704", callChannelId: "1560000000000000000" }]);
+  orchestrator.appThreads = { create: () => { throw new Error("db"); } };
+  assert.equal(await orchestrator.callTranscript({ agent, callName: "Generale" }), "", "no thread, no transcript: the call goes on");
+});
+
+test("voice transcript: in a panel thread each line appears live as said by that person or agent, and the end is a notice", async () => {
+  const { orchestrator, archived, posted } = orchestratorFixture({ openThread: async () => ({ id: "t" }) });
+  const room = "web-t-000000000001";
+  const state = { id: room, history: [] };
+  const pushed = [];
+  const emitted = [];
+  const notices = [];
+  orchestrator.state = () => state;
+  orchestrator.push = (where, item) => pushed.push([where.id, item]);
+  orchestrator.emit = (event) => emitted.push(event);
+  orchestrator.notice = async (channelId, text) => notices.push([channelId, text]);
+  const at = Date.parse("2026-11-30T10:30:00Z");
+  await orchestrator.writeTranscript(room, [
+    { at, name: "Seb", userId: "u-seb", agentId: null, text: "Buzz, entra in chiamata." },
+    { at: at + 2000, name: "Buzz", userId: null, agentId: "ag_buzz", text: "Sono entrato." },
+  ], { ended: true, startedAt: at - 60000, endedAt: at + 60000 });
+  assert.equal(posted.length, 0, "nothing goes to Discord");
+  assert.deepEqual(archived.map((item) => [item.channelId, item.kind, item.authorName, item.content, item.passive, item.voice]), [
+    [room, "owner", "Seb", "Buzz, entra in chiamata.", true, true],
+    [room, "agent", "Buzz", "Sono entrato.", true, true],
+  ]);
+  assert.deepEqual(pushed.map(([id, item]) => [id, item.content]), [[room, "Buzz, entra in chiamata."], [room, "Sono entrato."]]);
+  assert.deepEqual(emitted.map((event) => [event.type, event.room, event.item.authorName]), [["web-message", room, "Seb"], ["web-message", room, "Buzz"]]);
+  assert.deepEqual(notices, [[room, "Fine della chiamata, 2 min. Restano solo le parole: l'audio non viene salvato."]]);
 });
 
 test("voice transcript: each line is posted with its time and kept in the archive as said by that person or agent; the end says no audio is kept", async () => {

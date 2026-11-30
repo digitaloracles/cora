@@ -47,7 +47,8 @@ export class AppThreads {
     return ids;
   }
 
-  create({ name, agentIds, ownerId }) {
+  /** kind "voice": a call written down, opened by Cora for the owner (origin: the chat that called the agent). */
+  create({ name, agentIds, ownerId, kind = "", origin = "", callChannelId = "" }) {
     const record = {
       id: newAppThreadId(),
       name: AppThreads.cleanName(name) || "Nuovo thread",
@@ -55,6 +56,7 @@ export class AppThreads {
       agentIds: AppThreads.cleanAgents(agentIds),
       ownerId: String(ownerId || ""),
       createdAt: new Date().toISOString(),
+      ...(kind === "voice" ? { kind, origin: String(origin || ""), callChannelId: String(callChannelId || "") } : {}),
     };
     this.store.setValue(KEY, { ...this.all(), [record.id]: record });
     return record;
