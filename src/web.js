@@ -4,6 +4,7 @@ import { panelAssets } from "./panel-assets.js";
 import { VERSION } from "./version.js";
 import { encryptedSpaceFor, encryptedFolder, encryptedOnly, encryptionRequired } from "./encrypted-space.js";
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { spawn } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
@@ -266,7 +267,9 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
   const shares = shareHosts({ config, store, artifacts, vault, cloud, firstUse, sessionKey, activity });
   // The panel frames a PDF from the space's own preview host, never from its own origin.
   const shareDomain = artifacts?.shareSuffix ? artifacts.shareSuffix.split(".").slice(1).join(".") : "";
-  const framedCsp = shareDomain ? CSP.replace("frame-src 'self'", `frame-src 'self' https://*.${shareDomain}`) : CSP;
+  const localShares = artifacts?.localShares || null;
+  const framedCsp = shareDomain ? CSP.replace("frame-src 'self'", `frame-src 'self' https://*.${shareDomain}`)
+    : localShares ? CSP.replace("frame-src 'self'", `frame-src 'self' http://*.${localShares.names.domain}:${localShares.port} http://*.localhost:${localShares.port}`) : CSP;
   const assets = panelAssets(WEB_DIR, STATIC);
   const embeds = new EmbedChats({ store, llm, log: activity, ...(config.embedMailDomain ? { mailDomain: config.embedMailDomain } : {}) });
   // The manifest of an agent's GitHub App is posted to GitHub straight from the panel.
@@ -2705,8 +2708,9 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
           people: artifacts.canManage(folder, user) ? store.sharingPeople(user) : [],
           effectiveAccess: artifacts.canManage(folder, user) ? Object.fromEntries(store.sharingPeople(user).map((person) => [person.id, artifacts.memberPermission(folder, person)])) : {},
           inherited: artifacts.canManage(folder, user) ? Object.fromEntries(store.sharingPeople(user).map((person) => [person.id, artifacts.levelGrant(folder, person.id)]).filter(([, grant]) => grant.permission !== "none")) : {},
-          shareHosting: Boolean(artifacts.shareSuffix),
-          shareSuffix: artifacts.shareSuffix,
+          shareHosting: artifacts.shareHosting,
+          shareSuffix: artifacts.shareSuffix || (artifacts.localShares ? `.${artifacts.localShares.names.host("x").split(".").slice(1).join(".")}:${artifacts.localShares.port}` : ""),
+          localShares: Boolean(artifacts.localShares),
           shares: store.artifactShares(folder.id).map((share) => artifacts.shareView(share)),
           activity: artifacts.canReview(folder, user) ? store.artifactEventCounts(folder.id) : {},
           commits: store.artifactCommits(folder.id, { limit: 200 }).map((commit) => artifacts.commitSummary(commit)),
@@ -2808,11 +2812,25 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
         settings: artifacts.canManageGroup(level, user) ? artifacts.levelPolicy(level, user) : null,
         managed: inside.filter((folder) => artifacts.canManage(folder, user)).length,
         people: canShare || artifacts.canManageGroup(level, user) ? store.sharingPeople(user) : [],
-        shareHosting: Boolean(artifacts.shareSuffix),
-        shareSuffix: artifacts.shareSuffix,
+        shareHosting: artifacts.shareHosting,
+        shareSuffix: artifacts.shareSuffix || (artifacts.localShares ? `.${artifacts.localShares.names.host("x").split(".").slice(1).join(".")}:${artifacts.localShares.port}` : ""),
+        localShares: Boolean(artifacts.localShares),
         shares: store.artifactShares(id).map((share) => artifacts.shareView(share)),
         activity: canShare ? store.artifactEventCounts(id) : {},
       });
+    }
+    match = /^\/api\/artifacts\/shares\/(as_[a-f0-9]{12})\/finder$/.exec(path);
+    if (match && method === "POST") {
+      const share = store.artifactShare(match[1]);
+      const folder = share ? artifacts.shareFolder(share.folderId) : null;
+      if (!share || !folder || !artifacts.localShares) throw new HttpError(404, "link non trovato");
+      if (folder.group ? !artifacts.canShareGroup(folder.path, user) : !artifacts.canReview(folder, user)) throw new HttpError(403, "apre i file di un link solo chi può cambiarlo");
+      await artifacts.syncLocalShares({ now: true });
+      const dir = artifacts.localShareDir(share.label);
+      if (!existsSync(dir)) throw new HttpError(409, "i file di questo link non sono ancora nel Finder");
+      // The server runs on this Mac as the person: the Finder opens on their screen.
+      if (process.platform === "darwin") spawn("/usr/bin/open", [dir], { stdio: "ignore", detached: true }).unref();
+      return send(res, 200, { ok: true, path: dir });
     }
     match = /^\/api\/artifacts\/shares\/(as_[a-f0-9]{12})$/.exec(path);
     if (match) {
@@ -2823,6 +2841,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       if (method === "PUT") return send(res, 200, artifacts.updateShare(share.id, await readJson(req, 32768), user));
       if (method === "DELETE") {
         store.deleteArtifactShare(share.id);
+        artifacts.syncLocalShares();
         artifacts.shareEvent(share, "deleted", by);
         activity({ type: "artifact", text: `${by.name} ha eliminato il link ${share.label}` });
         return send(res, 200, { ok: true });

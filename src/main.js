@@ -228,8 +228,9 @@ export function startCora(overrides = {}) {
   const shareSuffix = cfg.cloudUrl && cfg.cloudSpace ? `--${cfg.cloudSpace}.${new URL(cfg.cloudUrl).host}` : "";
   // A space that runs on this computer alone (the Mac app): links answer on <label>.cora.local here, their files sit in the Finder.
   const loopback = ["127.0.0.1", "localhost", "::1"].includes(String(cfg.host || "").toLowerCase());
+  let localSharesTimer = null;
   const localShares = !shareSuffix && !cfg.publicHost && loopback && cfg.localShares
-    ? { port: cfg.port, dir: cfg.localShareDir, names: new LocalNames({ domain: cfg.localShareDomain, port: cfg.port, log: activity }) }
+    ? { get port() { return web?.server?.address()?.port || cfg.port; }, dir: cfg.localShareDir, names: new LocalNames({ domain: cfg.localShareDomain, port: cfg.port, log: activity }) }
     : null;
   const artifacts = new Artifacts({
     store, home: cfg.home, boxes, companyBrain, log: activity, instanceUrl, shareSuffix, localShares,
@@ -241,7 +242,8 @@ export function startCora(overrides = {}) {
   if (localShares) {
     artifacts.syncLocalShares({ now: true });
     // Links that expire, folders that go: checked once a minute.
-    setInterval(() => artifacts.syncLocalShares(), 60000).unref();
+    localSharesTimer = setInterval(() => artifacts.syncLocalShares(), 60000);
+    localSharesTimer.unref();
   }
   const meet = new Meet({ store, boxes, googleConnector, voice, artifacts, log: activity, instanceUrl, timezone: cfg.timezone,
     notice: (channelId, text) => orchestrator.notice(channelId, text),
@@ -461,6 +463,8 @@ export function startCora(overrides = {}) {
   let slackCatalogTimer = null;
   const stop = async () => {
     stopping = true;
+    localShares?.names.close();
+    clearInterval(localSharesTimer);
     clearTimeout(catchUpTimer);
     clearTimeout(resumeFallback);
     clearInterval(botTimer);

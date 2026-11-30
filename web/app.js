@@ -9154,7 +9154,7 @@ function shareAccessChips(access) {
 }
 
 /** Who may open a link: anyone with it, whoever knows its password, or the people it names. */
-function shareAccessPicker(access = {}, { modes: offered = ["public", "people", "password"] } = {}) {
+function shareAccessPicker(access = {}, { modes: offered = ["public", "people", "password"], local = false } = {}) {
   const current = offered.includes(access.mode) ? access.mode : offered.includes("people") ? "people" : offered[0];
   // Addresses and domains are compared lowercase everywhere: they are written that way too.
   const emails = h("textarea", { name: "emails", rows: 2, placeholder: "giulia@cliente.it, mario@cliente.it", autocapitalize: "off", spellcheck: "false" }, (access.emails || []).join(", "));
@@ -9165,7 +9165,9 @@ function shareAccessPicker(access = {}, { modes: offered = ["public", "people", 
   // The team is in unless someone took it out of this link.
   const team = switchInput("members", "Anche il team", access.mode === "people" ? Boolean(access.members) : true, "chi può già entrare in questo pannello, senza scriverli uno per uno");
   const parts = {
-    public: h("p", { class: "notice warn" }, icon("globe"), h("span", {}, "Lo apre chiunque abbia il link, senza entrare da nessuna parte. Non finisce nei motori di ricerca, ma chi lo riceve può inoltrarlo.")),
+    public: local
+      ? h("p", { class: "notice" }, icon("monitor"), h("span", {}, "Si apre solo su questo computer, dove gira lo spazio: dagli altri dispositivi il link non risponde."))
+      : h("p", { class: "notice warn" }, icon("globe"), h("span", {}, "Lo apre chiunque abbia il link, senza entrare da nessuna parte. Non finisce nei motori di ricerca, ma chi lo riceve può inoltrarlo.")),
     people: h("div", { class: "stack-sm" },
       field("Indirizzi", emails, "chi può aprirlo, separati da virgole o a capo: entra con Google o con un link che gli arriva per email"),
       field("Domini aziendali", domains, "chiunque abbia un indirizzo di quel dominio (mai gmail.com e simili)"),
@@ -9178,7 +9180,7 @@ function shareAccessPicker(access = {}, { modes: offered = ["public", "people", 
     password.required = mode.value === "password" && !kept;
   };
   const modes = h("div", { class: "segmented share-modes", role: "radiogroup", "aria-label": tr("Chi può aprirlo") },
-    [["public", "Pubblico", "globe"], ["people", "Persone precise", "users"], ["password", "Con password", "key"]].filter(([key]) => offered.includes(key)).map(([key, text, name]) => h("button", { type: "button", role: "radio", class: key === mode.value ? "on" : "", "aria-checked": String(key === mode.value), onclick: (event) => {
+    [["public", local ? "Su questo computer" : "Pubblico", local ? "monitor" : "globe"], ["people", "Persone precise", "users"], ["password", "Con password", "key"]].filter(([key]) => offered.includes(key)).map(([key, text, name]) => h("button", { type: "button", role: "radio", class: key === mode.value ? "on" : "", "aria-checked": String(key === mode.value), onclick: (event) => {
       mode.value = key;
       for (const button of modes.children) { button.classList.toggle("on", button === event.currentTarget); button.setAttribute("aria-checked", String(button === event.currentTarget)); }
       show();
@@ -9338,7 +9340,7 @@ function artifactShares(data, dir = "", opts = {}) {
     const edit = data.canReview && share.status !== "revoked" ? btn("Modifica", { icon: "edit", cls: "sm ghost", title: "Chi può aprirlo", onclick: () => {
       const open = item.querySelector(".share-edit");
       if (open) return open.remove();
-      const access = shareAccessPicker(share.access);
+      const access = shareAccessPicker(share.access, data.localShares ? { modes: ["public", "password"], local: true } : {});
       const editor = h("form", { class: "share-edit stack" }, ...access.nodes,
         h("div", { class: "row" }, h("span", { class: "spacer" }), btn("Annulla", { cls: "sm ghost", onclick: () => editor.remove() }), btn("Salva", { icon: "check", cls: "sm primary", type: "submit" })));
       editor.addEventListener("submit", async (event) => {
@@ -9350,8 +9352,10 @@ function artifactShares(data, dir = "", opts = {}) {
     const item = h("li", { class: `share-row ${share.status}` },
       h("i", { class: `led${live ? " on" : share.status === "proposed" ? " busy" : ""}`, "aria-hidden": "true" }),
       h("div", { class: "grow share-text" },
-        h("div", { class: "row tight" }, live ? h("a", { class: "share-url", href: share.url, target: "_blank", rel: "noopener" }, raw(share.url.replace(/^https:\/\//, "").replace(/\/$/, ""))) : h("span", { class: "share-url" }, raw(share.url.replace(/^https:\/\//, "").replace(/\/$/, ""))), badge(label, cls), badge(share.view === "files" ? "File" : "Sito", "", share.view === "files" ? "folder" : "globe"), share.root ? badge(raw(`${share.root}/`), "", "folder") : null),
-        shareAccessChips(share.access),
+        h("div", { class: "row tight" }, live ? h("a", { class: "share-url", href: share.url, target: "_blank", rel: "noopener" }, raw(share.url.replace(/^https?:\/\//, "").replace(/\/$/, ""))) : h("span", { class: "share-url" }, raw(share.url.replace(/^https?:\/\//, "").replace(/\/$/, ""))), badge(label, cls), badge(share.view === "files" ? "File" : "Sito", "", share.view === "files" ? "folder" : "globe"), share.root ? badge(raw(`${share.root}/`), "", "folder") : null),
+        share.local ? null : shareAccessChips(share.access),
+        share.local && live && share.finder ? h("div", { class: "row tight share-finder" }, icon("folder"), h("span", { class: "mono small muted grow", title: share.finder }, raw(share.finder.replace(/^\/Users\/[^/]+/, "~"))),
+          btn("Mostra nel Finder", { icon: "external", cls: "sm ghost", onclick: async () => { await guard(api(`/api/artifacts/shares/${share.id}/finder`, { method: "POST" }), "Aperto nel Finder"); } })) : null,
         shareStats(data.activity?.[share.id], share.id, folder.id),
         h("small", {}, raw([
           share.createdBy?.name ? tr(share.status === "proposed" ? "chiesto da {name}" : "creato da {name}", { name: share.createdBy.name }) : "",
@@ -9375,7 +9379,7 @@ function artifactShares(data, dir = "", opts = {}) {
         for (const button of views.children) { button.classList.toggle("on", button === event.currentTarget); button.setAttribute("aria-checked", String(button === event.currentTarget)); }
       } }, icon(name), text)));
     const expiry = h("select", { name: "expiry", "aria-label": tr("Scadenza") }, [["0", "Non scade"], ["7", "Tra 7 giorni"], ["30", "Tra 30 giorni"], ["90", "Tra 90 giorni"]].map(([value, text]) => h("option", { value }, text)));
-    const access = shareAccessPicker();
+    const access = shareAccessPicker({}, data.localShares ? { modes: ["public", "password"], local: true } : {});
     form = h("form", { class: "share-new stack" },
       h("div", { class: "grid2" },
         field("Nome del link", h("div", { class: "share-host" }, label, suffix ? h("span", { class: "mono" }, raw(suffix)) : null), "lettere minuscole, cifre e trattini"),
@@ -9396,7 +9400,7 @@ function artifactShares(data, dir = "", opts = {}) {
     });
   }
   return [
-    form ? panel({ icon: "plus", title: "Nuovo link", hint: "Ogni link ha un indirizzo suo: pubblico, con una password, o solo per persone precise, che entrano con Google o con un link via email." }, form) : null,
+    form ? panel({ icon: "plus", title: "Nuovo link", hint: data.localShares ? "Lo spazio gira su questo computer: ogni link ha un indirizzo suo qui, e i suoi file sono anche nel Finder, in Cora › Condivisi." : "Ogni link ha un indirizzo suo: pubblico, con una password, o solo per persone precise, che entrano con Google o con un link via email." }, form) : null,
     panel({ icon: "link", title: "Link di condivisione" },
       rows.length ? h("ul", { class: "share-list" }, rows) : empty("link", folder.group ? "Ancora nessun link per questo livello." : "Ancora nessun link per questa cartella.")),
   ];
