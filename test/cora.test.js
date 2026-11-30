@@ -2216,7 +2216,10 @@ test("routine workspaces retain independent drafts and archive filters through r
     reminder.dispatch("click", { currentTarget: reminder });
     create.elements.runAt.value = "2050-01-01T09:00";
     sections[0].click();
-    const card = panel.app.querySelector(".routine");
+    const rows = panel.app.querySelectorAll(".routine");
+    assert.ok(rows[0].classList.contains("routine-builtin"), "the built-in automatic cleanup opens the list");
+    assert.equal(rows[0].querySelector(".routine-name").textContent, "Automatic cleanup");
+    const card = rows.find((node) => !node.classList.contains("routine-builtin"));
     const toggle = card.querySelector(".routine-toggle");
     assert.equal(toggle.querySelector(".routine-name").textContent, "Daily briefing");
     assert.ok(card.querySelector(".routine-detail").querySelector(".routine-actions"), "actions live inside the details");

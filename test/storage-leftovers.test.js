@@ -1,0 +1,92 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { sweepLeftovers } from "../src/storage-leftovers.js";
+import { knowledgeWorld } from "./knowledge-fixtures.js";
+
+const DAY = 86400000;
+const age = (path, days, now) => { const t = (now - days * DAY) / 1000; utimesSync(path, t, t); };
+
+function world(now) {
+  const root = mkdtempSync(join(tmpdir(), "cora-leftovers-"));
+  const backups = join(root, "backups"), cliWork = join(root, "cli-work");
+  mkdirSync(backups); mkdirSync(join(cliWork, "sub_9f06f82e18d6"), { recursive: true });
+  const files = {
+    nightly: join(backups, "cora-2026-11-01.db"), brain: join(backups, "brain-2026-11-01.json"),
+    oldRelease: join(backups, "buzz-pre-181-20261127T133323-cora.db"), freshRelease: join(backups, "fab-pre-main-20261130T150737-src.tgz"),
+    oldRun: join(cliWork, "dsh-02e35888a873.yml"), freshRun: join(cliWork, "mcp-527e8c5e4341.json"), other: join(cliWork, "notes.txt")
+  };
+  for (const [key, path] of Object.entries(files)) { writeFileSync(path, key.repeat(4096)); age(path, ["freshRelease", "freshRun"].includes(key) ? 0 : 10, now); }
+  const oldDir = join(backups, "radix-pre-not81-20261120T110843"); mkdirSync(oldDir); writeFileSync(join(oldDir, "src.tgz"), "x"); age(join(oldDir, "src.tgz"), 10, now); age(oldDir, 10, now);
+  // A release folder still being written: its own date is old, a file inside is new.
+  const busyDir = join(backups, "nico-pre-not150-20261120T110843"); mkdirSync(busyDir); writeFileSync(join(busyDir, "cora.db"), "x"); age(busyDir, 10, now);
+  const grok = join(cliWork, "sub_9f06f82e18d6", "grok-0123456789ab"); mkdirSync(join(grok, "bin"), { recursive: true });
+  writeFileSync(join(grok, "bin", "grok-1.2.3"), "g".repeat(65536)); age(join(grok, "bin", "grok-1.2.3"), 14, now); age(join(grok, "bin"), 14, now); age(grok, 14, now);
+  const liveGrok = join(cliWork, "sub_9f06f82e18d6", "grok-ba9876543210"); mkdirSync(liveGrok); writeFileSync(join(liveGrok, "prompt.md"), "p");
+  const outside = join(root, "outside"); mkdirSync(outside); writeFileSync(join(outside, "keep"), "k");
+  const link = join(cliWork, "sub_9f06f82e18d6", "gemini-aaaaaaaaaaaa"); symlinkSync(outside, link);
+  return { root, backups, cliWork, files, oldDir, busyDir, grok, liveGrok, outside, link };
+}
+
+test("nightly sweep deletes only old release backups and orphaned CLI run folders", () => {
+  const now = Date.now();
+  const w = world(now); try {
+    const preview = sweepLeftovers({ backups: w.backups, cliWork: w.cliWork, now, preview: true });
+    assert.equal(preview.backups.entries, 2);
+    assert.equal(preview.runs.entries, 2);
+    assert.ok(preview.runs.bytes >= 65536);
+    assert.ok(existsSync(w.files.oldRelease) && existsSync(w.grok));
+    const done = sweepLeftovers({ backups: w.backups, cliWork: w.cliWork, now });
+    assert.deepEqual([done.backups.entries, done.runs.entries], [2, 2]);
+    for (const gone of [w.files.oldRelease, w.oldDir, w.grok, w.files.oldRun]) assert.ok(!existsSync(gone), gone);
+    for (const kept of [w.files.nightly, w.files.brain, w.files.freshRelease, w.busyDir, w.files.freshRun, w.files.other, w.liveGrok, join(w.outside, "keep")]) assert.ok(existsSync(kept), kept);
+    assert.deepEqual(sweepLeftovers({ backups: w.backups, cliWork: w.cliWork, now }).backups, { entries: 0, bytes: 0 });
+    assert.throws(() => sweepLeftovers({ backups: w.backups, cliWork: w.cliWork, backupDays: 0 }), /retention/);
+    assert.deepEqual(sweepLeftovers({ backups: join(w.root, "none"), cliWork: join(w.root, "none"), now }).runs, { entries: 0, bytes: 0 });
+  } finally { rmSync(w.root, { recursive: true, force: true }); }
+});
+
+test("the nightly job runs the sweep and every agent page reports it", async t => {
+  const f = await knowledgeWorld({ timezone: "UTC" }); t.after(f.close);
+  const { store, scheduler } = f.app;
+  const storage = scheduler.storage;
+  await storage.pending;
+  const change = body => f.request(f.admin, "/api/storage", { method: "PUT", body });
+  for (const body of [{ releaseDays: 0 }, { releaseDays: 91 }, { leftovers: "yes" }]) assert.equal((await change(body)).status, 400);
+  const settings = (await change({ time: "13:10", releaseDays: 3, backups: false, grok: false, monitor: false })).data.settings;
+  assert.equal(settings.leftovers, true);
+  const backups = join(store.home, "backups"), cliWork = join(store.home, "cli-work");
+  mkdirSync(backups, { recursive: true }); mkdirSync(cliWork, { recursive: true });
+  const now = new Date("2026-11-30T13:10Z");
+  const release = join(backups, "buzz-pre-not113-20261126T093817-cora.db"), run = join(cliWork, "codex-0a5e9035ab77.txt");
+  writeFileSync(release, "r"); writeFileSync(run, "c");
+  age(release, 4, now.getTime()); age(run, 2, now.getTime());
+  const agent = store.createAgent({ name: "Nico", brainOwnerId: f.alice.user.id, tools: false, enabled: true });
+  const before = await f.request(f.alice, `/api/agents/${agent.id}/cleanup`);
+  assert.equal(before.status, 200);
+  assert.equal(before.data.space, null);
+  assert.equal(before.data.spaceEnabled, true);
+  // Released after tonight's backups already ran: the sweep still runs today, once.
+  store.setValue("storageSlots", { daily: "2026-11-30" });
+  scheduler.tick(new Date("2026-11-30T13:09Z"));
+  assert.equal(storage.running, null);
+  scheduler.tick(now);
+  assert.equal(storage.running.action, "leftovers");
+  await storage.pending;
+  scheduler.tick(new Date("2026-11-30T13:11Z"));
+  assert.equal(storage.running, null);
+  assert.deepEqual(store.value("storageSlots"), { daily: "2026-11-30", leftovers: "2026-11-30" });
+  assert.ok(!existsSync(release) && !existsSync(run));
+  assert.deepEqual(readdirSync(cliWork), []);
+  const after = (await f.request(f.alice, `/api/agents/${agent.id}/cleanup`)).data;
+  assert.deepEqual([after.space.backups.entries, after.space.runs.entries, after.time, after.releaseDays], [1, 1, "13:10", 3]);
+  assert.equal(after.space.error, "");
+  assert.equal((await f.request(f.admin, "/api/storage/run", { method: "POST", body: { action: "leftovers", preview: true } })).status, 202);
+  await storage.pending;
+  assert.equal(storage.status().last.leftovers.preview, true);
+  assert.equal((await change({ leftovers: false })).data.settings.leftovers, false);
+  assert.equal((await f.request(f.alice, `/api/agents/${agent.id}/cleanup`)).data.spaceEnabled, false);
+  assert.ok([403, 404].includes((await f.request(f.alice, "/api/agents/nobody/cleanup")).status));
+});

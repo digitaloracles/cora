@@ -1,4 +1,5 @@
 import { DesktopCache } from "./desktop-cache.js";
+import { runProcess } from "./box.js";
 import { execFile } from "node:child_process";
 import { existsSync } from "node:fs";
 import { readFile, statfs } from "node:fs/promises";
@@ -10,8 +11,9 @@ import { TRACES_KEPT_PER_AGENT } from "./store.js";
 
 const exec = promisify(execFile);
 const script = name => fileURLToPath(new URL(name, import.meta.url));
-const defaults = { automatic: true, desktopCache: true, time: "05:20", backups: true, keep: 7, grok: false, monitor: false, sampleDays: 31, turns: TRACES_KEPT_PER_AGENT };
-const actions = ["backups", "grok", "monitor"];
+const defaults = { automatic: true, desktopCache: true, time: "05:20", backups: true, keep: 7, leftovers: true, releaseDays: 3, grok: false, monitor: false, sampleDays: 31, turns: TRACES_KEPT_PER_AGENT };
+const actions = ["backups", "leftovers", "grok", "monitor"];
+const daily = ["backups", "leftovers", "grok"];
 
 function invalid(message, status = 400) { return Object.assign(new Error(message), { status }); }
 
@@ -48,6 +50,29 @@ export class StorageMaintenance {
     return { settings: this.settings(), timezone: this.timezone, running: this.running, last: this.store.value("storageLast", {}), hours: this.store.value("storageHours", []) };
   }
 
+  // What runs on its own for one agent: its desktop's daily cache cleanup and the space's nightly sweep.
+  async agentCleanup(agent) {
+    const settings = this.settings();
+    const last = this.store.value("storageLast", {});
+    let desktop = null;
+    if (!agent.sealed && this.boxes) {
+      const read = await runProcess(this.docker, this.boxes.execArgs(agent.id, ["sh", "-c", 'cat "$HOME/.local/state/cora/desktop-cache.json"']), { timeoutMs: 10000, maxBytes: 16384 }).catch(() => null);
+      try {
+        const receipt = read?.code === 0 ? JSON.parse(read.stdout.toString()) : null;
+        if (receipt) {
+          const parts = Object.values(receipt.categories || {});
+          desktop = { completed: receipt.completed * 1000, files: parts.reduce((n, c) => n + (c.files || 0), 0), bytes: parts.reduce((n, c) => n + (c.allocated || 0), 0) };
+        }
+      } catch {}
+    }
+    const space = last.leftovers && { at: last.leftovers.at, preview: last.leftovers.preview, error: last.leftovers.error || "", ...(last.leftovers.result || {}) };
+    return {
+      desktopEnabled: settings.desktopCache, desktop,
+      spaceEnabled: settings.automatic && settings.leftovers, time: settings.time, timezone: this.timezone, releaseDays: settings.releaseDays,
+      space: space || null, running: this.running?.action === "leftovers"
+    };
+  }
+
   sample(hour) {
     if (!/^\d{4}-\d{2}-\d{2}T\d{2}$/.test(hour)) throw invalid("Invalid measurement hour");
     const sample = this.store.value("storageSample:" + hour);
@@ -65,8 +90,8 @@ export class StorageMaintenance {
         if (!Number.isInteger(value) || value < 1 || value > 90) throw invalid("Keep between 1 and 90 days of measurements");
       } else if (key === "turns") {
         if (!Number.isInteger(value) || (value !== 0 && (value < 50 || value > 100000))) throw invalid("Keep every turn (0) or between 50 and 100000 turns per agent");
-      } else if (key === "keep") {
-        if (!Number.isInteger(value) || value < 1 || value > 90) throw invalid("Keep between 1 and 90 backups");
+      } else if (key === "keep" || key === "releaseDays") {
+        if (!Number.isInteger(value) || value < 1 || value > 90) throw invalid(key === "keep" ? "Keep between 1 and 90 backups" : "Keep release backups between 1 and 90 days");
       } else if (typeof value !== "boolean") throw invalid("Expected a switch");
     }
     this.store.setValue("storagePolicy", { ...this.settings(), ...patch });
@@ -84,10 +109,10 @@ export class StorageMaintenance {
     const due = [];
     // Before the owner configures a policy, retain the original nightly backup behavior.
     const ready = this.store.value("storagePolicy") || existsSync(join(this.home, "backups", `cora-${day}.db`));
-    if (ready && time >= policy.time && slots.daily !== day && (policy.backups || policy.grok)) {
-      slots.daily = day;
-      due.push(...["backups", "grok"].filter(key => policy[key]));
-    }
+    // The sweep keeps its own slot, so a release after the nightly hour still runs it the same day.
+    const pending = ready && time >= policy.time ? daily.filter(key => policy[key] && (key === "leftovers" ? slots.leftovers : slots.daily) !== day) : [];
+    for (const key of pending) slots[key === "leftovers" ? "leftovers" : "daily"] = day;
+    due.push(...pending);
     const hour = day + " " + time.slice(0, 2);
     if (policy.monitor && time.slice(3) >= policy.time.slice(3) && slots.hourly !== hour) {
       slots.hourly = hour;
@@ -124,6 +149,10 @@ export class StorageMaintenance {
           report.result = await jsonCommand(process.execPath, ["--disable-warning=ExperimentalWarning", script("./storage-backup-worker.js"), JSON.stringify({
             folder: join(this.home, "backups"), day: expectedDay, timezone: this.timezone,
             keep: settings.keep, brain: this.brainEnabled(), preview
+          })]);
+        } else if (action === "leftovers") {
+          report.result = await jsonCommand(process.execPath, ["--disable-warning=ExperimentalWarning", script("./storage-leftovers-worker.js"), JSON.stringify({
+            backups: join(this.home, "backups"), cliWork: join(this.home, "cli-work"), backupDays: settings.releaseDays, now: now.getTime(), preview
           })]);
         } else if (action === "grok") {
           report.result = await jsonCommand("python3", ["-I", script("./storage-grok.py"), join(this.home, "cli-work"), preview ? "preview" : "apply", join(this.home, "storage-grok.json")]);

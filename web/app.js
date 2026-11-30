@@ -5774,6 +5774,54 @@ function taskTime(iso) {
   return new Intl.DateTimeFormat(LOCALE, { timeZone: S.data.timezone, year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", timeZoneName: "short" }).format(new Date(iso));
 }
 
+// Built in, never written by the agent: its desktop cleans its own caches every day, and the space sweeps
+// old release backups and the folders CLI turns leave behind every night.
+function cleanupRow(agent) {
+  const detailsId = `routine-detail-cleanup-${agent.id}`;
+  const state = h("span", { class: "routine-state" }, tr("lettura…"));
+  const when = h("span", {});
+  const dot = h("span", { class: "routine-dot", "aria-hidden": "true" });
+  const facts = h("dl", { class: "routine-facts" });
+  const detail = h("div", { class: "routine-detail", id: detailsId, hidden: true },
+    h("div", { class: "routine-block" }, h("span", {}, "Compito"), h("pre", {}, tr("Automatica, la esegue Cora: ogni giorno il desktop dell'agente elimina le cache Go e Babel inutilizzate da oltre sette giorni; ogni notte lo space elimina i backup di rilascio più vecchi della conservazione scelta e le cartelle temporanee dei turni rimaste orfane. Le copie notturne e il lavoro dell'agente restano al loro posto."))),
+    facts,
+    S.data.currentUser?.role === "owner" ? h("div", { class: "routine-actions" }, h("a", { class: "btn sm", href: "#/settings/pulizia" }, tr("Impostazioni"))) : null);
+  const toggle = h("button", { type: "button", class: "routine-toggle", title: "Compito e ultimo risultato", "aria-expanded": "false", "aria-controls": detailsId, onclick: () => {
+    const open = toggle.getAttribute("aria-expanded") !== "true";
+    toggle.setAttribute("aria-expanded", String(open));
+    detail.hidden = !open;
+    article.classList.toggle("open", open);
+  } },
+    dot,
+    h("span", { class: "routine-main" },
+      h("b", { class: "routine-name" }, tr("Pulizia automatica")),
+      h("span", { class: "routine-times" }, state, when, h("span", { class: "routine-where" }, tr("Integrata in Cora")))),
+    icon("next"));
+  const article = h("article", { class: "routine routine-builtin" }, toggle, detail);
+  api(`/api/agents/${agent.id}/cleanup`).then((data) => {
+    const on = data.desktopEnabled || data.spaceEnabled;
+    const failed = Boolean(data.space?.error);
+    state.textContent = tr(failed ? "errore" : on ? "attiva" : "spenta");
+    state.className = `routine-state ${failed ? "err" : on ? "ok" : "off"}`;
+    dot.className = `routine-dot ${failed ? "err" : on ? "ok" : "off"}`;
+    article.classList.toggle("paused", !on);
+    when.textContent = data.spaceEnabled ? tr("ogni notte alle {time}", { time: data.time }) : "";
+    const rows = [];
+    if (data.desktop) rows.push(h("dt", {}, "Desktop"), h("dd", {}, fmtTime(new Date(data.desktop.completed).toISOString(), true), " · ",
+      tr("{count} file · {size}", { count: data.desktop.files, size: fmtBytes(data.desktop.bytes) })));
+    else rows.push(h("dt", {}, "Desktop"), h("dd", {}, tr(data.desktopEnabled ? "nessun giro ancora registrato" : "spenta")));
+    if (data.space?.error) rows.push(h("dt", {}, "Space"), h("dd", {}, fmtTime(data.space.at, true), " · ", raw(data.space.error)));
+    else if (data.space?.backups) rows.push(h("dt", {}, "Space"), h("dd", {}, fmtTime(data.space.at, true), data.space.preview ? [" · ", tr("Anteprima")] : null, " · ",
+      tr("{backups} backup di rilascio · {runs} cartelle temporanee · {size}", { backups: data.space.backups.entries, runs: data.space.runs.entries, size: fmtBytes(data.space.backups.bytes + data.space.runs.bytes) })));
+    else rows.push(h("dt", {}, "Space"), h("dd", {}, tr(data.spaceEnabled ? "primo giro stanotte alle {time}" : "spenta", { time: data.time })));
+    facts.replaceChildren(...rows);
+  }).catch((error) => {
+    state.textContent = tr("non disponibile");
+    facts.replaceChildren(h("dt", {}, "Stato"), h("dd", {}, raw(error.message)));
+  });
+  return article;
+}
+
 async function routineTab(agent, routines) {
   const params = new URLSearchParams(location.hash.split("?")[1] || "");
   const editing = params.get("edit");
@@ -5838,9 +5886,10 @@ async function routineTab(agent, routines) {
     return article;
   });
   const taskList = h("div", { class: "routine-list" });
+  const cleanup = cleanupRow(agent);
   function drawTasks() {
     const rows = items();
-    taskList.replaceChildren(...(rows.length ? rows : [empty("clock", "Nessuna attività in programma. Apri Nuova attività per crearne una.")]));
+    taskList.replaceChildren(cleanup, ...(rows.length ? rows : [empty("clock", "Nessuna attività in programma. Apri Nuova attività per crearne una.")]));
     const tab = [...document.querySelectorAll(".tabs a")].find((node) => node.getAttribute("href") === base);
     const count = tab?.querySelector(".count");
     if (!rows.length) count?.remove();
@@ -11262,6 +11311,7 @@ function storagePane() {
     };
     const time = h("input", { type: "time", required: true, value: settings.time, "aria-label": "Ora della pulizia", onchange: () => time.reportValidity() && save("time", time.value) });
     const keep = h("input", { type: "number", min: 1, max: 90, required: true, value: String(settings.keep), "aria-label": "Copie per tipo", onchange: () => keep.reportValidity() && save("keep", keep.valueAsNumber) });
+    const releaseDays = h("input", { type: "number", min: 1, max: 90, required: true, value: String(settings.releaseDays), "aria-label": "Giorni dei backup di rilascio", onchange: () => releaseDays.reportValidity() && save("releaseDays", releaseDays.valueAsNumber) });
     const days = h("input", { type: "number", min: 1, max: 90, required: true, value: String(settings.sampleDays), "aria-label": "Giorni di storico", onchange: () => days.reportValidity() && save("sampleDays", days.valueAsNumber) });
     const allTurns = h("input", { type: "checkbox", role: "switch", "aria-label": "Conserva tutti i turni", checked: settings.turns === 0, onchange: () => save("turns", allTurns.checked ? 0 : 300) });
     const turns = h("input", { type: "number", min: 50, max: 100000, step: 1, required: true, value: String(settings.turns || 300), "aria-label": "Turni per agente", onchange: () => turns.reportValidity() && save("turns", turns.valueAsNumber) });
@@ -11273,6 +11323,8 @@ function storagePane() {
       setRow("Ora della pulizia", timezone, time),
       toggle("backups", "Ruota i backup", "Conserva le copie notturne verificate. Le copie di rilascio sono escluse."),
       setRow("Copie per tipo", "Da 1 a 90 per database e Brain. Se la verifica fallisce, Cora conserva tutto.", keep),
+      toggle("leftovers", "Backup di rilascio e cartelle temporanee", "Elimina ogni notte i backup fatti prima dei rilasci più vecchi dei giorni scelti e le cartelle lasciate dai turni dei CLI interrotti. Le copie notturne restano."),
+      setRow("Giorni dei backup di rilascio", "Da 1 a 90.", releaseDays),
       toggle("grok", "Deduplica Grok", "Su Btrfs condivide i blocchi identici mantenendo ogni eseguibile al suo posto."),
       toggle("monitor", "Misura lo spazio ogni ora", "Usa il minuto scelto sopra per misurare host e desktop degli agenti."),
       setRow("Giorni di storico", "Conserva una misura dello spazio per ora.", days)));
@@ -11291,6 +11343,7 @@ function storagePane() {
         info.push(h("small", { class: "muted" }, raw(new Date(report.at).toLocaleString()), " · ", report.preview ? "Anteprima" : "Esecuzione"));
         if (report.error) info.push(h("p", { class: "notice warn" }, raw(report.error)));
         else if (action === "backups") info.push(tr("{count} copie verificate · {expired} oltre il limite · {size}", { count: r.validated, expired: r.expired, size: fmtBytes(r.bytes) }));
+        else if (action === "leftovers") info.push(tr("{backups} backup di rilascio · {runs} cartelle temporanee · {size}", { backups: r.backups.entries, runs: r.runs.entries, size: fmtBytes(r.backups.bytes + r.runs.bytes) }));
         else if (action === "grok") info.push(r.supported ? tr("{count} copie identiche", { count: r.copies }) : tr("Deduplicazione disponibile sui volumi Btrfs con eseguibili Grok."));
         else {
           info.push(tr("{size} disponibili · {count} desktop misurati", { size: fmtBytes(r.available), count: Object.keys(r.scopes).length - 1 }));
@@ -11318,7 +11371,7 @@ function storagePane() {
       return setRow(label, "", h("div", { class: "stack-sm" }, actions, ...info), { stack: true });
     };
     root.replaceChildren(policy, panel({ title: "Operazioni manuali", icon: "sliders", hint: "Avvia una singola operazione e controlla il risultato." },
-      setRows(task("backups", "Backup notturni"), task("grok", "Eseguibili Grok"), task("monitor", "Spazio disco"))));
+      setRows(task("backups", "Backup notturni"), task("leftovers", "Backup di rilascio e cartelle temporanee"), task("grok", "Eseguibili Grok"), task("monitor", "Spazio disco"))));
     if (running) poll = setTimeout(() => { if (active()) load(); }, 1000);
   }
   root.load = load;

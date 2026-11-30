@@ -1027,6 +1027,12 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       if (user.role !== "owner") throw new HttpError(403, "Solo il proprietario verifica i domini email.");
       return send(res, 200, await mailDomains.checkDomain(mailDomain[1], { verify: mailDomain[2] === "verify" }));
     }
+    const agentCleanup = /^\/api\/agents\/([\w-]+)\/cleanup$/.exec(path);
+    if (agentCleanup && method === "GET") {
+      const agent = store.agent(agentCleanup[1]);
+      if (!agent) throw new HttpError(404, "Agente non trovato.");
+      return send(res, 200, await storage.agentCleanup(agent));
+    }
     const agentMailbox = /^\/api\/agents\/([\w-]+)\/mailbox$/.exec(path);
     if (agentMailbox) {
       const agent = store.agent(agentMailbox[1]);
