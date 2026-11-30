@@ -294,7 +294,23 @@ code { font: 400 12px/1 var(--mono); color: var(--amber); background: var(--well
 .side-thread:hover { background: color-mix(in srgb, var(--tint) 7%, transparent); }
 .side-thread.active { background: color-mix(in srgb, var(--side-tint) 12%, transparent); box-shadow: inset 2px 0 0 var(--amber); }
 .side-thread.closed { opacity: 0.6; }
-.side-row { position: relative; }
+.side-row { position: relative; border-radius: var(--r-sm); }
+.side-row[draggable="true"] { -webkit-user-drag: element; }
+.side-row.dragged { opacity: 0.35; }
+.side-row.drop-before::before, .side-row.drop-after::after {
+  content: ""; position: absolute; left: 8px; right: 8px; height: 2px; border-radius: 2px; background: var(--amber); pointer-events: none;
+}
+.side-row.drop-before::before { top: -1px; }
+.side-row.drop-after::after { bottom: -1px; }
+.side-pins { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
+.side-pins[hidden] { display: none; }
+.side-pin-list { flex: 0 0 auto; max-height: 38vh; }
+.side-pin-hint { display: none; margin: 0; padding: 10px 8px; border: 1px dashed color-mix(in srgb, var(--amber) 55%, transparent); border-radius: var(--r-sm); color: var(--faint); font-size: 12px; text-align: center; }
+.side-threads.dragging:not(.has-pins) .side-pins { display: flex; }
+.side-threads.dragging:not(.has-pins) .side-pins .side-threads-head { display: none; }
+.side-threads.dragging:not(.has-pins) .side-pin-hint { display: block; }
+.side-pins.drop-on .side-pin-hint { color: var(--text); background: color-mix(in srgb, var(--amber) 10%, transparent); border-style: solid; }
+.side-thread-list.drop-on { background: color-mix(in srgb, var(--tint) 5%, transparent); border-radius: var(--r-sm); }
 .side-thread-hide {
   position: absolute; top: 50%; right: 6px; transform: translateY(-50%); display: grid; place-items: center; width: 24px; height: 24px; padding: 0;
   border: 0; border-radius: 6px; background: none; color: var(--faint); cursor: pointer; opacity: 0; pointer-events: none;

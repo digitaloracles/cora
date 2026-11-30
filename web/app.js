@@ -275,6 +275,9 @@ const ICONS = {
   maximize: '<path d="M8 3.5H3.5V8M16 3.5h4.5V8M8 20.5H3.5V16M16 20.5h4.5V16"/>',
   search: '<circle cx="11" cy="11" r="7"/><path d="m20.5 20.5-4.5-4.5"/>',
   eye: '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
+  "pin-off": '<path d="M12 16.5V22M15 9.5l-1-6H8M9.6 9.1 5.5 14v2h10.5M18.5 14l-.9-1.1M3 3l18 18"/>',
+  "arrow-up": '<path d="M12 19.5v-15M5.5 11 12 4.5l6.5 6.5"/>',
+  "arrow-down": '<path d="M12 4.5v15M5.5 13l6.5 6.5 6.5-6.5"/>',
   "eye-off": '<path d="M10.6 5.1A10.7 10.7 0 0 1 12 5c6.4 0 10 7 10 7a17.6 17.6 0 0 1-2.9 3.9M6.6 6.6C3.7 8.5 2 12 2 12s3.6 7 10 7a9.7 9.7 0 0 0 5.4-1.6M9.9 9.9a3 3 0 0 0 4.2 4.2M3 3l18 18"/>',
   code: '<path d="M16 18l6-6-6-6M8 6l-6 6 6 6"/>',
   globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>',
@@ -6371,19 +6374,23 @@ function sideThreadMark(thread) {
 function sideThreads() {
   if (!S.side) {
     const list = h("div", { class: "side-thread-list" });
+    const pinList = h("div", { class: "side-thread-list side-pin-list" });
+    const pinHint = h("p", { class: "side-pin-hint" }, tr("Rilascia qui per fissarlo in alto"));
+    const pinBox = h("div", { class: "side-pins", hidden: true }, h("div", { class: "side-threads-head" }, h("span", { class: "label" }, "Fissati")), pinHint, pinList);
     const search = h("input", { type: "search", class: "side-search", placeholder: tr("Cerca nei thread"), "aria-label": tr("Cerca nei thread"), autocomplete: "off", maxlength: "100" });
     const none = h("p", { class: "side-none", hidden: true });
+    const latestHead = h("div", { class: "side-threads-head" }, h("span", { class: "label" }, "Ultimi thread"), h("a", { href: "#/thread" }, "Tutti"));
     const node = h("section", { class: "side-threads", "aria-label": tr("Ultimi thread") },
       btn("Nuovo thread", { icon: "plus", href: "#/chat/new", cls: "primary side-new" }),
       h("label", { class: "side-search-box" }, icon("search"), search),
-      h("div", { class: "side-threads-head" }, h("span", { class: "label" }, "Ultimi thread"), h("a", { href: "#/thread" }, "Tutti")),
-      list, none);
-    S.side = { node, list, search, none, items: null, timer: 0 };
+      pinBox, latestHead, list, none);
+    S.side = { node, list, pinList, pinBox, latestHead, search, none, items: null, timer: 0 };
     search.addEventListener("input", paintSideThreads);
     search.addEventListener("keydown", (event) => {
       if (event.key === "Escape") { search.value = ""; paintSideThreads(); }
-      if (event.key === "Enter") { event.preventDefault(); list.querySelector("a")?.click(); }
+      if (event.key === "Enter") { event.preventDefault(); node.querySelector(".side-thread")?.click(); }
     });
+    sideThreadDrops();
     setInterval(() => { if (!document.hidden && S.data) void refreshSideThreads(); }, 30000).unref?.();
   }
   paintSideThreads();
@@ -6407,6 +6414,32 @@ function pingSideThreads(entry) {
   S.side.timer = setTimeout(() => void refreshSideThreads(), 800);
 }
 
+function sidePinned() {
+  return (S.side?.items || []).filter((thread) => thread.pin !== undefined).sort((a, b) => a.pin - b.pin);
+}
+
+function sideThreadRow(thread, here) {
+  const href = sideThreadHref(thread);
+  const active = here === href;
+  const pinned = thread.pin !== undefined;
+  const label = pinned ? tr("Stacca {name}", { name: thread.name }) : thread.hidden ? tr("Mostra di nuovo {name}", { name: thread.name }) : tr("Nascondi {name}", { name: thread.name });
+  const row = h("div", { class: "side-row", draggable: "true", "data-id": thread.id, oncontextmenu: (event) => { event.preventDefault(); sideThreadMenu(thread, event.clientX, event.clientY); } },
+    h("a", { class: `side-thread${active ? " active" : ""}${!pinned && (thread.closed || thread.hidden) ? " closed" : ""}`, href, title: thread.name, draggable: "false", "aria-current": active ? "page" : null },
+      sideThreadMark(thread),
+      h("span", { class: "grow" }, h("b", {}, raw(thread.name)), h("small", {}, raw(sideThreadPlace(thread)))),
+      thread.working ? h("span", { class: "typing", title: tr("Sta rispondendo") }, h("i"), h("i"), h("i")) : null),
+    h("button", { type: "button", class: "side-thread-hide", title: label, "aria-label": label, onclick: () => void (pinned ? pinSideThread(thread, false) : hideSideThread(thread, !thread.hidden)) }, icon(pinned ? "pin-off" : thread.hidden ? "eye" : "close")));
+  row.addEventListener("dragstart", (event) => {
+    closeSideThreadMenu();
+    S.side.drag = { id: thread.id, pinned };
+    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.setData("text/plain", thread.name);
+    requestAnimationFrame(() => { row.classList.add("dragged"); S.side.node.classList.add("dragging"); });
+  });
+  row.addEventListener("dragend", () => sideDragEnd());
+  return row;
+}
+
 function paintSideThreads() {
   const side = S.side;
   if (!side) return;
@@ -6414,31 +6447,139 @@ function paintSideThreads() {
     if (!side.list.firstChild) side.list.replaceChildren(skeleton("rows"));
     return;
   }
+  if (side.drag) { side.repaint = true; return; }
   const words = plainText(side.search.value).split(/\s+/).filter(Boolean);
-  // A closed or hidden thread leaves the latest threads; a search still finds it, and a new message brings it back.
-  const open = side.items.filter((thread) => !thread.closed && !thread.hidden);
+  // Pinned threads stay on top in the person's order; a closed or hidden thread leaves the latest threads,
+  // a search still finds it, and a new message brings it back.
+  const pins = words.length ? [] : sidePinned();
+  const open = side.items.filter((thread) => thread.pin === undefined && !thread.closed && !thread.hidden);
   const matching = (words.length ? side.items : open).filter((thread) => !words.length || words.every((word) => plainText([thread.name, thread.parentName, sideThreadPlace(thread), ...thread.agents.map((agent) => agent.name)].join(" ")).includes(word)));
   const shown = matching.slice(0, words.length ? 40 : 14);
   const here = location.hash.split("?")[0];
   // Drawn again only when what it shows changed: a refresh that brings nothing new leaves the list alone.
-  const sig = JSON.stringify([shown, here]);
+  const sig = JSON.stringify([pins, shown, here]);
   if (sig !== side.sig) {
     side.sig = sig;
-    side.list.replaceChildren(...shown.map((thread) => {
-      const href = sideThreadHref(thread);
-      const active = here === href;
-      const label = thread.hidden ? tr("Mostra di nuovo {name}", { name: thread.name }) : tr("Nascondi {name}", { name: thread.name });
-      return h("div", { class: "side-row", oncontextmenu: (event) => { event.preventDefault(); sideThreadMenu(thread, event.clientX, event.clientY); } },
-        h("a", { class: `side-thread${active ? " active" : ""}${thread.closed || thread.hidden ? " closed" : ""}`, href, title: thread.name, "aria-current": active ? "page" : null },
-          sideThreadMark(thread),
-          h("span", { class: "grow" }, h("b", {}, raw(thread.name)), h("small", {}, raw(sideThreadPlace(thread)))),
-          thread.working ? h("span", { class: "typing", title: tr("Sta rispondendo") }, h("i"), h("i"), h("i")) : null),
-        h("button", { type: "button", class: "side-thread-hide", title: label, "aria-label": label, onclick: () => void hideSideThread(thread, !thread.hidden) }, icon(thread.hidden ? "eye" : "close")));
-    }));
+    side.pinList.replaceChildren(...pins.map((thread) => sideThreadRow(thread, here)));
+    side.list.replaceChildren(...shown.map((thread) => sideThreadRow(thread, here)));
   }
-  side.node.classList.toggle("no-threads", !open.length && !words.length);
-  side.none.hidden = Boolean(shown.length);
+  side.pinBox.hidden = !pins.length;
+  side.node.classList.toggle("has-pins", Boolean(pins.length));
+  side.node.classList.toggle("no-threads", !open.length && !pins.length && !words.length);
+  side.latestHead.hidden = !open.length && !words.length && Boolean(pins.length);
+  side.none.hidden = Boolean(shown.length) || (!words.length && Boolean(pins.length));
   side.none.textContent = tr(words.length ? "Nessun thread con questo nome." : "Ancora nessun thread: aprine uno.");
+}
+
+/** Save the pinned order: optimistic, and back to the server's truth when it refuses. */
+async function saveSidePins(body, ok) {
+  paintSideThreads();
+  const result = await guard(api("/api/side-threads/pinned", { method: "POST", body }), ok);
+  if (!result) { void refreshSideThreads(); return; }
+  const order = new Map(result.pinned.map((id, index) => [id, index]));
+  for (const item of S.side.items || []) {
+    if (order.has(item.id)) item.pin = order.get(item.id);
+    else delete item.pin;
+  }
+  paintSideThreads();
+}
+
+/** Pin a thread on top of the sidebar (at index, default the end), or unpin it. */
+function pinSideThread(thread, pinned, index) {
+  closeSideThreadMenu();
+  const item = S.side?.items?.find((entry) => entry.id === thread.id);
+  if (!item) return;
+  const ids = sidePinned().map((entry) => entry.id).filter((id) => id !== thread.id);
+  if (pinned) { ids.splice(index ?? ids.length, 0, thread.id); delete item.hidden; }
+  for (const entry of S.side.items) if (ids.includes(entry.id)) entry.pin = ids.indexOf(entry.id);
+  if (!pinned) delete item.pin;
+  void saveSidePins({ id: thread.id, pinned, index }, pinned ? tr("«{name}» fissato in alto", { name: thread.name }) : tr("«{name}» staccato", { name: thread.name }));
+}
+
+/** A new order for the pinned threads. */
+function orderSidePins(ids) {
+  for (const entry of S.side.items) if (ids.includes(entry.id)) entry.pin = ids.indexOf(entry.id);
+  void saveSidePins({ ids });
+}
+
+function moveSidePin(thread, by) {
+  closeSideThreadMenu();
+  const ids = sidePinned().map((entry) => entry.id);
+  const from = ids.indexOf(thread.id);
+  const to = from + by;
+  if (from < 0 || to < 0 || to >= ids.length) return;
+  ids.splice(to, 0, ...ids.splice(from, 1));
+  orderSidePins(ids);
+}
+
+function sideDropMarks() {
+  for (const node of S.side.node.querySelectorAll(".drop-before, .drop-after, .drop-on")) node.classList.remove("drop-before", "drop-after", "drop-on");
+}
+
+function sideDragEnd() {
+  const side = S.side;
+  if (!side?.drag) return;
+  side.drag = null;
+  side.node.classList.remove("dragging");
+  side.node.querySelector(".side-row.dragged")?.classList.remove("dragged");
+  sideDropMarks();
+  if (side.repaint) { side.repaint = false; side.sig = ""; paintSideThreads(); }
+}
+
+/** Where a dragged thread lands among the pinned ones: before the first row whose middle is below the pointer. */
+function sidePinIndex(y) {
+  const rows = [...S.side.pinList.querySelectorAll(".side-row:not(.dragged)")];
+  const index = rows.findIndex((row) => { const box = row.getBoundingClientRect(); return y < box.top + box.height / 2; });
+  return { rows, index: index < 0 ? rows.length : index };
+}
+
+/** Drag and drop: into the pinned threads to pin or reorder, back to the latest threads to unpin. */
+function sideThreadDrops() {
+  const { pinBox, list, node } = S.side;
+  const overPins = (event) => {
+    if (!S.side.drag) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "move";
+    sideDropMarks();
+    const { rows, index } = sidePinIndex(event.clientY);
+    if (!rows.length) pinBox.classList.add("drop-on");
+    else if (index < rows.length) rows[index].classList.add("drop-before");
+    else rows[rows.length - 1].classList.add("drop-after");
+  };
+  for (const target of [pinBox, node.querySelector(".side-search-box")]) {
+    target.addEventListener("dragover", overPins);
+    target.addEventListener("drop", (event) => {
+      const drag = S.side.drag;
+      if (!drag) return;
+      event.preventDefault();
+      const { index } = target === pinBox ? sidePinIndex(event.clientY) : { index: 0 };
+      const thread = S.side.items.find((entry) => entry.id === drag.id);
+      sideDragEnd();
+      if (!thread) return;
+      if (!drag.pinned) return pinSideThread(thread, true, index);
+      const ids = sidePinned().map((entry) => entry.id).filter((id) => id !== drag.id);
+      ids.splice(index, 0, drag.id);
+      orderSidePins(ids);
+    });
+  }
+  for (const target of [list, S.side.latestHead]) {
+    target.addEventListener("dragover", (event) => {
+      if (!S.side.drag?.pinned) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "move";
+      sideDropMarks();
+      list.classList.add("drop-on");
+    });
+    target.addEventListener("drop", (event) => {
+      const drag = S.side.drag;
+      if (!drag?.pinned) return;
+      event.preventDefault();
+      const thread = S.side.items.find((entry) => entry.id === drag.id);
+      sideDragEnd();
+      if (thread) pinSideThread(thread, false);
+    });
+  }
+  node.addEventListener("dragleave", (event) => { if (!node.contains(event.relatedTarget)) sideDropMarks(); });
 }
 
 /** Hide a thread from the latest threads (only for this person) or show it again; a new message from someone brings it back anyway. */
@@ -6464,9 +6605,16 @@ function closeSideThreadMenu() {
 /** Right click on a thread of the sidebar: a small menu at the pointer. */
 function sideThreadMenu(thread, x, y) {
   closeSideThreadMenu();
-  const choose = h("button", { type: "button", role: "menuitem", onclick: () => void hideSideThread(thread, !thread.hidden) },
-    icon(thread.hidden ? "eye" : "eye-off"), h("span", {}, tr(thread.hidden ? "Mostra di nuovo" : "Nascondi")));
-  const node = h("div", { class: "side-thread-menu", role: "menu", "aria-label": thread.name }, choose);
+  const pinned = thread.pin !== undefined;
+  const count = sidePinned().length;
+  const item = (name, label, onclick) => h("button", { type: "button", role: "menuitem", onclick }, icon(name), h("span", {}, tr(label)));
+  const items = [
+    item(pinned ? "pin-off" : "pin", pinned ? "Stacca" : "Fissa in alto", () => pinSideThread(thread, !pinned)),
+    pinned && thread.pin > 0 ? item("arrow-up", "Sposta su", () => moveSidePin(thread, -1)) : null,
+    pinned && thread.pin < count - 1 ? item("arrow-down", "Sposta giù", () => moveSidePin(thread, 1)) : null,
+    pinned ? null : item(thread.hidden ? "eye" : "eye-off", thread.hidden ? "Mostra di nuovo" : "Nascondi", () => void hideSideThread(thread, !thread.hidden)),
+  ].filter(Boolean);
+  const node = h("div", { class: "side-thread-menu", role: "menu", "aria-label": thread.name }, items);
   document.body.append(node);
   const box = node.getBoundingClientRect();
   node.style.left = `${Math.max(8, Math.min(x, innerWidth - box.width - 8))}px`;
@@ -6476,10 +6624,10 @@ function sideThreadMenu(thread, x, y) {
     if (event.type === "pointerdown" && node.contains(event.target)) return;
     closeSideThreadMenu();
   };
-  const listeners = [[document, "pointerdown", true], [document, "keydown", true], [window, "resize", false], [window, "hashchange", false], [window, "blur", false], [S.side.list, "scroll", false]];
+  const listeners = [[document, "pointerdown", true], [document, "keydown", true], [window, "resize", false], [window, "hashchange", false], [window, "blur", false], [S.side.list, "scroll", false], [S.side.pinList, "scroll", false]];
   for (const [target, type, capture] of listeners) target.addEventListener(type, away, capture);
   S.side.menu = { node, off: () => { for (const [target, type, capture] of listeners) target.removeEventListener(type, away, capture); } };
-  choose.focus();
+  items[0].focus();
 }
 
 /** The agents of a thread to choose, one chip each with its picture. */
