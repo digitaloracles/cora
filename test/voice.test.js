@@ -244,6 +244,61 @@ test("on Discord a voice message is heard as words and answered out loud: a voic
   assert.equal(discord.state.botPosts.filter((post) => post.flags === 1 << 13).length, 1);
 });
 
+test("an audio file uploaded on Discord stays a downloadable file with its words beside it, and is answered in writing", async (t) => {
+  const { app, discord, soniox, replies, prompts, call, quiet } = await world(t);
+  await call("/api/agents", { method: "POST", body: { name: "Olga", model: "ollama/test-model", chattiness: 0, tools: false, voice: "Giulia" } });
+  replies.set("Olga", () => ({ content: "Ho il file, lo scarico." }));
+  soniox.state.transcripts.push("Buongiorno, questa è la voce da clonare.");
+  const sent = discord.say({ content: "@Olga la voce di Florinda", attachments: [discord.attachment("florinda.mp3", RECORDING, "audio/mpeg")] });
+  const url = sent.attachments[0].url;
+  await waitFor(() => prompts.find((item) => item.name === "Olga"), { what: "Olga reading the file" });
+  const prompt = prompts.find((item) => item.name === "Olga").text;
+  assert.ok(prompt.includes(`[allegato: florinda.mp3 ${url}] [trascrizione del file audio: «Buongiorno, questa è la voce da clonare.»]`), "the link stays, the words come beside it");
+  assert.doesNotMatch(prompt, /messaggio vocale/);
+  assert.doesNotMatch(prompt, /Cora consegna solo la tua voce/);
+  const written = await waitFor(() => discord.state.webhookPosts.find((post) => /Ho il file/.test(post.content || "")) || discord.state.botPosts.find((post) => /Ho il file/.test(post.content || "")), { what: "Olga's written answer" });
+  assert.ok(!written.flags, "a file is answered in writing, not with a voice message");
+  const archived = app.store.recentMessages(CHANNEL).find((item) => item.id === sent.id);
+  assert.ok(!archived.voice);
+  assert.ok(archived.content.includes(url));
+  await quiet();
+
+});
+
+test("an audio file uploaded on Telegram stays a file with its words beside it, and is answered in writing", async (t) => {
+  const { app, telegram, soniox, replies, prompts, call, quiet } = await world(t);
+  const MAIN_TG = "1111111:AAmainmainmainmainmainmainmainmainmain";
+  telegram.addBot(MAIN_TG, { id: 1111111, username: "cora_main_bot", first_name: "Cora" });
+  await call("/api/telegram/token", { method: "PUT", body: { token: MAIN_TG } });
+  await call("/api/settings", { method: "PUT", body: { transport: "telegram", telegramChatIds: [TG_GROUP] } });
+  await waitFor(() => app.telegram.state === "ready", { what: "Telegram polling" });
+  await call("/api/agents", { method: "POST", body: { name: "Olga", model: "ollama/test-model", chattiness: 0, tools: false, voice: "Giulia" } });
+  replies.set("Olga", () => ({ content: "Ho la puntata." }));
+  soniox.state.transcripts.push("Puntata uno del podcast.");
+  const seb = { id: Number(TG_OWNER), first_name: "Seb", is_bot: false };
+  telegram.push({ chat: { id: Number(TG_GROUP), type: "supergroup", title: "La banda" }, from: seb, caption: "@Olga ecco la puntata", audio: { file_id: telegram.file("audio-1", RECORDING), file_name: "puntata.mp3", mime_type: "audio/mpeg", file_size: RECORDING.length } });
+  await waitFor(() => telegram.state.sent.some((item) => item.method === "sendMessage"), { what: "Olga's written answer on Telegram" });
+  assert.match(prompts.find((item) => item.name === "Olga").text, /@Olga ecco la puntata \[file audio: puntata\.mp3\] \[trascrizione del file audio: «Puntata uno del podcast\.»\]/);
+  assert.equal(telegram.state.sent.filter((item) => item.method === "sendVoice").length, 0, "no voice note for a file");
+  await quiet();
+});
+
+test("an audio file uploaded on Slack stays a file with its words beside it, and is answered in writing", async (t) => {
+  const { app, slack, soniox, replies, prompts, call, quiet } = await world(t);
+  slack.addApp({ botToken: "xoxb-main-000000000001", appToken: "xapp-main-000000000001", id: "U0000000100", name: "cora", channels: [SLACK_CHANNEL] });
+  await call("/api/slack/token", { method: "PUT", body: { botToken: "xoxb-main-000000000001", appToken: "xapp-main-000000000001" } });
+  await call("/api/settings", { method: "PUT", body: { transport: "slack", slackChannelIds: [SLACK_CHANNEL] } });
+  await waitFor(() => app.slack.state === "ready", { what: "the Slack socket" });
+  await call("/api/agents", { method: "POST", body: { name: "Olga", model: "ollama/test-model", chattiness: 0, tools: false, voice: "Giulia" } });
+  replies.set("Olga", () => ({ content: "Ho la puntata." }));
+  soniox.state.transcripts.push("Puntata uno del podcast.");
+  slack.say({ text: "@Olga ecco la puntata", files: [slack.file("puntata.mp3", RECORDING, "audio/mpeg")] });
+  await waitFor(() => slack.state.posts.some((post) => !post.file && /Ho la puntata/.test(post.text || "")), { what: "Olga's written answer on Slack" });
+  assert.match(prompts.find((item) => item.name === "Olga").text, /@Olga ecco la puntata \[file audio: puntata\.mp3\] \[trascrizione del file audio: «Puntata uno del podcast\.»\]/);
+  assert.equal(slack.state.posts.filter((post) => post.file).length, 0, "no audio clip for a file");
+  await quiet();
+});
+
 test("with only Fish speaking a voice message speaks with the agent's call voice, at the call's speed", async (t) => {
   const { app, discord, soniox, replies, botTokens, call, quiet } = await world(t);
   const ADA = "600000000000000078";
@@ -403,7 +458,7 @@ test("an agent with no bot of its own and no voice picked answers in the speaker
   replies.set("Bea", () => ({ content: "Sure, I'll be there." }));
   soniox.state.language = "en";
   soniox.state.transcripts.push("Bea, are you coming tomorrow?");
-  discord.say({ content: "", attachments: [discord.attachment("memo.m4a", RECORDING, "audio/mp4")] });
+  discord.say({ content: "", flags: 1 << 13, attachments: [discord.attachment("memo.ogg", RECORDING, "audio/ogg")] });
   const clip = await waitFor(() => discord.state.webhookPosts.find((post) => post.username === "Bea" && post.file), { what: "Bea's audio" });
   assert.equal(discord.state.webhookPosts.filter((post) => post.username === "Bea" && !post.file).length, 0);
   assert.equal(clip.file, "messaggio-vocale.mp3");
