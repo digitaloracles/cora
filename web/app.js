@@ -10982,9 +10982,96 @@ function storagePane() {
 
 function sharedMeetSettings() {
   const body = h("div", { class: "stack" });
-  const status = h("p", { role: "status", class: "muted" });
+  const status = h("p", { role: "status", class: "muted", "aria-live": "polite" });
   const pane = panel({ icon: "mic", title: "Google Meet" }, body, status);
   const endpoint = "/api/settings/google-meet";
+  let rollCall = 0;
+
+  // Each agent with Meet switched on is read again from the server, one after the other, and its row says what was found.
+  function roster(seated, others, account) {
+    const progress = h("p", { class: "meet-roll-status", role: "status", "aria-live": "polite" });
+    const rows = seated.map((item) => {
+      const agent = S.data.agents.find((entry) => entry.id === item.id) || item;
+      const led = h("span", { class: "led", "aria-hidden": "true" });
+      const state = h("small", {}, "In attesa del controllo");
+      const row = h("li", { class: "meet-roll-row" }, led, avatar(agent, "sm"),
+        h("div", { class: "meet-roll-who" }, h("a", { href: `#/agent/${item.id}/impostazioni/meet` }, raw(item.name)), state),
+        item.alias ? codeLine(item.alias) : h("small", { class: "meet-roll-missing muted" }, "Collega l’account per vedere il suo indirizzo."));
+      return { item, row, led, state };
+    });
+    const again = btn("Ricontrolla", { cls: "sm ghost", icon: "refresh", onclick: () => void run() });
+    async function run() {
+      const token = ++rollCall;
+      again.disabled = true;
+      let ready = 0;
+      for (const entry of rows) { entry.led.className = "led"; entry.state.textContent = tr("In attesa del controllo"); }
+      for (const [index, entry] of rows.entries()) {
+        if (token !== rollCall) return;
+        entry.row.classList.add("checking");
+        entry.led.className = "led warn";
+        entry.state.textContent = tr("Controllo in corso…");
+        progress.textContent = tr("Controllo {name}: {n} di {total}", { name: entry.item.name, n: index + 1, total: rows.length });
+        try {
+          // Each row stays lit long enough for the eye to follow the roll call.
+          const [view] = await Promise.all([api(`/api/agents/${entry.item.id}/meet`), new Promise((done) => setTimeout(done, 450))]);
+          const [cls, text] = !view.onAir ? ["err", "Agente spento: accendilo per portarlo in riunione."]
+            : !view.desktop ? ["err", "Computer spento: accendi «Usa il suo computer» nel Cervello."]
+            : !view.account ? ["warn", "Manca l’account condiviso."]
+            : view.active ? ["on", "In riunione adesso."] : ["on", "Pronto per le riunioni."];
+          if (token !== rollCall) return;
+          entry.led.className = `led ${cls}`;
+          entry.state.textContent = tr(text);
+          if (cls === "on") ready++;
+        } catch (error) {
+          if (token !== rollCall) return;
+          entry.led.className = "led err";
+          entry.state.textContent = error.message;
+        }
+        entry.row.classList.remove("checking");
+      }
+      progress.textContent = tr("Controllo finito: {ready} di {total} pronti.", { ready, total: rows.length });
+      again.disabled = false;
+    }
+    const pageHint = "Si attiva dalla pagina dell’agente, in Impostazioni → Google Meet.";
+    const box = h("section", { class: "meet-roll-box", "aria-label": tr("Agenti con Google Meet") },
+      h("div", { class: "meet-roll-head" }, h("b", {}, "Agenti con Google Meet"), rows.length ? again : null),
+      rows.length ? [progress, h("ul", { class: "meet-roll" }, rows.map((entry) => entry.row))]
+        : h("p", { class: "muted" }, "Nessun agente ha ancora Google Meet attivo. ", pageHint),
+      rows.length && others.length ? h("p", { class: "muted small" }, "Senza Google Meet: ",
+        others.flatMap((item, index) => [index ? ", " : "", h("a", { href: `#/agent/${item.id}/impostazioni/meet` }, raw(item.name))]), ". ", pageHint) : null);
+    if (rows.length) queueMicrotask(() => void run());
+    return box;
+  }
+
+  function howTo(account) {
+    return h("section", { class: "meet-howto", "aria-label": tr("Come invitare un agente") },
+      h("b", {}, "Come invitare un agente"),
+      h("ol", {},
+        h("li", {}, tr("Copia il suo indirizzo e aggiungilo agli invitati dell’evento in Google Calendar: l’invito arriva nella casella condivisa {email}.", { email: account.email })),
+        h("li", {}, "Quando la riunione comincia, manda all’agente in chat il link di Meet e chiedigli di entrare, oppure usa «Entra in riunione» nella sua pagina Google Meet."),
+        h("li", {}, tr("In riunione compare con il nome dell’account condiviso ({name}). Se la riunione non ammette chi arriva da fuori, fallo entrare dalla sala d’attesa.", { name: account.name || account.email }))));
+  }
+
+  function browserCheck() {
+    const note = h("small", {}, "Verifica la sessione Google usata da tutti gli agenti.");
+    const check = btn("Verifica browser Meet", { cls: "sm", onclick: async () => {
+      check.disabled = true;
+      const started = Date.now();
+      const tick = () => { note.textContent = tr("Avvio il browser condiviso e controllo l’account Google… {s} s", { s: Math.round((Date.now() - started) / 1000) }); };
+      tick();
+      const timer = setInterval(tick, 1000);
+      try {
+        const result = await api(endpoint + "/browser", { method: "POST" });
+        note.textContent = tr(result.ready ? "Il browser usa l’account condiviso." : "Il browser non ha ancora la sessione Google: accedi una volta con l’account condiviso.");
+        status.replaceChildren(result.ready ? "" : btn("Accedi nel browser condiviso", { href: result.viewer, target: "_blank", cls: "primary" }));
+      } catch (error) { note.textContent = error.message; }
+      finally { clearInterval(timer); check.disabled = false; }
+    } });
+    const row = setRow("Browser delle riunioni", null, check);
+    row.querySelector(".set-text").append(note);
+    return setRows(row);
+  }
+
   async function request(method = "GET") {
     body.inert = true;
     status.textContent = tr("Caricamento…");
@@ -10995,19 +11082,11 @@ function sharedMeetSettings() {
       const actions = h("div", { class: "actions" },
         btn(account ? "Cambia account Google" : "Collega account Google", { cls: "sm primary", onclick: () => request("POST") }));
       if (account) actions.append(btn("Scollega account", { cls: "sm ghost", onclick: () => request("DELETE") }));
+      const agents = data.agents || [];
       body.replaceChildren(setRows(setRow("Account condiviso", account ? raw([account.name, account.email].filter(Boolean).join(" · ")) : "Scegli il Gmail da usare per le riunioni.", actions)));
-      if (account) {
-        const check = btn("Verifica browser Meet", { cls: "sm", onclick: async () => {
-          check.disabled = true;
-          try {
-            const result = await api(endpoint + "/browser", { method: "POST" });
-            status.replaceChildren(result.ready ? tr("Il browser usa l’account condiviso.") :
-              btn("Accedi nel browser condiviso", { href: result.viewer, target: "_blank", cls: "primary" }));
-          } catch (error) { status.textContent = error.message; }
-          finally { check.disabled = false; }
-        } });
-        body.append(setRows(setRow("Browser delle riunioni", "Verifica la sessione Google usata da tutti gli agenti.", check)));
-      }
+      if (account) body.append(browserCheck());
+      body.append(roster(agents.filter((item) => item.enabled), agents.filter((item) => !item.enabled), account));
+      if (account) body.append(howTo(account));
       status.textContent = "";
     } catch (error) { status.replaceChildren(error.message, " ", btn("Riprova", { onclick: () => request() })); }
     finally { body.inert = false; }

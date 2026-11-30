@@ -920,7 +920,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
         }
       }
       const account = googleConnector.meetIdentity(user.id);
-      return send(res, 200, { account: account && { email: account.email, name: account.name } });
+      return send(res, 200, { account: account && { email: account.email, name: account.name }, agents: meet ? meet.roster(user.id, store.agents().filter((agent) => canManagePlan(agent, user))) : [] });
     }
     if ((path === "/api/connectors/google" || meetIdentityRoute) && method === "POST") {
       if (!knowledge?.ownerMemory && user.role !== "owner") throw new HttpError(403, "Solo il proprietario collega account Google.");
