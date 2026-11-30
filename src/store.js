@@ -1294,6 +1294,14 @@ CREATE INDEX IF NOT EXISTS thread_sessions_channel ON thread_sessions(channel_id
     return row ? messageRow(row) : null;
   }
 
+  /** When a person (not an agent) last wrote in each of these channels, in ms. */
+  lastPersonMessages(channelIds) {
+    const ids = [...new Set(channelIds.map(String))];
+    if (!ids.length) return new Map();
+    const rows = this.db.prepare(`SELECT channel_id, MAX(at) AS last FROM messages WHERE channel_id IN (${ids.map(() => "?").join(",")}) AND kind IN ('owner', 'human') GROUP BY channel_id`).all(...ids);
+    return new Map(rows.map((row) => [row.channel_id, row.last]));
+  }
+
   /** The last messages of one channel, oldest first. */
   recentMessages(channelId, limit = 50) {
     return this.stmt("SELECT * FROM (SELECT * FROM messages WHERE channel_id = ? ORDER BY at DESC LIMIT ?) ORDER BY at").all(String(channelId), limit).map(messageRow);

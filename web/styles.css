@@ -294,6 +294,28 @@ code { font: 400 12px/1 var(--mono); color: var(--amber); background: var(--well
 .side-thread:hover { background: color-mix(in srgb, var(--tint) 7%, transparent); }
 .side-thread.active { background: color-mix(in srgb, var(--side-tint) 12%, transparent); box-shadow: inset 2px 0 0 var(--amber); }
 .side-thread.closed { opacity: 0.6; }
+.side-row { position: relative; }
+.side-thread-hide {
+  position: absolute; top: 50%; right: 6px; transform: translateY(-50%); display: grid; place-items: center; width: 24px; height: 24px; padding: 0;
+  border: 0; border-radius: 6px; background: none; color: var(--faint); cursor: pointer; opacity: 0; pointer-events: none;
+}
+.side-thread-hide .ico { width: 13px; height: 13px; }
+.side-row:hover .side-thread-hide, .side-thread-hide:focus-visible { opacity: 1; pointer-events: auto; }
+.side-thread-hide:hover, .side-thread-hide:focus-visible { color: var(--text); background: color-mix(in srgb, var(--tint) 10%, transparent); }
+.side-row:hover .side-thread .typing, .side-row:focus-within .side-thread .typing { visibility: hidden; }
+.side-row:hover .side-thread, .side-row:focus-within .side-thread { padding-right: 34px; }
+@media (hover: none) {
+  .side-thread-hide { opacity: 0.7; pointer-events: auto; }
+  .side-thread { padding-right: 34px; }
+  .side-thread .typing { margin-right: 4px; }
+}
+.side-thread-menu {
+  position: fixed; z-index: 60; min-width: 180px; padding: 6px; display: flex; flex-direction: column; gap: 2px;
+  border: 1px solid var(--line); border-radius: var(--r-md); background: var(--panel); box-shadow: var(--shadow);
+}
+.side-thread-menu button { display: flex; align-items: center; gap: 10px; height: 34px; padding: 0 10px; border: 0; border-radius: var(--r-sm); background: none; color: var(--text); font: 600 13px/1 var(--body); text-align: left; cursor: pointer; }
+.side-thread-menu button .ico { width: 15px; height: 15px; color: var(--faint); }
+.side-thread-menu button:hover, .side-thread-menu button:focus-visible { background: color-mix(in srgb, var(--tint) 7%, transparent); outline: none; }
 .side-thread b { display: block; font: 600 12.5px/1.25 var(--body); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .side-thread small { display: block; margin-top: 1px; color: var(--faint); font-size: 11px; line-height: 1.25; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .side-thread .avatar.xs { width: 22px; height: 22px; font-size: 9px; }
