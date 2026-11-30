@@ -754,6 +754,11 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       try { return send(res, 200, choice[2] ? orchestrator.dismissChoice(record.id, { user }) : await orchestrator.answerChoice(record.id, body.index, { user })); }
       catch (error) { throw new HttpError(error.status || 400, error.message); }
     }
+    if (path === "/app/v1/pages/state" && method === "POST") {
+      if (!appPages) throw new HttpError(404, "not found");
+      const body = await readJson(req, 64 * 1024);
+      return send(res, 200, { ok: appPages.report(device.id, user.id, body) });
+    }
     const pageResult = /^\/app\/v1\/pages\/(pc_[a-f0-9]{16})$/.exec(path);
     if (pageResult && method === "POST") {
       if (!appPages) throw new HttpError(404, "not found");

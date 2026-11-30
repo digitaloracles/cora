@@ -8,6 +8,7 @@ import { FishLive } from "./fish-live.js";
 import { VoiceCalls } from "./voice-calls.js";
 import { Artifacts } from "./artifacts.js";
 import { AppPages } from "./app-pages.js";
+import { BoxPorts } from "./box-ports.js";
 import { Vault } from "./vault.js";
 import { GithubApps } from "./github-apps.js";
 import { Channels } from "./channels.js";
@@ -234,7 +235,9 @@ export function startCora(overrides = {}) {
   artifacts.knowledge = knowledge;
   brain.artifacts = artifacts;
   // The pages beside the panel in the person's Cora app, which an agent may drive on the owner's word.
-  const appPages = new AppPages({ log: activity });
+  // On a space of this computer alone, the app runs here too: an agent's desktop ports open on this loopback.
+  const onThisComputer = !cfg.publicHost && ["127.0.0.1", "localhost", "::1"].includes(String(cfg.host || "").toLowerCase());
+  const appPages = new AppPages({ log: activity, local: onThisComputer, boxPorts: new BoxPorts({ boxes, log: activity }) });
   brain.appPages = appPages;
   const meet = new Meet({ store, boxes, googleConnector, voice, artifacts, log: activity, instanceUrl, timezone: cfg.timezone,
     notice: (channelId, text) => orchestrator.notice(channelId, text),

@@ -1,3 +1,4 @@
+import { pagesPrompt } from "./app-pages.js";
 import { assessProgress, progressWindows } from "./agent-progress.js";
 import { ACCESS_ERROR, blockQuery, declaresBlock, findProcedures, procedureLines, toolFailure } from "./brain-procedures.js";
 import { noteChildPid, recoverHarness } from "./thread-sessions.js";
@@ -1102,6 +1103,7 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
     const system = [
       this.systemPrompt(agent, { place, computer: computer && caps.tools, withoutComputer: Boolean(agent.tools && !computer && caps.tools), people: channel.people || [], colleagues: await this.conversationDirectory(agent, channel.id) }),
       canManagePlan && caps.tools ? tf(PLAN_INSTRUCTIONS) : "",
+      tools.some((tool) => tool.name === "app_browser") ? pagesPrompt({ appPages: this.appPages, store: this.store, requester, agent }) : "",
     ].filter(Boolean).join("\n\n");
     let { goal, usage: goalCost } = task && goalRequest ? await this.goalFor(goalRequest, "", goalContext) : { goal: "", usage: null };
     if (task && goal) this.channelGoals.set(channel.id, agent.id, goal);
