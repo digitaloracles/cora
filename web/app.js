@@ -5783,7 +5783,7 @@ function cleanupRow(agent) {
   const dot = h("span", { class: "routine-dot", "aria-hidden": "true" });
   const facts = h("dl", { class: "routine-facts" });
   const detail = h("div", { class: "routine-detail", id: detailsId, hidden: true },
-    h("div", { class: "routine-block" }, h("span", {}, "Compito"), h("pre", {}, tr("Automatica, la esegue Cora: ogni giorno il desktop dell'agente elimina le cache Go e Babel inutilizzate da oltre sette giorni; ogni notte lo space elimina i backup di rilascio più vecchi della conservazione scelta e le cartelle temporanee dei turni rimaste orfane. Le copie notturne e il lavoro dell'agente restano al loro posto."))),
+    h("div", { class: "routine-block" }, h("span", {}, "Compito"), h("pre", {}, tr("Automatica, la esegue Cora: ogni giorno il desktop dell'agente elimina le cache Go e Babel inutilizzate da oltre sette giorni e le node_modules dei progetti in ~/work fermi da sette giorni (si reinstallano dal lockfile); ogni notte lo space elimina i backup di rilascio più vecchi della conservazione scelta e le cartelle temporanee dei turni rimaste orfane. Le copie notturne e il lavoro dell'agente restano al loro posto."))),
     facts,
     S.data.currentUser?.role === "owner" ? h("div", { class: "routine-actions" }, h("a", { class: "btn sm", href: "#/settings/pulizia" }, tr("Impostazioni"))) : null);
   const toggle = h("button", { type: "button", class: "routine-toggle", title: "Compito e ultimo risultato", "aria-expanded": "false", "aria-controls": detailsId, onclick: () => {
@@ -11318,7 +11318,7 @@ function storagePane() {
     const policy = panel({ title: "Pulizia e backup", icon: "layers", hint: "Scegli quando intervenire e quali dati conservare." }, setRows(
       setRow("Conserva tutti i turni", "Tieni lo storico completo dei turni degli agenti, con passi e strumenti. Il database cresce nel tempo.", h("label", { class: "switch" }, allTurns, h("span", { class: "rocker" }))),
       settings.turns !== 0 && setRow("Turni per agente", "Da 50 a 100000. Oltre questo numero Cora cancella i turni più vecchi di ogni agente.", turns),
-      toggle("desktopCache", "Pulizia nei desktop", "Ogni desktop elimina ogni giorno i file di cache Go e Babel inutilizzati da oltre sette giorni. Le dipendenze installate restano al loro posto."),
+      toggle("desktopCache", "Pulizia nei desktop", "Ogni desktop elimina ogni giorno i file di cache Go e Babel inutilizzati da oltre sette giorni e le node_modules dei progetti in ~/work che nessuno tocca da sette giorni e che hanno un lockfile, così si reinstallano con npm ci. I sorgenti restano al loro posto."),
       toggle("automatic", "Pulizia automatica", "Esegui le operazioni selezionate a orari programmati."),
       setRow("Ora della pulizia", timezone, time),
       toggle("backups", "Ruota i backup", "Conserva le copie notturne verificate. Le copie di rilascio sono escluse."),

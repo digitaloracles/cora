@@ -1,5 +1,7 @@
 import contextlib
 import errno
+import hashlib
+import shutil
 import socket
 import sys
 import tempfile
@@ -12,6 +14,10 @@ import time
 
 MIN_AGE = 7 * 86400
 DIR_FLAGS = os.O_DIRECTORY | os.O_NOFOLLOW | os.O_RDONLY
+SCOPE = 2
+LOCKFILES = ('package-lock.json', 'npm-shrinkwrap.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lock', 'bun.lockb')
+PROJECT_DEPTH = 8
+PROJECT_ENTRIES = 200000
 
 def busy_tools():
     names = set()
@@ -23,6 +29,112 @@ def busy_tools():
             except (PermissionError, FileNotFoundError, ProcessLookupError):
                 pass
     return names
+
+def process_paths():
+    paths = []
+    for pid in os.listdir('/proc'):
+        if not pid.isdecimal() or int(pid) == os.getpid():
+            continue
+        try:
+            paths.append(os.readlink(f'/proc/{pid}/cwd'))
+        except OSError:
+            pass
+        try:
+            with open(f'/proc/{pid}/cmdline', 'rb') as f:
+                paths.extend(part.decode(errors='ignore') for part in f.read().split(b'\0') if part.startswith(b'/'))
+        except OSError:
+            pass
+    return paths
+
+
+def newest_change(project, device):
+    newest = 0
+    seen = 0
+    for path, children, files, fd in os.fwalk(project, follow_symlinks=False):
+        if os.fstat(fd).st_dev != device:
+            children.clear()
+            continue
+        here = Path(path)
+        if here.name == '.git':
+            children.clear()
+            files = [name for name in files if name in ('HEAD', 'index', 'FETCH_HEAD', 'ORIG_HEAD')]
+        else:
+            children[:] = [child for child in children if child != 'node_modules']
+        for name in children + files:
+            seen += 1
+            if seen > PROJECT_ENTRIES:
+                return None
+            try:
+                st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            newest = max(newest, st.st_mtime)
+    return newest
+
+
+def tree_usage(target, device):
+    files = size = allocated = 0
+    for _, _, names, fd in os.fwalk(target, follow_symlinks=False):
+        for name in names:
+            try:
+                st = os.stat(name, dir_fd=fd, follow_symlinks=False)
+            except FileNotFoundError:
+                continue
+            if st.st_dev != device:
+                continue
+            files += 1
+            size += st.st_size
+            if st.st_nlink == 1:
+                allocated += st.st_blocks * 512
+    return files, size, allocated
+
+
+def dependency_folders(home, device):
+    root = home / 'work'
+    if root.is_symlink() or not root.is_dir():
+        return
+    for path, children, files, fd in os.fwalk(root, follow_symlinks=False):
+        if os.fstat(fd).st_dev != device or len(Path(path).relative_to(root).parts) > PROJECT_DEPTH:
+            children.clear()
+            continue
+        found = 'node_modules' in children
+        children[:] = [child for child in children if child != 'node_modules' and not child.startswith('.')]
+        if found and 'package.json' in files and any(lock in files for lock in LOCKFILES):
+            yield Path(path)
+
+
+def clean_dependencies(home, apply, stats):
+    home = Path(home)
+    device = os.lstat(home).st_dev
+    cutoff = time.time() - MIN_AGE
+    running = process_paths()
+    for project in list(dependency_folders(home, device)):
+        modules = project / 'node_modules'
+        try:
+            st = os.lstat(modules)
+            if not stat.S_ISDIR(st.st_mode) or st.st_uid != os.getuid() or st.st_dev != device or st.st_mtime >= cutoff:
+                continue
+            prefix = str(project) + os.sep
+            if any(path == str(project) or path.startswith(prefix) for path in running):
+                stats['busy'] += 1
+                continue
+            newest = newest_change(project, device)
+            if newest is None or newest >= cutoff:
+                continue
+            files, size, allocated = tree_usage(modules, device)
+            if apply:
+                doomed = project / f'.node_modules.cora-removing-{os.getpid()}'
+                os.rename(modules, doomed)
+                shutil.rmtree(doomed, ignore_errors=True)
+                if doomed.exists():
+                    continue
+            stats['projects'] += 1
+            stats['files'] += files
+            stats['bytes'] += size
+            stats['allocated'] += allocated
+        except (FileNotFoundError, NotADirectoryError, PermissionError):
+            continue
+
 
 def clean(root, apply, processes):
     cutoff = time.time() - MIN_AGE
@@ -87,21 +199,35 @@ def clean(root, apply, processes):
                         walk(fd, [re.compile(r'(?:[0-9a-f]{32}|[0-9a-f]{64})\.json(?:\.gz)?')], babel)
                 except (FileNotFoundError, NotADirectoryError, PermissionError):
                     continue
+    modules = result['node_modules'] = dict(projects=0, files=0, bytes=0, allocated=0, busy=0)
+    clean_dependencies(root, apply, modules)
     return result
 
 INTERVAL = 86400
 CONTROL = '\0cora-desktop-cache-v1'
 
 
+def source_hash(path=__file__):
+    try:
+        return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+    except OSError:
+        return ''
+
+
 def run_daily(home, listener, policy=None):
     state = home / '.local/state/cora'
     state.mkdir(parents=True, exist_ok=True)
     receipt = state / 'desktop-cache.json'
+    loaded = source_hash()
+    if policy is not None:
+        (state / 'desktop-cache.version').write_text(loaded)
     while True:
+        if policy is not None and source_hash() not in (loaded, ''):
+            return
         try:
-            previous = json.loads(receipt.read_text())['completed']
-            remaining = max(0, min(INTERVAL, previous + INTERVAL - time.time()))
-        except (FileNotFoundError, ValueError, KeyError, TypeError):
+            previous = json.loads(receipt.read_text())
+            remaining = 0 if previous.get('scope') != SCOPE else max(0, min(INTERVAL, previous['completed'] + INTERVAL - time.time()))
+        except (FileNotFoundError, ValueError, KeyError, TypeError, AttributeError):
             remaining = 0
         enabled = True
         if policy is not None:
@@ -111,7 +237,7 @@ def run_daily(home, listener, policy=None):
                 enabled = False
         timeout = remaining
         if policy is not None:
-            timeout = min(remaining, 30) if enabled else 30
+            timeout = min(remaining, 5) if enabled else 5
         listener.settimeout(max(0.05, timeout))
         try:
             conn, _ = listener.accept()
@@ -129,7 +255,7 @@ def run_daily(home, listener, policy=None):
                 time.sleep(60)
                 continue
             with tempfile.NamedTemporaryFile(mode='w', dir=state, delete=False) as out:
-                json.dump(dict(completed=int(time.time()), categories=stats), out)
+                json.dump(dict(completed=int(time.time()), scope=SCOPE, categories=stats), out)
             os.replace(out.name, receipt)
 
 
