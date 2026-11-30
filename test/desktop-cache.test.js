@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -213,10 +213,13 @@ echo "$*" >> "${calls}"
 case "$1" in
   ps) echo "cora-box-c|native" ;;
   inspect) echo "/cora-box-c|2026-11-30T10:00:00Z|true" ;;
-  exec) case "$*" in *cat*) echo ;; *) cat > /dev/null ;; esac ;;
+  exec) shift 2; case "$1" in sh) HOME="${root}" PATH="${root}/bin:$PATH" "$@" ;; *) cat > /dev/null ;; esac ;;
 esac
 `);
   chmodSync(docker, 0o755);
+  mkdirSync(join(root, "bin"));
+  writeFileSync(join(root, "bin", "ps"), "#!/bin/sh\necho supervisord\n");
+  chmodSync(join(root, "bin", "ps"), 0o755);
   const store = { home: root, value: () => ({}), agents: () => [{ id: "c" }] };
   const boxes = { name: (id) => "cora-box-" + id, execArgs: (id, argv) => ["exec", "cora-box-" + id, ...argv] };
   await new DesktopCache({ store, boxes, docker, log: () => {} }).sync();
