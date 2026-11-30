@@ -5607,6 +5607,7 @@ describe("talking with the agents", () => {
   test("configured inactivity interval applies live, infinity preserves engagement and the reminder names the chosen minutes", async (t) => {
     const before = { ...app.store.settings };
     t.after(() => app.store.updateSettings(before));
+    assert.equal((await call("/api/settings", { method: "PUT", body: { conversationReleaseHours: null } })).status, 200);
     const THREAD = "1599000000000000891";
     discord.dispatch("THREAD_CREATE", { id: THREAD, guild_id: GUILD, parent_id: CHANNEL, type: 11, name: "configurable inactivity" });
     await sleep(100);
@@ -5667,6 +5668,99 @@ describe("talking with the agents", () => {
     assert.match(reminders()[1].content, /It has been 6 minutes/);
     await app.orchestrator.checkEngagements(renewed.at + 200 * 60000);
     assert.equal(reminders().length, 2);
+  });
+
+  test("a conversation silent for the configured hours lets its agents go quietly, moves to history and engages again when called", async (t) => {
+    const before = { ...app.store.settings };
+    t.after(() => app.store.updateSettings(before));
+    assert.equal(app.store.settings.conversationReleaseHours, 24);
+    const panel = panelHarness({ hash: "#/settings/regia", fetch: async (path, init = {}) => {
+      const result = await call(path, { method: init.method || "GET", body: init.body ? JSON.parse(init.body) : undefined });
+      return { ok: result.status < 400, status: result.status, json: async () => result.data };
+    } });
+    await panel.run("boot()");
+    const hours = panel.app.querySelectorAll("input").find((field) => field.attributes["aria-label"] === "Ore senza messaggi");
+    const endless = panel.app.querySelectorAll("input").find((field) => field.attributes.name === "conversationReleaseUnlimited");
+    assert.ok(hours); assert.ok(endless);
+    assert.equal(Number(hours.value), 24);
+    assert.equal(String(hours.attributes.min), "1");
+    hours.value = "12";
+    hours.dispatch("change");
+    await waitFor(() => app.store.settings.conversationReleaseHours === 12 && !hours.disabled);
+    endless.checked = true;
+    endless.dispatch("change");
+    await waitFor(() => app.store.settings.conversationReleaseHours === null && !endless.disabled);
+    assert.equal(hours.disabled, true);
+    endless.checked = false;
+    endless.dispatch("change");
+    await waitFor(() => app.store.settings.conversationReleaseHours === 12 && !hours.disabled);
+    hours.value = "0";
+    hours.dispatch("change");
+    assert.equal(app.store.settings.conversationReleaseHours, 12);
+    assert.equal(Number(hours.value), 12);
+    assert.equal((await call("/api/settings", { method: "PUT", body: { conversationReleaseHours: 24, conversationIdleMinutes: null } })).status, 200);
+    for (const value of [0, -1, 1.5, "24", true, {}, Number.MAX_SAFE_INTEGER]) {
+      const refused = await call("/api/settings", { method: "PUT", body: { conversationReleaseHours: value } });
+      assert.equal(refused.status, 400, JSON.stringify(value));
+      assert.equal(app.store.settings.conversationReleaseHours, 24);
+    }
+    const THREAD = "1599000000000000893";
+    discord.dispatch("THREAD_CREATE", { id: THREAD, guild_id: GUILD, parent_id: CHANNEL, type: 11, name: "silent for a day" });
+    await sleep(100);
+    replies.set("Olga", () => ({ content: "Ci sono." }));
+    discord.say({ content: "@Olga, segui questo thread", channel: THREAD });
+    await waitFor(() => posts("Olga").length === 1);
+    await quiet();
+    const focus = app.orchestrator.engagements[THREAD];
+    assert.deepEqual(focus.ids, [olga.id]);
+    const live = async () => (await app.orchestrator.threadBoard({ usage: false })).threads.find((thread) => thread.id === THREAD);
+    assert.deepEqual((await live()).listening.map((agent) => agent.id), [olga.id]);
+    assert.equal((await live()).open, true);
+    const day = 24 * 3600000;
+    const spoken = () => discord.state.webhookPosts.filter((item) => item.channelId === THREAD).length;
+    const said = spoken();
+    await app.orchestrator.checkEngagements(focus.at + day - 1);
+    assert.equal(app.orchestrator.engagements[THREAD], focus, "less than a day of silence keeps listening");
+    const state = app.orchestrator.state(THREAD);
+    state.working = new Set([olga.id]);
+    await app.orchestrator.checkEngagements(focus.at + day);
+    assert.equal(app.orchestrator.engagements[THREAD], focus, "an agent still at work in the thread is not released");
+    state.working.clear();
+    await app.orchestrator.checkEngagements(focus.at + day);
+    assert.equal(app.orchestrator.engagements[THREAD], undefined);
+    assert.equal(app.store.value("conversationEngagements")[THREAD], undefined, "the release survives a restart");
+    assert.equal(state.focus, null);
+    assert.equal(spoken(), said, "the release posts nothing in the conversation");
+    assert.deepEqual((await live()).listening, []);
+    assert.equal((await live()).open, false, "the conversation leaves the live list for the history");
+    const answered = posts("Olga").length;
+    discord.say({ content: "messaggio senza chiamata dopo un giorno", channel: THREAD });
+    await sleep(1600);
+    await quiet();
+    assert.equal(posts("Olga").length, answered, "an unaddressed message after the release reaches nobody");
+    discord.say({ content: "@Olga ci sei ancora?", channel: THREAD });
+    await waitFor(() => posts("Olga").length === answered + 1, { what: "calling the agent engages it again" });
+    await quiet();
+    assert.deepEqual(app.orchestrator.engagements[THREAD].ids, [olga.id]);
+    assert.deepEqual((await live()).listening.map((agent) => agent.id), [olga.id]);
+    assert.equal((await call("/api/settings", { method: "PUT", body: { conversationReleaseHours: 2 } })).status, 200);
+    const renewed = app.orchestrator.engagements[THREAD];
+    await app.orchestrator.checkEngagements(renewed.at + 2 * 3600000 - 1);
+    assert.ok(app.orchestrator.engagements[THREAD], "the configured hours apply live");
+    assert.equal((await call("/api/settings", { method: "PUT", body: { conversationReleaseHours: null } })).status, 200);
+    const persisted = new Store(home);
+    assert.equal(persisted.settings.conversationReleaseHours, null);
+    persisted.close();
+    await app.orchestrator.checkEngagements(renewed.at + 1000 * day);
+    assert.deepEqual(app.orchestrator.engagements[THREAD]?.ids, [olga.id], "∞ keeps listening until an explicit dismissal");
+    assert.equal((await call("/api/settings", { method: "PUT", body: { conversationReleaseHours: 2, conversationIdleMinutes: 30 } })).status, 200);
+    const reminded = app.orchestrator.engagements[THREAD];
+    reminded.remindedAt = 0;
+    await app.orchestrator.checkEngagements(reminded.at + 31 * 60000);
+    const question = discord.state.webhookPosts.filter((item) => item.channelId === THREAD).at(-1).content;
+    assert.match(question, /finché nessuno scrive per 2 ore; dopo basta chiamarmi/, "the inactivity question says when listening ends");
+    await app.orchestrator.checkEngagements(reminded.at + 2 * 3600000);
+    assert.equal(app.orchestrator.engagements[THREAD], undefined, "an already asked question does not keep the agent listening");
   });
 
   test("thread engagement survives silence and a fresh state; only an explicit disengagement ends it", async () => {

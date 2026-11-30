@@ -2885,7 +2885,6 @@ label.perm-row:hover { background: var(--panel-2); }
 .thread-title.editing .btn.sm.only-icon { flex: none; width: 36px; height: 36px; min-height: 36px; }
 .thread-title.heading { gap: 6px; }
 .thread-title.heading .thread-rename { width: 32px; height: 32px; min-height: 32px; }
-.thread-idle { padding-left: 30px; }
 .thread-flows { display: flex; flex-direction: column; min-width: 0; }
 .thread-flow { display: grid; grid-template-columns: 20px minmax(0, 1fr) auto; gap: 10px; align-items: center; min-width: 0; padding: 6px 0; border-top: 1px solid var(--line); }
 .thread-card .thread-flows .thread-flow:first-child { border-top: 0; padding-top: 2px; }

@@ -11786,7 +11786,7 @@ function renderSettings() {
   const unlimitedInput = unlimited.querySelector("input");
   unlimitedInput.setAttribute("aria-label", tr("∞ Nessun avviso"));
   unlimited.title = tr("∞ Nessun avviso");
-  const idleRow = setRow("Avviso di inattività", "Minuti senza messaggi prima di chiedere se restare in ascolto. Minimo 5; ∞ toglie l’avviso e mantiene l’ascolto.",
+  const idleRow = setRow("Avviso di inattività", "Minuti senza messaggi prima di chiedere se restare in ascolto. Minimo 5; ∞ toglie l’avviso.",
     h("div", { class: "inactivity-control" }, idleInput, unlimited));
   const syncIdle = () => {
     const value = S.data.settings.conversationIdleMinutes;
@@ -11813,6 +11813,39 @@ function renderSettings() {
     saveIdle(value);
   });
   unlimitedInput.addEventListener("change", () => saveIdle(unlimitedInput.checked ? null : idleMinutes));
+  let releaseHours = settings.conversationReleaseHours ?? 24;
+  const releaseInput = h("input", { type: "number", class: "num", min: 1, step: 1, value: releaseHours, inputmode: "numeric", "aria-label": tr("Ore senza messaggi") });
+  const endless = switchInput("conversationReleaseUnlimited", "∞", settings.conversationReleaseHours === null);
+  const endlessInput = endless.querySelector("input");
+  endlessInput.setAttribute("aria-label", tr("∞ Ascolto senza scadenza"));
+  endless.title = tr("∞ Ascolto senza scadenza");
+  const releaseRow = setRow("Fine dell’ascolto", "Ore senza messaggi dopo cui gli agenti smettono di ascoltare e la conversazione passa nello Storico. Chiamandoli tornano in ascolto. ∞ li tiene in ascolto finché non li congedi.",
+    h("div", { class: "inactivity-control" }, releaseInput, endless));
+  const syncRelease = () => {
+    const value = S.data.settings.conversationReleaseHours;
+    if (value !== null && value !== undefined) releaseHours = value;
+    releaseInput.value = releaseHours;
+    releaseInput.disabled = value === null;
+    endlessInput.checked = value === null;
+  };
+  const saveRelease = async (value) => {
+    releaseInput.disabled = true;
+    endlessInput.disabled = true;
+    await saveSettings({ conversationReleaseHours: value }, releaseRow);
+    syncRelease();
+    endlessInput.disabled = false;
+  };
+  syncRelease();
+  releaseInput.addEventListener("change", () => {
+    const value = Number(releaseInput.value);
+    if (!Number.isSafeInteger(value) || value < 1 || value > Math.floor(Number.MAX_SAFE_INTEGER / 3600000)) {
+      toast("Inserisci un numero intero di ore, almeno 1, oppure scegli ∞ Ascolto senza scadenza.", true);
+      syncRelease();
+      return;
+    }
+    saveRelease(value);
+  });
+  endlessInput.addEventListener("change", () => saveRelease(endlessInput.checked ? null : releaseHours));
   const goal = switchInput("goalMode", "", settings.goalMode);
   const goalRow = setRow("Obiettivi", "Ogni compito riceve un obiettivo, cioè cosa deve essere vero perché sia finito, e un altro modello controlla che lo sia davvero. Nel Ragionamento i turni si raggruppano per obiettivo.", goal);
   goal.querySelector("input").addEventListener("change", async (event) => {
@@ -11884,7 +11917,7 @@ function renderSettings() {
       setRow("Scambi tra agenti", "Continuano finché il lavoro avanza. Il Decisore ferma le ripetizioni senza progressi.", h("span", { class: "badge" }, tr("Senza tetto fisso"))),
       numberRow("maxRepliesPerRound", "Risposte per giro", "Quanti agenti parlano insieme.", 1, 6),
       numberRow("historySize", "Messaggi di contesto", "Quanta chat rileggono prima di rispondere.", 5, 100),
-      idleRow, goalRow)), decisionPanel());
+      idleRow, releaseRow, goalRow)), decisionPanel());
 
   const model = modelPicker("defaultModel", settings.defaultModel, { allowDefault: false });
   const modelNote = () => {
@@ -12356,20 +12389,20 @@ function threadCard(thread) {
   // A whole channel with agents listening stays live like a thread: between turns it is neither working nor finished.
   if (!flows.length && !(thread.open && (thread.thread || thread.kind === "telegram" || thread.listening?.length))) return null;
   const manage = S.data?.currentUser?.role === "owner" || S.data?.access?.canManage;
-  return h("article", { class: `thread-card${thread.closed ? " closed" : ""}` },
+  // A thread where agents only listen fits on one row: who is listening joins the place.
+  const idle = flows.length ? "" : thread.listening?.length ? tr("In ascolto: {names}", { names: thread.listening.map((agent) => agent.name).join(", ") }) : tr("Nessuna sessione attiva");
+  return h("article", { class: `thread-card${thread.closed ? " closed" : ""}${flows.length ? "" : " idle"}` },
     h("header", {},
       h("span", { class: "thread-ico" }, icon(thread.kind === "slack" ? "slack" : thread.kind === "telegram" ? "send" : thread.kind === "web" ? "chat" : "hash")),
       h("div", { class: "thread-head" },
         threadName(thread),
-        h("p", { class: "thread-meta" }, raw(threadPlace(thread)))),
+        h("p", { class: "thread-meta", title: [threadPlace(thread), idle].filter(Boolean).join(" · ") }, raw([threadPlace(thread), idle].filter(Boolean).join(" · ")))),
       h("div", { class: "thread-actions" },
         threadDiscord(thread),
         thread.app ? btn("", { icon: "chat", cls: "sm ghost", href: `#/chat/${thread.id}`, title: "Apri la chat" }) : null,
         (manage || thread.app) && thread.thread ? btn("", { icon: "stop", cls: "sm ghost", title: "Chiudi il thread", onclick: () => guard(api("/api/threads/close", { method: "POST", body: { id: thread.id } }), "Thread chiuso").then(threadsRefresh) }) : null,
         btn("", { icon: "next", cls: "sm ghost", href: threadHref(thread.id), title: "Tutto il ragionamento" }))),
-    flows.length
-      ? h("div", { class: "thread-flows" }, flows.map((flow) => threadFlow({ ...flow, channelId: thread.id })))
-      : h("p", { class: "thread-meta thread-idle" }, thread.listening?.length ? tr("In ascolto: {names}", { names: thread.listening.map((agent) => agent.name).join(", ") }) : tr("Nessuna sessione attiva")));
+    flows.length ? h("div", { class: "thread-flows" }, flows.map((flow) => threadFlow({ ...flow, channelId: thread.id }))) : null);
 }
 
 /** One finished thread on one row: who worked there, when, and the last thing said. Opening it lists its sessions. */

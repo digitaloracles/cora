@@ -32,6 +32,7 @@ const DEFAULT_SETTINGS = {
   guildIds: [],
   ownerIds: [],
   conversationIdleMinutes: 30,
+  conversationReleaseHours: 24,
   maxRepliesPerRound: 2,
   historySize: 30,
   defaultModel: "ollama/deepseek-v4.1-flash",
@@ -462,6 +463,14 @@ function cleanIdleMinutes(value) {
   return value;
 }
 
+function cleanReleaseHours(value) {
+  if (value === null) return null;
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1 || value > Math.floor(Number.MAX_SAFE_INTEGER / 3600000)) {
+    throw new ValidationError("Inserisci un numero intero di ore, almeno 1, oppure scegli ∞ Ascolto senza scadenza.");
+  }
+  return value;
+}
+
 export function sanitizeSettings(input, previous = DEFAULT_SETTINGS) {
   const merged = { ...DEFAULT_SETTINGS, ...previous, ...input };
   return {
@@ -469,6 +478,7 @@ export function sanitizeSettings(input, previous = DEFAULT_SETTINGS) {
     ownerIds: cleanIds(merged.ownerIds),
     voiceSpeed: cleanVoiceSpeed(merged.voiceSpeed),
     conversationIdleMinutes: cleanIdleMinutes(merged.conversationIdleMinutes),
+    conversationReleaseHours: cleanReleaseHours(merged.conversationReleaseHours),
     maxRepliesPerRound: Math.round(clampNumber(merged.maxRepliesPerRound, 1, 6, 2)),
     historySize: Math.round(clampNumber(merged.historySize, 5, 100, 30)),
     defaultModel: checkModel(merged.defaultModel) || DEFAULT_SETTINGS.defaultModel,

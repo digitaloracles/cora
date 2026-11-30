@@ -855,6 +855,7 @@ export class Orchestrator {
   }
 
   async checkEngagements(now = Date.now()) {
+    this.releaseIdleEngagements(now);
     const minutes = this.store.settings.conversationIdleMinutes;
     if (minutes === null) return;
     const inactivityMs = minutes * 60000;
@@ -871,7 +872,8 @@ export class Orchestrator {
           if (this.states.get(channelId)?.working?.has(agent.id) || this.threadWork.has(channelId, agent.id)) continue;
           if (transportOf(channelId) === "discord" && !this.dmAgentId(channelId) && this.bots && !await this.bots.canRead(agent, channelId)) continue;
           if (this.engagements[channelId] !== focus || this.store.settings.conversationIdleMinutes !== minutes) break;
-          const text = withPromptLanguage(this.brain.agentLanguage(agent), () => L`Sono passati ${minutes} minuti dall'ultimo messaggio. Devo rimanere in ascolto di questa conversazione? Resto collegato finché non mi chiedi esplicitamente di uscire.`);
+          const hours = this.store.settings.conversationReleaseHours;
+          const text = withPromptLanguage(this.brain.agentLanguage(agent), () => hours ? L`Sono passati ${minutes} minuti dall'ultimo messaggio. Devo rimanere in ascolto di questa conversazione? Resto collegato finché non mi chiedi di uscire o finché nessuno scrive per ${hours} ore; dopo basta chiamarmi.` : L`Sono passati ${minutes} minuti dall'ultimo messaggio. Devo rimanere in ascolto di questa conversazione? Resto collegato finché non mi chiedi esplicitamente di uscire.`);
           try { await this.postAs(agent, this.state(channelId), text, undefined, undefined, { passive: true }); }
           finally {
             // A question that cannot be delivered counts as asked: it waits for the next message instead of retrying every minute.
@@ -885,6 +887,24 @@ export class Orchestrator {
       } catch (error) { this.log({ type: "error", channelId, text: `ascolto: ${error.message}` }); }
       finally { this.reminding.delete(channelId); }
     }
+  }
+
+  /** A conversation silent for the configured hours lets its agents go, without a word: it moves to the history, and calling an agent there engages it again. */
+  releaseIdleEngagements(now = Date.now()) {
+    const hours = this.store.settings.conversationReleaseHours;
+    if (hours === null || hours === undefined) return [];
+    const released = [];
+    for (const [channelId, focus] of Object.entries(this.engagements)) {
+      if (!focus?.ids?.length || now - focus.at < hours * 3600000 || this.reminding.has(channelId)) continue;
+      const state = this.states.get(channelId);
+      if (state?.running || state?.pending || focus.ids.some((id) => state?.working?.has(id) || this.threadWork.has(channelId, id))) continue;
+      delete this.engagements[channelId];
+      if (state) state.focus = null;
+      released.push(channelId);
+      this.log({ type: "agent", channelId, text: `smette di ascoltare ${this.channelMeta(channelId)?.name || channelId} dopo ${hours} ore senza messaggi` });
+    }
+    if (released.length) this.store.setValue("conversationEngagements", this.engagements);
+    return released;
   }
 
   /** Human routing is serialized before the message becomes visible to working agents. */
@@ -3140,7 +3160,9 @@ export class Orchestrator {
       if (group.thread && !group.closed && (group.listening.length || (group.kind === "slack" && !group.flows.length))) group.open = true;
       // A Telegram chat has no threads of its own: the chat is the conversation, live while an agent is engaged in it.
       if (group.kind === "telegram") group.open = !group.closed && group.listening.length > 0;
-      if (allowed && !group.app) group.open = !group.closed && Boolean(group.listening.length || group.flows.some((flow) => flow.status === "active") || (emptyVisible.has(group.id) && group.open));
+      // Without anyone listening or working, a conversation that has had sessions belongs to the history; a new empty one stays live.
+      const fresh = allowed ? emptyVisible.has(group.id) : !group.flows.length;
+      if (!group.app) group.open = !group.closed && Boolean(group.listening.length || group.flows.some((flow) => flow.status === "active") || (fresh && group.open));
     }
     const usage = sample ? await this.processUsage.sample(measured.map(([, pid]) => pid)).catch(() => new Map()) : new Map();
     for (const [flow, pid] of measured) if (usage.has(pid)) flow.usage = usage.get(pid);
