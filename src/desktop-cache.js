@@ -74,7 +74,7 @@ export class DesktopCache {
         this.checked.set(agent.id, previous);
         continue;
       }
-      const ok = supervised ? await this.refresh(agent) : (await runProcess(this.docker, this.boxes.execArgs(agent.id, ["python3", "-I", "-", enabled ? "on" : "off"]), { input: worker, timeoutMs: 45000, maxBytes: 2048 })).code === 0;
+      const ok = supervised ? await this.refresh(agent, enabled) : (await runProcess(this.docker, this.boxes.execArgs(agent.id, ["python3", "-I", "-", enabled ? "on" : "off"]), { input: worker, timeoutMs: 45000, maxBytes: 2048 })).code === 0;
       if (!ok) failures.push(agent.id);
       else this.checked.set(agent.id, { signature, checkAfter: now + 15 * 60000 });
     }
@@ -82,10 +82,16 @@ export class DesktopCache {
   }
 
   // A supervised desktop worker loads its code once: when Cora ships a new one, ask the old worker to stop and supervisord starts the new file.
-  async refresh(agent) {
-    const read = await runProcess(this.docker, this.boxes.execArgs(agent.id, ["sh", "-c", 'cat "$HOME/.local/state/cora/desktop-cache.version" 2>/dev/null || true']), { timeoutMs: 10000, maxBytes: 256 });
+  // When supervisord gave up on it, Cora starts a detached worker so the desktop is still cleaned until the next restart.
+  async refresh(agent, enabled) {
+    const read = await runProcess(this.docker, this.boxes.execArgs(agent.id, ["sh", "-c", 'cat "$HOME/.local/state/cora/desktop-cache.version" 2>/dev/null; echo; ps -eo args | grep -q "[d]esktop-cache/worker.py desktop" && echo running']), { timeoutMs: 10000, maxBytes: 256 });
     if (read.code !== 0) return false;
-    if (read.stdout.toString().trim() === workerHash) return true;
+    const [version, running] = read.stdout.toString().split("\n").map(line => line.trim());
+    if (running !== "running") {
+      const start = await runProcess(this.docker, this.boxes.execArgs(agent.id, ["python3", "-I", "-", enabled ? "on" : "off"]), { input: worker, timeoutMs: 45000, maxBytes: 2048 });
+      return start.code === 0;
+    }
+    if (version === workerHash) return true;
     const stop = await runProcess(this.docker, this.boxes.execArgs(agent.id, ["python3", "-I", "-", "off"]), { input: worker, timeoutMs: 45000, maxBytes: 2048 });
     return stop.code === 0;
   }
