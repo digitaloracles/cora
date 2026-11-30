@@ -210,7 +210,7 @@ export class EmbedChats {
         const number = Number(patch.limits[key]);
         return !(key in EMBED_DAILY) || patch.limits[key] === "" || patch.limits[key] === null || !Number.isInteger(number) || number < 0 || number > DAILY_MAX;
       });
-      if (invalid) throw Object.assign(new Error(`Limite non valido: ${String(invalid).slice(0, 40)}`), { status: 400 });
+      if (invalid) throw Object.assign(new Error(`Limite non valido: serve un numero intero da 0 a ${DAILY_MAX}`), { status: 400 });
       next.limits = embedDaily({ ...current.limits, ...Object.fromEntries(Object.entries(patch.limits).map(([key, value]) => [key, Number(value)])) });
     }
     if (patch.privacyUrl !== undefined) {
