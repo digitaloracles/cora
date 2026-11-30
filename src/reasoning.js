@@ -86,6 +86,19 @@ export function kimiEfforts(model) {
   return { efforts, ...(efforts.includes(fallback) ? { defaultEffort: fallback } : {}) };
 }
 
+/**
+ * The reasoning a Qwen Code session offers for its current model: its `reasoning_effort`
+ * option, whose values are the model's own levels. "default" is the CLI's own choice, not a
+ * level; the session's current value before any choice is the model's default.
+ */
+export function qwenEfforts(option) {
+  if (!option) return { efforts: [] };
+  const values = (option.options || []).flatMap((choice) => ("value" in choice ? [choice.value] : (choice.options || []).map((nested) => nested.value)));
+  const efforts = orderEfforts(values.filter((value) => value !== "default"));
+  const current = String(option.currentValue || "");
+  return { efforts, ...(efforts.includes(current) && current !== "none" ? { defaultEffort: current } : {}) };
+}
+
 const GEMINI_LEVEL = /^(.+)-(low|medium|high|xhigh)$/i;
 const GEMINI_LABEL = /^(.+?)\s*\((low|medium|high|xhigh)\)\s*$/i;
 

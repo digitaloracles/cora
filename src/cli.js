@@ -247,6 +247,168 @@ export async function runGemini({ bin, model, system, prompt, mcp, toolNames, wo
   } finally { rmSync(directory, { recursive: true, force: true }); }
 }
 
+/** Qwen Code's own tools, every one off: an agent works with Cora's tools only. */
+const QWEN_BUILTIN_TOOLS = [
+  "exec", "edit", "write_file", "read_file", "zoom_image", "grep_search", "glob", "run_shell_command", "todo_write",
+  "save_memory", "manage_memory", "search_memory", "agent", "skill", "exit_plan_mode", "enter_plan_mode", "web_fetch",
+  "web_search", "image_gen", "list_directory", "lsp", "ask_user_question", "cron_create", "cron_list", "cron_delete",
+  "autofix_pr", "loop_wakeup", "create_sub_session", "list_agents", "task_stop", "task_create", "task_update", "task_list",
+  "team_create", "team_delete", "team_plan_approval", "request_shutdown", "send_message", "monitor", "notebook_edit",
+  "tool_call", "tool_search", "read_mcp_resource", "advisor", "enter_worktree", "exit_worktree", "workflow", "artifact",
+  "record_artifact", "record_source", "report_findings", "get_goal", "update_goal", "propose_goal", "display_image",
+  "omni_downsample_image", "omni_downscale_video", "omni_downsample_audio", "omni_extract_keyframes", "omni_extract_audio",
+  "omni_clip_video", "omni_convert_image", "omni_transcribe_audio", "omni_clip_image", "omni_clip_audio", "omni_caption_image",
+  "omni_caption_audio", "omni_ocr_image", "omni_understand_video_segments", "omni_recall_media_memory",
+];
+
+/** The levels a Qwen Code session takes in its reasoning_effort option; Cora's "off" is its "none". */
+const QWEN_EFFORTS = new Set(["none", "low", "medium", "high", "xhigh", "max"]);
+
+/**
+ * The settings of one Qwen Code run, given as the system settings, which win over the
+ * account's: Cora's MCP server with every tool declared up front (no tool search), the CLI's
+ * own tools, memory, skills and telemetry off.
+ */
+export function qwenSettings({ mcp = null, toolNames = [] } = {}) {
+  const tools = Boolean(mcp && toolNames.length);
+  return {
+    general: { enableAutoUpdate: false, chatRecording: false },
+    privacy: { usageStatisticsEnabled: false },
+    telemetry: { enabled: false },
+    memory: { enableAutoSkill: false },
+    tools: { disabled: QWEN_BUILTIN_TOOLS, toolSearch: { enabled: false } },
+    mcpServers: tools ? {
+      cora: { command: process.execPath, args: [MCP_SCRIPT], env: { CORA_BRIDGE_URL: mcp.url, CORA_BRIDGE_TOKEN: mcp.token }, includeTools: toolNames, trust: true, alwaysLoadTools: true },
+    } : {},
+    mcp: { allowed: ["cora"] },
+  };
+}
+
+/** A session's option values, flat: the model ids and the reasoning levels it offers. */
+const optionValues = (option) => (option?.options || []).flatMap((choice) => ("value" in choice ? [choice.value] : (choice.options || []).map((nested) => nested.value)));
+
+/** The session's value for a model id: Qwen Code names each one with its route, `qwen4-max(qwen-subscription)`. */
+export function qwenModelValue(option, model) {
+  const values = optionValues(option);
+  return values.find((value) => value === model) || values.find((value) => String(value).replace(/\([^()]*\)$/, "") === model) || "";
+}
+
+/**
+ * Qwen Code over ACP, the way its IDEs drive it: the session says which models and which
+ * reasoning levels it has, and the turn streams its thoughts. Each run has a folder of its
+ * own with Cora's system prompt (QWEN_SYSTEM_MD) and settings; the account's home stays the
+ * login's, and an empty HOME keeps the owner's ~/.agents and ~/.qwen out.
+ */
+export async function runQwen({ bin, model, system, prompt, mcp, toolNames, workDir, timeoutMs, onStep, effort = "", authEnv, residentAuth = false, signal }) {
+  if (!authEnv || (!authEnv.QWEN_HOME && !residentAuth)) throw new Error("subscription da collegare");
+  const directory = join(workDir, `qwen-${randomBytes(6).toString("hex")}`);
+  const home = join(directory, "home");
+  mkdirSync(home, { recursive: true, mode: 0o700 });
+  const systemFile = join(directory, "system.md");
+  const settingsFile = join(directory, "settings.json");
+  writeFileSync(systemFile, system, { mode: 0o600 });
+  writeFileSync(settingsFile, JSON.stringify(qwenSettings({ mcp, toolNames })), { mode: 0o600 });
+  const env = {
+    HOME: home, ...(authEnv.QWEN_HOME ? {} : { QWEN_HOME: join(homedir(), ".qwen") }),
+    QWEN_SYSTEM_MD: systemFile, QWEN_CODE_SYSTEM_SETTINGS_PATH: settingsFile,
+  };
+  const level = effort === "off" ? "none" : effort;
+  const texts = textSteps(onStep);
+  const pending = new Map();
+  let nextId = 0;
+  let fragment = "";
+  let thought = "";
+  let result = null;
+  let failure = "";
+  const flushThought = () => {
+    if (thought.trim()) onStep?.({ type: "thinking", text: thought.trim() });
+    thought = "";
+  };
+  const request = (io, method, params, then) => {
+    nextId += 1;
+    pending.set(nextId, then);
+    io.write({ jsonrpc: "2.0", id: nextId, method, params });
+  };
+  const fail = (io, error) => {
+    failure = String(error?.message || error || "");
+    io.close();
+  };
+  const start = (io) => request(io, "initialize", { protocolVersion: 1, clientCapabilities: {} }, (error) => {
+    if (error) return fail(io, error);
+    request(io, "session/new", { cwd: directory, mcpServers: [] }, (error, session) => {
+      if (error) return fail(io, error);
+      const sessionId = session.sessionId;
+      const ask = () => request(io, "session/prompt", { sessionId, prompt: [{ type: "text", text: prompt }] }, (error, done) => {
+        if (error) return fail(io, error);
+        result = done || {};
+        io.close();
+      });
+      const reason = (options) => {
+        const option = (options || []).find((item) => item.id === "reasoning_effort");
+        if (!QWEN_EFFORTS.has(level) || !optionValues(option).includes(level)) return ask();
+        request(io, "session/set_config_option", { sessionId, configId: "reasoning_effort", value: level }, (error) => (error ? fail(io, error) : ask()));
+      };
+      const modelOption = (session.configOptions || []).find((item) => item.id === "model");
+      const value = qwenModelValue(modelOption, model);
+      if (!value) return fail(io, new Error(`model ${model} is not offered by this account`));
+      if (value === modelOption.currentValue) return reason(session.configOptions);
+      request(io, "session/set_config_option", { sessionId, configId: "model", value }, (error, changed) => (error ? fail(io, error) : reason(changed?.configOptions)));
+    });
+  });
+  const onLine = (line, io) => {
+    const message = JSON.parse(line);
+    if (message.method === "session/update") {
+      const update = message.params?.update || {};
+      const chunk = String(update.content?.text || "");
+      if (update.sessionUpdate === "agent_thought_chunk") thought += chunk;
+      else if (update.sessionUpdate === "agent_message_chunk") {
+        flushThought();
+        fragment += chunk;
+      } else if (update.sessionUpdate === "tool_call") {
+        flushThought();
+        if (fragment) { texts.text(fragment); fragment = ""; }
+        texts.flush();
+      }
+      return;
+    }
+    if (message.method === "session/request_permission") {
+      // Only Cora's own tools are ever let through.
+      const call = message.params?.toolCall || {};
+      const ours = /^mcp__cora__/.test(String(call._meta?.toolName || call.rawInput?.name || "")) || /\(cora MCP Server\)/.test(String(call.title || ""));
+      const options = message.params?.options || [];
+      const option = options.find((item) => String(item.kind).startsWith(ours ? "allow_once" : "reject")) || options.find((item) => String(item.kind).startsWith(ours ? "allow" : "reject"));
+      io.write({ jsonrpc: "2.0", id: message.id, result: { outcome: option ? { outcome: "selected", optionId: option.optionId } : { outcome: "cancelled" } } });
+      return;
+    }
+    if (message.method && message.id !== undefined) {
+      io.write({ jsonrpc: "2.0", id: message.id, error: { code: -32601, message: "not supported by Cora" } });
+      return;
+    }
+    const then = pending.get(message.id);
+    if (!then) return;
+    pending.delete(message.id);
+    then(message.error || null, message.result);
+  };
+  try {
+    const cli = nodeCli(bin);
+    const out = await run(cli.command, [...cli.args, "--acp"], { cwd: directory, timeoutMs, onLine, env, authEnv, signal, interactive: start });
+    signal?.throwIfAborted();
+    if (out.timedOut) throw cliFailure(`qwen: no answer within ${Math.round(timeoutMs / 1000)}s`, out);
+    flushThought();
+    const answer = fragment.trim();
+    if (!result || failure || !["end_turn", "max_tokens"].includes(result.stopReason)) {
+      if (/authentication required|use \/auth|not signed in|invalid qwen subscription credentials/i.test(`${failure} ${out.stderr}`)) throw new Error("qwen: not signed in, collega la subscription");
+      throw cliFailure(`qwen: ${String(failure || out.stderr.trim().split("\n").filter(Boolean).pop() || "Qwen Code non ha completato la richiesta").slice(0, 240)}`, out);
+    }
+    texts.finish(answer);
+    const usage = result.usage || result._meta?.usage || {};
+    return { text: answer, usage: {
+      in: (Number(usage.inputTokens) || 0) + (Number(usage.cachedReadTokens) || 0),
+      out: Number(usage.outputTokens) || 0,
+    } };
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+}
+
 /** One agent turn on Claude Code with the owner's subscription; cora's tools arrive over MCP. */
 export async function runClaude({ bin, model, system, prompt, mcp, toolNames, workDir, timeoutMs, onStep, effort = "", goal = "", authEnv, residentAuth = false, signal }) {
   if (!authEnv || (!authEnv.CLAUDE_CONFIG_DIR && !residentAuth)) throw new Error("subscription da collegare");

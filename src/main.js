@@ -70,7 +70,7 @@ export function startCora(overrides = {}) {
   const telegram = new Telegram({ token: cfg.telegramToken, apiBase: cfg.telegramApi, pollTimeout: cfg.telegramPollTimeout, chats: store.value("telegramChats", []) });
   const slack = new Slack({ botToken: cfg.slackToken, appToken: cfg.slackAppToken, apiBase: cfg.slackApi });
   const bridge = new ToolBridge();
-  const subscriptions = new Subscriptions({ store, claudeBin: cfg.claudeBin, codexBin: cfg.codexBin, grokBin: cfg.grokBin, museBin: cfg.museBin, geminiBin: cfg.geminiBin, kimiBin: cfg.kimiBin, piBin: cfg.piBin, fetchImpl: cfg.kimiFetch || null, timezone: cfg.timezone, residentDirectories: cfg.residentDirectories, ownerScoped: cfg.ownerMemory === true, emit: (event) => web?.broadcast(event) });
+  const subscriptions = new Subscriptions({ store, claudeBin: cfg.claudeBin, codexBin: cfg.codexBin, grokBin: cfg.grokBin, museBin: cfg.museBin, geminiBin: cfg.geminiBin, kimiBin: cfg.kimiBin, qwenBin: cfg.qwenBin, piBin: cfg.piBin, fetchImpl: cfg.kimiFetch || null, timezone: cfg.timezone, residentDirectories: cfg.residentDirectories, ownerScoped: cfg.ownerMemory === true, emit: (event) => web?.broadcast(event) });
   const llm = new LLM({
     ollamaUrl: cfg.ollamaUrl,
     ollamaKey: cfg.ollamaKey,
@@ -89,6 +89,7 @@ export function startCora(overrides = {}) {
     museBin: cfg.museBin,
     geminiBin: cfg.geminiBin,
     kimiBin: cfg.kimiBin,
+    qwenBin: cfg.qwenBin,
     piBin: cfg.piBin,
     grokHome: cfg.grokHome || join(cfg.home, "grok-home"),
     codexModelsFile: cfg.codexModelsFile,
@@ -99,7 +100,7 @@ export function startCora(overrides = {}) {
   // A harness that is behind its provider lists fewer models: Cora keeps them current itself.
   const harnessUpdates = overrides.harnessUpdates || new HarnessUpdates({
     store,
-    bins: { claude: cfg.claudeBin, codex: cfg.codexBin, grok: cfg.grokBin, gemini: cfg.geminiBin, muse: cfg.museBin, kimi: cfg.kimiBin, pi: cfg.piBin, hermes: cfg.hermesBin, deepseek: cfg.deepseekBin },
+    bins: { claude: cfg.claudeBin, codex: cfg.codexBin, grok: cfg.grokBin, gemini: cfg.geminiBin, muse: cfg.museBin, kimi: cfg.kimiBin, qwen: cfg.qwenBin, pi: cfg.piBin, hermes: cfg.hermesBin, deepseek: cfg.deepseekBin },
     busy: (provider) => llm.harnessBusy(provider) || subscriptions.store.subscriptions().some((record) => record.provider === provider && (subscriptions.logins.has(record.id) || subscriptions.busy.has(record.id))),
     interrupt: (provider) => llm.interruptHarness(provider),
     homes: { hermes: cfg.hermesHome },

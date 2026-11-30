@@ -48,6 +48,15 @@ export const HARNESSES = {
     loginHosts: ["www.kimi.com", "kimi.com", "www.kimi.ai", "kimi.ai"],
     deviceParam: "user_code",
   },
+  qwen: {
+    label: "Qwen",
+    product: "Qwen Code",
+    homeVar: "QWEN_HOME",
+    resident: () => process.env.QWEN_HOME || join(homedir(), ".qwen"),
+    // The subscription's device page; the sign-in itself happens on chat.qwen.ai.
+    loginHosts: ["chat.qwen.ai"],
+    deviceParam: "user_code",
+  },
   pi: {
     label: "Pi",
     product: "Pi",

@@ -4,7 +4,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { runClaude, runCodex, runDeepSeek, runGemini, runGrok, runHermes, runKimi, runMuse, runPi } from "./cli.js";
+import { runClaude, runCodex, runDeepSeek, runGemini, runGrok, runHermes, runKimi, runMuse, runPi, runQwen } from "./cli.js";
 import { isSubscriptionProvider, subscriptionProviderOf } from "./harnesses.js";
 import { DEEPSEEK_CATALOG, HERMES_ENDS, hermesKeyBackend, hermesRemoteModel } from "./hermes-keys.js";
 import { imageMime } from "./images.js";
@@ -190,6 +190,7 @@ export const PROVIDERS = {
   muse: "Meta Muse (abbonamento)",
   gemini: "Gemini (abbonamento)",
   kimi: "Kimi (abbonamento)",
+  qwen: "Qwen (abbonamento)",
   ollama: "Ollama Cloud",
   orcarouter: "OrcaRouter",
   hermes: "Hermes Agent",
@@ -289,6 +290,7 @@ const CLI_TRAITS = {
   grok: { vision: false, thinking: true },
   muse: { vision: false, thinking: false },
   kimi: { vision: true, thinking: true },
+  qwen: { vision: false, thinking: true },
 };
 
 function callId() {
@@ -313,7 +315,7 @@ export function onPath(bin) {
 }
 
 export class LLM {
-  constructor({ ollamaUrl, ollamaKey, orcaUrl = "https://api.orcarouter.ai/v1", orcaKey = "", claudeBin = "claude", codexBin = "codex", grokBin = "grok", museBin = "muse", geminiBin = "agy", kimiBin = "kimi", piBin = "pi", grokHome = "", hermesBin = "hermes", hermesHome = "", hermesBaseUrl = "http://127.0.0.1:11434/v1", hermesEnds = null, deepseekBin = "dsh", deepseekKey = "", deepseekHome = "", cliWorkDir, bridge, codexModelsFile, subscriptions }) {
+  constructor({ ollamaUrl, ollamaKey, orcaUrl = "https://api.orcarouter.ai/v1", orcaKey = "", claudeBin = "claude", codexBin = "codex", grokBin = "grok", museBin = "muse", geminiBin = "agy", kimiBin = "kimi", qwenBin = "qwen", piBin = "pi", grokHome = "", hermesBin = "hermes", hermesHome = "", hermesBaseUrl = "http://127.0.0.1:11434/v1", hermesEnds = null, deepseekBin = "dsh", deepseekKey = "", deepseekHome = "", cliWorkDir, bridge, codexModelsFile, subscriptions }) {
     this.hermes = { bin: hermesBin, home: hermesHome || join(homedir(), ".cora", "hermes-home"), baseUrl: String(hermesBaseUrl).replace(/\/$/, "") };
     const ollamaEnd = { ...HERMES_ENDS.ollama, ...(hermesEnds?.ollama || {}) };
     // A test (or a private endpoint) that only moves the catalog must check the key there too.
@@ -338,6 +340,7 @@ export class LLM {
     this.museBin = museBin;
     this.geminiBin = geminiBin;
     this.kimiBin = kimiBin;
+    this.qwenBin = qwenBin;
     this.piBin = piBin;
     // Grok's own home for the machine's login: Cora's MCP server lives in its config, never in the owner's.
     this.grokHome = grokHome || join(homedir(), ".cora", "grok-home");
@@ -464,6 +467,7 @@ export class LLM {
       muse: onPath(this.museBin),
       gemini: onPath(this.geminiBin),
       kimi: onPath(this.kimiBin),
+      qwen: onPath(this.qwenBin),
       pi: onPath(this.piBin),
       ollama: Boolean(this.ollamaKey) || this.localOllama,
       // An Ollama on this machine is not an Ollama Cloud account: it lists the cloud
@@ -682,6 +686,8 @@ export class LLM {
       muse: () => MUSE_MODELS,
       gemini: () => [],
       kimi: () => KIMI_MODELS,
+      // Qwen Code lists the models only for a signed-in account: none to guess before.
+      qwen: () => [],
     };
     const catalogs = await Promise.all(Object.keys(fallback).map(async (provider) => {
       if (!available[provider]) return [provider, []];
@@ -910,6 +916,7 @@ export class LLM {
             muse: { run: runMuse, bin: this.museBin },
             gemini: { run: runGemini, bin: this.geminiBin },
             kimi: { run: runKimi, bin: this.kimiBin },
+            qwen: { run: runQwen, bin: this.qwenBin },
           }[provider];
           const invoke = (authEnv, residentAuth) => cli.run({ bin: cli.bin, ...options, authEnv, residentAuth, home: this.grokHome,
             workDir: authEnv ? join(this.cliWorkDir, subscriptionId) : this.cliWorkDir });
