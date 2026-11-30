@@ -3408,3 +3408,41 @@ img.ico.brand-logo { object-fit: contain; stroke: none; -webkit-user-drag: none;
 .quota-tab .ico.brand-logo { box-sizing: content-box; width: 14px; height: 14px; padding: 3px; border-radius: 6px; background: #ffffff; box-shadow: inset 0 0 0 1px rgb(15 26 61 / 0.1); }
 .panel-ico:has(> .brand-logo) { background: #ffffff; border-color: rgb(15 26 61 / 0.12); color: #0f1a3d; }
 .panel-ico > .brand-logo { width: 18px; height: 18px; }
+
+/* Settings › Google Meet: the agents sitting in the shared account, read one at a time */
+.meet-roll-box { display: flex; flex-direction: column; gap: 10px; padding-top: 16px; border-top: 1px solid var(--line); }
+.meet-roll-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.meet-roll-status { margin: 0; color: var(--muted); font-size: 12px; font-variant-numeric: tabular-nums; }
+.meet-roll { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--panel); overflow: hidden; }
+.meet-roll-row { display: grid; grid-template-columns: 8px auto minmax(0, 1fr) minmax(0, 320px); align-items: center; gap: 12px; padding: 12px 14px; border-top: 1px solid var(--line); transition: background-color 0.3s ease; }
+.meet-roll-row:first-child { border-top: 0; }
+.meet-roll-row.checking { background: var(--amber-wash); }
+.meet-roll-row > .led { width: 8px; height: 8px; border-radius: 50%; background: var(--led-off); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--tint) 6%, transparent); }
+.meet-roll-row > .led.on { background: var(--green); box-shadow: 0 0 8px color-mix(in srgb, var(--green) 55%, transparent); }
+.meet-roll-row > .led.warn { background: var(--amber); box-shadow: 0 0 8px var(--amber-glow); }
+.meet-roll-row > .led.err { background: var(--red); box-shadow: 0 0 8px color-mix(in srgb, var(--red) 50%, transparent); }
+.meet-roll-row.checking > .led { animation: blink 0.9s ease-in-out infinite; }
+.meet-roll-who { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.meet-roll-who a { color: var(--text); font-weight: 600; text-decoration: none; }
+.meet-roll-who a:hover { color: var(--amber); }
+.meet-roll-who small, .meet-roll-missing { font-size: 12px; color: var(--muted); }
+.meet-cal-state { display: inline-flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 600; color: var(--text-soft); }
+.meet-cal-state > .led { width: 8px; height: 8px; border-radius: 50%; background: var(--led-off); }
+.meet-cal-state.on > .led { background: var(--green); box-shadow: 0 0 8px color-mix(in srgb, var(--green) 55%, transparent); }
+.meet-cal-state.err > .led { background: var(--red); box-shadow: 0 0 8px color-mix(in srgb, var(--red) 50%, transparent); }
+.meet-cal-error { color: var(--red) !important; }
+.meet-cal-list { display: flex; flex-direction: column; gap: 8px; padding: 12px 0 4px; }
+.meet-cal-list > b { font-size: 13px; }
+.meet-cal-list ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--panel); overflow: hidden; }
+.meet-cal-list li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: baseline; gap: 12px; padding: 10px 14px; border-top: 1px solid var(--line); font-size: 13px; }
+.meet-cal-list li:first-child { border-top: 0; }
+.meet-cal-list li > span:nth-child(2) { min-width: 0; overflow-wrap: anywhere; }
+.meet-cal-when { color: var(--muted); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.meet-cal-list small { color: var(--muted); font-size: 12px; }
+.meet-howto { display: flex; flex-direction: column; gap: 8px; padding: 14px 16px; border-radius: var(--r-md); background: var(--well); border: 1px solid var(--line); }
+.meet-howto ol { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 6px; color: var(--text-soft); font-size: 13px; line-height: 1.5; }
+@media (max-width: 640px) {
+  .meet-roll-row { grid-template-columns: 8px auto minmax(0, 1fr); }
+  .meet-roll-row > .code-line, .meet-roll-row > .meet-roll-missing { grid-column: 1 / -1; }
+  .meet-cal-list li { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+}

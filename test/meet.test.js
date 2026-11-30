@@ -16,11 +16,99 @@ test("Meet OAuth saves one shared identity without giving agents a Gmail connect
   assert.equal((await instance.call(path, { method: "POST", asMember: true })).status, 403);
   const { response, authorize } = await google.connect(path);
   assert.equal(response.status, 200);
-  assert.deepEqual(authorize.searchParams.get("scope").split(" ").sort(), ["email", "openid", "profile"]);
-  assert.equal(authorize.searchParams.get("access_type"), "online");
-  assert.deepEqual((await instance.call(path)).data.account, { email: "robin+google@ambox.dev", name: "Shared Meet QA" });
+  assert.deepEqual(authorize.searchParams.get("scope").split(" ").sort(), ["email", "https://www.googleapis.com/auth/calendar.events.readonly", "openid", "profile"]);
+  assert.equal(authorize.searchParams.get("access_type"), "offline");
+  const connected = (await instance.call(path)).data;
+  assert.deepEqual(connected.account, { email: "robin+google@ambox.dev", name: "Shared Meet QA" });
+  assert.equal(connected.calendar.on, true);
   assert.equal(instance.app.googleConnector.records().length, 0);
-  assert.deepEqual((await instance.call(path, { method: "DELETE" })).data, { account: null });
+  // The calendar is read with the broker's refreshed token, never the Gmail connections' one.
+  const owner = instance.app.store.panelUsers()[0].id;
+  google.events.push({ id: "ev1", summary: "Weekly", hangoutLink: "https://meet.google.com/abc-defg-hij", start: { dateTime: new Date().toISOString() }, end: { dateTime: new Date(Date.now() + 3600000).toISOString() }, attendees: [{ email: "robin+fab@ambox.dev" }] });
+  const events = await instance.app.googleConnector.meetEvents(owner, { from: Date.now() - 60000, to: Date.now() + 3600000 });
+  assert.deepEqual(events.map((event) => event.id), ["ev1"]);
+  const read = google.requests.find((item) => item.path.startsWith("/calendar/"));
+  const query = new URL(read.path, "http://x").searchParams;
+  assert.equal(query.get("singleEvents"), "true");
+  assert.equal(read.authorization, "Bearer fixture-google-access");
+  assert.equal((await instance.call(path, { method: "DELETE" })).data.account, null);
+  assert.equal(await instance.app.googleConnector.meetEvents(owner, { from: Date.now(), to: Date.now() + 60000 }), null);
+});
+
+test("an event that invites an agent's alias sends it into the call when it starts, once, and the settings show the invitations", async (t) => {
+  const f = await knowledgeWorld();
+  t.after(f.close);
+  const { meet, boxes, store, artifacts, orchestrator, googleConnector } = f.app;
+  meet.stopCalendar();
+  const agent = (name, extra = {}) => store.createAgent({ name, brainOwnerId: f.alice.user.id, tools: true, enabled: true, model: "ollama/test-model", ...extra });
+  const fab = agent("Fab"), ada = agent("Ada"), radix = agent("Radix");
+  for (const item of [fab, ada]) meet.save(item.id, { enabled: true });
+  const first = artifacts.createFolder({ path: "meetings/clienti", createdBy: { kind: "user", id: f.alice.user.id } });
+  const chosen = artifacts.createFolder({ path: "meetings/team", createdBy: { kind: "user", id: f.alice.user.id } });
+  artifacts.createFolder({ path: "meetings/foreign", createdBy: { kind: "user", id: f.bob.user.id } });
+  store.setValue(googleConnector.meetIdentityKey(f.alice.user.id), { email: "team@gmail.com", name: "Cora Team", subject: "team", connectedBy: f.alice.user.id, calendar: true });
+  const now = Date.parse("2026-11-30T14:00:20Z");
+  const at = (minutes) => new Date(now + minutes * 60000).toISOString();
+  const event = (id, minutes, attendees, extra = {}) => ({ id, summary: `Call ${id}`, status: "confirmed", organizer: { email: "seb@example.test", displayName: "Seb" },
+    start: { dateTime: at(minutes) }, end: { dateTime: at(minutes + 30) }, attendees, conferenceData: { entryPoints: [{ entryPointType: "video", uri: `https://meet.google.com/${id}-defg-hij` }] }, ...extra });
+  let events = [];
+  const reads = [];
+  googleConnector.meetEvents = async (ownerId, window) => { reads.push({ ownerId, ...window }); return events; };
+  const commands = [];
+  boxes.ensure = async () => {};
+  boxes.meet = async (_id, [command, , settings]) => {
+    commands.push(command === "start" ? { command, settings: JSON.parse(Buffer.from(settings, "base64")) } : { command });
+    return command === "account" ? { email: "team@gmail.com", name: "Cora Team" } : {};
+  };
+  const settings = (await f.request(f.alice, "/api/settings/google-meet")).data.calendar;
+  assert.equal(settings.on, true);
+  assert.deepEqual(settings.folders.map((item) => item.path), ["meetings/clienti", "meetings/team"]);
+  assert.equal(settings.folder, first.path);
+  assert.equal((await f.request(f.alice, "/api/settings/google-meet", { method: "PUT", body: { folder: "meetings/foreign" } })).status, 404);
+  assert.equal((await f.request(f.alice, "/api/settings/google-meet", { method: "PUT", body: { folder: chosen.path } })).data.calendar.folder, chosen.path);
+  assert.equal((await f.request(f.bob, "/api/settings/google-meet")).data.calendar, null);
+
+  events = [
+    event("abc", 0, [{ email: "seb@example.test", responseStatus: "accepted" }, { email: "Team+Fab@gmail.com", responseStatus: "needsAction" }]),
+    event("bcd", 0, [{ email: "team+ada@gmail.com", responseStatus: "declined" }]),
+    event("cde", 90, [{ email: "team+ada@gmail.com" }]),
+    event("def", 0, [{ email: "team+radix@gmail.com" }]),
+    event("efg", -40, [{ email: "team+ada@gmail.com" }]),
+    event("fgh", 0, [{ email: "team+fab@gmail.com" }], { status: "cancelled" }),
+  ];
+  await meet.checkCalendars(now);
+  assert.equal(reads[0].ownerId, f.alice.user.id);
+  assert.ok(reads[0].from < now && reads[0].to >= now + 23 * 3600000);
+  const starts = commands.filter((item) => item.command === "start");
+  assert.equal(starts.length, 1);
+  assert.equal(starts[0].settings.url, "https://meet.google.com/abc-defg-hij");
+  const session = meet.session(fab.id);
+  assert.equal(session.folder, chosen.path);
+  assert.equal(session.by.kind, "calendar");
+  assert.equal(session.channelId, privateRoom(fab.id));
+  assert.equal(session.memberUserId, f.alice.user.id);
+  const fabNotices = orchestrator.state(privateRoom(fab.id)).history.filter((item) => item.kind === "bot");
+  assert.equal(fabNotices.length, 1);
+  assert.match(fabNotices[0].content, /Fab entra nella riunione «Call abc»[\s\S]*Seb[\s\S]*meetings\/team/);
+  const radixNotices = orchestrator.state(privateRoom(radix.id)).history.filter((item) => item.kind === "bot");
+  assert.equal(radixNotices.length, 1);
+  assert.match(radixNotices[0].content, /non è entrato: Google Meet è spento/);
+  assert.equal(orchestrator.state(privateRoom(ada.id)).history.filter((item) => item.kind === "bot").length, 0);
+  const view = (await f.request(f.alice, "/api/settings/google-meet")).data.calendar;
+  assert.equal(view.checkedAt, now);
+  assert.equal(view.error, "");
+  assert.deepEqual(new Set(view.invitations.map((item) => item.title)), new Set(["Call abc", "Call def", "Call cde"]));
+
+  // The next minute nothing starts again, and a second invitation waits while the shared browser is busy.
+  events.push(event("ghi", 0, [{ email: "team+ada@gmail.com" }]));
+  await meet.checkCalendars(now + 60000);
+  assert.equal(commands.filter((item) => item.command === "start").length, 1);
+  assert.equal(meet.session(ada.id), null);
+  assert.deepEqual(store.value(`meetInvites:${ada.id}`, []), []);
+
+  googleConnector.meetEvents = async () => { throw new Error("Google Calendar ha rifiutato la lettura"); };
+  await meet.checkCalendars(now + 120000);
+  assert.match((await f.request(f.alice, "/api/settings/google-meet")).data.calendar.error, /rifiutato/);
 });
 
 test("Meet actions enforce agent and folder access and deliver a reviewed transcript to private chat", async (t) => {
@@ -61,7 +149,12 @@ test("Meet actions enforce agent and folder access and deliver a reviewed transc
   const view = (await f.request(f.alice, path)).data;
   assert.equal(view.alias, "shared+meetingassistant@gmail.com");
   assert.equal(view.account.name, "Shared QA");
-  assert.equal((await f.request(f.bob, "/api/settings/google-meet")).data.account, null);
+  const roster = (await f.request(f.alice, "/api/settings/google-meet")).data.agents;
+  assert.deepEqual(roster.find((item) => item.id === agent.id), { id: agent.id, name: "Meeting assistant", enabled: true, alias: "shared+meetingassistant@gmail.com" });
+  assert.ok(roster.every((item) => store.agent(item.id).brainOwnerId === f.alice.user.id));
+  const bobView = (await f.request(f.bob, "/api/settings/google-meet")).data;
+  assert.equal(bobView.account, null);
+  assert.equal(bobView.agents.some((item) => item.id === agent.id), false);
   assert.equal((await call("/join", { ...input, folder: "meetings/foreign" })).status, 404);
   const responses = await Promise.all([call("/join", input), call("/join", input)]);
   assert.deepEqual(responses.map((r) => r.status).sort(), [200, 409]);

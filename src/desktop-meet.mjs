@@ -41,18 +41,27 @@ async function browser() {
     mkdirSync(join(PROFILE, "Default"), { recursive: true });
     writeFileSync(join(PROFILE, "Default", "Preferences"), JSON.stringify({ credentials_enable_service: false, credentials_enable_autosignin: false, profile: { password_manager_enabled: false } }));
   }
-  for (const lock of ["SingletonLock", "SingletonCookie", "SingletonSocket"]) rmSync(join(PROFILE, lock), { force: true });
-  const child = spawn(BINARY, [
-    `--user-data-dir=${PROFILE}`, `--remote-debugging-port=${PORT}`, "--remote-debugging-address=127.0.0.1",
-    "--ozone-platform=x11", "--disable-gpu", "--disable-dev-shm-usage", "--no-first-run", "--no-default-browser-check",
-    "--password-store=basic", "--test-type", "--autoplay-policy=no-user-gesture-required", "--lang=en-US",
-    "--window-size=1100,720", "--window-position=40,40", "about:blank",
-  ], { detached: true, stdio: "ignore", env: { ...audioEnv, DISPLAY: process.env.DISPLAY || ":1", LANGUAGE: "en_US" } });
-  child.unref();
-  for (let attempt = 0; attempt < 40; attempt++) {
+  // A desktop that was just created may not have its screen yet, and Chromium started before it exits at once.
+  const display = process.env.DISPLAY || ":1";
+  const screen = `/tmp/.X11-unix/X${display.replace(/^[^:]*:/, "").split(".")[0]}`;
+  for (let attempt = 0; attempt < 60 && !existsSync(screen); attempt++) await sleep(500);
+  const launch = () => {
+    for (const lock of ["SingletonLock", "SingletonCookie", "SingletonSocket"]) rmSync(join(PROFILE, lock), { force: true });
+    const child = spawn(BINARY, [
+      `--user-data-dir=${PROFILE}`, `--remote-debugging-port=${PORT}`, "--remote-debugging-address=127.0.0.1",
+      "--ozone-platform=x11", "--disable-gpu", "--disable-dev-shm-usage", "--no-first-run", "--no-default-browser-check",
+      "--password-store=basic", "--test-type", "--autoplay-policy=no-user-gesture-required", "--lang=en-US",
+      "--window-size=1100,720", "--window-position=40,40", "about:blank",
+    ], { detached: true, stdio: "ignore", env: { ...audioEnv, DISPLAY: display, LANGUAGE: "en_US" } });
+    child.unref();
+    return child;
+  };
+  let child = launch(), relaunches = 0;
+  for (let attempt = 0; attempt < 60; attempt++) {
     await sleep(500);
     info = await version();
     if (info) return info;
+    if (child.exitCode !== null && relaunches < 3 && existsSync(screen)) { relaunches++; child = launch(); }
   }
   throw new Error("the Meet browser did not start");
 }

@@ -4,7 +4,7 @@ import { CloudStore } from "../cloud/src/store.js";
 import { tempHome } from "./helpers.js";
 
 export async function googleConnectorFixture(t, instance) {
-  const requests = [], sent = [];
+  const requests = [], sent = [], events = [];
   const google = http.createServer(async (req, res) => {
     const chunks = []; for await (const chunk of req) chunks.push(chunk);
     const text = Buffer.concat(chunks).toString("utf8");
@@ -13,11 +13,15 @@ export async function googleConnectorFixture(t, instance) {
     if (req.url === "/token") {
       const fields = new URLSearchParams(text);
       if (fields.get("client_secret") !== "fixture-google-client-secret") return send(401, {});
-      if (fields.get("grant_type") === "authorization_code") return send(200, { access_token: "fixture-google-initial-access", refresh_token: "fixture-google-refresh", scope: "openid email https://www.googleapis.com/auth/gmail.send", expires_in: 3600 });
+      if (fields.get("grant_type") === "authorization_code") return send(200, { access_token: "fixture-google-initial-access", refresh_token: "fixture-google-refresh", scope: "openid email https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/auth/calendar.events.readonly", expires_in: 3600 });
       if (fields.get("refresh_token") === "fixture-google-refresh") return send(200, { access_token: "fixture-google-access", expires_in: 3600 });
       return send(401, {});
     }
     if (req.url === "/userinfo") return send(200, { sub: "fixture-google-user", name: "Shared Meet QA", email: "robin+google@ambox.dev", email_verified: true });
+    if (req.url.startsWith("/calendar/calendars/primary/events?")) {
+      if (req.headers.authorization !== "Bearer fixture-google-access") return send(401, {});
+      return send(200, { items: events });
+    }
     if (req.url === "/gmail/messages/send") {
       if (req.headers.authorization !== "Bearer fixture-google-access") return send(401, {});
       sent.push(Buffer.from(JSON.parse(text).raw, "base64url").toString("utf8"));
@@ -43,6 +47,7 @@ export async function googleConnectorFixture(t, instance) {
   instance.app.googleConnector.broker = base;
   instance.app.googleConnector.space = "fixture";
   instance.app.googleConnector.api = `${googleBase}/gmail`;
+  instance.app.googleConnector.calendarApi = `${googleBase}/calendar`;
   t.after(async () => { cloud.server.closeAllConnections(); await new Promise((resolve) => cloud.server.close(resolve)); store.close(); google.closeAllConnections(); await new Promise((resolve) => google.close(resolve)); });
   const connect = async (path = "/api/connectors/google") => {
     const started = await instance.call(path, { method: "POST" });
@@ -56,5 +61,5 @@ export async function googleConnectorFixture(t, instance) {
     const response = await fetch(`${instance.base}${target.pathname}${target.search}`, { headers: { Cookie: cookie }, redirect: "manual" });
     return { response, authorize, target, cookie };
   };
-  return { base, connect, requests, sent, store };
+  return { base, connect, requests, sent, events, store };
 }

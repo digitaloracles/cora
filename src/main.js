@@ -436,6 +436,7 @@ export function startCora(overrides = {}) {
     // Never under the test runner: a check there would upgrade the developer's own CLIs.
     if (cfg.harnessAutoUpdate !== false && !process.env.NODE_TEST_CONTEXT) harnessUpdates.start();
     meet.resume();
+    meet.startCalendar();
     email.start();
     googleConnector.start();
     if (cfg.startBoxes !== false) {
@@ -454,6 +455,7 @@ export function startCora(overrides = {}) {
     clearInterval(botTimer);
     clearInterval(slackCatalogTimer);
     meet.stop();
+    meet.stopCalendar();
     scheduler.stop();
     await storage.pending;
     await storage.desktopCache.queue;
