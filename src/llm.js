@@ -8,7 +8,7 @@ import { runClaude, runCodex, runDeepSeek, runGemini, runGrok, runHermes, runKim
 import { isSubscriptionProvider, subscriptionProviderOf } from "./harnesses.js";
 import { DEEPSEEK_CATALOG, HERMES_ENDS, hermesKeyBackend, hermesRemoteModel } from "./hermes-keys.js";
 import { imageMime } from "./images.js";
-import { machineInfo, runOllamaSetup, setupState } from "./ollama-setup.js";
+import { LOCAL_CATALOG, machineInfo, ollamaBinary, runOllamaSetup, setupState } from "./ollama-setup.js";
 import { routerUsage } from "./usage.js";
 
 const RESTART_NOTE = "[Cora] Your previous attempt at this turn was stopped halfway to update the harness you run on. Check what you already did (messages, files, tool results) before repeating any action, then continue from where you were.";
@@ -313,13 +313,22 @@ export class LLM {
   ollamaHostList(extra = []) {
     const seen = new Set();
     const list = [];
-    for (const host of [{ url: this.ollamaUrl, label: "", gpu: "" }, ...extra]) {
+    const hosts = [{ url: this.ollamaUrl, label: "", gpu: "" }, ...extra];
+    // An install that talks to Ollama Cloud still has its own machine: a Mac, or one with Ollama on it.
+    if (!hosts.some((host) => isLocalUrl(host?.url)) && this.machineCanRunModels()) hosts.push({ url: this.hermes.baseUrl.replace(/\/v1$/, ""), label: "", gpu: "" });
+    for (const host of hosts) {
       const url = String(host?.url || "").replace(/\/$/, "");
       if (!url || seen.has(url)) continue;
       seen.add(url);
       list.push({ url, label: String(host?.label || ""), gpu: String(host?.gpu || ""), local: isLocalUrl(url) });
     }
     return list;
+  }
+
+  /** Whether this machine is one to run models on: an Apple M chip, or any with Ollama installed. */
+  machineCanRunModels({ platform = process.platform, arch = process.arch, binary = ollamaBinary } = {}) {
+    if (this.canRunModels !== undefined) return this.canRunModels;
+    return (platform === "darwin" && arch === "arm64") || Boolean(binary({ platform }));
   }
 
   /** What one Ollama answers: which models it has, which are loaded, which version it speaks. */
@@ -438,6 +447,8 @@ export class LLM {
     out.ollama.setup = setupState({ url: first.url, reachable: first.reachable });
     out.loaded = first.loaded || [];
     out.cloud = first.cloud || { signedIn: false, signinUrl: "" };
+    // Models to pick from instead of typing a name: the panel keeps those this machine can hold.
+    out.catalog = first.local ? LOCAL_CATALOG : [];
     return out;
   }
 

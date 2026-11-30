@@ -733,6 +733,9 @@ input[type=color] { width: 64px; height: 44px; padding: 4px; background: var(--w
 .brain-custom > summary:hover { color: var(--text); }
 .brain-custom > .stack-sm { margin-top: 10px; }
 .row-link.model-row { padding: 12px 12px 12px 14px; }
+.catalog-row { display: flex; align-items: center; gap: 12px; padding: 10px 12px 10px 14px; cursor: default; }
+.catalog-row > .row-text { flex: 1; min-width: 0; }
+.catalog-row > .btn { flex: none; margin-left: auto; }
 .model-row .tag { height: auto; min-height: 20px; padding: 4px 6px; line-height: 1.35; white-space: normal; text-align: left; overflow-wrap: anywhere; }
 /* Where Hermes runs: three lit tiles, each with its mark, rather than a squeezed toggle. */
 .segmented.hermes-places { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); width: 100%; }

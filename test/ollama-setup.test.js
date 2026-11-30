@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { test } from "node:test";
-import { INSTALL_COMMAND, machineInfo, ollamaBinary, runOllamaSetup, setupScript, setupState } from "../src/ollama-setup.js";
+import { INSTALL_COMMAND, LOCAL_CATALOG, machineInfo, ollamaBinary, runOllamaSetup, setupScript, setupState } from "../src/ollama-setup.js";
+import { LLM } from "../src/llm.js";
 
 test("Ollama is looked for on the PATH, and on a Mac also as the app", () => {
   const only = (files) => (file) => files.includes(file);
@@ -55,4 +56,28 @@ test("an install follows the script line by line, and says why it failed", async
   const locked = await runOllamaSetup({ platform: "linux", url: "http://127.0.0.1:11434", elevate: () => false, spawnFn: () => assert.fail("never started") });
   assert.match(locked.error, /sudo senza password.*install\.sh/, "without root it says what to run by hand");
   assert.match((await runOllamaSetup({ platform: "win32" })).error, /Linux e macOS/);
+});
+
+test("the models offered to download can work as agents: tools, 64K of context, smallest first", () => {
+  assert.ok(LOCAL_CATALOG.length >= 10);
+  for (const model of LOCAL_CATALOG) {
+    assert.match(model.name, /^[\w.-]+(:[\w.-]+)?$/);
+    assert.equal(model.tools, true, `${model.name} calls tools`);
+    assert.ok(model.context >= 64000, `${model.name} holds what Hermes asks for`);
+    assert.ok(model.size > 1e9 && model.about);
+  }
+  const sizes = LOCAL_CATALOG.map((model) => model.size);
+  assert.deepEqual(sizes, [...sizes].sort((a, b) => a - b));
+});
+
+test("an install on Ollama Cloud still finds the Ollama of its own Mac", async () => {
+  const llm = new LLM({ ollamaUrl: "https://ollama.com", ollamaKey: "" });
+  llm.canRunModels = true;
+  assert.deepEqual(llm.ollamaHostList().map((host) => [host.url, host.local]), [["https://ollama.com", false], ["http://127.0.0.1:11434", true]]);
+  assert.deepEqual(llm.ollamaHostList([{ url: "http://127.0.0.1:11500" }]).map((host) => host.url), ["https://ollama.com", "http://127.0.0.1:11500"], "a local server already listed is enough");
+  llm.canRunModels = false;
+  assert.deepEqual(llm.ollamaHostList().map((host) => host.url), ["https://ollama.com"], "a cloud server without models of its own offers none");
+  assert.equal(llm.machineCanRunModels.call({}, { platform: "darwin", arch: "arm64", binary: () => "" }), true, "an Apple M chip runs them on Metal");
+  assert.equal(llm.machineCanRunModels.call({}, { platform: "linux", arch: "x64", binary: () => "" }), false);
+  assert.equal(llm.machineCanRunModels.call({}, { platform: "linux", arch: "x64", binary: () => "/usr/local/bin/ollama" }), true);
 });
