@@ -274,6 +274,8 @@ code { font: 400 12px/1 var(--mono); color: var(--amber); background: var(--well
 .side-top .brand b { font-size: 17px; }
 .side-top .brand small { font-size: 11px; }
 .side-lamp { flex: none; display: grid; place-items: center; text-decoration: none; }
+/* On air is the normal state: the sidebar lamp shows only while a channel connects or fails. */
+.side-lamp:not(:has(.onair.wait, .onair.err)) { display: none; }
 .side-lamp .onair { padding: 6px; }
 .side-lamp .onair span { display: none; }
 .side-threads { flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 8px; }
