@@ -349,12 +349,14 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
   };
   const localOwner = () => store.panelUser("local-owner") || store.registerPanelUser({ id: "local-owner", name: "Owner", email: "", role: "owner", source: "local" });
   const sessionHash = (token) => createHash("sha256").update(token).digest("hex");
-  const sessionCookie = (identity = localOwner()) => {
-    const user = store.registerPanelUser(identity);
+  const sessionCookie = (identity = localOwner(), deviceId = "") => {
+    const user = deviceId ? identity : store.registerPanelUser(identity);
     const expires = Date.now() + SESSION_DAYS * 86400000;
     const token = randomBytes(32).toString("base64url");
     store.createPanelSession(sessionHash(token), user.id, expires);
-    const value = `v2.${token}.${sign(sessionKey, `session.v2.${token}`)}`;
+    const value = deviceId
+      ? `v3.${token}.${deviceId}.${sign(sessionKey, `session.v3.${token}.${deviceId}`)}`
+      : `v2.${token}.${sign(sessionKey, `session.v2.${token}`)}`;
     store.auditAccess(user.id, "sign-in");
     return sessionCookieLine(value);
   };
@@ -374,6 +376,11 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
   const sessionFrom = ({ value, legacy }) => {
     if (!value) return null;
     const parts = value.split(".");
+    if (parts[0] === "v3") {
+      const [, token, deviceId, signature] = parts;
+      if (legacy || parts.length !== 4 || !safeEqual(signature, sign(sessionKey, `session.v3.${token}.${deviceId}`)) || !appAccess.active(deviceId)) return null;
+      return store.panelSession(sessionHash(token));
+    }
     if (parts[0] === "v2") {
       const [, token, signature, extra] = parts;
       if (!token || !signature || extra || !safeEqual(signature, sign(sessionKey, `session.v2.${token}`))) return null;
@@ -702,11 +709,11 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
     if (path === "/app/v1/session" && method === "POST") {
       const body = await readJson(req, 4096);
       let paired;
-      try { paired = appAccess.exchange({ code: body.code, name: body.name, platform: body.platform }); }
+      try { paired = appAccess.exchange({ code: body.code, name: body.name, platform: body.platform, panelVerifier: body.panelVerifier }); }
       catch (error) { throw new HttpError(error.status || 400, error.message); }
       activity({ type: "settings", text: `app collegata: ${paired.device.name} (${paired.user.email || paired.user.name || paired.user.id})` });
       return send(res, 201, { token: paired.token, device: paired.device, server: connectorOrigin(req),
-        user: { id: paired.user.id, name: paired.user.name || paired.user.email || "", email: paired.user.email || "", role: paired.user.role } });
+        user: { id: paired.user.id, name: paired.user.name || paired.user.email || "", email: paired.user.email || "", role: paired.user.role } }, paired.panelAuthorized ? { "Set-Cookie": sessionCookie(paired.user, paired.device.id), "Cache-Control": "no-store" } : {});
     }
     const context = appAccess.authenticate(req);
     if (!context) return send(res, 401, { error: "Accesso dell’app non valido o revocato." }, { "WWW-Authenticate": 'Bearer realm="Cora app"' });
@@ -754,7 +761,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
     const method = req.method;
     if (path === "/api/me" && method === "GET") {
       const user = actingUser || sessionUser(req);
-      return send(res, 200, { authed: Boolean(user), ...(user ? { user } : {}), cloud: cloud ? { login: cloud.login, logout: cloud.logout } : null });
+      return send(res, 200, { appPanelPairing: true, authed: Boolean(user), ...(user ? { user } : {}), cloud: cloud ? { login: cloud.login, logout: cloud.logout } : null });
     }
     if (path === "/api/login" && method === "POST") {
       if (cloud) throw new HttpError(403, "si entra da usecora.space");
@@ -838,7 +845,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
     if (path === "/api/app/pairings" && method === "POST") {
       if (actingUser) throw new HttpError(403, "Il collegamento dell’app parte dalla sessione del browser.");
       const body = await readJson(req, 4096);
-      try { return send(res, 201, appAccess.pair(user, { state: body.state || "", origin: connectorOrigin(req) })); }
+      try { return send(res, 201, appAccess.pair(user, { state: body.state || "", panelChallenge: body.panelChallenge, origin: connectorOrigin(req) })); }
       catch (error) { throw new HttpError(error.status || 400, error.message); }
     }
     if (path === "/api/app/devices" && method === "GET") return send(res, 200, { devices: appAccess.list(user) });
@@ -881,18 +888,46 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
         return send(res, 200, { ...googleConnector.view(user), catalog: connectorCatalog({ origin: connectorOrigin(req) }), keyConnectors: keyConnectors.view(), canManage, record });
       }
       if (method === "PUT") {
-        const record = keyConnectors.updateAgents(keyConnector[1], (await readJson(req, 8000)).agents, user, url.searchParams.get("connection") || "");
+        const body = await readJson(req, 8000);
+        let record;
+        if (body.refreshWorkspaces) record = await keyConnectors.refreshWorkspaces(keyConnector[1]);
+        if (body.defaultWorkspace !== undefined) record = keyConnectors.updateDefaultWorkspace(keyConnector[1], body.defaultWorkspace, user);
+        if (body.agents !== undefined || !record) record = keyConnectors.updateAgents(keyConnector[1], body.agents, user, url.searchParams.get("connection") || "");
         return send(res, 200, { ...googleConnector.view(user), catalog: connectorCatalog({ origin: connectorOrigin(req) }), keyConnectors: keyConnectors.view(), canManage, record });
       }
       if (method === "DELETE") { const result = await keyConnectors.disconnect(keyConnector[1], user, url.searchParams.get("connection") || ""); return send(res, 200, { ok: true, ...result }); }
       throw new HttpError(405, "Metodo non supportato.");
     }
-    if (path === "/api/connectors/google" && method === "POST") {
+    if (path === "/api/settings/google-meet/browser" && method === "POST") {
+      if (!knowledge?.ownerMemory && user.role !== "owner") throw new HttpError(403, "Solo il proprietario gestisce Google Meet.");
+      if (actingUser) return send(res, 409, { error: "Open Google Meet settings in your browser.", browserAction: { path: "/#/settings/google-meet", identity: user.id } });
+      const seat = meet.sharedSeat(user.id);
+      if (!seat || meet.seatInUse(seat.id)) throw new HttpError(409, "Collega l’account o attendi la fine della riunione.");
+      await boxes.ensure(seat);
+      const current = await boxes.meet(seat.id, ["account"], { timeoutMs: 90000 });
+      if (meet.sharedSeat(user.id)?.id !== seat.id || meet.seatInUse(seat.id)) throw new HttpError(409, "Configurazione cambiata. Riprova.");
+      if (current.email?.toLowerCase() === seat.email) return send(res, 200, { ready: true });
+      await boxes.meet(seat.id, ["signin"]);
+      return send(res, 200, { viewer: "/box/meet-account/vnc.html?autoconnect=true&resize=scale&path=box/meet-account/websockify" });
+    }
+    const meetIdentityRoute = path === "/api/settings/google-meet";
+    if (meetIdentityRoute && (method === "GET" || method === "DELETE")) {
+      if (!knowledge?.ownerMemory && user.role !== "owner") throw new HttpError(403, "Solo il proprietario gestisce Google Meet.");
+      if (method === "DELETE") {
+        googleConnector.store.setValue(googleConnector.meetIdentityKey(user.id), null);
+        for (const [key, pending] of googleConnector.pending) {
+          if (pending.meet && googleConnector.meetIdentityKey(pending.userId) === googleConnector.meetIdentityKey(user.id)) googleConnector.pending.delete(key);
+        }
+      }
+      const account = googleConnector.meetIdentity(user.id);
+      return send(res, 200, { account: account && { email: account.email, name: account.name } });
+    }
+    if ((path === "/api/connectors/google" || meetIdentityRoute) && method === "POST") {
       if (!knowledge?.ownerMemory && user.role !== "owner") throw new HttpError(403, "Solo il proprietario collega account Google.");
-      const started = googleConnector.begin(user);
+      const started = googleConnector.begin(user, { meet: meetIdentityRoute });
       if (actingUser) {
         googleConnector.pending.delete(started.nonce);
-        return send(res, 409, { error: "Google sign-in requires your browser session. Open the returned Cora page and connect the account there.", browserAction: { path: "/#/settings/connettori/google", identity: user.id } });
+        return send(res, 409, { error: "Google sign-in requires your browser session. Open the returned Cora page and connect the account there.", browserAction: { path: meetIdentityRoute ? "/#/settings/google-meet" : "/#/settings/connettori/google", identity: user.id } });
       }
       const name = config.insecureCookies ? "cora_google" : "__Host-cora_google";
       return send(res, 200, { url: started.url }, { "Set-Cookie": `${name}=${started.nonce}; Path=/; HttpOnly; SameSite=Lax; Max-Age=900${config.insecureCookies ? "" : "; Secure"}` });
@@ -1219,7 +1254,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
         const thread = byId.get(record.id);
         const last = store.recentMessages(record.id, 1)[0];
         return {
-          id: record.id, name: record.name, createdAt: record.createdAt, lastAt: thread?.lastAt || record.createdAt, closed: Boolean(thread?.closed),
+          id: record.id, name: record.name, ...(record.kind ? { kind: record.kind } : {}), createdAt: record.createdAt, lastAt: thread?.lastAt || (last?.at ? new Date(last.at).toISOString() : record.createdAt), closed: Boolean(thread?.closed),
           agents: record.agentIds.map((id) => store.agent(id)).filter(Boolean).map((agent) => ({ id: agent.id, name: agent.name, color: agent.color || "#f2a93b", enabled: agent.enabled })),
           working: Boolean(thread?.flows.some((flow) => flow.status === "active")),
           last: last ? { authorName: last.authorName, content: String(last.content || "").slice(0, 160), at: last.at } : null,
@@ -1414,7 +1449,6 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       ]);
       return send(res, 200, {
         settings: store.settings,
-        ...(user.role === "owner" && storage?.capacity ? { machineCapacity: storage.capacity.status() } : {}),
         appearance: readAppearance(store),
         preview: previewWindow.state(user),
         encryptionRequired: encrypted.enabled,
@@ -1572,13 +1606,13 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
 
     // The voices agents can speak with, and a sample of one, for the agent's Voice panel.
     if (path === "/api/voices" && method === "GET") {
-      // With Fish connected agents speak with a Fish voice in calls and in voice messages: those are the ones to pick.
-      if (voiceCalls?.speaks) return send(res, 200, { configured: true, provider: "fish", languages: VOICE_LANGUAGES, voices: FISH_CATALOG.map(({ id, name, gender, description }) => ({ id, name, gender, languages: ["it"], description })) });
+      // Agents speak with Soniox when it is connected; with only Fish they speak with a Fish voice: those are the ones to pick.
+      if (voiceCalls?.speaks && voiceCalls.speechProvider === "fish") return send(res, 200, { configured: true, provider: "fish", languages: VOICE_LANGUAGES, voices: FISH_CATALOG.map(({ id, name, gender, description }) => ({ id, name, gender, languages: ["it"], description })) });
       if (!voice?.enabled) return send(res, 200, { configured: false, languages: VOICE_LANGUAGES, voices: [] });
       try { return send(res, 200, { configured: true, languages: VOICE_LANGUAGES, voices: await voice.voices() }); }
       catch (error) { throw new HttpError(502, error.message); }
     }
-    if (path === "/api/voices/preview" && method === "POST" && voiceCalls?.speaks) {
+    if (path === "/api/voices/preview" && method === "POST" && voiceCalls?.speaks && voiceCalls.speechProvider === "fish") {
       const body = await readJson(req, 4096);
       const language = VOICE_LANGUAGES.includes(body.language) ? body.language : "it";
       const picked = FISH_CATALOG.find((item) => item.id === body.voice);
@@ -2025,7 +2059,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       }
     }
 
-    match = /^\/api\/agents\/([\w-]+)\/meet(?:\/(setup|stop-setup|signin|account|signout|join|leave|retry))?$/.exec(path);
+    match = /^\/api\/agents\/([\w-]+)\/meet(?:\/(join|leave|retry))?$/.exec(path);
     if (match && meet) {
       const agent = store.agent(match[1]);
       if (!agent) throw new HttpError(404, "Agente non trovato.");
@@ -2038,11 +2072,6 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
         meet.setEnabled(agent, enabled);
       } else if (method === "POST" && action) {
         const body = await readJson(req, 4096);
-        if (action === "setup") await meet.queueSetup(agent);
-        if (action === "stop-setup") meet.stopSetup(agent, orchestrator);
-        if (action === "signin") await meet.signIn(agent);
-        if (action === "account") await meet.check(agent);
-        if (action === "signout") await meet.signOut(agent);
         if (action === "join") await meet.join(agent, { link: body.link, folder: body.folder, language: body.language, by: { kind: "user", id: user.id, name: user.name }, memberUserId: user.id, channelId: privateRoom(agent.id), panelOrigin: connectorOrigin(req) });
         if (action === "leave") await meet.leave(agent);
         if (action === "retry") await meet.retry(agent, body.id);
@@ -2961,10 +2990,20 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
   async function boxTarget(req) {
     const match = /^\/box\/([\w-]+)(\/.*)?$/.exec(new URL(req.url, "http://x").pathname);
     if (!match) return null;
-    const agent = store.agent(match[1]);
-    if (!agent) throw new HttpError(404, "agente non trovato");
-    checkAgentMemory(agent.id, sessionUser(req));
-    const state = await boxes.inspect(agent.id);
+    const user = sessionUser(req);
+    let id;
+    if (match[1] === "meet-account") {
+      if (!user || (!knowledge?.ownerMemory && user.role !== "owner")) throw new HttpError(403, "Accesso negato.");
+      const seat = meet.sharedSeat(user.id);
+      if (!seat || meet.seatInUse(seat.id)) throw new HttpError(409, "Browser Meet non disponibile.");
+      id = seat.id;
+    } else {
+      const agent = store.agent(match[1]);
+      if (!agent) throw new HttpError(404, "agente non trovato");
+      checkAgentMemory(agent.id, user);
+      id = agent.id;
+    }
+    const state = await boxes.inspect(id);
     if (!state.running || !state.port) throw new HttpError(409, "desktop spento: avvialo dal pannello");
     const rest = req.url.slice(`/box/${match[1]}`.length) || "/";
     return { port: state.port, path: rest.startsWith("/") ? rest : `/${rest}` };
@@ -3064,12 +3103,15 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       if (picture && (req.method === "GET" || req.method === "HEAD")) return avatarFile(res, url, picture[1]);
       if (url.pathname === "/connectors/google/callback" && googleConnector && req.method === "GET") {
         const name = config.insecureCookies ? "cora_google" : "__Host-cora_google";
-        let status = 200, message = "Account Google collegato. Scegli gli agenti che possono usarlo.";
+        const nonce = parseCookies(req.headers.cookie)[name] || "";
+        const forMeet = googleConnector.pending.get(nonce)?.meet;
+        const back = forMeet ? "/#/settings/google-meet" : "/#/settings/connettori/google";
+        let status = 200, message = forMeet ? "Account Google Meet collegato." : "Account Google collegato. Scegli gli agenti che possono usarlo.";
         try {
-          await googleConnector.finish({ ...Object.fromEntries(url.searchParams), nonce: parseCookies(req.headers.cookie)[name] || "" });
-          store.setValue("googleConnectorNotice", message);
-        } catch { status = 400; message = "Collegamento Google non riuscito o scaduto. Riprova da Connettori."; store.setValue("googleConnectorNotice", message); }
-        const body = `<!doctype html><html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${status === 200 ? '<meta http-equiv="refresh" content="1;url=/#/settings/connettori/google">' : ""}<title>Google · Cora</title><style>${SEND_STYLE}</style></head><body><main>${SEND_MARK}<h1>Google</h1><p>${message}</p><a class="button" href="/#/settings/connettori/google">Torna a Connettori</a></main></body></html>`;
+          await googleConnector.finish({ ...Object.fromEntries(url.searchParams), nonce });
+          if (!forMeet) store.setValue("googleConnectorNotice", message);
+        } catch { status = 400; message = forMeet ? "Collegamento Google Meet non riuscito. Riprova dalle impostazioni." : "Collegamento Google non riuscito o scaduto. Riprova da Connettori."; if (!forMeet) store.setValue("googleConnectorNotice", message); }
+        const body = `<!doctype html><html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${status === 200 ? `<meta http-equiv="refresh" content="1;url=${back}">` : ""}<title>Google · Cora</title><style>${SEND_STYLE}</style></head><body><main>${SEND_MARK}<h1>Google</h1><p>${message}</p><a class="button" href="${back}">${forMeet ? "Torna a Google Meet" : "Torna a Connettori"}</a></main></body></html>`;
         return send(res, status, body, { "Content-Type": "text/html; charset=utf-8", "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'", "Set-Cookie": `${name}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${config.insecureCookies ? "" : "; Secure"}` });
       }
       const oauthBack = url.pathname === "/connectors/microsoft/callback" ? [url.pathname, "outlook"] : /^\/connectors\/oauth\/([a-z][a-z0-9-]{1,40})\/callback$/.exec(url.pathname);

@@ -24,6 +24,7 @@ import { Brain } from "./brain.js";
 import { ToolBridge } from "./bridge.js";
 import { Boxes, plainKeys } from "./box.js";
 import { config, resolveDiscordToken } from "./config.js";
+import { logTransitions } from "./connection-log.js";
 import { Discord } from "./discord.js";
 import { LLM } from "./llm.js";
 import { Credentials } from "./credentials.js";
@@ -124,7 +125,7 @@ export function startCora(overrides = {}) {
     return [...new Set([...host, ...store.settings.sshKeys])];
   };
   const mailboxFor = (agent) => store.value(`agentMailbox:${agent.id}`, null);
-  const boxes = new Boxes({ desktopCacheDir: join(cfg.home, "desktop-cache-policy"), docker: cfg.docker, image: cfg.boxImage, timezone: cfg.timezone, access: (agent) => ({ sshPort: store.sshPort(agent.id), keys: sshKeys() }), sealed: (id) => Boolean(store.agent(id)?.sealed),
+  const boxes = new Boxes({ desktopCacheDir: join(cfg.home, "desktop-cache-policy"), docker: cfg.docker, image: cfg.boxImage, timezone: cfg.timezone, access: (agent) => agent.id.startsWith("meet_") ? {} : ({ sshPort: store.sshPort(agent.id), keys: sshKeys() }), sealed: (id) => Boolean(store.agent(id)?.sealed),
     gitAttribution: { enabled: cfg.gitAttribution, email: cfg.gitCoauthorEmail },
     mailbox: { endpoint: cfg.mailEndpoint, domain: cfg.mailDomain, namespace: cfg.mailNamespace, token: cfg.mailRegistrationToken, identity: mailboxFor,
       changed: (agent, state) => {
@@ -231,7 +232,7 @@ export function startCora(overrides = {}) {
   });
   artifacts.knowledge = knowledge;
   brain.artifacts = artifacts;
-  const meet = new Meet({ store, boxes, voice, artifacts, log: activity, instanceUrl, timezone: cfg.timezone,
+  const meet = new Meet({ store, boxes, googleConnector, voice, artifacts, log: activity, instanceUrl, timezone: cfg.timezone,
     notice: (channelId, text) => orchestrator.notice(channelId, text),
     // A meeting is written down in a thread of its own too, beside the conversation that sent the agent.
     thread: async ({ agent, origin, callName, startedAt, endedAt, lines }) => {
@@ -282,7 +283,7 @@ export function startCora(overrides = {}) {
   };
   push.loadApns();
   const voiceCalls = new VoiceCalls({
-    store, bots, llm, fish, log: activity, emit: live, language: (agent) => agent.voiceLanguage || store.settings.language || "it",
+    store, bots, llm, fish, voice, log: activity, emit: live, language: (agent) => agent.voiceLanguage || store.settings.language || "it",
     // In a call the agent knows what it knows in writing, and every call is written down in a thread of its own.
     context: (agent, options) => brain.callContext(agent, options),
     transcript: { open: (options) => orchestrator.callTranscript(options), write: (channelId, lines, options) => orchestrator.writeTranscript(channelId, lines, options) },
@@ -322,6 +323,7 @@ export function startCora(overrides = {}) {
     orchestrator.onInteraction(interaction).catch((error) => activity({ type: "error", channelId: interaction.channel_id, text: `pulsante: ${error.message}` }));
   });
   discord.on("status", (status) => web.broadcast({ type: "discord", state: status.state, error: status.error }));
+  logTransitions(discord, activity, { type: "discord", label: "Discord" });
   discord.on("warning", (text) => activity({ type: "warning", text }));
   // Long tasks a restart cut short start again once: when Discord is up, or after a while if Cora lives elsewhere.
   let resumed = false;
@@ -334,16 +336,23 @@ export function startCora(overrides = {}) {
     if (ids.length) activity({ type: "settings", text: `riprendo ${ids.length} lavori interrotti dal riavvio` });
   };
   const resumeFallback = setTimeout(resume, 20000);
-  discord.on("ready", () => {
+  // Give the gateway a moment to deliver the servers' channels, then answer what was missed.
+  const catchUpSoon = () => {
     if (stopping) return;
-    activity({ type: "discord", text: `connesso come ${discord.user?.username}` });
-    // Give the gateway a moment to deliver the servers' channels, then answer what was missed.
     clearTimeout(catchUpTimer);
     catchUpTimer = setTimeout(() => {
       if (stopping) return;
       orchestrator.catchUp().catch((error) => activity({ type: "error", text: `recupero messaggi: ${error.message}` }));
       resume();
     }, 3000);
+  };
+  // An agent's bot or app that had to start a new session missed what was written meanwhile.
+  bots.onReconnect = catchUpSoon;
+  skBots.onReconnect = catchUpSoon;
+  discord.on("ready", () => {
+    if (stopping) return;
+    activity({ type: "discord", text: `connesso come ${discord.user?.username}` });
+    catchUpSoon();
   });
   slack.on("message", (event) => {
     orchestrator.onSlackMessage(event).catch((error) => activity({ type: "error", text: `slack: ${error.message}` }));
@@ -352,6 +361,7 @@ export function startCora(overrides = {}) {
     orchestrator.onSlackChoice(payload).catch((error) => activity({ type: "error", text: `pulsante Slack: ${error.message}` }));
   });
   slack.on("status", (status) => web.broadcast({ type: "slack", state: status.state, error: status.error }));
+  logTransitions(slack, activity, { type: "slack", label: "Slack" });
   const publishSlackChannels = () => {
     if (stopping) return;
     channels.adoptSlackChannels();
@@ -365,12 +375,7 @@ export function startCora(overrides = {}) {
     if (slack.team?.id && slack.team.id !== store.settings.slackTeamId) store.updateSettings({ slackTeamId: slack.team.id });
     slack.listChannels().catch(() => {});
     syncMainSlackApp().catch(() => {});
-    clearTimeout(catchUpTimer);
-    catchUpTimer = setTimeout(() => {
-      if (stopping) return;
-      orchestrator.catchUp().catch((error) => activity({ type: "error", text: `recupero messaggi: ${error.message}` }));
-      resume();
-    }, 3000);
+    catchUpSoon();
   });
   telegram.on("message", (message) => {
     orchestrator.onTelegramMessage(message).catch((error) => activity({ type: "error", text: `telegram: ${error.message}` }));
@@ -450,7 +455,6 @@ export function startCora(overrides = {}) {
     clearInterval(slackCatalogTimer);
     meet.stop();
     scheduler.stop();
-    await storage.capacity.pending;
     await storage.pending;
     await storage.desktopCache.queue;
     harnessUpdates.stop();

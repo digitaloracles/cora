@@ -244,7 +244,7 @@ test("on Discord a voice message is heard as words and answered out loud: a voic
   assert.equal(discord.state.botPosts.filter((post) => post.flags === 1 << 13).length, 1);
 });
 
-test("with Fish connected a voice message speaks with the agent's call voice, at the call's speed, not with Soniox's", async (t) => {
+test("with only Fish speaking a voice message speaks with the agent's call voice, at the call's speed", async (t) => {
   const { app, discord, soniox, replies, botTokens, call, quiet } = await world(t);
   const ADA = "600000000000000078";
   botTokens.CORA_BOT_ADA = "ada-token";
@@ -252,6 +252,7 @@ test("with Fish connected a voice message speaks with the agent's call voice, at
   const ada = (await call("/api/agents", { method: "POST", body: { name: "Ada", model: "ollama/test-model", chattiness: 0, tools: false, gender: "female", voice: "Giulia", voiceLanguage: "it" } })).data;
   await waitFor(() => app.bots.client(ada.id), { what: "Ada's bot online" });
   const opened = [];
+  app.brain.voiceCalls.voice = null;
   app.brain.voiceCalls.fish = {
     enabled: true,
     openTts(options) {
@@ -272,7 +273,7 @@ test("with Fish connected a voice message speaks with the agent's call voice, at
   assert.equal(soniox.state.speech.length, spokenBefore, "Soniox does not speak when the call voice is there");
   const tts = opened.at(-1);
   assert.equal(tts.text, "Sì Sam, alle nove.");
-  assert.equal(tts.options.voice, app.brain.voiceCalls.voiceOf(app.store.agents().find((agent) => agent.id === ada.id)), "the same voice Ada has in a call");
+  assert.equal(tts.options.voice, await app.brain.voiceCalls.voiceOf(app.store.agents().find((agent) => agent.id === ada.id)), "the same voice Ada has in a call");
   assert.ok(FISH_FEMALE.includes(tts.options.voice));
   assert.equal(tts.options.speed, app.brain.voiceCalls.speechSpeed(ada));
   assert.equal(tts.options.language, "it");
@@ -282,6 +283,8 @@ test("with Fish connected a voice message speaks with the agent's call voice, at
 /** Fish connected as the call's voice: it speaks a fixed tone and hears what `heard` holds. */
 function connectFish(app, heard) {
   const uploads = [];
+  // Fish alone speaks here: with Soniox connected it would be Soniox's voice (tested in voice-calls and soniox-speech).
+  app.brain.voiceCalls.voice = null;
   app.brain.voiceCalls.fish = {
     enabled: true,
     openTts() {
@@ -352,9 +355,10 @@ test("with Fish connected a Slack audio clip is heard by Fish, never by Soniox",
   assert.equal(soniox.state.speech.length, 0, "Soniox said nothing");
 });
 
-test("with Fish connected the Voice panel offers Fish voices, previews one, and the one picked speaks in calls and voice messages", async (t) => {
+test("with only Fish speaking the Voice panel offers Fish voices, previews one, and the one picked speaks in calls and voice messages", async (t) => {
   const { app, discord, soniox, replies, botTokens, call, quiet } = await world(t);
   const opened = [];
+  app.brain.voiceCalls.voice = null;
   app.brain.voiceCalls.fish = {
     enabled: true,
     openTts(options) {
@@ -385,7 +389,7 @@ test("with Fish connected the Voice panel offers Fish voices, previews one, and 
   const ada = (await call("/api/agents", { method: "POST", body: { name: "Ada", model: "ollama/test-model", chattiness: 0, tools: false, gender: "female", voice: picked.id, voiceLanguage: "it" } })).data;
   assert.equal(ada.voice, picked.id);
   await waitFor(() => app.bots.client(ada.id), { what: "Ada's bot online" });
-  assert.equal(app.brain.voiceCalls.voiceOf(app.store.agents().find((agent) => agent.id === ada.id)), picked.id, "the call voice is the one picked");
+  assert.equal(await app.brain.voiceCalls.voiceOf(app.store.agents().find((agent) => agent.id === ada.id)), picked.id, "the call voice is the one picked");
   replies.set("Ada", () => ({ content: "Eccomi." }));
   discord.say({ content: "", flags: 1 << 13, attachments: [discord.attachment("voice-message.ogg", RECORDING, "audio/ogg")] });
   await waitFor(() => discord.state.botPosts.find((post) => post.token === "ada-token" && post.flags === 1 << 13), { what: "Ada's voice message" });

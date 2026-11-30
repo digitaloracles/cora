@@ -274,6 +274,8 @@ code { font: 400 12px/1 var(--mono); color: var(--amber); background: var(--well
 .side-top .brand b { font-size: 17px; }
 .side-top .brand small { font-size: 11px; }
 .side-lamp { flex: none; display: grid; place-items: center; text-decoration: none; }
+/* On air is the normal state: the sidebar lamp shows only while a channel connects or fails. */
+.side-lamp:not(:has(.onair.wait, .onair.err)) { display: none; }
 .side-lamp .onair { padding: 6px; }
 .side-lamp .onair span { display: none; }
 .side-threads { flex: 0 1 auto; min-height: 0; display: flex; flex-direction: column; gap: 8px; }
@@ -382,18 +384,6 @@ textarea.app-thread-first { min-height: 120px; }
 .stack-sm { display: flex; flex-direction: column; gap: 14px; }
 
 /* ---------- stats ---------- */
-.capacity-metrics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px; margin: 0; }
-.capacity-metrics > div { display: flex; flex-direction: column-reverse; justify-content: flex-end; gap: 6px; }
-.capacity-metrics dt, .capacity-note { color: var(--muted); font-size: 13px; }
-.capacity-metrics dd { margin: 0; color: var(--text); font: 600 21px/1.25 var(--display); }
-.capacity-note { margin: 0; }
-@media (max-width: 560px) {
-  .capacity-metrics { grid-template-columns: 1fr; gap: 8px; }
-  .capacity-metrics > div { flex-direction: row; align-items: baseline; justify-content: space-between; }
-  .capacity-metrics dd { font-size: 16px; }
-  .machine-capacity .panel-head { flex-wrap: wrap; }
-}
-
 .stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
 .stat { display: flex; align-items: center; gap: 12px; min-width: 0; padding: 14px 16px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-lg); box-shadow: var(--shadow); text-decoration: none; }
 a.stat:hover { border-color: var(--line-strong); }
@@ -2547,6 +2537,9 @@ a.share-stats:hover { color: var(--amber); }
 .connector-card-action { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding-top: 14px; border-top: 1px solid var(--line-strong); font-size: 13px; color: var(--amber); }
 .connector-empty { grid-column: 1 / -1; display: grid; justify-items: start; gap: 12px; padding: 28px; border: 1px dashed var(--line-strong); border-radius: var(--r-md); background: var(--well); }
 .connector-empty > .ico { color: var(--amber); }
+.connector-workspace-pick { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.connector-workspace-pick select { flex: 1 1 260px; min-width: 0; max-width: 100%; min-height: 44px; }
+.connector-workspace-pick .btn { flex: none; min-height: 44px; }
 .connector-empty h3, .connector-empty p { margin: 0; }
 .connector-empty p { color: var(--muted); }
 .connector-back { align-self: flex-start; }

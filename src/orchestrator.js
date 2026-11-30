@@ -1602,44 +1602,59 @@ export class Orchestrator {
    * A call's transcript gets a thread of its own («🎙️ Vocale · …») beside the conversation that called the
    * agent in; without one, the voice channel's own chat. Only words are kept, never the audio.
    */
-  async callTranscript({ agent, origin = "", callChannelId = "", callName = "", startedAt = Date.now() }) {
+  async callTranscript({ agent, origin = "", callChannelId = "", callName = "", startedAt = Date.now(), agentIds = [] }) {
     const timeZone = this.brain?.timezone || "Europe/Rome";
     const when = new Intl.DateTimeFormat("it-IT", { timeZone, day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }).format(new Date(startedAt));
     const name = `🎙️ Vocale · ${String(callName || "chiamata").replace(/\s+/g, " ").trim().slice(0, 60)} · ${when}`;
-    if (origin && transportOf(origin) === "discord") {
-      try {
-        return (await this.openThread(agent, origin, { name })).id;
-      } catch (error) {
-        this.log({ type: "error", agentId: agent.id, channelId: origin, text: `voice: no transcript thread (${error.message})` });
-      }
+    // A call is written down in a thread of the panel, never in the chat it came from (Seb, 30/11).
+    try {
+      const ids = [...new Set([agent?.id, ...agentIds].filter((id) => id && this.store.agent(id)))];
+      const ownerId = this.memoryOwner?.(agent) || this.store.panelUsers().find((person) => person?.role === "owner")?.id || "";
+      return this.appThreads.create({ name, agentIds: ids, ownerId, kind: "voice", origin, callChannelId }).id;
+    } catch (error) {
+      this.log({ type: "error", agentId: agent?.id, channelId: origin || callChannelId, text: `voice: no transcript thread (${error.message})` });
+      return "";
     }
-    return callChannelId && transportOf(callChannelId) === "discord" ? callChannelId : "";
   }
 
-  /** Lines of a call, posted in its thread and kept in the archive as said by each person or agent: recall and context find them. */
+  /**
+   * Lines of a call, kept in the archive as said by each person or agent: recall and context find them.
+   * In a panel thread they also appear live; in a Discord thread (older calls) they are posted there.
+   */
   async writeTranscript(channelId, lines, { ended = false, startedAt = 0, endedAt = 0 } = {}) {
     if (!channelId) return;
     const timeZone = this.brain?.timezone || "Europe/Rome";
     const clock = new Intl.DateTimeFormat("it-IT", { timeZone, hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    const inPanel = isAppThread(channelId);
+    const state = inPanel ? this.state(channelId) : null;
     const rendered = [];
     for (const line of lines) {
       const text = String(line.text || "").replace(/\s+/g, " ").trim();
       if (!text) continue;
       const at = Number(line.at) || Date.now();
       rendered.push(`\`${clock.format(new Date(at))}\` **${line.name}**: ${text}`);
+      const item = {
+        id: `voice_${randomBytes(8).toString("hex")}`, at, authorId: line.agentId ? null : line.userId || null, authorName: line.name,
+        kind: line.agentId ? "agent" : this.isOwner(line.userId) ? "owner" : "human", agentId: line.agentId || null, content: text, ...(inPanel ? { passive: true, voice: true } : {}),
+      };
       try {
-        this.store.appendArchive(channelId, {
-          id: `voice_${randomBytes(8).toString("hex")}`, at, authorId: line.agentId ? null : line.userId || null, authorName: line.name,
-          kind: line.agentId ? "agent" : this.isOwner(line.userId) ? "owner" : "human", agentId: line.agentId || null, content: text,
-        });
+        this.store.appendArchive(channelId, item);
       } catch (error) {
         this.log({ type: "error", channelId, text: `voice: transcript not archived (${error.message})` });
+        continue;
+      }
+      if (inPanel) {
+        this.push(state, item);
+        this.emit({ type: "web-message", room: channelId, item });
       }
     }
-    if (ended) {
-      const minutes = startedAt ? Math.max(1, Math.round(((endedAt || Date.now()) - startedAt) / 60000)) : 0;
-      rendered.push(`— Fine della chiamata${minutes ? `, ${minutes} min` : ""}. Restano solo le parole: l'audio non viene salvato.`);
+    const minutes = ended && startedAt ? Math.max(1, Math.round(((endedAt || Date.now()) - startedAt) / 60000)) : 0;
+    const closing = `Fine della chiamata${minutes ? `, ${minutes} min` : ""}. Restano solo le parole: l'audio non viene salvato.`;
+    if (inPanel) {
+      if (ended) await this.notice(channelId, closing);
+      return;
     }
+    if (ended) rendered.push(`— ${closing}`);
     const chunks = [];
     for (const line of rendered) {
       if (chunks.length && chunks.at(-1).length + line.length + 1 <= 1800) chunks[chunks.length - 1] += `\n${line}`;

@@ -1,3 +1,5 @@
+import { EventEmitter } from "node:events";
+import WebSocket from "ws";
 import { runProcess } from "./box.js";
 
 /**
@@ -27,6 +29,11 @@ const STT_MODEL = "stt-async-v5";
 const TTS_MODEL = "tts-rt-v2";
 const SPEECH_LIMIT = 1200;
 const CATALOG_MS = 60 * 60 * 1000;
+const TTS_WS_URL = "wss://tts-rt.soniox.com/tts-websocket";
+// Soniox's real-time speed range: outside it a stream is refused.
+export const SONIOX_SPEED = { min: 0.7, max: 1.3 };
+// The Italian voices agents take in a call when nobody chose one, the measured ones first (Seb, 30/11: back to Soniox).
+export const SONIOX_PREFERRED = ["Riccardo", "Massimo", "Giulio", "Alessandro", "Davide", "Marco", "Giulia", "Valeria"];
 
 // Soniox's voices speak every language but say their accent only in words: the language a voice sounds native in.
 const ACCENTS = [
@@ -42,7 +49,145 @@ export function accentOf(description) {
   return ACCENTS.find(([, words]) => words.test(String(description || "")))?.[0] || "";
 }
 
-export class VoiceError extends Error {}
+export class VoiceError extends Error {
+  constructor(message, { code = "voice_error", status = 0 } = {}) {
+    super(message);
+    this.code = code;
+    this.status = status;
+  }
+}
+
+function deferred() {
+  let resolve, reject;
+  const promise = new Promise((yes, no) => { resolve = yes; reject = no; });
+  promise.catch(() => {});
+  return { promise, resolve, reject };
+}
+
+/**
+ * One real-time speech stream on Soniox: text in, 16-bit mono PCM out as it is made.
+ * The same shape as a Fish speech session (ready, sendText, flush, end, abort, "audio"),
+ * so a call speaks through either. One WebSocket per stream: a reply opens it and closes it.
+ */
+export class SonioxSpeech extends EventEmitter {
+  constructor({ key, url = TTS_WS_URL, model = TTS_MODEL, voice, language = "it", sampleRate = 24000, speed = 1, socketFactory = (address, options) => new WebSocket(address, options), connectTimeoutMs = 15000, finishTimeoutMs = 60000, signal } = {}) {
+    super();
+    this.state = "connecting";
+    this.streamId = `cora-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+    this.pending = "";
+    this.finishTimeoutMs = finishTimeoutMs;
+    this._ready = deferred();
+    this._done = deferred();
+    this.ready = this._ready.promise;
+    this.done = this._done.promise;
+    this.signal = signal;
+    this.abortListener = () => this.abort();
+    if (signal?.aborted) { this.fail(new VoiceError("Soniox speech cancelled", { code: "aborted" })); return; }
+    signal?.addEventListener("abort", this.abortListener, { once: true });
+    const rate = Math.min(SONIOX_SPEED.max, Math.max(SONIOX_SPEED.min, Number(speed) || 1));
+    const config = { stream_id: this.streamId, model, language: language || "it", voice, audio_format: "pcm_s16le", sample_rate: sampleRate, ...(rate !== 1 ? { speed: rate } : {}) };
+    try {
+      this.socket = socketFactory(url, { headers: { Authorization: `Bearer ${key}` }, handshakeTimeout: connectTimeoutMs });
+      this.timer = setTimeout(() => this.fail(new VoiceError("Soniox speech start timed out", { code: "start_timeout" })), connectTimeoutMs);
+      this.timer.unref?.();
+      this.socket.on("unexpected-response", (_request, response) => {
+        const status = Number(response.statusCode) || 0;
+        response.resume();
+        this.fail(new VoiceError(`Soniox WebSocket refused (${status})`, { code: "upgrade_refused", status }));
+      });
+      this.socket.on("error", () => this.fail(new VoiceError("Soniox WebSocket connection failed", { code: "connection_error" })));
+      this.socket.on("open", () => {
+        if (this.state !== "connecting") return;
+        try {
+          this.socket.send(JSON.stringify(config));
+          clearTimeout(this.timer);
+          this.state = "ready";
+          this._ready.resolve(this);
+          this.emit("ready");
+        } catch { this.fail(new VoiceError("Soniox speech could not start", { code: "connection_error" })); }
+      });
+      this.socket.on("message", (bytes) => this.message(bytes));
+      this.socket.on("close", (code) => {
+        if (["done", "failed"].includes(this.state)) return;
+        this.fail(new VoiceError(`Soniox speech closed before completion (${Number(code) || 0})`, { code: "unexpected_close" }));
+      });
+    } catch {
+      this.fail(new VoiceError("Soniox WebSocket could not start", { code: "connection_error" }));
+    }
+  }
+
+  message(bytes) {
+    if (["done", "failed"].includes(this.state)) return;
+    let event;
+    try { event = JSON.parse(String(bytes)); } catch { this.fail(new VoiceError("Soniox sent an invalid message", { code: "invalid_frame" })); return; }
+    if (!event || typeof event !== "object") return;
+    if (event.stream_id && event.stream_id !== this.streamId) return;
+    if (event.error_code || event.error_type) {
+      const code = typeof event.error_type === "string" && /^[a-z_]{1,80}$/.test(event.error_type) ? event.error_type : "provider_error";
+      this.fail(new VoiceError(`Soniox speech failed (${code})`, { code, status: Number(event.error_code) || 0 }));
+      return;
+    }
+    if (typeof event.audio === "string" && event.audio) this.emit("audio", Buffer.from(event.audio, "base64"));
+    if (event.terminated) this.complete(event);
+  }
+
+  send(message) {
+    if (this.state !== "ready" || this.socket?.readyState !== WebSocket.OPEN) throw new VoiceError("Soniox speech is not writable", { code: "not_ready" });
+    this.socket.send(JSON.stringify({ stream_id: this.streamId, ...message }));
+  }
+
+  /** Text is held back by one chunk, so the last one can carry text_end. */
+  sendText(text) {
+    if (typeof text !== "string") throw new TypeError("Speech text must be a string");
+    if (!text) return;
+    if (this.pending) this.send({ text: this.pending, text_end: false });
+    this.pending = text;
+  }
+
+  flush() {}
+
+  end() {
+    if (["ending", "done", "failed"].includes(this.state)) return this.done;
+    this.send({ text: this.pending, text_end: true });
+    this.pending = "";
+    this.state = "ending";
+    this.timer = setTimeout(() => this.fail(new VoiceError("Soniox speech did not finish", { code: "finish_timeout" })), this.finishTimeoutMs);
+    this.timer.unref?.();
+    return this.done;
+  }
+
+  complete(event) {
+    if (["done", "failed"].includes(this.state)) return;
+    this.state = "done";
+    this.cleanup();
+    this._done.resolve(event);
+    this.socket?.close(1000);
+    this.emit("finish", event);
+  }
+
+  fail(error) {
+    if (["done", "failed"].includes(this.state)) return;
+    const live = this.state === "ready" || this.state === "ending";
+    this.state = "failed";
+    this.cleanup();
+    this._ready.reject(error);
+    this._done.reject(error);
+    if (live && error.code === "aborted" && this.socket?.readyState === WebSocket.OPEN) {
+      try { this.socket.send(JSON.stringify({ stream_id: this.streamId, cancel: true })); } catch {}
+    }
+    this.socket?.terminate?.();
+    this.emit("failure", error);
+    if (this.listenerCount("error")) this.emit("error", error);
+  }
+
+  abort() { this.fail(new VoiceError("Soniox speech cancelled", { code: "aborted" })); }
+  close() { this.abort(); }
+
+  cleanup() {
+    clearTimeout(this.timer);
+    this.signal?.removeEventListener("abort", this.abortListener);
+  }
+}
 
 /** What a voice says of a written reply: no markdown, no code, no raw links or mentions. */
 export function speakable(text) {
@@ -123,8 +268,9 @@ export function wavShape(wav, points = 128) {
 }
 
 export class Voice {
-  constructor({ key = "", api = "https://api.soniox.com", ttsUrl = "https://tts-rt.soniox.com/tts", ffmpeg = "ffmpeg", timeoutMs = 120000 } = {}) {
+  constructor({ key = "", api = "https://api.soniox.com", ttsUrl = "https://tts-rt.soniox.com/tts", ttsWsUrl = TTS_WS_URL, ffmpeg = "ffmpeg", timeoutMs = 120000 } = {}) {
     this.key = key;
+    this.ttsWsUrl = ttsWsUrl;
     this.api = api.replace(/\/$/, "");
     this.ttsUrl = ttsUrl;
     this.ffmpeg = ffmpeg;
@@ -168,6 +314,13 @@ export class Voice {
     });
     this.catalog = { at: Date.now(), voices };
     return voices;
+  }
+
+  /** A real-time speech stream in a Soniox voice, for calls: 24 kHz mono PCM as it is made. */
+  openTts({ voice, language = "it", sampleRate = 24000, speed = 1, signal, socketFactory } = {}) {
+    if (!this.key) throw new VoiceError("Soniox non è configurato");
+    if (!voice) throw new VoiceError("nessuna voce scelta");
+    return new SonioxSpeech({ key: this.key, url: this.ttsWsUrl, voice, language, sampleRate, speed, signal, ...(socketFactory ? { socketFactory } : {}) });
   }
 
   /**
