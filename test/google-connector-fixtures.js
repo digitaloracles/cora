@@ -13,7 +13,7 @@ export async function googleConnectorFixture(t, instance) {
     if (req.url === "/token") {
       const fields = new URLSearchParams(text);
       if (fields.get("client_secret") !== "fixture-google-client-secret") return send(401, {});
-      if (fields.get("grant_type") === "authorization_code") return send(200, { access_token: "fixture-google-initial-access", refresh_token: "fixture-google-refresh", scope: "openid email https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/auth/calendar.events.readonly", expires_in: 3600 });
+      if (fields.get("grant_type") === "authorization_code") return send(200, { access_token: "fixture-google-initial-access", refresh_token: "fixture-google-refresh", scope: "openid email https://www.googleapis.com/auth/gmail.send https://www.googleapis.com/auth/calendar.readonly", expires_in: 3600 });
       if (fields.get("refresh_token") === "fixture-google-refresh") return send(200, { access_token: "fixture-google-access", expires_in: 3600 });
       return send(401, {});
     }

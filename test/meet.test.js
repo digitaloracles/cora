@@ -16,7 +16,7 @@ test("Meet OAuth saves one shared identity without giving agents a Gmail connect
   assert.equal((await instance.call(path, { method: "POST", asMember: true })).status, 403);
   const { response, authorize } = await google.connect(path);
   assert.equal(response.status, 200);
-  assert.deepEqual(authorize.searchParams.get("scope").split(" ").sort(), ["email", "https://www.googleapis.com/auth/calendar.events.readonly", "openid", "profile"]);
+  assert.deepEqual(authorize.searchParams.get("scope").split(" ").sort(), ["email", "https://www.googleapis.com/auth/calendar.readonly", "openid", "profile"]);
   assert.equal(authorize.searchParams.get("access_type"), "offline");
   const connected = (await instance.call(path)).data;
   assert.deepEqual(connected.account, { email: "robin+google@ambox.dev", name: "Shared Meet QA" });
