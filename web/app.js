@@ -75,6 +75,36 @@ const harnessName = (key) => {
   return `${tr(HARNESSES[key]?.label || key)}${version ? ` ${version}` : ""}`;
 };
 
+/** What the server knows of a harness's program: its state, and whether the panel can install it. */
+const harnessInfo = (key) => S.data?.harnesses?.find((item) => item.provider === HARNESSES[key]?.providers[0]) || null;
+const harnessInstallable = (key) => Boolean(harnessInfo(key)?.installable) && S.data?.currentUser?.role === "owner";
+const harnessInstalling = (key) => harnessInfo(key)?.state === "installing";
+
+/** The server installs a missing harness; its progress comes back as harness-versions events. */
+async function installHarness(key) {
+  const provider = HARNESSES[key].providers[0];
+  const info = harnessInfo(key);
+  if (info) { info.state = "installing"; info.error = ""; }
+  refreshHarnessViews();
+  const accepted = await guard(api(`/api/harnesses/${provider}/install`, { method: "POST" }));
+  if (accepted?.harnesses) S.data.harnesses = accepted.harnesses;
+  else if (info) info.state = "missing";
+  refreshHarnessViews();
+}
+
+function refreshHarnessViews() {
+  refreshHarnessPane();
+  for (const node of document.querySelectorAll(".brain")) node.refreshHarness?.();
+}
+
+/** The action next to a harness that is not here: install it, follow the install, or say it is missing. */
+function harnessAction(key, { primary = false } = {}) {
+  if (harnessInstalling(key)) return h("span", { class: "harness-installing", role: "status" }, h("span", { class: "subscription-spinner", "aria-hidden": "true" }), h("span", {}, tr("Installazione…")));
+  if (harnessInstallable(key)) return btn(primary ? tr("Installa {harness}", { harness: tr(HARNESSES[key].label) }) : harnessInfo(key)?.error ? "Riprova" : "Installa", { icon: "download", cls: primary ? "primary" : "sm", onclick: () => installHarness(key) });
+  // Cora's own harness has nothing to install: it waits for an Ollama or a router key.
+  return tag(key === "cora" ? "da collegare" : "non installato");
+}
+
 const PROVIDER_GROUPS = {
   "ollama-local": "Ollama su questa macchina",
   ollama: "Ollama Cloud",
@@ -798,12 +828,12 @@ function connectEvents() {
       if (S.data && Array.isArray(entry.harnesses)) {
         S.data.harnesses = entry.harnesses;
         S.data.harnessProgress = entry.progress;
-        refreshHarnessPane();
+        refreshHarnessViews();
       }
       return;
     }
     if (entry.type === "models") {
-      guard(loadState()).then(refreshHarnessPane);
+      guard(loadState()).then(refreshHarnessViews);
       return;
     }
     if (entry.type === "subscription-usage") {
@@ -1762,7 +1792,7 @@ function brainPanel(agent) {
     placeholder: "provider/modello, es. orcarouter/deepseek/deepseek-v4.1-flash",
   });
   const subscription = subscriptionPicker(agent.subscriptionId);
-  const harnessInput = h("select", { "aria-label": "Harness" });
+  const harnessInput = h("div", { class: "harness-pick", role: "radiogroup", "aria-label": "Harness" });
   const harnessHint = h("small", { class: "muted" });
   const right = h("div", { class: "stack-sm brain-side" });
 
@@ -1803,15 +1833,21 @@ function brainPanel(agent) {
     drawHarness();
     drawRight();
   };
-  harnessInput.addEventListener("change", () => chooseHarness(harnessInput.value));
-
   function drawHarness() {
-    harnessInput.replaceChildren(...Object.entries(HARNESSES).map(([key, item]) => {
+    // Ready ones first, in their usual order; then the ones this machine is still missing.
+    const keys = Object.keys(HARNESSES).sort((a, b) => Number(!harnessReady(a)) - Number(!harnessReady(b)));
+    harnessInput.replaceChildren(...keys.map((key) => {
       const ready = harnessReady(key);
-      const status = ready ? "" : tr("non installato");
-      return h("option", { value: key, selected: key === harness }, raw(harnessName(key) + (status ? ` · ${status}` : "")));
+      const on = key === harness;
+      const error = !ready && !harnessInstalling(key) ? harnessInfo(key)?.error : "";
+      return h("div", { class: `harness-option${on ? " on" : ""}${ready ? "" : " missing"}`, "data-harness": key },
+        h("button", { type: "button", class: "harness-choice", role: "radio", "aria-checked": String(on), onclick: () => chooseHarness(key) },
+          h("span", { class: "harness-dot", "aria-hidden": "true" }),
+          h("span", { class: "harness-choice-text" },
+            h("b", {}, raw(harnessName(key))),
+            error ? h("small", { class: "harness-error" }, raw(error)) : null)),
+        ready ? (on ? badge("scelto", "on", "check") : null) : harnessAction(key));
     }));
-    harnessInput.value = harness;
     harnessHint.textContent = tr(HARNESSES[harness].hint);
   }
 
@@ -2219,8 +2255,12 @@ function brainPanel(agent) {
     const out = [];
     if (!harnessReady(harness)) {
       // Nothing to choose until the harness exists: no list, no default, no free-text id.
+      const installable = harnessInstallable(harness) || harnessInstalling(harness);
       out.push(h("div", { class: "notice warn" }, icon("alert"), h("div", { class: "stack-sm" },
-        ...harnessMissing(harness).map((line) => h("span", {}, raw(line))),
+        ...(installable
+          ? [h("span", {}, tr("{harness} non è ancora installato su questa macchina: Cora lo installa per te.", { harness: tr(HARNESSES[harness].label) }))]
+          : harnessMissing(harness).map((line) => h("span", {}, raw(line)))),
+        installable ? h("div", { class: "harness-install-row" }, harnessAction(harness, { primary: true })) : null,
         SUBSCRIPTION_HARNESSES.includes(harness)
           ? h("span", { class: "muted" }, tr("Dopo l'installazione l'account si collega qui, o in Impostazioni → Abbonamenti."))
           : null)));
@@ -2308,6 +2348,15 @@ function brainPanel(agent) {
       setRows(setRow("Harness", "Chi guida il modello e gli passa gli strumenti.", h("div", { class: "stack-sm brain-harness" }, harnessInput, harnessHint), { stack: true })),
       h("div", { class: "stack-sm" }, h("span", { class: "label" }, "Modello"), right),
       modelInput, hostInput);
+  node.refreshHarness = () => {
+    if (!node.isConnected) return;
+    if (harnessReady(harness) && !chosen) {
+      const next = opening(harness);
+      if (next) { chosen = next; modelInput.value = chosen; place = placeOfModel(next); }
+    }
+    drawHarness();
+    drawRight();
+  };
   node.refreshModels = () => {
     if (harness !== "gemini") return;
     if (!chosen) { chosen = opening(harness) || ""; modelInput.value = chosen; place = "cloud"; }
@@ -10766,6 +10815,7 @@ const HARNESS_STATES = {
   failed: ["Aggiornamento non riuscito", "err", "alert"],
   self: ["Si aggiorna da solo", "on", "check"],
   missing: ["Non installato", "", "close"],
+  installing: ["Installazione…", "warn", "download"],
   unknown: ["Da controllare", "", "info"],
 };
 const HARNESS_PHASES = {
@@ -10857,7 +10907,9 @@ function harnessPane() {
           meta ? h("small", {}, raw(meta)) : null,
           item.state === "current" && item.verifiedVersion === item.version ? h("small", { class: "harness-verified" }, tr("Riavvio verificato")) : null,
           item.error ? h("small", { class: "harness-error" }, raw(item.error)) : null),
-        badge(tr(label), cls, mark));
+        item.state === "installing" ? harnessAction(Object.keys(HARNESSES).find((key) => HARNESSES[key].providers[0] === item.provider) || item.provider)
+          : item.state === "missing" && item.installable && manage ? btn(item.error ? "Riprova" : "Installa", { icon: "download", cls: "sm", onclick: () => installHarness(item.provider) })
+            : badge(tr(label), cls, mark));
     }));
   };
   const toggle = switchInput("harnessAutoUpdate", "", S.data.settings.harnessAutoUpdate !== false);

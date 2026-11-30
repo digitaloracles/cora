@@ -1520,6 +1520,17 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       await harnessUpdates.checkAll({ update: true });
       return send(res, 200, harnessUpdates.status());
     }
+    const installMatch = /^\/api\/harnesses\/([a-z]+)\/install$/.exec(path);
+    if (installMatch && method === "POST") {
+      if (user.role !== "owner") throw new HttpError(403, "Solo il proprietario installa gli harness.");
+      if (!harnessUpdates) throw new HttpError(404, "installazione degli harness non disponibile");
+      const provider = installMatch[1];
+      if (!harnessUpdates.installable(provider)) throw new HttpError(400, "Questo harness non si installa dal pannello.");
+      void harnessUpdates.install(provider).then((state) => {
+        if (state?.state === "missing") activity({ type: "error", text: `${provider}: ${state.error}` });
+      }, (error) => activity({ type: "error", text: `installazione ${provider}: ${error.message}` }));
+      return send(res, 202, { harnesses: harnessUpdates.status() });
+    }
     if (path === "/api/subscriptions" && method === "GET") return send(res, 200, subscriptions.list().filter((entry) => !knowledge?.ownerMemory || entry.connectedBy?.id === user.id));
     if (path === "/api/subscriptions" && method === "POST") {
       const body = await readJson(req, 4096);

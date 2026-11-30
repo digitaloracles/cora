@@ -652,6 +652,22 @@ input[type=color] { width: 64px; height: 44px; padding: 4px; background: var(--w
 .model-row:disabled { opacity: 0.45; cursor: not-allowed; }
 .brain { display: grid; gap: 20px; }
 .brain-harness select { width: 100%; }
+.harness-pick { display: grid; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--well); overflow: hidden; }
+.harness-option { display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 0 12px 0 0; }
+.harness-option + .harness-option { border-top: 1px solid var(--line); }
+.harness-option.on { background: linear-gradient(90deg, var(--amber-wash), transparent); }
+.harness-choice { display: flex; align-items: center; gap: 12px; flex: 1; min-width: 0; min-height: 48px; padding: 8px 0 8px 14px; background: none; border: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.harness-choice:focus-visible { outline: 2px solid var(--amber); outline-offset: -2px; }
+.harness-dot { flex: none; width: 14px; height: 14px; border: 1.5px solid var(--line-strong); border-radius: 50%; }
+.harness-option.on .harness-dot { border: 4px solid var(--amber); }
+.harness-choice-text { display: grid; gap: 2px; min-width: 0; }
+.harness-choice-text b { font: 600 14px/1.3 var(--body); overflow-wrap: anywhere; }
+.harness-option.missing .harness-choice-text b { color: var(--muted); }
+.harness-choice-text .harness-error { color: var(--red); font: 400 11px/1.4 var(--mono); overflow-wrap: anywhere; }
+.harness-option > .btn, .harness-option > .badge, .harness-option > .tag, .harness-option > .harness-installing { flex: none; }
+.harness-installing { display: inline-flex; align-items: center; gap: 8px; color: var(--amber); font: 500 12px/1.3 var(--mono); }
+.harness-install-row { display: flex; flex-wrap: wrap; gap: 8px; }
+.harness-row > .btn, .harness-row > .harness-installing { flex: none; }
 .brain-side { min-width: 0; }
 .brain-side.dim > .rows, .brain-side.dim > .field { opacity: 0.4; pointer-events: none; }
 /* The card the local models run on, as one line above them. */
@@ -942,7 +958,7 @@ input.num { width: 92px; text-align: right; font-family: var(--mono); }
 .harness-list { display: grid; margin-top: 14px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--well); overflow: hidden; }
 .harness-row { display: flex; align-items: center; gap: 14px; padding: 12px 14px; }
 .harness-row + .harness-row { border-top: 1px solid var(--line); }
-.harness-row.off { opacity: 0.55; }
+.harness-row.off > .harness-name, .harness-row.off > .badge { opacity: 0.55; }
 .harness-name { display: grid; gap: 3px; flex: 1; min-width: 0; }
 .harness-name b { font: 600 15px/1.3 var(--body); }
 .harness-version { font: 500 13px/1.3 var(--mono); color: var(--text); }
