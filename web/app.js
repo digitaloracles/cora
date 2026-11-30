@@ -97,29 +97,32 @@ function refreshHarnessViews() {
   for (const node of document.querySelectorAll(".brain")) node.refreshHarness?.();
 }
 
-/**
- * Each harness's mark, drawn by Cora (not the makers' logos): a tile in the maker's color with a
- * simple glyph, so the picker reads at a glance. Cora's own harness wears the planet.
- */
+/** The makers' own logos, served from the panel's assets (from @lobehub/icons and Simple Icons, the Slack mark from Slack). */
+const BRAND_FILES = { soniox: "brand-soniox.png" };
+function brandLogo(name, cls = "") {
+  return h("img", { class: `ico brand-logo${cls ? ` ${cls}` : ""}`, src: panelAsset(BRAND_FILES[name] || `brand-${name}.svg`), alt: "", "aria-hidden": "true", draggable: "false" });
+}
+
+/** Each harness with its maker and the logo it ships with; Cora's own harness wears the planet. */
 const HARNESS_MARKS = {
-  cora: { maker: "Cora", bg: "#ffffff", planet: true },
-  claude: { maker: "Anthropic", bg: "#d97757", svg: '<path d="M12 3.5v17M3.5 12h17M6 6l12 12M18 6 6 18"/>' },
-  codex: { maker: "OpenAI", bg: "#0d0d0d", svg: '<path d="m6 8 4 4-4 4"/><path d="M12.5 16.5H18"/>' },
-  grok: { maker: "xAI", bg: "#1c1c1f", svg: '<circle cx="12" cy="12" r="6.5"/><path d="M5 19 19 5"/>' },
-  muse: { maker: "Meta", bg: "#0866ff", svg: '<path d="M12 12c-2-3-3.6-4.5-5.3-4.5C4.9 7.5 3.5 9.4 3.5 12s1.4 4.5 3.2 4.5c1.7 0 3.3-1.5 5.3-4.5Zm0 0c2 3 3.6 4.5 5.3 4.5 1.8 0 3.2-1.9 3.2-4.5s-1.4-4.5-3.2-4.5C15.6 7.5 14 9 12 12Z"/>' },
-  gemini: { maker: "Google", bg: "linear-gradient(135deg, #4285f4, #9b72cb 60%, #d96570)", svg: '<path d="M12 3c.6 4.8 4.2 8.4 9 9-4.8.6-8.4 4.2-9 9-.6-4.8-4.2-8.4-9-9 4.8-.6 8.4-4.2 9-9Z" fill="currentColor" stroke="none"/>' },
-  kimi: { maker: "Moonshot AI", bg: "#16191f", glyph: "K" },
-  pi: { maker: "Earendil", bg: "#3d3a4b", glyph: "π" },
-  hermes: { maker: "Nous Research", bg: "#3a2f1a", fg: "#f0c869", glyph: "☿" },
-  deepseek: { maker: "DeepSeek", bg: "#4d6bfe", svg: '<path d="M3.5 13.5c2.5-3.8 6-5.5 9.5-5 3.2.5 5.5 2.6 7.5 5.5-2.6.7-4.7.1-6.4-1.4"/><path d="M3.5 13.5c3.2 2.6 7.5 3.4 11 1.6"/><circle cx="16.5" cy="11" r=".9" fill="currentColor" stroke="none"/>' },
+  cora: { maker: "Cora", planet: true },
+  claude: { maker: "Anthropic", brand: "claudecode" },
+  codex: { maker: "OpenAI", brand: "codex" },
+  grok: { maker: "xAI", brand: "grok" },
+  muse: { maker: "Meta", brand: "meta" },
+  gemini: { maker: "Google", brand: "antigravity" },
+  kimi: { maker: "Moonshot AI", brand: "kimi" },
+  pi: { maker: "Earendil", brand: "pi" },
+  hermes: { maker: "Nous Research", brand: "hermes" },
+  deepseek: { maker: "DeepSeek", brand: "deepseek" },
 };
 
 function harnessMark(key) {
-  const mark = HARNESS_MARKS[key] || { bg: "var(--panel-2)", glyph: String(HARNESSES[key]?.label || key || "?").slice(0, 1) };
-  const tile = h("span", { class: "harness-mark", "aria-hidden": "true", vars: { "--mark-bg": mark.bg, "--mark-fg": mark.fg || "#ffffff" } });
-  if (mark.planet) tile.append(h("img", { src: panelAsset("cora-mark.svg"), alt: "" }));
-  else if (mark.svg) tile.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${mark.svg}</svg>`;
-  else tile.append(h("b", {}, mark.glyph));
+  const mark = HARNESS_MARKS[key];
+  const tile = h("span", { class: "harness-mark", "aria-hidden": "true" });
+  if (mark?.planet) tile.append(h("img", { src: panelAsset("cora-mark.svg"), alt: "" }));
+  else if (mark?.brand) tile.append(brandLogo(mark.brand));
+  else tile.append(h("b", {}, String(HARNESSES[key]?.label || key || "?").slice(0, 1)));
   return tile;
 }
 
@@ -167,7 +170,7 @@ const PROVIDER_HINTS = {
 };
 const PROVIDER_SHORT = { claude: "Claude", codex: "ChatGPT", grok: "Grok", muse: "Meta", gemini: "Gemini", kimi: "Kimi", pi: "Pi", ollama: "Ollama", orcarouter: "OrcaRouter", hermes: "Hermes", deepseek: "DeepSeek" };
 /** Each subscription's mark, so two accounts are told apart at a glance. */
-const SUBSCRIPTION_ICONS = { claude: "spark", codex: "chip", grok: "terminal", muse: "layers", gemini: "spark", kimi: "layers", pi: "terminal" };
+const SUBSCRIPTION_ICONS = { claude: "brand:claude", codex: "brand:openai", grok: "brand:grok", muse: "brand:meta", gemini: "brand:gemini", kimi: "brand:kimi", pi: "brand:pi", ollama: "brand:ollama", deepseek: "brand:deepseek" };
 /** The account's name and the program that uses it, as Settings lists them. */
 const SUBSCRIPTION_NAMES = { claude: "Claude", codex: "ChatGPT / Codex", grok: "Grok / Grok Build", muse: "Meta / Muse Code", gemini: "Gemini / Antigravity", kimi: "Kimi / Kimi Code", pi: "Pi" };
 /** The services a Pi account signs in to itself, as the server names them. */
@@ -197,9 +200,9 @@ const SALOTTO = "web";
 const TRACE_KIND = { chat: "conversazione", routine: "routine", reminder: "reminder", verification: "verifica", sleep: "sonno" };
 const TRACE_STATUS = { running: ["in corso", "agent"], done: ["ha risposto", "ok"], pass: ["passa", ""], error: ["errore", "err"], interrupted: ["interrotto", "err"], stopped: ["fermato", ""] };
 const TRANSPORTS = {
-  discord: { label: "Discord", icon: "hash" },
-  telegram: { label: "Telegram", icon: "send" },
-  slack: { label: "Slack", icon: "slack" },
+  discord: { label: "Discord", icon: "hash", brand: "brand:discord" },
+  telegram: { label: "Telegram", icon: "send", brand: "brand:telegram" },
+  slack: { label: "Slack", icon: "slack", brand: "brand:slack" },
 };
 const STATE_LABEL = {
   ready: "in onda", connecting: "si collega…", reconnecting: "si ricollega…", idle: "pronto", stopped: "spento",
@@ -332,6 +335,7 @@ function h(tag, attrs, ...kids) {
 }
 
 function icon(name, cls = "") {
+  if (String(name).startsWith("brand:")) return brandLogo(name.slice(6), cls);
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   svg.setAttribute("viewBox", "0 0 24 24");
   svg.setAttribute("class", `ico${cls ? ` ${cls}` : ""}`);
@@ -1527,7 +1531,7 @@ function subscriptionUsagePanel() {
         event.preventDefault();
         const at = records.findIndex((item) => item.id === record.id), next = event.key === "Home" ? 0 : event.key === "End" ? records.length - 1 : (at + (event.key === "ArrowLeft" ? -1 : 1) + records.length) % records.length;
         select(records[next].id); buttons.get(records[next].id).focus();
-      } }, icon(SUBSCRIPTION_ICONS[record.provider] || (record.provider === "ollama" ? "globe" : "chip")),
+      } }, icon(SUBSCRIPTION_ICONS[record.provider] || "chip"),
       h("span", { class: "quota-tab-label" }, h("span", {}, raw(labels[record.provider])), identity ? h("small", { class: "quota-tab-account" }, raw(identity)) : null));
     const slot = h("article", { class: "quota-account", id: `quota-${record.id}`, role: "tabpanel", "aria-labelledby": `quota-tab-${record.id}`, "data-subscription": record.id });
     slots.set(record.id, slot); buttons.set(record.id, button); body.append(slot); tabs.append(button); paint(record, record.usage);
@@ -10428,11 +10432,11 @@ function instanceAccessPanel() {
 
 /** The connections, by name: what each account or key is for, and whether it works here. */
 const CONNECTION_KEYS = [
-  ["ollama", "Ollama", "globe"],
+  ["ollama", "Ollama", "brand:ollama"],
   ["orcarouter", "OrcaRouter", "share"],
-  ["deepseek", "DeepSeek", "search"],
-  ["typesafe", "TypeSafe", "shield"],
-  ["soniox", "Soniox", "mic"],
+  ["deepseek", "DeepSeek", "brand:deepseek"],
+  ["typesafe", "TypeSafe", "brand:typesafe"],
+  ["soniox", "Soniox", "brand:soniox"],
 ];
 
 /**
@@ -11524,7 +11528,7 @@ function renderSettings() {
   const keyCount = settings.sshKeys.length;
   entries = [
     { id: "contesto", group: "Contesto", label: "Contesto degli agenti", mark: "book", href: "#/contesto", state: () => [null, tr("istruzioni e file che tutti leggono")] },
-    ...["discord", "telegram", "slack"].map((kind) => ({ id: kind, group: "Canali", label: TRANSPORTS[kind].label, mark: TRANSPORTS[kind].icon, state: () => channelState(kind) })),
+    ...["discord", "telegram", "slack"].map((kind) => ({ id: kind, group: "Canali", label: TRANSPORTS[kind].label, mark: TRANSPORTS[kind].brand, state: () => channelState(kind) })),
     { id: "google-meet", group: "Canali", label: "Google Meet", mark: "mic", state: () => [null, tr("Account condiviso")] },
     { id: "email", group: "Canali", label: "E-mail", mark: "mail", state: () => [null, tr("Ricezione e regole")] },
     { id: "connettori", group: "Connettori", label: "Connettori", mark: "link", state: () => [null, tr("Google e account esterni")] },

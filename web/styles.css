@@ -666,8 +666,8 @@ input[type=color] { width: 64px; height: 44px; padding: 4px; background: var(--w
 .harness-choice::after { content: ""; position: absolute; inset: 0; border-radius: inherit; }
 .harness-choice:focus-visible { outline: none; }
 .harness-option:has(.harness-choice:focus-visible) { outline: 2px solid var(--amber); outline-offset: 2px; }
-.harness-mark { display: grid; place-items: center; flex: none; width: 40px; height: 40px; border-radius: 11px; background: var(--mark-bg); color: var(--mark-fg); box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.12), 0 1px 3px rgb(15 26 61 / 0.18); }
-.harness-mark svg { width: 22px; height: 22px; }
+.harness-mark { display: grid; place-items: center; flex: none; width: 40px; height: 40px; border-radius: 11px; background: #ffffff; color: #0f1a3d; box-shadow: inset 0 0 0 1px rgb(15 26 61 / 0.1), 0 1px 3px rgb(15 26 61 / 0.16); }
+.harness-mark .brand-logo { width: 24px; height: 24px; }
 .harness-mark img { width: 30px; height: 30px; }
 .harness-mark b { font: 600 19px/1 var(--display); }
 .harness-option.missing .harness-mark { filter: saturate(0.35); opacity: 0.6; }
@@ -688,7 +688,7 @@ input[type=color] { width: 64px; height: 44px; padding: 4px; background: var(--w
 .harness-installing { display: inline-flex; align-items: center; gap: 8px; color: var(--amber); font: 500 12px/1.3 var(--mono); }
 .harness-install-row { display: flex; flex-wrap: wrap; gap: 8px; }
 .harness-row > .harness-mark { width: 34px; height: 34px; border-radius: 9px; }
-.harness-row > .harness-mark svg { width: 19px; height: 19px; }
+.harness-row > .harness-mark .brand-logo { width: 20px; height: 20px; }
 .harness-row > .harness-mark img { width: 22px; height: 22px; }
 .harness-row > .harness-mark b { font-size: 16px; }
 .harness-row.off > .harness-mark { filter: saturate(0.35); opacity: 0.6; }
@@ -3397,3 +3397,14 @@ a.skill-source:hover { color: var(--amber); }
   .page-title h1 { font-size: 28px; }
   .panel-title h2 { font-size: 15.5px; }
 }
+
+/* The makers' logos sit on white, the ground they are drawn for, in every theme. */
+img.ico.brand-logo { object-fit: contain; stroke: none; -webkit-user-drag: none; }
+.rail .rail-item .rail-mark:has(> .brand-logo), .rail-mark:has(> .brand-logo) { background: #ffffff; border-color: rgb(15 26 61 / 0.12); }
+.rail .rail-item.active .rail-mark:has(> .brand-logo) { background: #ffffff; border-color: var(--amber); box-shadow: 0 0 0 2px var(--amber-wash); }
+.rail-mark > .brand-logo { width: 18px; height: 18px; }
+.subscription-mark:has(> .brand-logo) { background: #ffffff; border-color: rgb(15 26 61 / 0.12); }
+.subscription-mark > .brand-logo { width: 26px; height: 26px; }
+.quota-tab .ico.brand-logo { box-sizing: content-box; width: 14px; height: 14px; padding: 3px; border-radius: 6px; background: #ffffff; box-shadow: inset 0 0 0 1px rgb(15 26 61 / 0.1); }
+.panel-ico:has(> .brand-logo) { background: #ffffff; border-color: rgb(15 26 61 / 0.12); color: #0f1a3d; }
+.panel-ico > .brand-logo { width: 18px; height: 18px; }
