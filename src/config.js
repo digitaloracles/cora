@@ -97,6 +97,10 @@ export const config = {
   schedulerTickMs: Number(setting("SCHEDULER_TICK_MS") || 20000),
   // Hosted on usecora.space: people sign in there and arrive with a signed pass. None of these is secret.
   cloudUrl: setting("CLOUD_URL") || "",
+  // A space on this computer alone: its links on <label>.cora.local (mDNS on the loopback) and their files in the Finder.
+  localShares: setting("LOCAL_SHARES") !== "0",
+  localShareDomain: setting("LOCAL_SHARE_DOMAIN") || "cora.local",
+  localShareDir: setting("LOCAL_SHARE_DIR") || join(homedir(), "Cora", "Condivisi"),
   cloudKey: setting("CLOUD_KEY") || "",
   cloudSpace: setting("CLOUD_SPACE") || "",
   // MCP gateways that may ask this installation for an MCP access on someone's behalf (one address for Claude and ChatGPT).
