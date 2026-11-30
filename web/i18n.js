@@ -2698,6 +2698,8 @@ export const EN = {
   "Installa un altro modello": "Install another model",
   "Dopo l'installazione l'account si collega qui, o in Impostazioni → Abbonamenti.": "Once it is installed, the account is connected here or in Settings → Subscriptions.",
   "Installa {harness}": "Install {harness}",
+  "Pronti su questa macchina": "Ready on this machine",
+  "Non ancora pronti": "Not ready yet",
   "Installazione…": "Installing…",
   "{harness} non è ancora installato su questa macchina: Cora lo installa per te.": "{harness} is not installed on this machine yet: Cora installs it for you.",
   "{harness} non è installato su questa macchina: scegli un altro harness.": "{harness} is not installed on this machine: choose another harness.",

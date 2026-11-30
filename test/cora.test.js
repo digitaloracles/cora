@@ -7992,8 +7992,12 @@ describe("what runs the models", () => {
     await panel.run("boot()");
     await panel.navigate(`#/agent/${agent.id}/cervello`);
     await waitFor(() => panel.app.querySelector(".brain-harness"));
-    assert.deepEqual(panel.app.querySelector(".brain-harness").querySelectorAll("option").map((node) => node.textContent),
-      ["Cora's harness", "Claude Code", "Codex", "Grok Build", "Muse Code", "Antigravity CLI", "Kimi Code · not installed", "Pi · not installed", "Hermes", "DeepSeek Harness"]);
+    const groups = panel.app.querySelector(".brain-harness").querySelectorAll(".harness-group");
+    assert.deepEqual(groups.map((group) => group.querySelector(".harness-group-label").children[0].textContent), ["Ready on this machine", "Not ready yet"]);
+    assert.deepEqual(groups.map((group) => group.querySelectorAll(".harness-option").map((node) => node.querySelector(".harness-choice-text").querySelector("b").textContent)),
+      [["Cora's harness", "Claude Code", "Codex", "Grok Build", "Muse Code", "Antigravity CLI", "Hermes", "DeepSeek Harness"], ["Kimi Code", "Pi"]],
+      "the harnesses this machine runs come first, the missing ones after");
+    for (const node of groups[1].querySelectorAll(".harness-option")) assert.equal(node.querySelector(".harness-foot").textContent, "Install", "the owner can install what is missing from its card");
     const sections = panel.app.querySelector(".email-workspace-nav").querySelectorAll("button");
     assert.deepEqual(sections.map((node) => node.querySelector("b").textContent), ["Model and account", "Reasoning", "Computer"]);
     // It opens on the side the agent is already on: the cloud.
@@ -8057,11 +8061,12 @@ describe("what runs the models", () => {
     await panel.run("boot()");
     await waitFor(() => panel.app.querySelector(".brain-harness"));
     const side = () => panel.app.querySelector(".brain-side");
-    const harness = panel.app.querySelector(".brain-harness").querySelector("select");
-    const row = (name) => harness.querySelectorAll("option").find((node) => node.textContent.startsWith(name));
-    const choose = (key) => { harness.value = key; harness.dispatch("change"); };
-    assert.equal(row("Cora's harness").textContent, "Cora's harness", "a missing router does not make Cora's harness missing");
-    for (const name of ["Codex", "Grok Build", "Antigravity CLI", "DeepSeek Harness"]) assert.match(row(name).textContent, /not installed/);
+    const harness = panel.app.querySelector(".brain-harness");
+    const cards = () => harness.querySelectorAll(".harness-option");
+    const card = (name) => cards().find((node) => node.querySelector(".harness-choice-text").querySelector("b").textContent === name);
+    const choose = (key) => cards().find((node) => node.attributes["data-harness"] === key).querySelector(".harness-choice").click();
+    assert.ok(!card("Cora's harness").className.split(" ").includes("missing"), "a missing router does not make Cora's harness missing");
+    for (const name of ["Codex", "Grok Build", "Antigravity CLI", "DeepSeek Harness"]) assert.match(card(name).querySelector(".harness-foot").textContent, /not installed/);
 
     // Its own cloud: listed, but not choosable, and the default that points there neither.
     panel.app.querySelector(".segmented").children[1].click();

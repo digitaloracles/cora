@@ -652,21 +652,47 @@ input[type=color] { width: 64px; height: 44px; padding: 4px; background: var(--w
 .model-row:disabled { opacity: 0.45; cursor: not-allowed; }
 .brain { display: grid; gap: 20px; }
 .brain-harness select { width: 100%; }
-.harness-pick { display: grid; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--well); overflow: hidden; }
-.harness-option { display: flex; align-items: center; gap: 10px; min-height: 48px; padding: 0 12px 0 0; }
-.harness-option + .harness-option { border-top: 1px solid var(--line); }
-.harness-option.on { background: linear-gradient(90deg, var(--amber-wash), transparent); }
-.harness-choice { display: flex; align-items: center; gap: 12px; flex: 1; min-width: 0; min-height: 48px; padding: 8px 0 8px 14px; background: none; border: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; }
-.harness-choice:focus-visible { outline: 2px solid var(--amber); outline-offset: -2px; }
-.harness-dot { flex: none; width: 14px; height: 14px; border: 1.5px solid var(--line-strong); border-radius: 50%; }
-.harness-option.on .harness-dot { border: 4px solid var(--amber); }
-.harness-choice-text { display: grid; gap: 2px; min-width: 0; }
-.harness-choice-text b { font: 600 14px/1.3 var(--body); overflow-wrap: anywhere; }
-.harness-option.missing .harness-choice-text b { color: var(--muted); }
-.harness-choice-text .harness-error { color: var(--red); font: 400 11px/1.4 var(--mono); overflow-wrap: anywhere; }
-.harness-option > .btn, .harness-option > .badge, .harness-option > .tag, .harness-option > .harness-installing { flex: none; }
+.harness-pick { display: grid; gap: 18px; }
+.harness-group { display: grid; gap: 10px; }
+.harness-group-label { display: flex; align-items: center; gap: 8px; color: var(--muted); font: 600 12px/1.2 var(--body); }
+.harness-count { display: inline-grid; place-items: center; min-width: 20px; height: 18px; padding: 0 6px; border-radius: 9px; background: var(--panel-2); border: 1px solid var(--line); color: var(--faint); font: 600 11px/1 var(--body); }
+.harness-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(196px, 1fr)); gap: 10px; }
+.harness-option { position: relative; display: flex; flex-direction: column; gap: 10px; padding: 12px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--panel); box-shadow: inset 0 1px 0 var(--hi), 0 1px 2px var(--shade); transition: border-color .15s, box-shadow .15s, transform .15s; }
+.harness-option:hover { border-color: var(--line-strong); }
+.harness-option.on { border-color: var(--amber); background: linear-gradient(180deg, var(--amber-wash), transparent 70%), var(--panel); box-shadow: 0 0 0 3px var(--amber-wash), 0 0 0 1px var(--amber) inset; }
+.harness-option.missing { background: var(--well); box-shadow: none; border-style: dashed; }
+.harness-option.missing.on { border-style: solid; }
+.harness-choice { display: flex; align-items: center; gap: 12px; width: 100%; min-width: 0; padding: 0; background: none; border: 0; color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.harness-choice::after { content: ""; position: absolute; inset: 0; border-radius: inherit; }
+.harness-choice:focus-visible { outline: none; }
+.harness-option:has(.harness-choice:focus-visible) { outline: 2px solid var(--amber); outline-offset: 2px; }
+.harness-mark { display: grid; place-items: center; flex: none; width: 40px; height: 40px; border-radius: 11px; background: var(--mark-bg); color: var(--mark-fg); box-shadow: inset 0 0 0 1px rgb(255 255 255 / 0.12), 0 1px 3px rgb(15 26 61 / 0.18); }
+.harness-mark svg { width: 22px; height: 22px; }
+.harness-mark img { width: 30px; height: 30px; }
+.harness-mark b { font: 600 19px/1 var(--display); }
+.harness-option.missing .harness-mark { filter: saturate(0.35); opacity: 0.6; }
+.harness-option.missing:hover .harness-mark, .harness-option.missing.on .harness-mark, .harness-option.installing .harness-mark { filter: none; opacity: 1; }
+.harness-choice-text { display: grid; gap: 3px; flex: 1; min-width: 0; }
+.harness-choice-text b { font: 700 14px/1.25 var(--body); overflow-wrap: anywhere; }
+.harness-choice-text small { color: var(--faint); font: 400 12px/1.3 var(--mono); overflow-wrap: anywhere; }
+.harness-option.missing .harness-choice-text b { color: var(--text-soft); }
+.harness-dot { flex: none; align-self: flex-start; width: 18px; height: 18px; border: 1.5px solid var(--line-strong); border-radius: 50%; background: var(--panel); }
+.harness-option.missing .harness-dot { visibility: hidden; }
+.harness-option.missing.on .harness-dot { visibility: visible; border: 5px solid var(--amber); }
+.harness-check { flex: none; align-self: flex-start; display: grid; place-items: center; width: 20px; height: 20px; border-radius: 50%; background: var(--amber); color: var(--on-accent); }
+.harness-check .ico { width: 13px; height: 13px; stroke-width: 2.6; }
+.harness-option > .harness-error { color: var(--red); font: 400 11px/1.4 var(--mono); overflow-wrap: anywhere; }
+.harness-foot { position: relative; z-index: 1; display: flex; align-items: center; margin-top: auto; padding-top: 10px; border-top: 1px dashed var(--line); }
+.harness-foot > .btn { width: 100%; justify-content: center; }
+.harness-foot > .tag { color: var(--faint); }
 .harness-installing { display: inline-flex; align-items: center; gap: 8px; color: var(--amber); font: 500 12px/1.3 var(--mono); }
 .harness-install-row { display: flex; flex-wrap: wrap; gap: 8px; }
+.harness-row > .harness-mark { width: 34px; height: 34px; border-radius: 9px; }
+.harness-row > .harness-mark svg { width: 19px; height: 19px; }
+.harness-row > .harness-mark img { width: 22px; height: 22px; }
+.harness-row > .harness-mark b { font-size: 16px; }
+.harness-row.off > .harness-mark { filter: saturate(0.35); opacity: 0.6; }
+@media (prefers-reduced-motion: reduce) { .harness-option { transition: none; } }
 .harness-row > .btn, .harness-row > .harness-installing { flex: none; }
 .brain-side { min-width: 0; }
 .brain-side.dim > .rows, .brain-side.dim > .field { opacity: 0.4; pointer-events: none; }

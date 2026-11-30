@@ -97,10 +97,36 @@ function refreshHarnessViews() {
   for (const node of document.querySelectorAll(".brain")) node.refreshHarness?.();
 }
 
+/**
+ * Each harness's mark, drawn by Cora (not the makers' logos): a tile in the maker's color with a
+ * simple glyph, so the picker reads at a glance. Cora's own harness wears the planet.
+ */
+const HARNESS_MARKS = {
+  cora: { maker: "Cora", bg: "#ffffff", planet: true },
+  claude: { maker: "Anthropic", bg: "#d97757", svg: '<path d="M12 3.5v17M3.5 12h17M6 6l12 12M18 6 6 18"/>' },
+  codex: { maker: "OpenAI", bg: "#0d0d0d", svg: '<path d="m6 8 4 4-4 4"/><path d="M12.5 16.5H18"/>' },
+  grok: { maker: "xAI", bg: "#1c1c1f", svg: '<circle cx="12" cy="12" r="6.5"/><path d="M5 19 19 5"/>' },
+  muse: { maker: "Meta", bg: "#0866ff", svg: '<path d="M12 12c-2-3-3.6-4.5-5.3-4.5C4.9 7.5 3.5 9.4 3.5 12s1.4 4.5 3.2 4.5c1.7 0 3.3-1.5 5.3-4.5Zm0 0c2 3 3.6 4.5 5.3 4.5 1.8 0 3.2-1.9 3.2-4.5s-1.4-4.5-3.2-4.5C15.6 7.5 14 9 12 12Z"/>' },
+  gemini: { maker: "Google", bg: "linear-gradient(135deg, #4285f4, #9b72cb 60%, #d96570)", svg: '<path d="M12 3c.6 4.8 4.2 8.4 9 9-4.8.6-8.4 4.2-9 9-.6-4.8-4.2-8.4-9-9 4.8-.6 8.4-4.2 9-9Z" fill="currentColor" stroke="none"/>' },
+  kimi: { maker: "Moonshot AI", bg: "#16191f", glyph: "K" },
+  pi: { maker: "Earendil", bg: "#3d3a4b", glyph: "π" },
+  hermes: { maker: "Nous Research", bg: "#3a2f1a", fg: "#f0c869", glyph: "☿" },
+  deepseek: { maker: "DeepSeek", bg: "#4d6bfe", svg: '<path d="M3.5 13.5c2.5-3.8 6-5.5 9.5-5 3.2.5 5.5 2.6 7.5 5.5-2.6.7-4.7.1-6.4-1.4"/><path d="M3.5 13.5c3.2 2.6 7.5 3.4 11 1.6"/><circle cx="16.5" cy="11" r=".9" fill="currentColor" stroke="none"/>' },
+};
+
+function harnessMark(key) {
+  const mark = HARNESS_MARKS[key] || { bg: "var(--panel-2)", glyph: String(HARNESSES[key]?.label || key || "?").slice(0, 1) };
+  const tile = h("span", { class: "harness-mark", "aria-hidden": "true", vars: { "--mark-bg": mark.bg, "--mark-fg": mark.fg || "#ffffff" } });
+  if (mark.planet) tile.append(h("img", { src: panelAsset("cora-mark.svg"), alt: "" }));
+  else if (mark.svg) tile.innerHTML = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${mark.svg}</svg>`;
+  else tile.append(h("b", {}, mark.glyph));
+  return tile;
+}
+
 /** The action next to a harness that is not here: install it, follow the install, or say it is missing. */
 function harnessAction(key, { primary = false } = {}) {
   if (harnessInstalling(key)) return h("span", { class: "harness-installing", role: "status" }, h("span", { class: "subscription-spinner", "aria-hidden": "true" }), h("span", {}, tr("Installazione…")));
-  if (harnessInstallable(key)) return btn(primary ? tr("Installa {harness}", { harness: tr(HARNESSES[key].label) }) : harnessInfo(key)?.error ? "Riprova" : "Installa", { icon: "download", cls: primary ? "primary" : "sm", onclick: () => installHarness(key) });
+  if (harnessInstallable(key)) return btn(primary ? tr("Installa {harness}", { harness: tr(HARNESSES[key].label) }) : harnessInfo(key)?.error ? "Riprova" : "Installa", { icon: "download", cls: primary ? "primary" : "sm primary", onclick: () => installHarness(key) });
   // Cora's own harness has nothing to install: it waits for an Ollama or a router key.
   return tag(key === "cora" ? "da collegare" : "non installato");
 }
@@ -1833,21 +1859,33 @@ function brainPanel(agent) {
     drawHarness();
     drawRight();
   };
+  function harnessCard(key) {
+    const ready = harnessReady(key);
+    const on = key === harness;
+    const installing = harnessInstalling(key);
+    const error = !ready && !installing ? harnessInfo(key)?.error : "";
+    const version = harnessVersion(key);
+    const maker = tr(HARNESS_MARKS[key]?.maker || "");
+    return h("div", { class: `harness-option${on ? " on" : ""}${ready ? "" : " missing"}${installing ? " installing" : ""}`, "data-harness": key },
+      h("button", { type: "button", class: "harness-choice", role: "radio", "aria-checked": String(on), onclick: () => chooseHarness(key) },
+        harnessMark(key),
+        h("span", { class: "harness-choice-text" },
+          h("b", {}, tr(HARNESSES[key].label)),
+          h("small", {}, raw([maker, version].filter(Boolean).join(" · ")))),
+        on ? h("span", { class: "harness-check", "aria-hidden": "true" }, icon("check")) : h("span", { class: "harness-dot", "aria-hidden": "true" })),
+      error ? h("small", { class: "harness-error" }, raw(error)) : null,
+      ready ? null : h("div", { class: "harness-foot" }, harnessAction(key)));
+  }
+
   function drawHarness() {
-    // Ready ones first, in their usual order; then the ones this machine is still missing.
-    const keys = Object.keys(HARNESSES).sort((a, b) => Number(!harnessReady(a)) - Number(!harnessReady(b)));
-    harnessInput.replaceChildren(...keys.map((key) => {
-      const ready = harnessReady(key);
-      const on = key === harness;
-      const error = !ready && !harnessInstalling(key) ? harnessInfo(key)?.error : "";
-      return h("div", { class: `harness-option${on ? " on" : ""}${ready ? "" : " missing"}`, "data-harness": key },
-        h("button", { type: "button", class: "harness-choice", role: "radio", "aria-checked": String(on), onclick: () => chooseHarness(key) },
-          h("span", { class: "harness-dot", "aria-hidden": "true" }),
-          h("span", { class: "harness-choice-text" },
-            h("b", {}, raw(harnessName(key))),
-            error ? h("small", { class: "harness-error" }, raw(error)) : null)),
-        ready ? (on ? badge("scelto", "on", "check") : null) : harnessAction(key));
-    }));
+    // The ones this machine runs first, in their usual order; then the ones it still lacks.
+    const keys = Object.keys(HARNESSES);
+    const ready = keys.filter((key) => harnessReady(key));
+    const missing = keys.filter((key) => !harnessReady(key));
+    const group = (label, list) => list.length
+      ? h("div", { class: "harness-group" }, h("span", { class: "harness-group-label" }, tr(label), h("span", { class: "harness-count" }, String(list.length))), h("div", { class: "harness-grid" }, ...list.map(harnessCard)))
+      : null;
+    harnessInput.replaceChildren(...[group("Pronti su questa macchina", ready), group("Non ancora pronti", missing)].filter(Boolean));
     harnessHint.textContent = tr(HARNESSES[harness].hint);
   }
 
@@ -10897,7 +10935,9 @@ function harnessPane() {
         item.updatedAt && item.previous ? tr("da {previous} il {when}", { previous: item.previous, when: fmtTime(item.updatedAt, true) }) : "",
         item.checkedAt ? tr("controllato {when}", { when: fmtTime(item.checkedAt, true) }) : "",
       ].filter(Boolean).join(" · ");
+      const key = Object.keys(HARNESSES).find((name) => HARNESSES[name].providers[0] === item.provider) || item.provider;
       return h("div", { class: `harness-row${item.state === "missing" ? " off" : ""}`, "data-harness": item.provider },
+        harnessMark(key),
         h("div", { class: "harness-name" },
           h("b", {}, raw(item.product || item.provider)),
           h("span", { class: "harness-version mono" }, raw(item.version || "—"), behind ? h("span", { class: "harness-next" }, raw(` → ${item.latest}`)) : null),
@@ -10907,7 +10947,7 @@ function harnessPane() {
           meta ? h("small", {}, raw(meta)) : null,
           item.state === "current" && item.verifiedVersion === item.version ? h("small", { class: "harness-verified" }, tr("Riavvio verificato")) : null,
           item.error ? h("small", { class: "harness-error" }, raw(item.error)) : null),
-        item.state === "installing" ? harnessAction(Object.keys(HARNESSES).find((key) => HARNESSES[key].providers[0] === item.provider) || item.provider)
+        item.state === "installing" ? harnessAction(key)
           : item.state === "missing" && item.installable && manage ? btn(item.error ? "Riprova" : "Installa", { icon: "download", cls: "sm", onclick: () => installHarness(item.provider) })
             : badge(tr(label), cls, mark));
     }));
