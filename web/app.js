@@ -99,8 +99,10 @@ function refreshHarnessViews() {
 
 /** The makers' own logos, served from the panel's assets (from @lobehub/icons and Simple Icons, the Slack mark from Slack). */
 const BRAND_FILES = { soniox: "brand-soniox.png" };
+/** Logos drawn in black: a dark theme shows them in white. */
+const MONO_BRANDS = new Set(["grok", "hermes", "kimi", "ollama", "openai", "pi", "typesafe"]);
 function brandLogo(name, cls = "") {
-  return h("img", { class: `ico brand-logo${cls ? ` ${cls}` : ""}`, src: panelAsset(BRAND_FILES[name] || `brand-${name}.svg`), alt: "", "aria-hidden": "true", draggable: "false" });
+  return h("img", { class: `ico brand-logo${MONO_BRANDS.has(name) ? " mono" : ""}${cls ? ` ${cls}` : ""}`, src: panelAsset(BRAND_FILES[name] || `brand-${name}.svg`), alt: "", "aria-hidden": "true", draggable: "false" });
 }
 
 /** Each harness with its maker and the logo it ships with; Cora's own harness wears the planet. */
