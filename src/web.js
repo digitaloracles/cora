@@ -250,7 +250,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
   const shareDomain = artifacts?.shareSuffix ? artifacts.shareSuffix.split(".").slice(1).join(".") : "";
   const framedCsp = shareDomain ? CSP.replace("frame-src 'self'", `frame-src 'self' https://*.${shareDomain}`) : CSP;
   const assets = panelAssets(WEB_DIR, STATIC);
-  const embeds = new EmbedChats({ store, llm, log: activity });
+  const embeds = new EmbedChats({ store, llm, log: activity, ...(config.embedMailDomain ? { mailDomain: config.embedMailDomain } : {}) });
   // The manifest of an agent's GitHub App is posted to GitHub straight from the panel.
   const panelCsp = github ? framedCsp.replace("form-action 'self'", `form-action 'self' ${new URL(github.webBase).origin}`) : framedCsp;
   // The vault's pages for people outside the panel: a request to fill, a send to open.
@@ -467,7 +467,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
     if (!found) return send(res, 404, { error: "unavailable" }, json);
     const { agent } = found;
     if (part === "state" && req.method === "GET") {
-      return send(res, 200, { agent: { name: agent.name, description: agent.description || "", color: agent.color || "#264cd6", avatar: `/avatars/${agent.id}.png?v=${encodeURIComponent(agent.avatarVersion || "")}`, online: agent.enabled !== false, language: agent.language || "" }, theme: found.config.theme, ask: found.config.ask, limits: { text: EMBED_LIMITS.text } }, json);
+      return send(res, 200, { agent: { name: agent.name, description: agent.description || "", color: agent.color || "#264cd6", avatar: `/avatars/${agent.id}.png?v=${encodeURIComponent(agent.avatarVersion || "")}`, online: agent.enabled !== false, language: agent.language || "" }, theme: found.config.theme, ask: found.config.ask, privacyUrl: found.config.privacyUrl, limits: { text: EMBED_LIMITS.text } }, json);
     }
     const visitor = embeds.visitor(agent.id, req.headers["x-cora-visitor"]);
     if (!visitor) throw new HttpError(400, "visitor");
@@ -477,7 +477,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
     if (req.headers["x-cora"] !== "1" || (req.headers.origin && originHost(req.headers.origin) !== req.headers.host)) throw new HttpError(403, "cross-origin request");
     const body = await readJson(req, 16384);
     try {
-      if (part === "visitor") { embeds.saveProfile(agent.id, visitor, body); return send(res, 200, { details: details() }, json); }
+      if (part === "visitor") { await embeds.saveProfile(agent.id, visitor, body); return send(res, 200, { details: details() }, json); }
       if (part !== "messages") throw new HttpError(404, "not found");
       return send(res, 201, { message: embeds.post(agent, visitor, body.text) }, json);
     }
@@ -2225,7 +2225,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       }
       if (!match[2] && method === "PUT") {
         const body = await readJson(req, 16384);
-        try { embeds.save(agent.id, { enabled: body.enabled, domains: body.domains, brief: body.brief, theme: body.theme, ask: body.ask, mode: body.mode }); }
+        try { embeds.save(agent.id, { enabled: body.enabled, domains: body.domains, brief: body.brief, theme: body.theme, ask: body.ask, mode: body.mode, limits: body.limits, privacyUrl: body.privacyUrl }); }
         catch (error) { throw new HttpError(error.status || 400, error.message); }
         return send(res, 200, view());
       }

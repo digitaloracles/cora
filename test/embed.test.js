@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { startCora } from "../src/main.js";
-import { EMBED_LIMITS, embedDomain, frameAncestors } from "../src/embed.js";
+import { EMBED_DAILY, EMBED_LIMITS, embedDomain, embedFieldProblem, frameAncestors } from "../src/embed.js";
 import { encodePng } from "../src/png.js";
 import { passKeys, signPass } from "../src/pass.js";
 import { fakeDocker, fakeOllama, tempHome, waitFor } from "./helpers.js";
@@ -10,6 +10,7 @@ const keys = passKeys("fixture-embed-agent-signing-seed-0123456789abcdef");
 const VISITOR_A = "a".repeat(40);
 const VISITOR_B = "b".repeat(40);
 const VISITOR_C = "c".repeat(40);
+const VISITOR_D = "d".repeat(40);
 
 /** Runs the floating button's script as a page at pageUrl would, and says whether it put its button there. */
 function widgetShows(code, scriptSrc, pageUrl) {
@@ -33,13 +34,23 @@ test("embed sites are plain hosts, and the chat may be framed only by them", () 
   assert.equal(frameAncestors(["example.com", "localhost:3000"]), "'self' https://example.com http://localhost:3000 https://localhost:3000");
 });
 
+test("a visitor's details read like real ones: a name of letters, a mail address, a phone number", () => {
+  for (const name of ["Giulia Neri", "Zoë D'Amico", "Jean-Luc", "王伟", "O’Neil"]) assert.equal(embedFieldProblem("name", name), "", name);
+  for (const name of ["G", "12", "Giulia2", "@giulia", "http://x.it"]) assert.equal(embedFieldProblem("name", name), "name", name);
+  for (const email of ["giulia@example.com", "g.neri+chat@mail.example.co.uk"]) assert.equal(embedFieldProblem("email", email), "", email);
+  for (const email of ["giulia@example", "giulia@.com", ".giulia@example.com", "giulia@example.c0m", `${"g".repeat(65)}@example.com`]) assert.equal(embedFieldProblem("email", email), "email", email);
+  for (const phone of ["333 1234567", "+39 333 123 4567", "(06) 1234-5678"]) assert.equal(embedFieldProblem("phone", phone), "", phone);
+  for (const phone of ["1234567", "1111111111", "39+3331234567", "333-abc-4567"]) assert.equal(embedFieldProblem("phone", phone), "phone", phone);
+});
+
 test("an agent's public chat: one conversation per visitor, no private context, owner-only settings, limits", async (t) => {
   const ollama = await fakeOllama(async (body) => ({ content: `Risposta a: ${body.messages.at(-1).content}` }));
   const docker = fakeDocker();
   const app = startCora({ home: tempHome(), host: "127.0.0.1", port: 0, insecureCookies: true, adminPassword: "fixture-password", useResidentSubscriptions: false,
     cloudUrl: "https://usecora.test", cloudKey: keys.publicKey, cloudSpace: "embed", sessionKey: "fixture-embed", telegramToken: "", ollamaKey: "test-ollama-key", ollamaUrl: ollama.url, orcaKey: "",
     claudeBin: "/missing/claude", codexBin: "/missing/codex", hermesBin: "/missing/hermes", grokBin: "/missing/grok", museBin: "/missing/muse",
-    botTokenFor: () => "", docker: docker.path, startBoxes: false, schedulerTickMs: 3600000, ownerInstructions: "/missing/instructions", sshAuthorizedKeys: "/missing/keys", discordToken: "" });
+    botTokenFor: () => "", docker: docker.path, startBoxes: false, schedulerTickMs: 3600000, ownerInstructions: "/missing/instructions", sshAuthorizedKeys: "/missing/keys", discordToken: "",
+    embedMailDomain: async (domain) => !domain.endsWith(".invalid") });
   await app.ready;
   t.after(async () => { await app.stop(); await ollama.close(); });
   const base = `http://127.0.0.1:${app.server.address().port}`;
@@ -122,12 +133,23 @@ test("an agent's public chat: one conversation per visitor, no private context, 
   const archive = JSON.stringify((await call(owner, "/api/rooms/web/messages")).data || {});
   assert.doesNotMatch(archive, /A che ora aprite/, "visitors' messages stay out of the panel chat");
 
-  const limit = EMBED_LIMITS.perVisitorDay;
-  EMBED_LIMITS.perVisitorDay = 2;
-  t.after(() => { EMBED_LIMITS.perVisitorDay = limit; });
+  assert.deepEqual(owned.limits, EMBED_DAILY, "until the owner chooses, the default daily caps stand");
+  for (const limits of [{ perVisitorDay: -1 }, { perVisitorDay: 1.5 }, { perVisitorDay: "" }, { perAgentDay: 100001 }, { perHour: 3 }]) {
+    assert.equal((await call(owner, `/api/agents/${agent.id}/embed`, { method: "PUT", body: { limits } })).status, 400, JSON.stringify(limits));
+  }
+  assert.equal((await call(member, `/api/agents/${agent.id}/embed`, { method: "PUT", body: { limits: { perVisitorDay: 0 } } })).status, 403, "only who manages the agent sets the caps");
+  assert.deepEqual((await call(owner, `/api/agents/${agent.id}/embed`, { method: "PUT", body: { limits: { perVisitorDay: 2 } } })).data.limits, { perVisitorDay: 2, perAgentDay: EMBED_DAILY.perAgentDay });
   assert.equal((await visit(`${on.path}/messages`, VISITOR_A, { method: "POST", body: { text: "Spedite?" } })).status, 201);
-  assert.equal((await visit(`${on.path}/messages`, VISITOR_A, { method: "POST", body: { text: "Ancora?" } })).status, 429, "a visitor's daily limit");
-  EMBED_LIMITS.perVisitorDay = limit;
+  await waitFor(async () => (await visit(`${on.path}/messages`, VISITOR_A)).data.running === false);
+  assert.equal((await visit(`${on.path}/messages`, VISITOR_A, { method: "POST", body: { text: "Ancora?" } })).status, 429, "the visitor's daily cap the owner set");
+  assert.deepEqual((await call(owner, `/api/agents/${agent.id}/embed`, { method: "PUT", body: { limits: { perVisitorDay: 0, perAgentDay: 3 } } })).data.limits, { perVisitorDay: 0, perAgentDay: 3 });
+  assert.equal((await visit(`${on.path}/messages`, VISITOR_A, { method: "POST", body: { text: "Ancora?" } })).status, 201, "0 lifts the visitor's cap");
+  await waitFor(async () => (await visit(`${on.path}/messages`, VISITOR_A)).data.running === false);
+  assert.equal((await visit(`${on.path}/messages`, VISITOR_D, { method: "POST", body: { text: "Ciao" } })).status, 429, "the agent's daily cap counts every visitor");
+  assert.equal((await call(owner, `/api/agents/${agent.id}/embed`, { method: "PUT", body: { limits: { perAgentDay: 0 } } })).status, 200);
+  assert.equal((await visit(`${on.path}/messages`, VISITOR_D, { method: "POST", body: { text: "Ciao" } })).status, 201, "0 lifts the agent's cap too");
+  await waitFor(async () => (await visit(`${on.path}/messages`, VISITOR_D)).data.running === false);
+  await call(owner, `/api/agents/${agent.id}/embed`, { method: "PUT", body: { limits: EMBED_DAILY } });
 
   assert.deepEqual(state.ask, { name: "off", email: "off", phone: "off" }, "by default the chat asks nothing");
   assert.equal(thread.details.needed, false);
@@ -147,8 +169,20 @@ test("an agent's public chat: one conversation per visitor, no private context, 
   assert.equal((await visit(`${on.path}/messages`, VISITOR_B, { method: "POST", body: { text: "Avete il rosso?" } })).status, 428);
   assert.deepEqual((await visit(`${on.path}/visitor`, VISITOR_B, { method: "POST", body: { name: "Giulia" } })).data, { error: "email" }, "a required field cannot be left out");
   assert.deepEqual((await visit(`${on.path}/visitor`, VISITOR_B, { method: "POST", body: { email: "giulia@" } })).data, { error: "email" });
+  for (const email of ["giulia@example", "a@b.c", "giulia..neri@example.com", "giulia@-example.com", "giulia neri@example.com"]) {
+    assert.deepEqual((await visit(`${on.path}/visitor`, VISITOR_B, { method: "POST", body: { email } })).data, { error: "email" }, email);
+  }
+  assert.deepEqual((await visit(`${on.path}/visitor`, VISITOR_B, { method: "POST", body: { email: "giulia@nowhere.invalid", consent: true } })).data, { error: "email-domain" }, "a domain that receives no mail");
+  for (const name of ["G", "1234", "asd123", "https://spam.example", "<b>Giulia</b>"]) {
+    assert.deepEqual((await visit(`${on.path}/visitor`, VISITOR_B, { method: "POST", body: { name, email: "giulia@example.com" } })).data, { error: "name" }, name);
+  }
   assert.equal((await visit(`${on.path}/visitor`, VISITOR_B, { method: "POST", body: { email: "giulia@example.com" }, headers: { Origin: "https://evil.example" } })).status, 403);
-  const given = await visit(`${on.path}/visitor`, VISITOR_B, { method: "POST", body: { name: "  Giulia   Neri ", email: "Giulia@Example.com", phone: "333 1234567" } });
+  assert.deepEqual((await visit(`${on.path}/visitor`, VISITOR_B, { method: "POST", body: { name: "Giulia Neri", email: "giulia@example.com" } })).data, { error: "consent" }, "no details are kept without the consent");
+  assert.deepEqual((await visit(`${on.path}/visitor`, VISITOR_B, { method: "POST", body: { name: "Giulia Neri", email: "giulia@example.com", consent: "yes" } })).data, { error: "consent" });
+  assert.equal((await call(owner, `/api/agents/${agent.id}/embed`, { method: "PUT", body: { privacyUrl: "javascript:alert(1)" } })).status, 400);
+  assert.equal((await call(owner, `/api/agents/${agent.id}/embed`, { method: "PUT", body: { privacyUrl: "https://shop.example.com/privacy" } })).data.privacyUrl, "https://shop.example.com/privacy");
+  assert.equal((await visit(`${on.path}/state`, VISITOR_B)).data.privacyUrl, "https://shop.example.com/privacy", "the form links the owner's notice");
+  const given = await visit(`${on.path}/visitor`, VISITOR_B, { method: "POST", body: { name: "  Giulia   Neri ", email: "Giulia@Example.com", phone: "333 1234567", consent: true } });
   assert.equal(given.status, 200);
   assert.deepEqual(given.data.details, { needed: false, given: true });
   assert.equal((await visit(`${on.path}/messages`, VISITOR_B, { method: "POST", body: { text: "Avete il rosso?" } })).status, 201);
@@ -159,12 +193,19 @@ test("an agent's public chat: one conversation per visitor, no private context, 
   assert.doesNotMatch(named, /giulia@example\.com|333/i, "contacts go to the owner, not into the prompt");
   const withDetails = (await call(owner, `/api/agents/${agent.id}/embed`)).data.conversations.find((item) => item.opener === "Avete il rosso?");
   assert.deepEqual([withDetails.name, withDetails.email, withDetails.phone], ["Giulia Neri", "giulia@example.com", ""], "the phone was not asked, so it is not kept");
-  assert.equal((await call(owner, `/api/agents/${agent.id}/embed/conversations/${withDetails.visitor}`)).data.profile.email, "giulia@example.com");
+  assert.ok(withDetails.consentAt > 0, "the owner sees when the visitor consented");
+  const consentProfile = (await call(owner, `/api/agents/${agent.id}/embed/conversations/${withDetails.visitor}`)).data.profile;
+  assert.equal(consentProfile.email, "giulia@example.com");
+  assert.equal(consentProfile.consentUrl, "https://shop.example.com/privacy", "which notice they agreed to is kept with the consent");
 
   await call(owner, `/api/agents/${agent.id}/embed`, { method: "PUT", body: { ask: { phone: "required" } } });
   assert.deepEqual((await visit(`${on.path}/visitor`, VISITOR_B, { method: "POST", body: { phone: "12ab" } })).data, { error: "email" }, "every required field is checked");
   assert.deepEqual((await visit(`${on.path}/visitor`, VISITOR_B, { method: "POST", body: { email: "giulia@example.com", phone: "12ab" } })).data, { error: "phone" });
-  assert.equal((await visit(`${on.path}/visitor`, VISITOR_B, { method: "POST", body: { email: "giulia@example.com", phone: "+39 333 123 4567" } })).status, 200);
+  for (const phone of ["12345", "0000000000", "333+1234567", "+39 333 123 4567 8901 234"]) {
+    assert.deepEqual((await visit(`${on.path}/visitor`, VISITOR_B, { method: "POST", body: { email: "giulia@example.com", phone } })).data, { error: "phone" }, phone);
+  }
+  assert.deepEqual((await visit(`${on.path}/visitor`, VISITOR_B, { method: "POST", body: { email: "giulia@example.com", phone: "+39 333 123 4567" } })).data, { error: "consent" }, "new details need the consent again");
+  assert.equal((await visit(`${on.path}/visitor`, VISITOR_B, { method: "POST", body: { email: "giulia@example.com", phone: "+39 333 123 4567", consent: true } })).status, 200);
   assert.equal((await call(owner, `/api/agents/${agent.id}/embed/conversations/${withDetails.visitor}`)).data.profile.name, "Giulia Neri", "answering again keeps what was given before");
 
   assert.equal(on.mode, "inline", "always open until the owner picks floating");

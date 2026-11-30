@@ -5,22 +5,22 @@ const TEXTS = {
     failed: "The message did not go through. Try again.", noReply: "I could not answer this one. Try again in a moment.", limit: "You have reached today's message limit for this chat.", busy: "Too many conversations right now: try again in a minute.",
     offline: (n) => `${n} is offline right now.`, gone: "This chat is not available.", mark: "Agent on Cora", close: "Close the chat",
     lead: "Before we start, leave your details.", leadOptional: "If you like, leave your details so you can be contacted.", name: "Name", email: "Email", phone: "Mobile", optional: "optional",
-    start: "Start the chat", skip: "Skip", note: "They go to whoever runs this chat.", bad: { name: "Write your name (at most 80 characters).", email: "Check the email address.", phone: "Check the number: digits only, with the country code if you like.", missing: "Fill in the required fields." }, details: "Fill in the form first.", },
+    need: "Required.", consent: { pre: "I agree to the processing of my details to be contacted, as described in the ", link: "privacy notice", post: ".", plain: "I agree to the processing of my details to be contacted by whoever runs this chat." }, start: "Start the chat", skip: "Skip", note: "They go to whoever runs this chat.", bad: { consent: "To leave your details, tick the consent.", name: "Write your name: letters only, at least 2.", email: "Check the email address, e.g. name@example.com.", "email-domain": "This email domain does not receive mail: check it.", phone: "Check the number: 8 to 15 digits, with the country code if you like.", missing: "Fill in the required fields." }, details: "Fill in the form first.", },
   it: { send: "Invia", message: "Messaggio", placeholder: (n) => `Scrivi a ${n}…`, writing: (n) => `${n} sta scrivendo`, hello: (n) => `Ciao, sono ${n}.`, intro: "Chiedimi pure: ti rispondo qui, subito.",
     failed: "Il messaggio non è partito. Riprova.", noReply: "Non sono riuscito a rispondere. Riprova tra poco.", limit: "Hai raggiunto il limite di messaggi di oggi per questa chat.", busy: "Troppe conversazioni in corso: riprova tra un minuto.",
     offline: (n) => `${n} adesso non è disponibile.`, gone: "Questa chat non è disponibile.", mark: "Agente su Cora", close: "Chiudi la chat",
     lead: "Prima di iniziare, lasciaci i tuoi dati.", leadOptional: "Se vuoi, lasciaci i tuoi dati per essere ricontattato.", name: "Nome", email: "Email", phone: "Cellulare", optional: "facoltativo",
-    start: "Inizia la chat", skip: "Salta", note: "Li riceve chi gestisce questa chat.", bad: { name: "Scrivi il tuo nome (al massimo 80 caratteri).", email: "Controlla l'indirizzo email.", phone: "Controlla il numero: solo cifre, con il prefisso se vuoi.", missing: "Compila i campi obbligatori." }, details: "Compila prima il modulo.", },
+    need: "Campo obbligatorio.", consent: { pre: "Acconsento al trattamento dei miei dati per essere ricontattato, come descritto nell'", link: "informativa privacy", post: ".", plain: "Acconsento al trattamento dei miei dati per essere ricontattato da chi gestisce questa chat." }, start: "Inizia la chat", skip: "Salta", note: "Li riceve chi gestisce questa chat.", bad: { consent: "Per lasciare i tuoi dati serve il consenso.", name: "Scrivi il tuo nome: solo lettere, almeno 2.", email: "Controlla l'indirizzo email, es. nome@esempio.it.", "email-domain": "Questo dominio non riceve email: controlla l'indirizzo.", phone: "Controlla il numero: da 8 a 15 cifre, con il prefisso se vuoi.", missing: "Compila i campi obbligatori." }, details: "Compila prima il modulo.", },
   es: { send: "Enviar", message: "Mensaje", placeholder: (n) => `Escribe a ${n}…`, writing: (n) => `${n} está escribiendo`, hello: (n) => `Hola, soy ${n}.`, intro: "Pregúntame lo que quieras: te respondo aquí mismo.",
     failed: "El mensaje no se ha enviado. Inténtalo de nuevo.", noReply: "No he podido responder. Inténtalo de nuevo en un momento.", limit: "Has alcanzado el límite de mensajes de hoy en este chat.", busy: "Demasiadas conversaciones ahora: inténtalo en un minuto.",
     offline: (n) => `${n} no está disponible ahora.`, gone: "Este chat no está disponible.", mark: "Agente en Cora", close: "Cerrar el chat",
     lead: "Antes de empezar, déjanos tus datos.", leadOptional: "Si quieres, déjanos tus datos para que te contacten.", name: "Nombre", email: "Email", phone: "Móvil", optional: "opcional",
-    start: "Empezar el chat", skip: "Omitir", note: "Los recibe quien gestiona este chat.", bad: { name: "Escribe tu nombre (máximo 80 caracteres).", email: "Revisa la dirección de email.", phone: "Revisa el número: solo cifras, con el prefijo si quieres.", missing: "Rellena los campos obligatorios." }, details: "Rellena antes el formulario.", },
+    need: "Campo obligatorio.", consent: { pre: "Acepto el tratamiento de mis datos para ser contactado, según la ", link: "política de privacidad", post: ".", plain: "Acepto el tratamiento de mis datos para ser contactado por quien gestiona este chat." }, start: "Empezar el chat", skip: "Omitir", note: "Los recibe quien gestiona este chat.", bad: { consent: "Para dejar tus datos, marca el consentimiento.", name: "Escribe tu nombre: solo letras, al menos 2.", email: "Revisa la dirección de email, p. ej. nombre@ejemplo.es.", "email-domain": "Este dominio no recibe correo: revisa la dirección.", phone: "Revisa el número: de 8 a 15 cifras, con el prefijo si quieres.", missing: "Rellena los campos obligatorios." }, details: "Rellena antes el formulario.", },
   de: { send: "Senden", message: "Nachricht", placeholder: (n) => `Schreib ${n}…`, writing: (n) => `${n} schreibt`, hello: (n) => `Hallo, ich bin ${n}.`, intro: "Frag mich, was du willst: Ich antworte hier, sofort.",
     failed: "Die Nachricht wurde nicht gesendet. Versuch es noch einmal.", noReply: "Ich konnte nicht antworten. Versuch es gleich noch einmal.", limit: "Du hast das heutige Nachrichtenlimit für diesen Chat erreicht.", busy: "Gerade zu viele Gespräche: versuch es in einer Minute.",
     offline: (n) => `${n} ist gerade nicht erreichbar.`, gone: "Dieser Chat ist nicht verfügbar.", mark: "Agent auf Cora", close: "Chat schließen",
     lead: "Bevor wir anfangen, hinterlass bitte deine Daten.", leadOptional: "Wenn du magst, hinterlass deine Daten, damit man dich kontaktieren kann.", name: "Name", email: "E-Mail", phone: "Handy", optional: "optional",
-    start: "Chat starten", skip: "Überspringen", note: "Sie gehen an die Person, die diesen Chat betreut.", bad: { name: "Schreib deinen Namen (höchstens 80 Zeichen).", email: "Prüf die E-Mail-Adresse.", phone: "Prüf die Nummer: nur Ziffern, gern mit Ländervorwahl.", missing: "Füll die Pflichtfelder aus." }, details: "Füll zuerst das Formular aus.", },
+    need: "Pflichtfeld.", consent: { pre: "Ich willige in die Verarbeitung meiner Daten zur Kontaktaufnahme ein, wie in der ", link: "Datenschutzerklärung", post: " beschrieben.", plain: "Ich willige in die Verarbeitung meiner Daten zur Kontaktaufnahme durch die Person ein, die diesen Chat betreut." }, start: "Chat starten", skip: "Überspringen", note: "Sie gehen an die Person, die diesen Chat betreut.", bad: { consent: "Um deine Daten zu hinterlassen, setz das Häkchen.", name: "Schreib deinen Namen: nur Buchstaben, mindestens 2.", email: "Prüf die E-Mail-Adresse, z. B. name@beispiel.de.", "email-domain": "Diese Domain empfängt keine E-Mails: prüf die Adresse.", phone: "Prüf die Nummer: 8 bis 15 Ziffern, gern mit Ländervorwahl.", missing: "Füll die Pflichtfelder aus." }, details: "Füll zuerst das Formular aus.", },
 };
 const LANG = (["it", "es", "de"].find((code) => (navigator.language || "").toLowerCase().startsWith(code))) || "en";
 const T = TEXTS[LANG];
@@ -54,6 +54,23 @@ function visitorKey() {
 
 const S = { agent: null, ask: {}, details: { needed: false }, messages: [], running: false, sending: false, poll: null, visitor: visitorKey() };
 const ASKED = ["name", "email", "phone"];
+// The same rules the server holds (embedFieldProblem in src/embed.js): the form says what is wrong before sending.
+const EMAIL = /^[a-z0-9!#$%&'*+\/=?^_`{|}~-]+(?:\.[a-z0-9!#$%&'*+\/=?^_`{|}~-]+)*@(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59})$/i;
+const PHONE = /^\+?[0-9(][0-9 ().\/-]{4,22}$/;
+const NAME = /^\p{L}[\p{L}\p{M}'’. -]*$/u;
+function fieldProblem(key, value) {
+  const text = String(value ?? "").replace(/\s+/g, " ").trim();
+  if (key === "name") return text.length < 2 || text.length > 80 || !NAME.test(text) || (text.match(/\p{L}/gu) || []).length < 2 ? "name" : "";
+  if (key === "email") {
+    const [local = "", domain = ""] = text.split("@");
+    return text.length > 160 || local.length > 64 || !EMAIL.test(text) || domain.split(".").some((label) => label.length > 63) ? "email" : "";
+  }
+  if (key === "phone") {
+    const digits = text.replace(/\D/g, "");
+    return !PHONE.test(text) || text.indexOf("+") > 0 || digits.length < 8 || digits.length > 15 || /^(\d)\1+$/.test(digits) ? "phone" : "";
+  }
+  return "";
+}
 
 async function api(path, options = {}) {
   const response = await fetch(`${BASE}${path}`, { credentials: "omit", cache: "no-store", ...options, headers: { "x-cora": "1", "x-cora-visitor": S.visitor, ...(options.body ? { "content-type": "application/json" } : {}) } });
@@ -100,29 +117,59 @@ function compose() {
 function detailsForm() {
   const fields = ASKED.filter((key) => S.ask[key] === "optional" || S.ask[key] === "required");
   const required = fields.some((key) => S.ask[key] === "required");
-  const inputs = {};
+  const inputs = {}, notes = {};
+  const consent = el("input", { type: "checkbox", id: "em-consent", name: "consent", "aria-describedby": "em-error-consent" });
+  const consentNote = el("small", { class: "em-field-error", id: "em-error-consent", "aria-live": "polite" });
+  const consentBox = el("div", { class: "em-consent" },
+    el("label", { for: "em-consent" }, consent,
+      S.privacyUrl ? el("span", {}, T.consent.pre, el("a", { href: S.privacyUrl, target: "_blank", rel: "noopener noreferrer" }, T.consent.link), T.consent.post) : el("span", {}, T.consent.plain)),
+    consentNote);
+  consent.addEventListener("change", () => { if (consent.checked) { consent.removeAttribute("aria-invalid"); consentNote.textContent = ""; } });
   const error = el("p", { class: "em-details-error", role: "alert" });
   const form = el("form", { class: "em-details", novalidate: "", autocomplete: "on" },
     el("p", { class: "em-details-lead" }, required ? T.lead : T.leadOptional),
     ...fields.map((key) => {
+      notes[key] = el("small", { class: "em-field-error", id: `em-error-${key}`, "aria-live": "polite" });
       inputs[key] = el("input", { id: `em-field-${key}`, name: key, type: key === "email" ? "email" : key === "phone" ? "tel" : "text", autocomplete: key === "phone" ? "tel" : key,
-        inputmode: key === "phone" ? "tel" : key === "email" ? "email" : "text", maxlength: key === "email" ? "160" : key === "phone" ? "24" : "80", ...(S.ask[key] === "required" ? { required: "", "aria-required": "true" } : {}) });
-      return el("label", { class: "em-field", for: `em-field-${key}` }, el("span", {}, T[key], S.ask[key] === "optional" ? el("small", {}, T.optional) : null), inputs[key]);
+        inputmode: key === "phone" ? "tel" : key === "email" ? "email" : "text", maxlength: key === "email" ? "160" : key === "phone" ? "24" : "80", "aria-describedby": `em-error-${key}`,
+        ...(S.ask[key] === "required" ? { required: "", "aria-required": "true" } : {}) });
+      return el("label", { class: "em-field", for: `em-field-${key}` }, el("span", {}, T[key], S.ask[key] === "optional" ? el("small", {}, T.optional) : null), inputs[key], notes[key]);
     }),
+    consentBox,
     error,
     el("div", { class: "em-details-actions" },
       el("button", { type: "submit", class: "em-start" }, T.start),
       required ? null : el("button", { type: "button", class: "em-skip", onclick: () => submit(true) }, T.skip)),
     el("p", { class: "em-details-note" }, T.note));
+  const mark = (key, problem) => {
+    inputs[key].toggleAttribute("aria-invalid", Boolean(problem));
+    notes[key].textContent = problem === "missing" ? T.need : problem ? T.bad[problem] || T.failed : "";
+  };
+  /** What is wrong with one field: empty and required, or not reading right. */
+  const check = (key) => {
+    const value = inputs[key].value.trim();
+    if (!value) return S.ask[key] === "required" ? "missing" : "";
+    return fieldProblem(key, value);
+  };
+  for (const key of fields) {
+    inputs[key].addEventListener("blur", () => { if (inputs[key].value.trim()) mark(key, check(key)); });
+    inputs[key].addEventListener("input", () => { if (inputs[key].hasAttribute("aria-invalid") && !check(key)) mark(key, ""); });
+  }
   const fail = (key) => {
+    if (key === "consent") { consent.setAttribute("aria-invalid", ""); consentNote.textContent = T.bad.consent; consent.focus(); return; }
+    const field = key === "email-domain" ? "email" : key;
+    if (inputs[field]) { mark(field, key); inputs[field].focus(); return; }
     error.textContent = T.bad[key] || T.failed;
-    for (const [name, input] of Object.entries(inputs)) input.toggleAttribute("aria-invalid", name === key || (key === "missing" && S.ask[name] === "required" && !input.value.trim()));
-    (inputs[key] || Object.values(inputs).find((input) => input.hasAttribute("aria-invalid")))?.focus();
   };
   async function submit(skip = false) {
     error.textContent = "";
-    if (!skip && fields.some((key) => S.ask[key] === "required" && !inputs[key].value.trim())) return fail("missing");
-    const body = skip ? {} : Object.fromEntries(fields.map((key) => [key, inputs[key].value]));
+    if (!skip) {
+      const wrong = fields.map((key) => [key, check(key)]).filter(([, problem]) => problem);
+      for (const key of fields) mark(key, wrong.find(([name]) => name === key)?.[1] || "");
+      if (wrong.length) { inputs[wrong[0][0]].focus(); return; }
+      if (fields.some((key) => inputs[key].value.trim()) && !consent.checked) return fail("consent");
+    }
+    const body = skip ? {} : { ...Object.fromEntries(fields.map((key) => [key, inputs[key].value])), consent: consent.checked };
     for (const button of form.querySelectorAll("button")) button.disabled = true;
     try {
       const data = await api("/visitor", { method: "POST", body: JSON.stringify(body) });
@@ -224,6 +271,7 @@ async function start() {
   try { state = await api("/state"); } catch { return gone(); }
   S.agent = state.agent;
   S.ask = state.ask || {};
+  S.privacyUrl = /^https?:\/\//.test(state.privacyUrl || "") ? state.privacyUrl : "";
   applyTheme(state.theme);
   document.title = S.agent.name;
   $("em-name").textContent = S.agent.name;

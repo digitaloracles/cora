@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import { resolve4, resolve6, resolveMx } from "node:dns/promises";
 import { agentPersona } from "./character.js";
 import { encryptionRequired } from "./encrypted-space.js";
 
@@ -12,7 +13,10 @@ import { encryptionRequired } from "./encrypted-space.js";
 export const EMBEDS_KEY = "agentEmbeds";
 export const EMBED_TOKEN = /^[A-Za-z0-9_-]{24}$/;
 export const EMBED_VISITOR = /^[A-Za-z0-9_-]{32,64}$/;
-export const EMBED_LIMITS = { text: 2000, brief: 6000, domains: 20, history: 20, perVisitorDay: 30, perAgentDay: 400, running: 3, replyMs: 120000 };
+export const EMBED_LIMITS = { text: 2000, brief: 6000, domains: 20, history: 20, running: 3, replyMs: 120000 };
+/** The daily caps the owner sets for each agent's chat; 0 means no cap. Until they choose, these stand. */
+export const EMBED_DAILY = { perVisitorDay: 30, perAgentDay: 400 };
+const DAILY_MAX = 100000;
 const DAY = 86400000;
 /** The chat's colours, as the owner picks them for the sites it lives in. */
 export const EMBED_THEME = { accent: "#264cd6", background: "#f5f3ec", card: "#ffffff", text: "#0f1a3d" };
@@ -22,8 +26,58 @@ const HEX = /^#[0-9a-f]{6}$/;
 export const EMBED_MODES = ["inline", "floating"];
 export const EMBED_ASK_FIELDS = ["name", "email", "phone"];
 const ASK_MODES = ["off", "optional", "required"];
-const EMAIL = /^[^\s@<>()",;:]{1,64}@[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/i;
-const PHONE = /^\+?[0-9][0-9 ().\/-]{4,22}$/;
+const EMAIL = /^[a-z0-9!#$%&'*+\/=?^_`{|}~-]+(?:\.[a-z0-9!#$%&'*+\/=?^_`{|}~-]+)*@(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59})$/i;
+const PHONE = /^\+?[0-9(][0-9 ().\/-]{4,22}$/;
+/** A name as people write theirs: letters of any alphabet, with spaces, apostrophes, dots and hyphens between them. */
+const NAME = /^\p{L}[\p{L}\p{M}'’. -]*$/u;
+
+/** Why a visitor's detail is refused, or "" when it reads right: the same rules the chat's form checks as they type. */
+export function embedFieldProblem(key, value) {
+  const text = String(value ?? "").replace(/\s+/g, " ").trim();
+  if (key === "name") return text.length < 2 || text.length > 80 || !NAME.test(text) || (text.match(/\p{L}/gu) || []).length < 2 ? "name" : "";
+  if (key === "email") {
+    const [local = "", domain = ""] = text.split("@");
+    return text.length > 160 || local.length > 64 || !EMAIL.test(text) || domain.split(".").some((label) => label.length > 63) ? "email" : "";
+  }
+  if (key === "phone") {
+    const digits = text.replace(/\D/g, "");
+    return !PHONE.test(text) || text.indexOf("+") > 0 || digits.length < 8 || digits.length > 15 || /^(\d)\1+$/.test(digits) ? "phone" : "";
+  }
+  return "";
+}
+
+const mailDomains = new Map();
+/** Whether mail can reach a domain: it has MX records (not RFC 7505's null MX) or, failing those, an address. A DNS outage lets it through. */
+export async function mailDomainExists(domain, { timeoutMs = 3000 } = {}) {
+  const key = String(domain || "").toLowerCase();
+  const known = mailDomains.get(key);
+  if (known && known.until > Date.now()) return known.ok;
+  const settle = (ok) => { mailDomains.set(key, { ok, until: Date.now() + (ok ? DAY : 3600000) }); if (mailDomains.size > 2000) mailDomains.delete(mailDomains.keys().next().value); return ok; };
+  const absent = (error) => ["ENOTFOUND", "ENODATA", "NXDOMAIN"].includes(error?.code);
+  const timeout = new Promise((resolve) => setTimeout(() => resolve("timeout"), timeoutMs).unref?.());
+  const check = (async () => {
+    try {
+      const records = await resolveMx(key);
+      return records.some((record) => record.exchange && record.exchange !== ".");
+    } catch (error) {
+      if (!absent(error)) return null;
+    }
+    for (const lookup of [resolve4, resolve6]) {
+      try { if ((await lookup(key)).length) return true; } catch (error) { if (!absent(error)) return null; }
+    }
+    return false;
+  })();
+  const result = await Promise.race([check, timeout]);
+  return result === "timeout" || result === null ? true : settle(result);
+}
+
+/** An owner's daily caps: whole numbers from 0 (no cap) up to DAILY_MAX. */
+export function embedDaily(value = {}) {
+  return Object.fromEntries(Object.entries(EMBED_DAILY).map(([key, fallback]) => {
+    const number = Number(value?.[key]);
+    return [key, Number.isInteger(number) && number >= 0 && number <= DAILY_MAX ? number : fallback];
+  }));
+}
 
 export function embedAsk(value = {}) {
   return Object.fromEntries(EMBED_ASK_FIELDS.map((key) => [key, ASK_MODES.includes(value?.[key]) ? value[key] : "off"]));
@@ -38,9 +92,8 @@ export function embedDetails(ask, body = {}) {
       if (ask[key] === "required") throw Object.assign(new Error(key), { status: 400 });
       continue;
     }
-    if (key === "name" && value.length > 80) throw Object.assign(new Error("name"), { status: 400 });
-    if (key === "email" && (value.length > 160 || !EMAIL.test(value))) throw Object.assign(new Error("email"), { status: 400 });
-    if (key === "phone" && (!PHONE.test(value) || value.replace(/\D/g, "").length < 6 || value.replace(/\D/g, "").length > 15)) throw Object.assign(new Error("phone"), { status: 400 });
+    const problem = embedFieldProblem(key, value);
+    if (problem) throw Object.assign(new Error(problem), { status: 400 });
     out[key] = key === "email" ? value.toLowerCase() : value;
   }
   return out;
@@ -67,6 +120,16 @@ CREATE TABLE IF NOT EXISTS embed_visitors (
 );
 `;
 
+/** The owner's privacy notice the chat's form links to: an http(s) address, or "". */
+export function embedPrivacyUrl(value) {
+  const text = String(value || "").trim();
+  if (!text) return "";
+  try {
+    const url = new URL(text);
+    return ["https:", "http:"].includes(url.protocol) && url.hostname.includes(".") && text.length <= 500 && !url.username && !url.password ? url.href : null;
+  } catch { return null; }
+}
+
 /** A host a page may frame the chat from: example.com, *.example.com or localhost[:port]. */
 export function embedDomain(value) {
   let text = String(value || "").trim().toLowerCase();
@@ -86,12 +149,16 @@ const newToken = () => randomBytes(18).toString("base64url");
 const cleanAnswer = (text) => String(text || "").replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
 
 export class EmbedChats {
-  constructor({ store, llm, log = () => {}, now = () => Date.now() }) {
+  constructor({ store, llm, log = () => {}, now = () => Date.now(), mailDomain = mailDomainExists }) {
     this.store = store;
+    this.mailDomain = mailDomain;
     this.llm = llm;
     this.log = log;
     this.now = now;
     this.store.db.exec(SCHEMA);
+    const columns = this.store.db.prepare("PRAGMA table_info(embed_visitors)").all().map((column) => column.name);
+    if (!columns.includes("consent_at")) this.store.db.exec("ALTER TABLE embed_visitors ADD COLUMN consent_at INTEGER NOT NULL DEFAULT 0");
+    if (!columns.includes("consent_url")) this.store.db.exec("ALTER TABLE embed_visitors ADD COLUMN consent_url TEXT NOT NULL DEFAULT ''");
     this.replies = new Map();
   }
 
@@ -108,6 +175,8 @@ export class EmbedChats {
       theme: embedTheme(saved.theme),
       ask: embedAsk(saved.ask),
       mode: EMBED_MODES.includes(saved.mode) ? saved.mode : "inline",
+      limits: embedDaily(saved.limits),
+      privacyUrl: embedPrivacyUrl(saved.privacyUrl) || "",
       updatedAt: Number(saved.updatedAt) || 0,
     };
   }
@@ -136,6 +205,19 @@ export class EmbedChats {
       if (!EMBED_MODES.includes(patch.mode)) throw Object.assign(new Error("Modalità non valida"), { status: 400 });
       next.mode = patch.mode;
     }
+    if (patch.limits !== undefined) {
+      const invalid = Object.keys(patch.limits || {}).find((key) => {
+        const number = Number(patch.limits[key]);
+        return !(key in EMBED_DAILY) || patch.limits[key] === "" || patch.limits[key] === null || !Number.isInteger(number) || number < 0 || number > DAILY_MAX;
+      });
+      if (invalid) throw Object.assign(new Error(`Limite non valido: ${String(invalid).slice(0, 40)}`), { status: 400 });
+      next.limits = embedDaily({ ...current.limits, ...Object.fromEntries(Object.entries(patch.limits).map(([key, value]) => [key, Number(value)])) });
+    }
+    if (patch.privacyUrl !== undefined) {
+      const url = embedPrivacyUrl(patch.privacyUrl);
+      if (url === null) throw Object.assign(new Error("Indirizzo dell'informativa non valido: serve un link https://…"), { status: 400 });
+      next.privacyUrl = url;
+    }
     if (patch.brief !== undefined) next.brief = String(patch.brief || "").trim().slice(0, EMBED_LIMITS.brief);
     if (patch.rotate === true || !next.token) next.token = newToken();
     this.store.setValue(EMBEDS_KEY, { ...this.all(), [agentId]: next });
@@ -152,8 +234,8 @@ export class EmbedChats {
 
   /** What a visitor left in the chat's form, or null before they did. */
   profile(agentId, visitor) {
-    const row = this.store.db.prepare("SELECT at, name, email, phone FROM embed_visitors WHERE agent_id = ? AND visitor = ?").get(String(agentId), String(visitor));
-    return row ? { at: row.at, name: row.name, email: row.email, phone: row.phone } : null;
+    const row = this.store.db.prepare("SELECT at, name, email, phone, consent_at, consent_url FROM embed_visitors WHERE agent_id = ? AND visitor = ?").get(String(agentId), String(visitor));
+    return row ? { at: row.at, name: row.name, email: row.email, phone: row.phone, consentAt: row.consent_at || 0, consentUrl: row.consent_url || "" } : null;
   }
 
   /** Whether the form still stands before the chat: never sent while it asks something, or a field turned required since. */
@@ -164,13 +246,20 @@ export class EmbedChats {
     return !profile || EMBED_ASK_FIELDS.some((key) => ask[key] === "required" && !profile[key]);
   }
 
-  saveProfile(agentId, visitor, body) {
-    const details = embedDetails(this.config(agentId).ask, body);
+  /** A visitor's details, kept only with their consent to the owner's privacy notice: when and which notice is kept with them. */
+  async saveProfile(agentId, visitor, body) {
+    const config = this.config(agentId);
+    const details = embedDetails(config.ask, body);
+    const given = Object.keys(details).length > 0;
+    if (given && body?.consent !== true) throw Object.assign(new Error("consent"), { status: 400 });
+    if (details.email && !(await this.mailDomain(details.email.split("@")[1]))) throw Object.assign(new Error("email-domain"), { status: 400 });
     const previous = this.profile(agentId, visitor) || {};
     const next = { name: details.name || previous.name || "", email: details.email || previous.email || "", phone: details.phone || previous.phone || "" };
-    this.store.db.prepare(`INSERT INTO embed_visitors (agent_id, visitor, at, name, email, phone) VALUES (?, ?, ?, ?, ?, ?)
-      ON CONFLICT (agent_id, visitor) DO UPDATE SET at = excluded.at, name = excluded.name, email = excluded.email, phone = excluded.phone`)
-      .run(String(agentId), String(visitor), this.now(), next.name, next.email, next.phone);
+    const consentAt = given ? this.now() : previous.consentAt || 0;
+    const consentUrl = given ? config.privacyUrl : previous.consentUrl || "";
+    this.store.db.prepare(`INSERT INTO embed_visitors (agent_id, visitor, at, name, email, phone, consent_at, consent_url) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT (agent_id, visitor) DO UPDATE SET at = excluded.at, name = excluded.name, email = excluded.email, phone = excluded.phone, consent_at = excluded.consent_at, consent_url = excluded.consent_url`)
+      .run(String(agentId), String(visitor), this.now(), next.name, next.email, next.phone, consentAt, consentUrl);
     return this.profile(agentId, visitor);
   }
 
@@ -204,14 +293,14 @@ export class EmbedChats {
       .map((row) => {
         const profile = this.profile(agentId, row.visitor);
         return { visitor: row.visitor, count: row.count, first: row.first, last: row.last, opener: String(row.opener || "").slice(0, 160),
-          name: profile?.name || "", email: profile?.email || "", phone: profile?.phone || "" };
+          name: profile?.name || "", email: profile?.email || "", phone: profile?.phone || "", consentAt: profile?.consentAt || 0 };
       });
   }
 
   stats(agentId) {
     const since = this.now() - DAY;
     const row = this.store.db.prepare("SELECT COUNT(DISTINCT visitor) AS visitors, COUNT(*) AS messages FROM embed_messages WHERE agent_id = ? AND role = 'visitor' AND at > ?").get(String(agentId), since);
-    return { visitorsToday: row.visitors, messagesToday: row.messages, limits: { perVisitorDay: EMBED_LIMITS.perVisitorDay, perAgentDay: EMBED_LIMITS.perAgentDay } };
+    return { visitorsToday: row.visitors, messagesToday: row.messages };
   }
 
   insert(agentId, visitor, role, content) {
@@ -228,8 +317,9 @@ export class EmbedChats {
     if (agent.enabled === false) throw Object.assign(new Error("offline"), { status: 409 });
     const since = this.now() - DAY;
     const count = (sql, ...args) => this.store.db.prepare(sql).get(...args).n;
-    if (count("SELECT COUNT(*) AS n FROM embed_messages WHERE agent_id = ? AND visitor = ? AND role = 'visitor' AND at > ?", agent.id, visitor, since) >= EMBED_LIMITS.perVisitorDay
-      || count("SELECT COUNT(*) AS n FROM embed_messages WHERE agent_id = ? AND role = 'visitor' AND at > ?", agent.id, since) >= EMBED_LIMITS.perAgentDay) {
+    const { perVisitorDay, perAgentDay } = this.config(agent.id).limits;
+    if ((perVisitorDay && count("SELECT COUNT(*) AS n FROM embed_messages WHERE agent_id = ? AND visitor = ? AND role = 'visitor' AND at > ?", agent.id, visitor, since) >= perVisitorDay)
+      || (perAgentDay && count("SELECT COUNT(*) AS n FROM embed_messages WHERE agent_id = ? AND role = 'visitor' AND at > ?", agent.id, since) >= perAgentDay)) {
       throw Object.assign(new Error("limit"), { status: 429 });
     }
     const busy = [...this.replies.keys()].filter((key) => key.startsWith(`${agent.id}:`)).length;
