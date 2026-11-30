@@ -1,8 +1,10 @@
+import { createHash } from "node:crypto";
 import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { runProcess } from "./box.js";
 
 const worker = readFileSync(new URL("./desktop-cache.py", import.meta.url));
+const workerHash = createHash("sha256").update(worker).digest("hex");
 
 // Only reconcile worker availability here. Each desktop keeps its own clock and receipt.
 export class DesktopCache {
@@ -51,11 +53,11 @@ export class DesktopCache {
     const list = await runProcess(this.docker, ["ps", "--filter", "label=cora.agent", "--format", '{{.Names}}|{{.Label "cora.desktop-cache"}}'], { timeoutMs: 15000 });
     if (list.code !== 0) throw new Error("Desktop cache cleanup: Docker inventory unavailable");
     const known = new Map(agents.map(agent => [this.boxes.name(agent.id), agent]));
-    const legacy = list.stdout.toString().trim().split("\n")
-      .map(line => line.split("|")).filter(([name, kind]) => known.has(name) && kind !== "native")
-      .map(([name]) => name);
-    if (!legacy.length) { this.checked.clear(); return; }
-    const states = await runProcess(this.docker, ["inspect", "--format", "{{.Name}}|{{.State.StartedAt}}|{{.State.Running}}", ...legacy], { timeoutMs: 15000 });
+    const boxes = list.stdout.toString().trim().split("\n")
+      .map(line => line.split("|")).filter(([name]) => known.has(name));
+    const native = new Set(boxes.filter(([, kind]) => kind === "native").map(([name]) => name));
+    if (!boxes.length) { this.checked.clear(); return; }
+    const states = await runProcess(this.docker, ["inspect", "--format", "{{.Name}}|{{.State.StartedAt}}|{{.State.Running}}", ...boxes.map(([name]) => name)], { timeoutMs: 15000 });
     if (states.code !== 0) throw new Error("Desktop cache cleanup: could not read desktop status");
     const now = Date.now();
     const current = new Map(this.checked);
@@ -65,17 +67,26 @@ export class DesktopCache {
       const [name, startedAt, running] = line.split("|");
       const agent = known.get(name.replace(/^\//, ""));
       if (!agent || running !== "true") continue;
-      const signature = startedAt + ":" + enabled;
+      const supervised = native.has(name.replace(/^\//, ""));
+      const signature = startedAt + ":" + (supervised ? workerHash : enabled);
       const previous = current.get(agent.id);
       if (previous?.signature === signature && now < previous.checkAfter) {
         this.checked.set(agent.id, previous);
         continue;
       }
-      const args = this.boxes.execArgs(agent.id, ["python3", "-I", "-", enabled ? "on" : "off"]);
-      const result = await runProcess(this.docker, args, { input: worker, timeoutMs: 45000, maxBytes: 2048 });
-      if (result.code !== 0) failures.push(agent.id);
+      const ok = supervised ? await this.refresh(agent) : (await runProcess(this.docker, this.boxes.execArgs(agent.id, ["python3", "-I", "-", enabled ? "on" : "off"]), { input: worker, timeoutMs: 45000, maxBytes: 2048 })).code === 0;
+      if (!ok) failures.push(agent.id);
       else this.checked.set(agent.id, { signature, checkAfter: now + 15 * 60000 });
     }
     if (failures.length) throw new Error("Desktop cache cleanup: " + failures.join(", "));
+  }
+
+  // A supervised desktop worker loads its code once: when Cora ships a new one, ask the old worker to stop and supervisord starts the new file.
+  async refresh(agent) {
+    const read = await runProcess(this.docker, this.boxes.execArgs(agent.id, ["sh", "-c", 'cat "$HOME/.local/state/cora/desktop-cache.version" 2>/dev/null || true']), { timeoutMs: 10000, maxBytes: 256 });
+    if (read.code !== 0) return false;
+    if (read.stdout.toString().trim() === workerHash) return true;
+    const stop = await runProcess(this.docker, this.boxes.execArgs(agent.id, ["python3", "-I", "-", "off"]), { input: worker, timeoutMs: 45000, maxBytes: 2048 });
+    return stop.code === 0;
   }
 }
