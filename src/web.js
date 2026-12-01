@@ -89,6 +89,9 @@ const STATIC = {
   "/assets/apple-touch-icon.png": ["apple-touch-icon.png", "image/png"],
   "/sw.js": ["sw.js", "text/javascript; charset=utf-8"],
   "/assets/send.js": ["send.js", "text/javascript; charset=utf-8"],
+  "/_cora/icon.svg": ["favicon.svg", "image/svg+xml"],
+  "/_cora/fonts/unbounded-600.woff2": ["fonts/unbounded-600.woff2", "font/woff2"],
+  "/_cora/fonts/schibsted-grotesk.woff2": ["fonts/schibsted-grotesk.woff2", "font/woff2"],
   "/preview": ["preview.html", "text/html; charset=utf-8"],
   "/assets/preview.js": ["preview.js", "text/javascript; charset=utf-8"],
   "/assets/preview.css": ["preview.css", "text/css; charset=utf-8"],
@@ -286,7 +289,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       const esc = (value) => String(value).replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
       res.writeHead(status, {
         "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY",
-        "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+        "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
       });
       res.end(`<!doctype html><html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">${status === 200 ? `<meta http-equiv="refresh" content="1;url=${esc(back)}">` : ""}<title>${esc(title)}</title><style>${SEND_STYLE}</style></head><body><main>${SEND_MARK}<h1>${esc(title)}</h1><p>${esc(text)}</p><a class="button" href="${esc(back)}">Torna a Cora</a></main></body></html>`);
     };

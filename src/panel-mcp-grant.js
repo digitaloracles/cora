@@ -38,8 +38,8 @@ export class McpGrants {
   }
   csrf(user, fields) { return createHmac("sha256", this.key).update(`mcp-grant.${user.id}.${fields.redirect_uri}.${fields.state}.${fields.code_challenge}`).digest("base64url"); }
   page(status, title, body, { action = "" } = {}) {
-    const csp = `default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'${action ? ` ${action}` : ""}`;
-    const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>${esc(title)} · Cora</title><style>${SEND_STYLE}form{display:flex;gap:10px;justify-content:center;flex-wrap:wrap;margin-top:18px}button{font:inherit;cursor:pointer}.ghost{background:transparent;color:inherit;border:1px solid currentColor;opacity:.75}</style></head><body><main>${SEND_MARK}<h1>${esc(title)}</h1>${body}</main></body></html>`;
+    const csp = `default-src 'none'; style-src 'unsafe-inline'; font-src 'self'; img-src data:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'${action ? ` ${action}` : ""}`;
+    const html = `<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>${esc(title)} · Cora</title><style>${SEND_STYLE}form{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:4px 0 18px}form:has(>button:only-of-type){grid-template-columns:1fr}form>.button{margin:0}</style></head><body><main>${SEND_MARK}<h1>${esc(title)}</h1>${body}</main></body></html>`;
     return { status, html, headers: { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY", "Content-Security-Policy": csp } };
   }
   /** GET: the consent page, or the way to sign in first. */

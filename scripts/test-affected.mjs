@@ -48,6 +48,7 @@ const AREAS = [
   { name: "connectors", paths: [/^src\/connectors\//, /^test\/google-connector-fixtures\.js$/, /^test\/lovable-fixtures\.js$/], files: ["key-connectors", "connections", "connector-lovable"], cora: ["external configuration MCP returns a browser handoff", "Linear workspace"] },
   { name: "artifacts", paths: [/^src\/(artifacts|share-host|share-drive)\.js$/], files: ["artifacts", "artifact-shares", "artifact-level-access", "artifact-level-policy", "sealed-artifacts", "cloud"], cora: ["artifact "] },
   { name: "vault", paths: [/^src\/(vault|secrets|send-pages)\.js$/, /^web\/send\.js$/], files: ["vault"], cora: [] },
+  { name: "brand pages", paths: [/^src\/(brand-page|panel-mcp-grant)\.js$/, /^web\/fonts\//], files: ["artifact-shares", "vault", "panel-mcp-gateway"], cora: [] },
   { name: "voice", paths: [/^src\/voice\.js$/], files: ["voice", "voice-calls"], cora: ["voice "] },
   { name: "voice calls", paths: [/^src\/(voice-calls|discord-voice|fish-live)\.js$/, /^test\/(voice-calls|discord-voice|fish-live)\.test\.js$/], files: ["voice-calls", "discord-voice", "fish-live", "units"], cora: ["voice calls"] },
   { name: "character", paths: [/^src\/character\.js$/], files: ["character"], cora: ["agent character sheet"] },
