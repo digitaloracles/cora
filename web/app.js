@@ -2719,111 +2719,171 @@ const chainHarnesses = () => Object.keys(HARNESSES).filter((key) => (key === "co
 
 /**
  * The agent's models as a chain: the first answers; when it hits a limit or fails, even halfway
- * through a task, the next one takes over from what was already done. A link that is set
- * collapses to one line; Aggiungi riserva opens a new one: first the harness, then the model.
+ * through a task, the next one takes over from what was already done. The first link and every
+ * reserve are edited the same way: the harness, where it runs, the model, the account.
  */
-function modelChain(agent, brain) {
+function modelChain(agent) {
   const FALLBACKS = 4;
   const links = (agent.fallbacks || []).map((entry) => ({ ...entry, open: false }));
-  let primaryOpen = !agent.model;
+  const primary = { model: agent.model || "", subscriptionId: agent.subscriptionId || "", credentialId: agent.credentialId || "", open: !agent.model };
   const box = h("div", { class: "model-chain", role: "list", "aria-label": tr("Catena dei modelli") });
-  const summary = (index, key, modelId, account, extra = []) => h("span", { class: "chain-summary" },
-    h("span", { class: "chain-n", "aria-hidden": "true" }, String(index + 1)),
-    harnessMark(key),
-    h("span", { class: "chain-text" },
-      h("b", {}, raw(String(modelId ? modelLabel(modelId, { short: true }).split(" · ").slice(1).join(" · ") || modelId : tr("Predefinito dell'istanza")))),
-      h("small", {}, raw([tr(HARNESSES[key]?.label || key), account].filter(Boolean).join(" · ")))),
-    ...extra);
-  const toggle = (open, label) => h("span", { class: `chain-toggle${open ? " open" : ""}`, "aria-hidden": "true", title: tr(label) }, icon("next"));
+  let watcher = () => {};
 
-  const primary = h("div", { class: "chain-link primary", role: "listitem" });
-  const drawPrimary = () => {
-    const modelId = brain.model();
-    const head = h("button", { type: "button", class: "chain-head", "aria-expanded": String(primaryOpen), onclick: () => { primaryOpen = !primaryOpen; drawPrimary(); } },
-      summary(0, harnessOf(modelId), modelId, chainAccount(modelId, brain.subscriptionId(), brain.credentialId()), [badge("Principale", "on")]),
-      toggle(primaryOpen, primaryOpen ? "Chiudi" : "Modifica"));
-    brain.node.hidden = !primaryOpen;
-    primary.replaceChildren(head, h("div", { class: "chain-body", hidden: !primaryOpen }, brain.node));
+  const summary = (index, entry, extra = []) => {
+    const key = harnessOf(entry.model || (index === 0 ? S.data.settings.defaultModel : "") || "");
+    return h("span", { class: "chain-summary" },
+      h("span", { class: "chain-n", "aria-hidden": "true" }, String(index + 1)),
+      harnessMark(key),
+      h("span", { class: "chain-text" },
+        h("b", {}, raw(entry.model ? modelLabel(entry.model, { short: true }).split(" · ").slice(1).join(" · ") || entry.model : tr("Predefinito dell'istanza"))),
+        h("small", {}, raw([tr(HARNESSES[key]?.label || key), chainAccount(entry.model, entry.subscriptionId, entry.credentialId)].filter(Boolean).join(" · ")))),
+      ...extra);
   };
-  brain.onModel(() => { if (!primaryOpen) drawPrimary(); });
 
-  const fallbackLink = (entry, index) => {
-    const key = harnessOf(entry.model);
-    const node = h("div", { class: `chain-link${entry.open ? " open" : ""}`, role: "listitem" });
-    const remove = btn("", { icon: "trash", cls: "ghost sm only-icon", title: tr("Togli questa riserva"), onclick: () => { links.splice(index, 1); draw(); } });
-    remove.setAttribute("aria-label", tr("Togli la riserva {number}", { number: index + 1 }));
-    const up = index ? h("button", { type: "button", class: "btn ghost sm only-icon", title: tr("Prima nella catena"), "aria-label": tr("Sposta prima la riserva {number}", { number: index + 1 }), onclick: () => { links.splice(index - 1, 0, links.splice(index, 1)[0]); draw(); } }, icon("arrowUp")) : null;
-    const head = h("div", { class: "chain-row" },
-      h("button", { type: "button", class: "chain-head", "aria-expanded": String(entry.open), onclick: () => { entry.open = !entry.open; draw(); } },
-        summary(index + 1, key, entry.model, chainAccount(entry.model, entry.subscriptionId, entry.credentialId)),
-        toggle(entry.open, entry.open ? "Chiudi" : "Modifica")),
-      h("span", { class: "chain-actions" }, up, remove));
-    node.append(head);
-    if (!entry.open) return node;
-    const harnesses = chainHarnesses();
-    const chips = h("div", { class: "chain-harnesses", role: "radiogroup", "aria-label": tr("Harness della riserva {number}", { number: index + 1 }) },
+  // The same editor for the first link and every reserve: harness, where it runs, model, account.
+  const editor = (entry, index, first) => {
+    const key = harnessOf(entry.model || (first ? S.data.settings.defaultModel : "") || "");
+    const harnesses = [...new Set([key, ...chainHarnesses()])];
+    const chips = h("div", { class: "chain-harnesses", role: "radiogroup", "aria-label": tr("Harness") },
       ...harnesses.map((each) => h("button", { type: "button", role: "radio", class: `chain-harness${each === key ? " on" : ""}`, "aria-checked": String(each === key), title: harnessName(each), onclick: () => {
         if (each === key) return;
-        const first = (S.data.models || []).find((model) => harnessOf(model.id) === each && model.tools !== false && model.usable !== false);
-        Object.assign(entry, { model: first?.id || "", subscriptionId: "", credentialId: "" });
+        const firstModel = (S.data.models || []).find((model) => harnessOf(model.id) === each && model.tools !== false && model.usable !== false);
+        Object.assign(entry, { model: firstModel?.id || "", subscriptionId: "", credentialId: "", place: "" });
         draw();
+        watcher();
       } }, harnessMark(each), h("span", {}, tr(HARNESSES[each].label)))));
-    const models = modelSelect(`fallback${index}`, entry.model, { allowDefault: false, harness: key });
+    const placeBook = key === "hermes" ? HERMES_PLACES : key === "pi" ? PI_PLACES : key === "cora" ? CORA_PLACES : null;
+    const placeOf = (id) => {
+      if (!id) return "";
+      if (key === "hermes") return hermesPlaceOf(id);
+      if (key === "pi") return piPlaceOf(id);
+      return (S.data.models || []).find((model) => model.id === id)?.local ? "local" : "ollama";
+    };
+    const places = placeBook ? Object.keys(placeBook).filter((each) => {
+      if (each === "kimi") return Boolean(S.data.providers?.kimi);
+      if (each === "orcarouter") return (S.data.models || []).some((model) => String(model.id).startsWith("hermes/orcarouter/"));
+      return true;
+    }) : [];
+    const place = places.includes(entry.place) ? entry.place : places.includes(placeOf(entry.model)) ? placeOf(entry.model) : places[0] || "";
+    const placeTabs = places.length > 1 ? h("div", { class: `segmented hermes-places${places.length > 3 ? " four" : ""}${places.length > 4 ? " five" : ""}`, role: "tablist", "aria-label": tr(first ? "Dove gira il modello principale" : "Dove gira la riserva {number}", { number: index }) },
+      ...places.map((each) => h("button", { type: "button", role: "tab", class: `hermes-end${place === each ? " on" : ""}`, "aria-selected": String(place === each), onclick: () => {
+        if (each === place) return;
+        const firstModel = (S.data.models || []).find((model) => model.tools !== false && model.usable !== false && harnessOf(model.id) === key && (key === "hermes" ? hermesPlaceOf(model.id) : key === "pi" ? piPlaceOf(model.id) : placeOf(model.id)) === each);
+        Object.assign(entry, { model: firstModel?.id || "", subscriptionId: "", credentialId: "", place: each });
+        draw();
+        watcher();
+      } }, icon(placeBook[each][2]), h("span", {}, tr(placeBook[each][0]))))) : null;
+    const models = modelSelect(`model-${first ? "primary" : index}`, entry.model, { allowDefault: first, harness: key, place });
     models.removeAttribute("name");
-    models.setAttribute("aria-label", tr("Modello della riserva {number}", { number: index + 1 }));
-    models.addEventListener("change", () => { Object.assign(entry, { model: models.value, subscriptionId: "", credentialId: "" }); draw(); });
-    const account = entry.model ? brainAccountSelect(entry.model, entry, tr("Account della riserva {number}", { number: index + 1 })) : null;
+    models.setAttribute("aria-label", tr(first ? "Modello principale" : "Modello della riserva {number}", { number: index }));
+    // A model of the same harness keeps the account chosen for it; another harness does not.
+    const keepsAccount = (before, after) => String(before).split("/")[0] === String(after).split("/")[0] && keyBackendOf(before) === keyBackendOf(after);
+    models.addEventListener("change", () => {
+      const same = keepsAccount(entry.model, models.value);
+      Object.assign(entry, { model: models.value, ...(same ? {} : { subscriptionId: "", credentialId: "" }) });
+      watcher();
+      draw();
+    });
+    const account = entry.model ? brainAccountSelect(entry.model, entry, tr(first ? "Account del modello principale" : "Account della riserva {number}", { number: index })) : null;
     account?.addEventListener("change", () => { Object.assign(entry, brainAccountChange(entry.model, account.value, true)); draw(); });
     const others = (S.data.subscriptions || []).filter((item) => item.provider === String(entry.model).split("/")[0] && !item.resident).length;
+    const custom = h("input", { type: "text", autocomplete: "off", autocapitalize: "off", spellcheck: "false", placeholder: tr("id del modello, es. orcarouter/deepseek/deepseek-v4.1-flash") });
+    custom.value = entry.model && !(S.data.models || []).some((model) => model.id === entry.model) ? entry.model : "";
+    const useCustom = () => { const id = custom.value.trim(); if (!id) return; const same = keepsAccount(entry.model, id); Object.assign(entry, { model: id, ...(same ? {} : { subscriptionId: "", credentialId: "" }) }); watcher(); draw(); };
+    // A local place downloads what it lacks: the list only offers models already on this machine.
+    const localPull = place === "local" ? (() => {
+      const name = h("input", { type: "text", placeholder: tr("nome del modello, es. qwen3:14b"), autocomplete: "off", spellcheck: "false" });
+      const status = h("small", { class: "muted", role: "status" });
+      const get = btn("Scarica", { icon: "download", cls: "sm", onclick: async () => {
+        const model = name.value.trim();
+        if (!model) return;
+        status.textContent = tr("Comincio: {model}.", { model });
+        if (!await guard(api("/api/ollama/pull", { method: "POST", body: { model, host: "" } }), tr("Scarico {model}", { model }))) return;
+        status.textContent = tr("Ollama lo sta scaricando: comparirà nell'elenco appena è pronto.", {});
+      } });
+      S.onPull = (event) => {
+        if (!status.isConnected || !event?.model) return;
+        if (event.done) status.textContent = event.ok ? tr("{model} è pronto nell'elenco.", { model: event.model }) : tr("{model}: {error}", { model: event.model, error: event.error || "" });
+        else status.textContent = `${event.model}: ${event.status}${event.total ? ` ${Math.round((event.completed / event.total) * 100)}%` : ""}`;
+        if (event.done && event.ok) loadState().then(() => draw()).catch(() => {});
+      };
+      return h("details", { class: "chain-custom" }, h("summary", {}, tr("Scarica un modello su questa macchina")),
+        h("div", { class: "input-row" }, name, get), status);
+    })() : null;
     const keyOf = (item) => `${item.model}|${item.subscriptionId || ""}|${item.credentialId || ""}`;
-    const twin = keyOf(entry) === keyOf({ model: brain.model(), subscriptionId: brain.subscriptionId(), credentialId: brain.credentialId() })
-      ? tr("È uguale al principale: scegli un altro account o un altro modello.")
-      : links.some((item, at) => at < index && keyOf(item) === keyOf(entry)) ? tr("È già nella catena: scegli un altro account o un altro modello.") : "";
-    node.append(h("div", { class: "chain-body" },
+    const twin = first || !entry.model ? "" : keyOf(entry) === keyOf(primary) ? tr("È uguale al principale: scegli un altro account o un altro modello.")
+      : links.some((item, at) => at < index - 1 && keyOf(item) === keyOf(entry)) ? tr("È già nella catena: scegli un altro account o un altro modello.") : "";
+    return h("div", { class: "chain-body" },
       h("div", { class: "chain-step" }, h("span", { class: "label" }, "1 · Harness"), chips),
-      h("div", { class: "chain-step" }, h("span", { class: "label" }, "2 · Modello"), searchSelect(models, { placeholder: "Cerca un modello" })),
-      account ? h("div", { class: "chain-step" }, h("span", { class: "label" }, "3 · Account"), searchSelect(account, { placeholder: "Cerca un account" }),
+      placeTabs ? h("div", { class: "chain-step" }, h("span", { class: "label" }, "2 · Dove gira"), placeTabs) : null,
+      h("div", { class: "chain-step" }, h("span", { class: "label" }, `${places.length > 1 ? "3" : "2"} · Modello`),
+        searchSelect(models, { placeholder: "Cerca un modello" }),
+        h("details", { class: "chain-custom" }, h("summary", {}, tr("Scrivi tu l'id")), h("div", { class: "input-row" }, custom, btn("Usa", { cls: "sm", onclick: useCustom }))),
+        localPull),
+      account ? h("div", { class: "chain-step" }, h("span", { class: "label" }, `${places.length > 1 ? "4" : "3"} · Account`), searchSelect(account, { placeholder: "Cerca un account" }),
         CLI_NAMES[String(entry.model).split("/")[0]] && !others ? h("small", { class: "muted" }, tr("Per un secondo account collegalo in Impostazioni → Abbonamenti.")) : null) : null,
       twin ? h("p", { class: "notice warn", role: "alert" }, icon("alert"), h("span", {}, twin)) : null,
-      h("div", { class: "chain-done" }, btn("Fatto", { icon: "check", cls: "sm", disabled: !entry.model || Boolean(twin), onclick: () => { entry.open = false; draw(); } }))));
+      h("div", { class: "chain-done" }, btn("Fatto", { icon: "check", cls: "sm", disabled: Boolean(twin), onclick: () => { entry.open = false; draw(); } })));
+  };
+
+  const link = (entry, index) => {
+    const first = index === 0;
+    const node = h("div", { class: `chain-link${entry.open ? " open" : ""}${first ? " primary" : ""}`, role: "listitem" });
+    const remove = !first ? btn("", { icon: "trash", cls: "ghost sm only-icon", title: tr("Togli questa riserva"), onclick: () => { links.splice(index - 1, 1); draw(); } }) : null;
+    remove?.setAttribute("aria-label", tr("Togli la riserva {number}", { number: index }));
+    const up = index > 1 ? h("button", { type: "button", class: "btn ghost sm only-icon", title: tr("Prima nella catena"), "aria-label": tr("Sposta prima la riserva {number}", { number: index }), onclick: () => { links.splice(index - 2, 0, links.splice(index - 1, 1)[0]); draw(); } }, icon("arrowUp")) : null;
+    const head = h("div", { class: "chain-row" },
+      h("button", { type: "button", class: "chain-head", "aria-expanded": String(entry.open), onclick: () => { entry.open = !entry.open; draw(); } },
+        summary(index, entry, first ? [badge("Principale", "on")] : []),
+        h("span", { class: `chain-toggle${entry.open ? " open" : ""}`, "aria-hidden": "true", title: tr(entry.open ? "Chiudi" : "Modifica") }, icon("next"))),
+      first ? null : h("span", { class: "chain-actions" }, up, remove));
+    node.append(head);
+    if (entry.open) node.append(editor(entry, index, first));
     return node;
   };
 
   const draw = () => {
-    const rows = links.map(fallbackLink);
     const add = links.length < FALLBACKS ? btn("Aggiungi riserva", { icon: "plus", cls: "ghost chain-add", onclick: () => {
-      for (const link of links) link.open = false;
-      const own = brain.model();
-      // Another account of the same harness first, as Seb chains them; else the first other model that works.
+      for (const one of links) one.open = false;
+      const own = primary.model || S.data.settings.defaultModel || "";
       const provider = String(own).split("/")[0];
-      const taken = new Set([brain.subscriptionId(), ...links.map((link) => link.subscriptionId)].filter(Boolean));
-      const account = CLI_NAMES[provider] && (S.data.subscriptions || []).find((item) => item.provider === provider && !item.resident && !taken.has(item.id));
-      const other = (S.data.models || []).find((model) => model.id !== own && model.tools !== false && model.usable !== false);
-      links.push(account ? { model: own, subscriptionId: account.id, credentialId: "", open: true } : { model: other ? other.id : own, subscriptionId: "", credentialId: "", open: true });
+      const taken = new Set([primary.subscriptionId, ...links.map((item) => item.subscriptionId)].filter(Boolean));
+      // Another account of the same harness first, as Seb chains them; otherwise another model of
+      // the same harness on an account that answers. Never a harness picked for the person out of the blue.
+      const ready = CLI_NAMES[provider] ? (S.data.subscriptions || []).filter((item) => item.provider === provider && !item.resident && item.status === "ready") : [];
+      const free = ready.find((item) => !taken.has(item.id));
+      const key = harnessOf(own);
+      const sibling = (S.data.models || []).find((model) => model.id !== own && harnessOf(model.id) === key && model.tools !== false && model.usable !== false);
+      links.push(free ? { model: own, subscriptionId: free.id, credentialId: "", open: true }
+        : { model: sibling?.id || own, subscriptionId: ready[0]?.id || "", credentialId: "", open: true });
       draw();
     } }) : null;
-    box.replaceChildren(primary, ...rows, ...(add ? [add] : []));
+    const space = [...(S.data.settings.brainBackups || []), ...(S.data.settings.decisionBackups || [])].filter((entry) => entry?.model).map((entry) => modelLabel(entry.model, { short: true })).filter((label, at, all) => all.indexOf(label) === at);
+    const rows = [link(primary, 0), ...links.map((entry, at) => link(entry, at + 1)), ...(add ? [add] : [])];
+    if (space.length) rows.push(h("p", { class: "chain-hint muted" }, tr("Se nessuna di queste risponde, Cora prova le riserve dello Space: {list}.", { list: space.join(", ") })));
+    box.replaceChildren(...rows);
   };
-  drawPrimary();
   draw();
   const node = h("div", { class: "stack-sm" },
     h("p", { class: "muted chain-hint" }, tr("Il primo risponde. Se va in limite o in errore, anche a metà lavoro, passa al successivo con quello che è già stato fatto.")),
     box);
   return {
     node,
-    open: () => { primaryOpen = true; drawPrimary(); },
-    fallbacks: () => links.filter((link) => link.model).map(({ model, subscriptionId = "", credentialId = "" }) => ({ model, subscriptionId, credentialId })),
+    open: () => { primary.open = true; draw(); },
+    model: () => primary.model,
+    primary: () => ({ model: primary.model, subscriptionId: primary.subscriptionId, credentialId: primary.credentialId }),
+    fallbacks: () => links.filter((item) => item.model).map(({ model, subscriptionId = "", credentialId = "" }) => ({ model, subscriptionId, credentialId })),
+    onModel: (fn) => { watcher = fn; },
   };
 }
 
 function brainTab(agent) {
-  const brain = brainPanel(agent);
-  const effort = effortSelect(agent, brain.model);
-  brain.onModel(effort.refresh);
-  const chain = modelChain(agent, brain);
-  const model = panel({ icon: "chip", title: "Modello e account", hint: "Prima l'harness, poi il modello. Le riserve prendono il suo posto quando si ferma." }, chain.node);
+  const chain = modelChain(agent);
+  const effort = effortSelect(agent, () => chain.model() || S.data.settings.defaultModel || "");
+  chain.onModel(effort.refresh);
+  const model = panel({ icon: "chip", title: "Modello e account", hint: "Harness, dove gira, modello e account: uguale per il principale e per le riserve." }, chain.node);
   const effortPick = searchSelect(effort.select, { placeholder: "Cerca un livello" });
-  brain.onModel(effortPick.refresh);
+  chain.onModel(effortPick.refresh);
   const reasoning = panel({ icon: "spark", title: "Ragionamento", hint: "Quanto pensa prima di rispondere: più alto è più accurato ma più lento." }, setRows(
     setRow("Livello", effort.note, effortPick)));
   const computer = panel({ icon: "monitor", title: "Computer" }, setRows(
@@ -2841,13 +2901,13 @@ function brainTab(agent) {
   workspace.querySelector(".email-workspace-detail").append(form);
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
-    if (!brain.validate()) { chain.open(); workspace.selectSection("modello"); return; }
     const data = new FormData(form);
+    const chosen = chain.primary();
     const body = {
-      model: pickedModel(data, "model"),
-      ollamaHost: data.get("ollamaHost") || "",
-      subscriptionId: brain.subscriptionId(),
-      credentialId: brain.credentialId(),
+      model: chosen.model,
+      ollamaHost: agent.ollamaHost || "",
+      subscriptionId: chosen.model ? chosen.subscriptionId : "",
+      credentialId: chosen.model ? chosen.credentialId : "",
       fallbacks: chain.fallbacks(),
       tools: form.elements.tools.checked,
       effort: data.get("effort"),
@@ -2860,14 +2920,27 @@ function brainTab(agent) {
   return workspace;
 }
 
-function modelSelect(name, current, { allowDefault = true, harness = "" } = {}) {
+function modelSelect(name, current, { allowDefault = true, harness = "", place = "" } = {}) {
   const select = h("select", { name });
   if (allowDefault) select.append(h("option", { value: "" }, tr("Predefinito ({model})", { model: modelLabel(S.data.settings.defaultModel) })));
   const groups = {};
   const wanted = harness ? HARNESSES[harness]?.providers || [] : null;
+  // The place inside a harness (Ollama Cloud, this machine, DeepSeek, Kimi) narrows the same list.
+  const inPlace = (model) => {
+    if (!place) return true;
+    if (harness === "hermes") return hermesPlaceOf(model.id) === place;
+    if (harness === "pi") return piPlaceOf(model.id) === place;
+    if (harness === "cora") {
+      if (place === "orcarouter") return model.provider === "orcarouter";
+      if (place === "local") return model.provider === "ollama" && Boolean(model.local);
+      return model.provider === "ollama" && !model.local;
+    }
+    return true;
+  };
   // An Ollama on this machine also proxies the cloud models: they are not the same thing.
   for (const model of S.data.models) {
     if (wanted && !wanted.includes(model.provider)) continue;
+    if (!inPlace(model)) continue;
     (groups[model.provider === "ollama" && model.local ? "ollama-local" : model.provider] ||= []).push(model);
   }
   for (const provider of ["ollama-local", ...Object.keys(PROVIDERS)]) {

@@ -159,7 +159,7 @@ export function asksToStop(text) {
 export function accountUnavailable(error) {
   if (!error || error.name === "AbortError") return false;
   if (error.code === "GEMINI_QUOTA_EXHAUSTED" || error.code === "QWEN_QUOTA_EXHAUSTED") return true;
-  return /subscription da collegare|collega la subscription|not logged in|unauthori[sz]ed|invalid.{0,20}(api.?key|token)|\b40[123]\b|quota|usage limit|rate.?limit|credit|insufficient balance|hit your (?:[\w-]+ )*limit|limit (?:reached|exceeded)|limit (?:will )?resets?|out of extra usage|spend limit|disabled .{0,40}(?:subscription|access)/i.test(String(error.message || ""));
+  return /subscription da collegare|collega la subscription|not logged in|not signed in|sign in again|unauthori[sz]ed|invalid.{0,20}(api.?key|token)|\b40[123]\b|\b429\b|quota|usage limit|rate.?limit|credit|insufficient balance|hit your (?:[\w-]+ )*limit|limit (?:reached|exceeded)|limit (?:will )?resets?|out of extra usage|spend limit|disabled .{0,40}(?:subscription|access)/i.test(String(error.message || ""));
 }
 
 /**
@@ -169,7 +169,7 @@ export function accountUnavailable(error) {
 export function modelFailed(error) {
   if (!error || error.name === "AbortError" || error.timedOut || error.status === 409) return false;
   if (accountUnavailable(error)) return true;
-  return /overloaded|\b(?:500|502|503|504|529)\b|internal server error|service unavailable|bad gateway|api error|server error|at capacity|ECONNRESET|ECONNREFUSED|EAI_AGAIN|ENOTFOUND|socket hang up|fetch failed|exited with (?:null|\d+)|returned no content|said nothing/i.test(String(error.message || ""));
+  return /overloaded|\b(?:500|502|503|504|529)\b|internal server error|service unavailable|bad gateway|api error|server error|at capacity|ECONNRESET|ECONNREFUSED|EAI_AGAIN|ENOTFOUND|socket hang up|fetch failed|exited with (?:null|\d+)|returned no content|said nothing|error_during_execution|failed to run prompt|see log|ermes runtime|runtime failed to start|installing python dependencies/i.test(String(error.message || ""));
 }
 
 /** How long a model whose account just ran out is passed over, so the next turns start on the one that answers. */
