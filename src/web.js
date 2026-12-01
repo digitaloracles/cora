@@ -34,7 +34,7 @@ import { PreviewWindow } from "./preview.js";
 import { nextRuns } from "./scheduler.js";
 import { SHARED } from "./store.js";
 import { otelIds, otelStatus, otlpRequest } from "./otel.js";
-import { modelKeyBackend } from "./hermes-keys.js";
+import { HERMES_KEY_PROVIDERS, modelKeyBackend } from "./hermes-keys.js";
 import { BRAIN_KINDS } from "./company-brain.js";
 import { VOICE_LANGUAGES } from "./voice.js";
 import { FISH_CATALOG } from "./voice-calls.js";
@@ -1553,8 +1553,8 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
         harnessProgress: harnessUpdates?.progress || null,
         ollamaCloud: llm.cloudAccount || { signedIn: false, signinUrl: "" },
         // Which keys are stored, apart from whether the thing they unlock is reachable some other way.
-        keys: { ollama: Boolean(llm.ollamaKey), orcarouter: Boolean(llm.routers.orcarouter.key), typesafe: Boolean(brain.doc?.key), soniox: Boolean(voice?.enabled), deepseek: Boolean(llm.deepseek?.key) },
-        keyHints: user.role === "owner" ? Object.fromEntries(Object.entries({ ollama: llm.ollamaKey, orcarouter: llm.routers.orcarouter.key, typesafe: brain.doc?.key, soniox: voice?.key, deepseek: llm.deepseek?.key }).map(([provider, value]) => [provider, keyHint(value)])) : {},
+        keys: { ollama: Boolean(llm.ollamaKey), orcarouter: Boolean(llm.routers.orcarouter.key), typesafe: Boolean(brain.doc?.key), soniox: Boolean(voice?.enabled), deepseek: Boolean(llm.deepseek?.key), martllm: Boolean(llm.martllmKey) },
+        keyHints: user.role === "owner" ? Object.fromEntries(Object.entries({ ollama: llm.ollamaKey, orcarouter: llm.routers.orcarouter.key, typesafe: brain.doc?.key, soniox: voice?.key, deepseek: llm.deepseek?.key, martllm: llm.martllmKey }).map(([provider, value]) => [provider, keyHint(value)])) : {},
         doc: { installed: Boolean(brain.doc?.installed), ...(brain.doc?.installed ? brain.doc.activity() : {}) },
         subscriptions: subscriptions.list().filter((entry) => !knowledge?.ownerMemory || entry.connectedBy?.id === user.id),
         credentials: credentials ? credentials.list(user) : [],
@@ -1620,7 +1620,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       if (user.role !== "owner" || !canReadQuota(subscriptions.usage.record(`provider_${providerUsageMatch[1]}`), user)) throw new HttpError(404, "collegamento non trovato");
       return send(res, 200, subscriptions.usage.get(`provider_${providerUsageMatch[1]}`));
     }
-    const providerKeyMatch = /^\/api\/providers\/(ollama|orcarouter|typesafe|soniox|deepseek)\/key$/.exec(path);
+    const providerKeyMatch = /^\/api\/providers\/(ollama|orcarouter|typesafe|soniox|deepseek|martllm)\/key$/.exec(path);
     if (providerKeyMatch && method === "PUT") {
       if (user.role !== "owner") throw new HttpError(403, "Solo il proprietario gestisce le chiavi dello spazio.");
       const body = await readJson(req, 4096);
@@ -1639,7 +1639,12 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
         await answer.body?.cancel().catch(() => {});
         if (!answer.ok) throw new HttpError(400, "DeepSeek non accetta questa chiave");
       }
-      try { await storeSecret({ ollama: "CORA_OLLAMA_API_KEY", orcarouter: "CORA_ORCAROUTER_API_KEY", typesafe: "CORA_TYPESAFE_API_KEY", soniox: "CORA_SONIOX_API_KEY", deepseek: "CORA_DEEPSEEK_API_KEY" }[provider], key); }
+      // And a MartLLM key, against its balance: the model list is public.
+      if (provider === "martllm") {
+        try { await llm.listHermesKeyModels("martllm", key); }
+        catch (error) { throw new HttpError(error.status || 400, error.message); }
+      }
+      try { await storeSecret({ ollama: "CORA_OLLAMA_API_KEY", orcarouter: "CORA_ORCAROUTER_API_KEY", typesafe: "CORA_TYPESAFE_API_KEY", soniox: "CORA_SONIOX_API_KEY", deepseek: "CORA_DEEPSEEK_API_KEY", martllm: "CORA_MARTLLM_API_KEY" }[provider], key); }
       catch { throw new HttpError(502, "impossibile salvare la chiave in modo sicuro"); }
       if (provider === "soniox") {
         voice.setKey(key);
@@ -1652,6 +1657,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       }
       if (provider === "ollama") llm.ollamaKey = key;
       else if (provider === "deepseek") llm.deepseek.key = key;
+      else if (provider === "martllm") llm.martllmKey = key;
       else llm.routers.orcarouter.key = key;
       if (["ollama", "deepseek"].includes(provider)) subscriptions.usage.invalidate(`provider_${provider}`);
       llm.cache = { at: 0, models: [] };
@@ -1661,7 +1667,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
     if (path === "/api/credentials" && method === "POST") {
       if (!credentials) throw new HttpError(409, "impossibile conservare la chiave");
       const body = await readJson(req, 8192);
-      const provider = body.provider === "deepseek" ? "deepseek" : body.provider === "ollama" ? "ollama" : "";
+      const provider = HERMES_KEY_PROVIDERS.includes(body.provider) ? body.provider : "";
       if (!provider) throw new HttpError(400, "provider non valido");
       const secret = String(body.secret || "");
       let models;
@@ -1686,9 +1692,9 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
     }
     const hermesModelsMatch = /^\/api\/hermes\/models$/.exec(path);
     if (hermesModelsMatch && method === "GET") {
-      const backend = url.searchParams.get("backend") === "deepseek" ? "deepseek" : url.searchParams.get("backend") === "ollama" ? "ollama" : "";
+      const backend = HERMES_KEY_PROVIDERS.includes(url.searchParams.get("backend")) ? url.searchParams.get("backend") : "";
       if (!backend) throw new HttpError(400, "provider non valido");
-      const apiKey = backend === "ollama" ? llm.ollamaKey : llm.deepseek?.key;
+      const apiKey = llm.spaceKey(backend);
       if (!apiKey) throw new HttpError(409, "manca la chiave dello space");
       try { return send(res, 200, { models: await llm.listHermesKeyModels(backend, apiKey) }); }
       catch (error) { throw new HttpError(error.status || 400, error.message); }
@@ -2038,7 +2044,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       }
       const backend = modelKeyBackend(model);
       if (backend && !credentialId) {
-        const ready = backend === "ollama" ? Boolean(llm.ollamaKey) : Boolean(llm.deepseek?.key);
+        const ready = Boolean(llm.spaceKey(backend));
         if (!ready) throw new HttpError(400, "scegli una tua chiave oppure configura quella dello space");
       }
     };

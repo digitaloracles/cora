@@ -83,6 +83,7 @@ export function startCora(overrides = {}) {
     deepseekBin: cfg.deepseekBin,
     deepseekKey: cfg.deepseekKey,
     deepseekHome: cfg.deepseekHome || join(cfg.home, "dsh-home"),
+    martllmKey: cfg.martllmKey,
     claudeBin: cfg.claudeBin,
     codexBin: cfg.codexBin,
     grokBin: cfg.grokBin,

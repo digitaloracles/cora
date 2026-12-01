@@ -62,7 +62,7 @@ const HARNESSES = {
   kimi: { label: "Kimi Code", hint: "Kimi Code guida sé stesso con l'abbonamento Kimi scelto qui sotto.", providers: ["kimi"] },
   qwen: { label: "Qwen Code", hint: "Qwen Code guida sé stesso con l'abbonamento Qwen scelto qui sotto.", providers: ["qwen"] },
   pi: { label: "Pi", hint: "Pi guida sé stesso: con una chiave DeepSeek o Ollama Cloud, o con un abbonamento Kimi, Claude o ChatGPT.", providers: ["pi"] },
-  hermes: { label: "Hermes", hint: "Hermes guida sé stesso: su questa macchina, su Ollama Cloud, su DeepSeek o con l'abbonamento Kimi.", providers: ["hermes"] },
+  hermes: { label: "Hermes", hint: "Hermes guida sé stesso: su questa macchina, su Ollama Cloud, su DeepSeek, su MartLLM o con l'abbonamento Kimi.", providers: ["hermes"] },
   deepseek: { label: "DeepSeek Harness", hint: "dsh, l'harness di DeepSeek, guida sé stesso con la tua chiave DeepSeek o quella dello space.", providers: ["deepseek"] },
 };
 const harnessOf = (model) => {
@@ -1755,12 +1755,21 @@ const usableModel = (id) => {
  * default that belongs to a different one, and it cannot be saved half-chosen.
  */
 
-/** Hermes or Pi on a keyed endpoint: `hermes|pi/ollama/<model>` or `hermes|pi/deepseek/<model>`. */
+/** Hermes or Pi on a keyed endpoint: `hermes|pi/ollama/<model>`, `hermes|pi/deepseek/<model>` or `hermes/martllm/<vendor>/<model>`. */
 function hermesBackendOf(model) {
   const parts = String(model || "").split("/");
   if ((parts[0] !== "hermes" && parts[0] !== "pi") || parts.length < 3) return "";
+  if (parts[0] === "hermes" && parts[1] === "martllm") return "martllm";
   return parts[1] === "ollama" || parts[1] === "deepseek" ? parts[1] : "";
 }
+
+/** What a keyed end is called in the Brain, and what its rows say they run on. */
+const KEYED_ENDS = {
+  ollama: { via: "Ollama Cloud", placeholder: "qwen3-coder:480b", empty: "Scrivi il nome del modello, oppure aspetta l'elenco della chiave.", slashes: false },
+  deepseek: { via: "DeepSeek", placeholder: "deepseek-flash", empty: "I modelli compaiono appena la chiave risponde.", slashes: false },
+  // MartLLM names keep their vendor: deepseek/deepseek-v4.1-flash.
+  martllm: { via: "MartLLM", placeholder: "deepseek/deepseek-v4.1-flash", empty: "I modelli compaiono appena la chiave risponde.", slashes: true },
+};
 
 /** The key a model id needs: a keyed Hermes or Pi end, or DeepSeek Harness itself. */
 function keyBackendOf(model) {
@@ -1803,6 +1812,7 @@ const HERMES_PLACES = {
   local: ["Su questa macchina", "I pesi stanno qui: niente esce, e la scheda decide la velocità.", "chip"],
   ollama: ["Ollama Cloud", "I modelli cloud di Ollama, con la tua chiave o quella dello space.", "layers"],
   deepseek: ["DeepSeek", "I modelli DeepSeek, con la tua chiave o quella dello space.", "spark"],
+  martllm: ["MartLLM", "I modelli del marketplace MartLLM, con la tua chiave o quella dello space.", "grid"],
   orcarouter: ["OrcaRouter", "I modelli del router, con la chiave dello space.", "swap"],
   kimi: ["Kimi", "I modelli dell'abbonamento Kimi, con l'account scelto qui sotto.", "layers"],
 };
@@ -1831,15 +1841,15 @@ function brainPanel(agent) {
   let problem = "";
   // "" is the space key. A key_* id is the person's own key for that endpoint.
   // null means the person has not chosen yet: their own key if they have one, otherwise the space key.
-  const keyChoice = { ollama: null, deepseek: null };
+  const keyChoice = { ollama: null, deepseek: null, martllm: null };
   const startedOn = keyBackendOf(agent.model);
   if (startedOn) keyChoice[startedOn] = agent.credentialId || "";
-  const remoteModels = { ollama: [], deepseek: [] };
-  const remoteStamp = { ollama: "", deepseek: "" };
+  const remoteModels = { ollama: [], deepseek: [], martllm: [] };
+  const remoteStamp = { ollama: "", deepseek: "", martllm: "" };
   let remoteNote = "";
   let draftSecret = "";
   let draftLabel = "";
-  const addOpen = { ollama: false, deepseek: false };
+  const addOpen = { ollama: false, deepseek: false, martllm: false };
   // The key the agent runs on now, as saved: "" the space key, a key_* id its own, null not on this endpoint.
   const savedKey = (backend) => (startedOn === backend ? agent.credentialId || "" : null);
   let modelQuery = "";
@@ -2328,7 +2338,10 @@ function brainPanel(agent) {
     const extra = (remoteModels[backend] || []).flatMap((model) => {
       const id = `${prefix}/${backend}/${model.name}`;
       if (!model.name || known.some((item) => item.id === id)) return [];
-      return [{ id, label: model.label || model.name, tools: true, via: backend === "deepseek" ? "DeepSeek" : "Ollama Cloud" }];
+      // A catalog that says a model has no tools, or is not on sale now, shows it disabled: the list stays whole.
+      const blocked = model.available === false ? "MartLLM non lo offre in questo momento"
+        : model.context && model.context < 64000 ? "troppo poco contesto per Hermes, che ne vuole almeno 64K" : "";
+      return [{ id, label: model.label || model.name, tools: model.tools !== false, vision: model.vision, via: KEYED_ENDS[backend].via, ...(blocked ? { usable: false, reason: blocked } : {}) }];
     });
     const rows = [...known, ...extra];
     if (chosen && placeOf(chosen) === backend && !rows.some((model) => model.id === chosen)) {
@@ -2339,20 +2352,21 @@ function brainPanel(agent) {
     if (remoteNote) out.push(h("p", { class: "notice warn", role: "status" }, icon("alert"), h("span", {}, tr(remoteNote))));
     if (rows.length) {
       out.push(...modelList(rows, (model) => modelRow(model, {
-        subtitle: tr(model.via || (backend === "deepseek" ? "DeepSeek" : "Ollama Cloud")),
+        subtitle: tr(model.via || KEYED_ENDS[backend].via),
         selected: model.id === chosen,
       })));
     } else {
-      out.push(h("small", { class: "muted" }, backend === "deepseek" ? "I modelli compaiono appena la chiave risponde." : "Scrivi il nome del modello, oppure aspetta l'elenco della chiave."));
+      out.push(h("small", { class: "muted" }, KEYED_ENDS[backend].empty));
     }
     const typed = h("input", {
       type: "text", class: "hermes-model-name", autocomplete: "off", autocapitalize: "off", spellcheck: "false",
-      placeholder: backend === "deepseek" ? "deepseek-flash" : "qwen3-coder:480b", "aria-label": "Nome del modello",
+      placeholder: KEYED_ENDS[backend].placeholder, "aria-label": "Nome del modello",
     });
     const useTyped = () => {
       const name = typed.value.trim();
-      if (!name || /[\s/]/.test(name)) {
-        problem = tr("Il nome del modello non ha spazi né barre.");
+      const bad = KEYED_ENDS[backend].slashes ? /\s|^\/|\/$|\/\// : /[\s/]/;
+      if (!name || bad.test(name)) {
+        problem = tr(KEYED_ENDS[backend].slashes ? "Il nome del modello non ha spazi: fornitore/modello, come nell'elenco." : "Il nome del modello non ha spazi né barre.");
         drawRight();
         return;
       }
@@ -2442,11 +2456,11 @@ function brainPanel(agent) {
       }
       out.push(h("div", { class: "field" }, h("span", { class: "label" }, "Dove gira"), switcher, h("small", {}, tr(PI_PLACES[place][1]))));
     } else if (harness === "hermes") {
-      const ends = ["local", "ollama", "deepseek"];
+      const ends = ["local", "ollama", "deepseek", "martllm"];
       if (S.data.providers?.kimi) ends.push("kimi");
       if ((S.data.models || []).some((model) => String(model.id).startsWith("hermes/orcarouter/"))) ends.push("orcarouter");
       if (!ends.includes(place)) place = ends.includes(hermesPlaceOf(chosen || fallback)) ? hermesPlaceOf(chosen || fallback) : "local";
-      const switcher = h("div", { class: `segmented hermes-places${ends.length > 3 ? " four" : ""}${ends.length > 4 ? " five" : ""}`, role: "tablist", "aria-label": "Dove gira Hermes" });
+      const switcher = h("div", { class: `segmented hermes-places${ends.length > 3 ? " four" : ""}${ends.length > 4 ? " five" : ""}${ends.length > 5 ? " six" : ""}`, role: "tablist", "aria-label": "Dove gira Hermes" });
       for (const key of ends) {
         switcher.append(h("button", {
           type: "button", role: "tab", class: `hermes-end${place === key ? " on" : ""}`, "aria-selected": String(place === key),
@@ -2480,9 +2494,10 @@ function brainPanel(agent) {
     else if (harness === "hermes" && place === "kimi") out.push(...accountSide("hermes/kimi/"));
     else if (harness === "hermes" && place === "ollama") out.push(...keyedSide("ollama"));
     else if (harness === "hermes" && place === "deepseek") out.push(...keyedSide("deepseek"));
+    else if (harness === "hermes" && place === "martllm") out.push(...keyedSide("martllm"));
     else if (harness === "hermes" && place === "orcarouter") out.push(...routerSide());
     else out.push(...(place === "local" ? localSide() : cloudSide()));
-    const keyedHermes = (harness === "hermes" && (place === "ollama" || place === "deepseek" || place === "kimi")) || harness === "pi";
+    const keyedHermes = (harness === "hermes" && (place === "ollama" || place === "deepseek" || place === "martllm" || place === "kimi")) || harness === "pi";
     if (!keyedHermes || custom.value.trim()) out.push(h("details", { class: "brain-custom" }, h("summary", {}, tr("Scrivi tu l'id del modello")),
       h("div", { class: "stack-sm" }, custom, h("small", { class: "muted" }, "Se lo scrivi, vince su quello scelto qui sopra."))));
     right.replaceChildren(...out.filter(Boolean));
@@ -11105,6 +11120,7 @@ const CONNECTION_KEYS = [
   ["ollama", "Ollama", "brand:ollama"],
   ["orcarouter", "OrcaRouter", "share"],
   ["deepseek", "DeepSeek", "brand:deepseek"],
+  ["martllm", "MartLLM", "grid"],
   ["typesafe", "TypeSafe", "brand:typesafe"],
   ["soniox", "Soniox", "brand:soniox"],
 ];
@@ -12109,7 +12125,7 @@ function renderSettings() {
       const result = await guard(api(`/api/providers/${provider}/key`, { method: "PUT", body: { key: value } }), "Chiave salvata");
       if (result) {
         if (provider === "deepseek") S.data.providers.deepseek = Boolean(S.data.providers.deepseekInstalled);
-        else if (provider !== "typesafe" && provider !== "soniox") S.data.providers[provider] = true;
+        else if (provider !== "typesafe" && provider !== "soniox" && provider !== "martllm") S.data.providers[provider] = true;
         S.data.keys = { ...S.data.keys, [provider]: true };
         S.data.keyHints = { ...S.data.keyHints, [provider]: result.keyHint || "" };
         hint.textContent = result.keyHint || "";
@@ -12128,6 +12144,7 @@ function renderSettings() {
     const about = provider === "typesafe" ? docStatus()
       : provider === "soniox" ? h("p", {}, "Gli agenti ascoltano i messaggi vocali e rispondono con una voce loro. La voce si sceglie in Impostazioni → Voce dell'agente.")
         : provider === "deepseek" ? h("p", {}, S.data.providers?.deepseekInstalled ? "La usa DeepSeek Harness, per gli agenti che scelgono quell'harness nel loro Cervello." : "La usa DeepSeek Harness, che su questa macchina non è ancora installato.")
+        : provider === "martllm" ? h("p", {}, "La usa Hermes per i modelli del marketplace MartLLM, per gli agenti che la scelgono nel loro Cervello. Ognuno può usare anche una chiave sua.")
           : provider !== "ollama" ? h("p", {}, "La chiave vale per tutti gli agenti di questa istanza.")
             : h("div", { class: "stack-sm" },
               h("p", {}, "Serve solo per i modelli di Ollama Cloud. L'Ollama di questa macchina non ne ha bisogno."),

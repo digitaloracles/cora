@@ -3417,6 +3417,13 @@ export const EN = {
   "chiave API non trovata": "API key not found",
   "manca la chiave Ollama dello space": "the space Ollama key is missing",
   "manca la chiave DeepSeek dello space": "the space DeepSeek key is missing",
+  "I modelli del marketplace MartLLM, con la tua chiave o quella dello space.": "The MartLLM marketplace's models, with your key or the space key.",
+  "Il nome del modello non ha spazi: fornitore/modello, come nell'elenco.": "The model name has no spaces: vendor/model, as in the list.",
+  "La usa Hermes per i modelli del marketplace MartLLM, per gli agenti che la scelgono nel loro Cervello. Ognuno può usare anche una chiave sua.": "Hermes uses it for the MartLLM marketplace's models, for the agents that pick them in their Brain. Anyone can also use a key of their own.",
+  "MartLLM non lo offre in questo momento": "MartLLM does not offer it right now",
+  "MartLLM non accetta questa chiave": "MartLLM does not accept this key",
+  "MartLLM non risponde: riprova tra poco": "MartLLM is not answering: try again in a moment",
+  "manca la chiave MartLLM dello space": "the space MartLLM key is missing",
   "Apri connettore {name}": "Open {name} connector",
   "Linear \u00b7 Issue e progetti": "Linear \u00b7 Issues and projects",
   "Asana \u00b7 Progetti e attivit\u00e0": "Asana \u00b7 Projects and tasks",
@@ -3748,7 +3755,7 @@ export const EN = {
   "Scegli uno dei modelli di questo account.": "Pick one of this account's models.",
   "Pi entra nel tuo abbonamento Claude o ChatGPT. Con le chiavi DeepSeek e Ollama Cloud, e con l'abbonamento Kimi, Pi non ha bisogno di un account qui.": "Pi signs in to your Claude or ChatGPT subscription. With DeepSeek and Ollama Cloud keys, and with the Kimi subscription, Pi needs no account here.",
   "Dove gira Pi": "Where Pi runs",
-  "Hermes guida sé stesso: su questa macchina, su Ollama Cloud, su DeepSeek o con l'abbonamento Kimi.": "Hermes drives itself: on this machine, on Ollama Cloud, on DeepSeek or with the Kimi subscription.",
+  "Hermes guida sé stesso: su questa macchina, su Ollama Cloud, su DeepSeek, su MartLLM o con l'abbonamento Kimi.": "Hermes drives itself: on this machine, on Ollama Cloud, on DeepSeek, on MartLLM or with the Kimi subscription.",
 };
 
 // Encrypted-space controls.
