@@ -2790,6 +2790,26 @@ function modelChain(agent) {
     const custom = h("input", { type: "text", autocomplete: "off", autocapitalize: "off", spellcheck: "false", placeholder: tr("id del modello, es. orcarouter/deepseek/deepseek-v4.1-flash") });
     custom.value = entry.model && !(S.data.models || []).some((model) => model.id === entry.model) ? entry.model : "";
     const useCustom = () => { const id = custom.value.trim(); if (!id) return; const same = keepsAccount(entry.model, id); Object.assign(entry, { model: id, ...(same ? {} : { subscriptionId: "", credentialId: "" }) }); watcher(); draw(); };
+    // A local place downloads what it lacks: the list only offers models already on this machine.
+    const localPull = place === "local" ? (() => {
+      const name = h("input", { type: "text", placeholder: tr("nome del modello, es. qwen3:14b"), autocomplete: "off", spellcheck: "false" });
+      const status = h("small", { class: "muted", role: "status" });
+      const get = btn("Scarica", { icon: "download", cls: "sm", onclick: async () => {
+        const model = name.value.trim();
+        if (!model) return;
+        status.textContent = tr("Comincio: {model}.", { model });
+        if (!await guard(api("/api/ollama/pull", { method: "POST", body: { model, host: "" } }), tr("Scarico {model}", { model }))) return;
+        status.textContent = tr("Ollama lo sta scaricando: comparirà nell'elenco appena è pronto.", {});
+      } });
+      S.onPull = (event) => {
+        if (!status.isConnected || !event?.model) return;
+        if (event.done) status.textContent = event.ok ? tr("{model} è pronto nell'elenco.", { model: event.model }) : tr("{model}: {error}", { model: event.model, error: event.error || "" });
+        else status.textContent = `${event.model}: ${event.status}${event.total ? ` ${Math.round((event.completed / event.total) * 100)}%` : ""}`;
+        if (event.done && event.ok) loadState().then(() => draw()).catch(() => {});
+      };
+      return h("details", { class: "chain-custom" }, h("summary", {}, tr("Scarica un modello su questa macchina")),
+        h("div", { class: "input-row" }, name, get), status);
+    })() : null;
     const keyOf = (item) => `${item.model}|${item.subscriptionId || ""}|${item.credentialId || ""}`;
     const twin = first || !entry.model ? "" : keyOf(entry) === keyOf(primary) ? tr("È uguale al principale: scegli un altro account o un altro modello.")
       : links.some((item, at) => at < index - 1 && keyOf(item) === keyOf(entry)) ? tr("È già nella catena: scegli un altro account o un altro modello.") : "";
@@ -2798,7 +2818,8 @@ function modelChain(agent) {
       placeTabs ? h("div", { class: "chain-step" }, h("span", { class: "label" }, "2 · Dove gira"), placeTabs) : null,
       h("div", { class: "chain-step" }, h("span", { class: "label" }, `${places.length > 1 ? "3" : "2"} · Modello`),
         searchSelect(models, { placeholder: "Cerca un modello" }),
-        h("details", { class: "chain-custom" }, h("summary", {}, tr("Scrivi tu l'id")), h("div", { class: "input-row" }, custom, btn("Usa", { cls: "sm", onclick: useCustom })))),
+        h("details", { class: "chain-custom" }, h("summary", {}, tr("Scrivi tu l'id")), h("div", { class: "input-row" }, custom, btn("Usa", { cls: "sm", onclick: useCustom }))),
+        localPull),
       account ? h("div", { class: "chain-step" }, h("span", { class: "label" }, `${places.length > 1 ? "4" : "3"} · Account`), searchSelect(account, { placeholder: "Cerca un account" }),
         CLI_NAMES[String(entry.model).split("/")[0]] && !others ? h("small", { class: "muted" }, tr("Per un secondo account collegalo in Impostazioni → Abbonamenti.")) : null) : null,
       twin ? h("p", { class: "notice warn", role: "alert" }, icon("alert"), h("span", {}, twin)) : null,
