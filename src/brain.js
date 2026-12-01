@@ -548,6 +548,21 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
     return parts.filter(Boolean).join("\n\n");
   }
 
+  /**
+   * The thread an agent was called into a voice call from, as its written turns read it there: the last messages,
+   * the agent's own answers included. The lines of the call under way are left out: the call has them already.
+   */
+  callOrigin(agent, channelId, { callId = "", limit = 30, max = 600 } = {}) {
+    this.knowledge?.assertCurrent(agent);
+    if (!channelId || agent.brainSource === "external") return "";
+    const messages = this.store.recentMessages(channelId, limit)
+      .filter((message) => !(callId && message.call?.id === callId))
+      .filter((message) => !this.knowledge || this.knowledge.ownsMessage(agent, message))
+      .map((message) => ({ ...message, content: String(message.content || "").length > max ? `${String(message.content).slice(0, max)}…` : String(message.content || "") }));
+    if (!messages.length) return "";
+    return `«${this.channelLabel(channelId)}»:\n${formatTranscript(messages, agent, this.timezone)}`;
+  }
+
   /** The threads an agent worked in lately, newest first, with the last request and its last words there; then its open plans. */
   recentWork(agent, since = Date.now() - CALL_WORK_MS) {
     this.knowledge?.assertCurrent(agent);
@@ -2027,7 +2042,7 @@ Brain.prototype.agentLanguage = function (agent) {
 };
 
 // Every turn of an agent, and everything it builds on the way, is written in the agent's language.
-for (const [name, agentOf] of [["systemPrompt", (args) => args[0]], ["memoryContext", (args) => args[0]], ["elsewhere", (args) => args[0]], ["callContext", (args) => args[0]], ["recentWork", (args) => args[0]], ["sleep", (args) => args[0]],
+for (const [name, agentOf] of [["systemPrompt", (args) => args[0]], ["memoryContext", (args) => args[0]], ["elsewhere", (args) => args[0]], ["callContext", (args) => args[0]], ["callOrigin", (args) => args[0]], ["recentWork", (args) => args[0]], ["sleep", (args) => args[0]],
   ["chatTurn", (args) => args[0]?.agent], ["emailTurn", (args) => args[0]?.agent], ["routineTurn", (args) => args[0]?.agent], ["resumeTurn", (args) => args[0]?.agent], ["loop", (args) => args[0]?.agent]]) {
   const original = Brain.prototype[name];
   Brain.prototype[name] = function (...args) { return withPromptLanguage(this.agentLanguage(agentOf(args)), () => original.apply(this, args)); };

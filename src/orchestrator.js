@@ -16,7 +16,7 @@ import { asksToStop } from "./brain.js";
 import { VOICE_MESSAGE, obfuscated } from "./discord.js";
 import { AUDIO_LIMIT_BYTES, VOICE_LANGUAGES, speechParts } from "./voice.js";
 import { imageMime } from "./images.js";
-import { issueKeys, sharesTopic, topicPlace } from "./thread-topics.js";
+import { issueKeys, sharesTopic, spokenKeys, topicPlace } from "./thread-topics.js";
 import { L, withPromptLanguage } from "./prompt-lang.js";
 
 const HUMAN_DEBOUNCE_MS = 1200;
@@ -537,10 +537,13 @@ export class Orchestrator {
             items.push(item);
           }
           if (blank) this.log({ type: "warning", channelId: state.id, text: `cronologia: Discord ha dato ${blank} messaggi senza testo, le parole vengono dall'archivio` });
+          // What was said in a voice call is never posted on Discord: the archive keeps it as the thread's context.
+          const listed = new Set(items.map((item) => item.id));
+          const calls = [...archived.values()].filter((item) => item.call?.id && !listed.has(item.id));
           const existing = state.history;
           state.history = [];
           state.seen = new Set();
-          for (const item of [...items, ...existing]) this.push(state, item);
+          for (const item of [...items, ...calls, ...existing]) this.push(state, item);
           state.history.sort((a, b) => a.at - b.at);
         })
         .catch((error) => this.log({ type: "error", channelId: state.id, text: `history: ${error.message}` }))
@@ -1579,18 +1582,21 @@ export class Orchestrator {
    * work belongs, while the call goes on. The thread of the issue it names, when the agent works there,
    * otherwise the conversation the agent was called into the call from. Returns where it went.
    */
-  async fromCall({ agent, from = null, channelId, callChannelId = "", speakerId, speakerName, said = "", task, callName = "" }) {
+  async fromCall({ agent, from = null, channelId, fromOrigin = false, callChannelId = "", speakerId, speakerName, said = "", task, callName = "" }) {
     if (!agent?.id || !task || !speakerId) throw new Error("nothing to hand over");
     const listens = (id) => this.agentsFor(id).some((candidate) => candidate.id === agent.id);
     // Where the agent was called from, else the voice channel's own chat when the agent works there.
     let target = [channelId, callChannelId].find((id) => id && transportOf(id) === "discord" && listens(id)) || "";
     if (!target) throw new Error(`${agent.name} does not work in the conversation of this call`);
     const words = `${task} ${said}`;
-    const keys = issueKeys(words);
     const map = this.brain.threadMap ? this.brain.threadMap(agent, target) : { topic: [], others: new Map() };
+    // Called from a thread, the job stays there: only an issue key the person said aloud sends it elsewhere,
+    // never one the voice model wrote into the task by itself (Seb, 1/12).
+    const called = Boolean(fromOrigin && target === channelId);
+    const keys = called ? spokenKeys(said, map) : issueKeys(words);
     // A thread keeps only its own topic: its issue, or without a key a word of its title. A channel keeps a job no thread claims.
     // An exact issue key goes to that issue's thread anywhere; a guess from words stays inside the same channel.
-    const belongs = keys.length ? keys.some((key) => map.topic.includes(key)) : !map.current || sharesTopic(words, map.current.name);
+    const belongs = keys.length ? keys.some((key) => map.topic.includes(key)) : called || !map.current || sharesTopic(words, map.current.name);
     if (!belongs || !map.current) {
       const here = this.channelMeta(target);
       const thread = keys.flatMap((key) => (map.owners || map.others).get(key) || []).find((candidate) => listens(candidate.id))
@@ -1696,6 +1702,46 @@ export class Orchestrator {
       else chunks.push(line.slice(0, 1900));
     }
     for (const chunk of chunks) await this.discord.post(channelId, { username: "Cora", content: chunk });
+  }
+
+  /**
+   * A call's lines in the threads its agents were called from, kept as passive context and never posted:
+   * the agent that works there in writing reads them. When the call ends, one line there says so, with the transcript's link.
+   */
+  async mirrorCall(channelIds, lines, { ended = false, callId = "", callName = "", transcriptId = "", startedAt = 0, endedAt = 0 } = {}) {
+    if (!callId) return;
+    const call = { id: callId, name: String(callName || "") };
+    const en = this.store.settings.language === "en";
+    const label = call.name || (en ? "voice" : "vocale");
+    for (const channelId of new Set(channelIds.filter(Boolean))) {
+      const state = this.state(channelId);
+      for (const line of lines) {
+        const text = String(line.text || "").replace(/\s+/g, " ").trim();
+        if (!text) continue;
+        const item = {
+          id: `vcall_${randomBytes(8).toString("hex")}`, at: Number(line.at) || Date.now(), authorId: line.agentId ? null : line.userId || null,
+          authorName: line.name, kind: line.agentId ? "agent" : this.isOwner(line.userId) ? "owner" : "human", agentId: line.agentId || null,
+          content: `[${en ? "on the call" : "in chiamata"} «${label}»] ${text}`, passive: true, call,
+        };
+        try {
+          this.store.appendArchive(channelId, item);
+        } catch (error) {
+          this.log({ type: "error", channelId, text: `voice: call line not archived (${error.message})` });
+          continue;
+        }
+        this.push(state, item);
+        if (isWebRoom(channelId)) this.emit({ type: "web-message", room: channelId, item });
+      }
+      if (state.loaded) state.history.sort((a, b) => a.at - b.at);
+      if (!ended) continue;
+      const minutes = startedAt ? Math.max(1, Math.round(((endedAt || Date.now()) - startedAt) / 60000)) : 0;
+      const link = transcriptId ? this.panelLink(channelId, `chat/${transcriptId}`) : "";
+      const closing = en
+        ? `🎙️ The call «${label}» is over${minutes ? `, ${minutes} min` : ""}. What was said is in this thread's context for its agents.${link ? ` Transcript: ${link}` : ""}`
+        : `🎙️ Fine della chiamata «${label}»${minutes ? `, ${minutes} min` : ""}. Quello che vi siete detti è nel contesto di questo thread per i suoi agenti.${link ? ` Trascrizione: ${link}` : ""}`;
+      await this.notice(channelId, closing)
+        .catch((error) => this.log({ type: "error", channelId, text: `voice: end of call not noted (${error.message})` }));
+    }
   }
 
   async notice(channelId, text) {

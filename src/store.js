@@ -1292,6 +1292,7 @@ CREATE INDEX IF NOT EXISTS thread_sessions_channel ON thread_sessions(channel_id
     if (item.voiceOnly) meta.voiceOnly = true;
     if (item.replyMode) meta.replyMode = item.replyMode;
     if (item.spokenIn) meta.spokenIn = item.spokenIn;
+    if (item.call?.id) meta.call = { id: String(item.call.id), name: String(item.call.name || "") };
     this.stmt("INSERT OR IGNORE INTO messages(id, channel_id, at, author_id, author_name, kind, agent_id, content, meta) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
       .run(String(item.id), String(channelId), Number(item.at) || Date.now(), item.authorId || null, String(item.authorName || "?"), String(item.kind || "human"), item.agentId || null, cleanText(item.content, 4000), Object.keys(meta).length ? JSON.stringify(meta) : null);
   }

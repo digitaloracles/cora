@@ -87,6 +87,8 @@ const CONTEXT_REFRESH_MS = 15000;
 const CONTEXT_FRESH_MS = 60000;
 const CONTEXT_WAIT_MS = 1500;
 const CONTEXT_CHARS = 9000;
+// The thread the agent was called from has its own room in the prompt: what was written there comes first.
+const ORIGIN_CHARS = 8000;
 // The transcript is written in batches, the audio never kept.
 const TRANSCRIPT_FLUSH_MS = 8000;
 const TRANSCRIPT_BACKLOG = 400;
@@ -136,6 +138,8 @@ export function sameWork(one, other) {
   return shared / new Set([...a, ...b]).size >= 0.75;
 }
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+/** One call, told apart from a later call in the same channel. */
+const callIdOf = (call) => `${call.channelId}:${call.startedAt}`;
 
 /** The words of a turn without case, accents or punctuation: an early guess and the final text compare on these. */
 export function sameWords(text) {
@@ -264,15 +268,19 @@ class Call {
     this.listenStall = new Map();
     this.dave = null;
     this.transcript = { channelId: "", opening: null, lines: [], timer: null, writing: null, ended: false, closed: false };
+    // The threads the agents were called from: each one reads the call as it goes.
+    this.origins = new Set();
   }
 }
 
 export class VoiceCalls {
-  constructor({ store, bots, llm, fish, voice = null, log = () => {}, emit = () => {}, language = () => "it", makeLink = (options) => new VoiceLink(options), agentChain = AGENT_CHAIN, dispatch = null, listenGapMs = LISTEN_GAP_MS, now = Date.now, context = null, transcript = null }) {
+  constructor({ store, bots, llm, fish, voice = null, log = () => {}, emit = () => {}, language = () => "it", makeLink = (options) => new VoiceLink(options), agentChain = AGENT_CHAIN, dispatch = null, listenGapMs = LISTEN_GAP_MS, now = Date.now, context = null, transcript = null, origin = null }) {
     this.store = store;
     // What the agent knows as its written turns do (memories, threads, plans), and where each call is written down.
     this.context = context;
     this.transcript = transcript;
+    // The last messages of the thread an agent was called from, as its written turns read them there.
+    this.origin = origin;
     this.bots = bots;
     this.llm = llm;
     this.fish = fish;
@@ -327,7 +335,10 @@ export class VoiceCalls {
     if (!allowedGuild(info.guildId)) throw new Error("that server is not one this Cora works in");
     const current = this.callOf(agent.id);
     if (current?.channelId === target) {
-      if (origin) current.members.get(agent.id).origin = origin;
+      if (origin) {
+        current.members.get(agent.id).origin = origin;
+        current.origins.add(String(origin));
+      }
       return this.where(current, agent);
     }
     if (current) await this.leave(agent);
@@ -339,6 +350,7 @@ export class VoiceCalls {
     const link = this.makeLink({ client, guildId: info.guildId, channelId: target, log: (text) => this.log({ type: "error", agentId: agent.id, channelId: target, text }) });
     const member = { agent, link, userId: client.user.id, voice: await this.voiceOf(agent), joinedAt: Date.now(), origin: String(origin || "") };
     call.members.set(agent.id, member);
+    if (member.origin) call.origins.add(member.origin);
     try {
       await link.open();
     } catch (error) {
@@ -803,10 +815,12 @@ export class VoiceCalls {
     const language = this.language(agent);
     const cut = this.pendingCut(call, agent);
     const known = String(call.members.get(agent.id)?.context?.text || "").trim().slice(0, CONTEXT_CHARS);
+    const origin = String(call.members.get(agent.id)?.context?.origin || "").trim().slice(-ORIGIN_CHARS);
     const system = [
       L`Sei ${agent.name}.`,
       agentPersona(agent, tf) ? L`## Chi sei\n${agentPersona(agent, tf).slice(0, 2500)}` : "",
       agent.core?.trim() ? L`## La tua scheda\n${agent.core.trim().slice(0, 3000)}` : "",
+      origin ? L`## Il thread da cui ti hanno chiamato\nTi hanno chiamato in questa chiamata da un thread: la chiamata ne continua il discorso. Questi sono i suoi ultimi messaggi, comprese le tue risposte scritte; dove la tua memoria dice altro, vale il thread:\n${origin}` : "",
       known ? L`## Cosa sai e cosa stai facendo\nUn estratto della tua memoria, dei tuoi thread e dei tuoi piani, gli stessi che hai quando lavori per scritto:\n${known}` : "",
       [
         L`## Ora`,
@@ -821,9 +835,10 @@ export class VoiceCalls {
         cut
           ? L`La persona ti ha interrotto mentre ${cut.said ? `dicevi «${cut.said.slice(0, 280)}»` : L`preparavi la risposta`}: la sua richiesta è rimasta senza risposta. Se adesso non cambia discorso e non ti chiede di fermarti o di stare zitto, riprendi in breve da dove eri rimasto, senza ricominciare e senza chiedere di ripetere; se cambia discorso, rispondi alle parole nuove.`
           : L`Rispondi all'ultima richiesta e basta: non ripetere quello che hai già detto.`,
+        L`A voce dai numeri, cifre, importi, date e fatti solo se sono scritti ${origin ? L`nel thread da cui ti hanno chiamato o ` : ""}in quello che sai qui, con le stesse parole: non stimarli, non calcolarli e non ricordarli a memoria. Se non li trovi scritti, di' «lo verifico e te lo scrivo»${this.dispatch ? L` e aggiungi la riga «LAVORO:» con la domanda` : ""}.`,
         L`Parla poco: niente riassunti, niente spiegazioni non richieste, niente aggiornamenti a voce sui lavori in corso (i risultati vanno per scritto).`,
         ...(this.dispatch ? [
-          L`In chiamata coordini il lavoro: parli e intanto lavori. Se una persona ti chiede un lavoro (cercare, controllare, scrivere, aggiustare, rilasciare…), non farlo a voce e non inventare risultati: di' solo «ci lavoro» o poche parole, poi aggiungi in fondo una riga a parte che comincia con «LAVORO:» seguita dal compito completo e comprensibile da solo, come lo scriverebbe chi te lo chiede, sempre con la sigla della issue a cui si riferisce, se ne ha una (es. NOT-43, REF-73), e con il nome del progetto. Cora lo porta nel thread di quella issue; se quella issue o quel progetto non ha un thread, gliene apre uno, e non lo scrive mai nel thread di un altro argomento. Quella riga non viene detta: diventa il compito che svolgi con tutti i tuoi strumenti mentre la chiamata continua, e lì scrivi i risultati.`,
+          L`In chiamata coordini il lavoro: parli e intanto lavori. Se una persona ti chiede un lavoro (cercare, controllare, scrivere, aggiustare, rilasciare…), non farlo a voce e non inventare risultati: di' solo «ci lavoro» o poche parole, poi aggiungi in fondo una riga a parte che comincia con «LAVORO:» seguita dal compito completo e comprensibile da solo, come lo scriverebbe chi te lo chiede, con il nome del progetto. ${origin ? L`Il lavoro resta nel thread da cui ti hanno chiamato: metti la sigla di una issue (es. NOT-43, REF-73) solo se la persona l'ha detta a voce, e solo allora Cora lo porta nel thread di quella issue.` : L`Metti la sigla della issue a cui si riferisce, se ne ha una (es. NOT-43, REF-73): Cora lo porta nel thread di quella issue; se quella issue o quel progetto non ha un thread, gliene apre uno, e non lo scrive mai nel thread di un altro argomento.`} Quella riga non viene detta: diventa il compito che svolgi con tutti i tuoi strumenti mentre la chiamata continua, e lì scrivi i risultati.`,
           L`Se il lavoro è per un collega, in chiamata o fuori, scrivi «LAVORO per Nome:» e il compito va a lui.`,
           L`Non creare un lavoro se nessuno te l'ha chiesto o se è già tra quelli avviati: una richiesta uguale a una già avviata non si riapre.`,
           L`Una domanda su cosa stai facendo, su come va o su chi c'è non è un lavoro: rispondi a voce in una frase con quello che trovi in «Cosa sai e cosa stai facendo», senza riga LAVORO.`,
@@ -851,12 +866,15 @@ Hai risposto PASS, ma la persona ha parlato a te: rispondi a voce con parole ver
    * its latest threads, its open plans. Loaded in the background; one load at a time per agent.
    */
   refreshContext(call, member) {
-    if (!this.context || !member) return Promise.resolve();
+    if ((!this.context && !this.origin) || !member) return Promise.resolve();
     if (member.contextLoading) return member.contextLoading;
     const query = call.history.filter((entry) => !entry.agent).slice(-4).map((entry) => entry.text).join(" ") || call.name;
     const loading = Promise.resolve()
-      .then(() => this.context(member.agent, { query, channelId: member.origin || call.channelId }))
-      .then((text) => { member.context = { text: String(text || ""), at: this.now() }; })
+      .then(() => Promise.all([
+        this.context ? this.context(member.agent, { query, channelId: member.origin || call.channelId }) : "",
+        this.origin && member.origin ? this.origin(member.agent, member.origin, { callId: callIdOf(call) }) : "",
+      ]))
+      .then(([text, origin]) => { member.context = { text: String(text || ""), origin: String(origin || ""), at: this.now() }; })
       .catch((error) => this.log({ type: "error", agentId: member.agent.id, channelId: call.channelId, text: `voice: context not loaded (${error.message})` }))
       .finally(() => { if (member.contextLoading === loading) member.contextLoading = null; });
     member.contextLoading = loading;
@@ -866,7 +884,7 @@ Hai risposto PASS, ma la persona ha parlato a te: rispondi a voce con parole ver
   /** Before an answer: a load under way, or a stale context, is waited for briefly; the answer never waits long. */
   async contextFor(call, agent) {
     const member = call.members.get(agent.id);
-    if (!this.context || !member) return;
+    if ((!this.context && !this.origin) || !member) return;
     const loading = member.contextLoading || (!member.context || this.now() - member.context.at > CONTEXT_FRESH_MS ? this.refreshContext(call, member) : null);
     if (!loading) return;
     let timer;
@@ -914,10 +932,25 @@ Hai risposto PASS, ma la persona ha parlato a te: rispondi a voce con parole ver
     if (!transcript.lines.length && !ended) return transcript.writing || Promise.resolve();
     const lines = transcript.lines.splice(0);
     if (ended) transcript.closed = true;
+    const endedAt = ended ? Date.now() : 0;
     transcript.writing = (transcript.writing || Promise.resolve())
-      .then(() => this.transcript.write(transcript.channelId, lines, { ended, startedAt: call.startedAt, endedAt: ended ? Date.now() : 0, callName: call.name }))
-      .catch((error) => this.log({ type: "error", channelId: call.channelId, text: `voice: transcript not written (${error.message})` }));
+      .then(() => this.transcript.write(transcript.channelId, lines, { ended, startedAt: call.startedAt, endedAt, callName: call.name }))
+      .catch((error) => this.log({ type: "error", channelId: call.channelId, text: `voice: transcript not written (${error.message})` }))
+      .then(() => this.mirror(call, lines, { ended, endedAt }));
     return transcript.writing;
+  }
+
+  /**
+   * The same lines go to the threads the agents were called from, as passive context: the agent that works
+   * there in writing reads what was said in the call. The call ends there with one line and the transcript's link.
+   */
+  mirror(call, lines, { ended = false, endedAt = 0 } = {}) {
+    if (!this.transcript?.mirror || !call.origins.size) return Promise.resolve();
+    const origins = [...call.origins].filter((id) => id && id !== call.transcript.channelId);
+    if (!origins.length || (!lines.length && !ended)) return Promise.resolve();
+    return Promise.resolve()
+      .then(() => this.transcript.mirror(origins, lines, { ended, callId: callIdOf(call), callName: call.name, transcriptId: call.transcript.channelId, startedAt: call.startedAt, endedAt }))
+      .catch((error) => this.log({ type: "error", channelId: call.channelId, text: `voice: call not written in its threads (${error.message})` }));
   }
 
   /**
@@ -1013,7 +1046,7 @@ Hai risposto PASS, ma la persona ha parlato a te: rispondi a voce con parole ver
     const who = worker === agent ? `${agent.name} prende` : `${agent.name} passa a ${worker.name}`;
     this.log({ type: "voice", agentId: worker.id, channelId: call.channelId, text: `${who} un lavoro dalla chiamata per ${asker.name}: ${task.slice(0, 300)}` });
     Promise.resolve()
-      .then(() => this.dispatch({ agent: worker, from: agent, channelId: work.channelId, speakerId: asker.userId, speakerName: asker.name, said: asker.text, task, callName: call.name, callChannelId: call.channelId }))
+      .then(() => this.dispatch({ agent: worker, from: agent, channelId: work.channelId, fromOrigin: Boolean(member.origin), speakerId: asker.userId, speakerName: asker.name, said: asker.text, task, callName: call.name, callChannelId: call.channelId }))
       .catch((error) => this.log({ type: "error", agentId: agent.id, channelId: call.channelId, text: `voice: work not started (${error.message})` }));
   }
 
