@@ -3217,7 +3217,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
           if (!forMeet) store.setValue("googleConnectorNotice", message);
         } catch { status = 400; message = forMeet ? "Collegamento Google Meet non riuscito. Riprova dalle impostazioni." : "Collegamento Google non riuscito o scaduto. Riprova da Connettori."; if (!forMeet) store.setValue("googleConnectorNotice", message); }
         const body = `<!doctype html><html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${status === 200 ? `<meta http-equiv="refresh" content="1;url=${back}">` : ""}<title>Google · Cora</title><style>${SEND_STYLE}</style></head><body><main>${SEND_MARK}<h1>Google</h1><p>${message}</p><a class="button" href="${back}">${forMeet ? "Torna a Google Meet" : "Torna a Connettori"}</a></main></body></html>`;
-        return send(res, status, body, { "Content-Type": "text/html; charset=utf-8", "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'", "Set-Cookie": `${name}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${config.insecureCookies ? "" : "; Secure"}` });
+        return send(res, status, body, { "Content-Type": "text/html; charset=utf-8", "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; font-src 'self'; base-uri 'none'; frame-ancestors 'none'", "Set-Cookie": `${name}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${config.insecureCookies ? "" : "; Secure"}` });
       }
       const oauthBack = url.pathname === "/connectors/microsoft/callback" ? [url.pathname, "outlook"] : /^\/connectors\/oauth\/([a-z][a-z0-9-]{1,40})\/callback$/.exec(url.pathname);
       if (oauthBack && keyConnectors && KEY_SERVICES[oauthBack[1]] && req.method === "GET") {
@@ -3229,7 +3229,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
         const escape = (text) => String(text).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
         const back = `/#/settings/connettori/${service}`;
         const body = `<!doctype html><html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${status === 200 ? `<meta http-equiv="refresh" content="1;url=${back}">` : ""}<title>${escape(title)} · Cora</title><style>${SEND_STYLE}</style></head><body><main>${SEND_MARK}<h1>${escape(title)}</h1><p>${escape(message)}</p><a class="button" href="${back}">Torna a Connettori</a></main></body></html>`;
-        return send(res, status, body, { "Content-Type": "text/html; charset=utf-8", "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'", "Set-Cookie": `${name}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${config.insecureCookies ? "" : "; Secure"}` });
+        return send(res, status, body, { "Content-Type": "text/html; charset=utf-8", "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; font-src 'self'; base-uri 'none'; frame-ancestors 'none'", "Set-Cookie": `${name}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${config.insecureCookies ? "" : "; Secure"}` });
       }
       if (url.pathname.startsWith("/github/") && github && (req.method === "GET" || req.method === "HEAD")) return await githubReturn(res, url);
       if (url.pathname.startsWith("/api/")) return await api(req, res, url);
