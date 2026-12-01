@@ -2743,7 +2743,8 @@ function modelChain(agent) {
   // The same editor for the first link and every reserve: harness, where it runs, model, account.
   const editor = (entry, index, first) => {
     const key = harnessOf(entry.model || (first ? S.data.settings.defaultModel : "") || "");
-    const harnesses = [...new Set([key, ...chainHarnesses()])];
+    const ready = chainHarnesses();
+    const harnesses = Object.keys(HARNESSES).filter((each) => each === key || ready.includes(each));
     const chips = h("div", { class: "chain-harnesses", role: "radiogroup", "aria-label": tr("Harness") },
       ...harnesses.map((each) => h("button", { type: "button", role: "radio", class: `chain-harness${each === key ? " on" : ""}`, "aria-checked": String(each === key), title: harnessName(each), onclick: () => {
         if (each === key) return;
