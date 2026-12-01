@@ -295,7 +295,7 @@ test("an account says whose it is, and a member's new agent starts on the accoun
   assert.match(connections.codex, /ChatGPT \/ Codex2 accounts/, "the server's account and Sara's, both ready");
   assert.deepEqual([connections.open, connections.className], [["codex"], "rail open"]);
   assert.deepEqual([connections.after, connections.active], [["chiavi-api"], ["chiavi-api"]]);
-  assert.deepEqual(connections.keys, ["Ollama", "OrcaRouter", "DeepSeek", "MartLLM", "TypeSafe", "Soniox"]);
+  assert.deepEqual(connections.keys, ["Ollama", "OrcaRouter", "DeepSeek", "MartLLM", "Mistral", "TypeSafe", "Soniox"]);
 
   // A harness's page lists every account it has, and "Add account" connects one more.
   const accounts = await (async () => {
