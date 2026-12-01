@@ -8,7 +8,8 @@ import { knowledgeWorld } from "./knowledge-fixtures.js";
 
 test("an account that cannot answer is told apart from any other failure", () => {
   for (const message of ["subscription da collegare", "Claude: not logged in, collega la subscription", "ollama 500: out of credits", "429 rate limit", "You've hit your usage limit", "401 Unauthorized", "Insufficient Balance", "invalid api key",
-    "You've hit your 5-hour limit", "Claude AI usage limit reached|1764000000", "You've hit your limit · resets 7pm (Europe/Rome)", "You're out of extra usage", "Your organization has disabled Claude subscription access for Claude Code"]) {
+    "You've hit your 5-hour limit", "Claude AI usage limit reached|1764000000", "You've hit your limit · resets 7pm (Europe/Rome)", "You're out of extra usage", "Your organization has disabled Claude subscription access for Claude Code",
+    "kimi: llm request failed turnStep=0.1 model=kimi-code/kimi-for-coding errorName=quota_exhausted errorMessage=\"You've reached your 5-hour usage limit.\" statusCode=429", "grok: Not signed in. To authenticate without a browser, run grok login --device-code"]) {
     assert.equal(accountUnavailable(new Error(message)), true, message);
   }
   assert.equal(accountUnavailable(Object.assign(new Error("quota"), { code: "GEMINI_QUOTA_EXHAUSTED" })), true);
@@ -17,7 +18,9 @@ test("an account that cannot answer is told apart from any other failure", () =>
 });
 
 test("a model that broke down is told apart from a stop, a time-out or a refused request", () => {
-  for (const message of ["API Error: 529 overloaded_error", "502 Bad Gateway", "claude exited with null and said nothing", "fetch failed", "You've hit your 5-hour limit"]) assert.equal(modelFailed(new Error(message)), true, message);
+  for (const message of ["API Error: 529 overloaded_error", "502 Bad Gateway", "claude exited with null and said nothing", "fetch failed", "You've hit your 5-hour limit",
+    "grok: error_during_execution", "kimi: See log: /tmp/kimi-abc/logs/kimi-code.log", "kimi: failed to run prompt: Prompt turn ended with reason: failed",
+    "hermes: runtime failed to start (its Python environment did not come up)"]) assert.equal(modelFailed(new Error(message)), true, message);
   for (const message of ["boom", "ENOENT", "Encrypted-only mode"]) assert.equal(modelFailed(new Error(message)), false, message);
   assert.equal(modelFailed(Object.assign(new Error("overloaded"), { name: "AbortError" })), false);
   assert.equal(modelFailed(Object.assign(new Error("no answer within 600s"), { timedOut: true })), false);

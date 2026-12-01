@@ -498,7 +498,11 @@ function messageStream(onStep) {
     },
     answer(name, out) {
       if (!data) throw cliFailure(`${name}: ${(out.stderr || out.stdout).trim().slice(-240) || `exit ${out.code}`}`, out);
-      if (data.is_error) throw new Error(`${name}: ${String(data.result || data.subtype || "error").slice(0, 240)}`);
+      if (data.is_error) {
+        // The CLI says why in `errors`; subtype alone ("error_during_execution") hides it.
+        const why = Array.isArray(data.errors) ? data.errors.join(" ").trim() : "";
+        throw new Error(`${name}: ${String(why || data.result || data.subtype || "error").slice(0, 240)}`);
+      }
       texts.finish(data.result);
       const used = data.usage || {};
       return {
@@ -684,6 +688,10 @@ export async function runHermes({ bin, model, system, prompt, mcp, toolNames, wo
     const text = streamed && out.code === 0 ? steps.answer(sessionId) : out.stdout.trim();
     if (out.code !== 0 || /^hermes -z: agent failed/m.test(text) || /^hermes -z: agent failed/m.test(out.stderr)) {
       throw cliFailure(`hermes: ${(out.stderr || text).trim().slice(-240) || `exit ${out.code}`}`, out);
+    }
+    // The runtime's own bootstrap (its Python environment) is not the model's answer.
+    if (/^ermes runtime|Installing Python dependencies/i.test(text)) {
+      throw new Error("hermes: runtime failed to start (its Python environment did not come up)");
     }
     let report = {};
     try { report = JSON.parse(readFileSync(usageFile, "utf8")); } catch {}
@@ -1142,6 +1150,22 @@ export function kimiFirstStepTools(runHome) {
   return first ? Number(first[1]) : null;
 }
 
+/**
+ * The failure Kimi Code wrote in its own session log. Its last stderr line is only
+ * "See log: /…", which hides the reason (a 429, a quota, a dead model) from Cora's chain.
+ */
+export function kimiLastFailure(runHome) {
+  const sessions = join(runHome, "sessions");
+  let text = "";
+  try {
+    for (const workspace of readdirSync(sessions)) for (const session of readdirSync(join(sessions, workspace))) {
+      try { text += readFileSync(join(sessions, workspace, session, "logs", "kimi-code.log"), "utf8"); } catch {}
+    }
+  } catch { return ""; }
+  const line = text.split("\n").filter((item) => /\bllm request failed\b|\bERROR\b/.test(item)).pop() || "";
+  return line.replace(/^\S+\s+/, "").trim();
+}
+
 // Kimi Code 2.6 sometimes starts a turn before it has attached a user-level MCP server's
 // tools (its session baseline is frozen without them): such a turn ran with no tool at all,
 // so it is started again, in a new home, before its answer counts.
@@ -1219,7 +1243,8 @@ async function kimiAttempt({ bin, model, system, prompt, mcp, tools, workDir, ti
     if (toolCount === 0 && !out.timedOut) return { text: "", toolCount };
     if (out.timedOut) throw cliFailure(`kimi: no answer within ${Math.round(timeoutMs / 1000)}s`, out);
     if (out.code !== 0 || failure) {
-      const reason = failure || out.stderr.trim().split("\n").filter(Boolean).pop() || `exit ${out.code}`;
+      const reported = failure || out.stderr.trim().split("\n").filter(Boolean).pop() || `exit ${out.code}`;
+      const reason = kimiLastFailure(runHome) || reported;
       throw cliFailure(`kimi: ${reason.slice(0, 240)}`, out);
     }
     if (answer === null) throw cliFailure("kimi: returned no content", out);

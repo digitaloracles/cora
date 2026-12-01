@@ -2768,7 +2768,30 @@ function modelChain(agent, brain) {
         Object.assign(entry, { model: first?.id || "", subscriptionId: "", credentialId: "" });
         draw();
       } }, harnessMark(each), h("span", {}, tr(HARNESSES[each].label)))));
-    const models = modelSelect(`fallback${index}`, entry.model, { allowDefault: false, harness: key });
+    // The same "Dove gira" choice the primary link has: Ollama Cloud or this machine on Hermes,
+    // DeepSeek and Kimi included, not one flat list where the provider is invisible.
+    const placeBook = key === "hermes" ? HERMES_PLACES : key === "pi" ? PI_PLACES : key === "cora" ? CORA_PLACES : null;
+    const placeOf = (id) => {
+      if (!id) return "";
+      if (key === "hermes") return hermesPlaceOf(id);
+      if (key === "pi") return piPlaceOf(id);
+      return (S.data.models || []).find((model) => model.id === id)?.local ? "local" : "ollama";
+    };
+    const places = placeBook ? Object.keys(placeBook).filter((each) => {
+      if (each === "kimi") return Boolean(S.data.providers?.kimi);
+      if (each === "orcarouter") return (S.data.models || []).some((model) => String(model.id).startsWith("hermes/orcarouter/"));
+      return true;
+    }) : [];
+    let place = places.includes(placeOf(entry.model)) ? placeOf(entry.model) : places[0] || "";
+    const placeTabs = places.length > 1 ? h("div", { class: `segmented hermes-places${places.length > 3 ? " four" : ""}${places.length > 4 ? " five" : ""}`, role: "tablist", "aria-label": tr("Dove gira la riserva {number}", { number: index + 1 }) },
+      ...places.map((each) => h("button", { type: "button", role: "tab", class: `hermes-end${place === each ? " on" : ""}`, "aria-selected": String(place === each), onclick: () => {
+        if (each === place) return;
+        place = each;
+        const first = (S.data.models || []).find((model) => model.tools !== false && model.usable !== false && harnessOf(model.id) === key && (key === "hermes" ? hermesPlaceOf(model.id) : key === "pi" ? piPlaceOf(model.id) : placeOf(model.id)) === each);
+        Object.assign(entry, { model: first?.id || "", subscriptionId: "", credentialId: "" });
+        draw();
+      } }, icon(placeBook[each][2]), h("span", {}, tr(placeBook[each][0]))))) : null;
+    const models = modelSelect(`fallback${index}`, entry.model, { allowDefault: false, harness: key, place });
     models.removeAttribute("name");
     models.setAttribute("aria-label", tr("Modello della riserva {number}", { number: index + 1 }));
     models.addEventListener("change", () => { Object.assign(entry, { model: models.value, subscriptionId: "", credentialId: "" }); draw(); });
@@ -2781,8 +2804,9 @@ function modelChain(agent, brain) {
       : links.some((item, at) => at < index && keyOf(item) === keyOf(entry)) ? tr("È già nella catena: scegli un altro account o un altro modello.") : "";
     node.append(h("div", { class: "chain-body" },
       h("div", { class: "chain-step" }, h("span", { class: "label" }, "1 · Harness"), chips),
-      h("div", { class: "chain-step" }, h("span", { class: "label" }, "2 · Modello"), searchSelect(models, { placeholder: "Cerca un modello" })),
-      account ? h("div", { class: "chain-step" }, h("span", { class: "label" }, "3 · Account"), searchSelect(account, { placeholder: "Cerca un account" }),
+      placeTabs ? h("div", { class: "chain-step" }, h("span", { class: "label" }, "2 · Dove gira"), placeTabs) : null,
+      h("div", { class: "chain-step" }, h("span", { class: "label" }, `${places.length > 1 ? "3" : "2"} · Modello`), searchSelect(models, { placeholder: "Cerca un modello" })),
+      account ? h("div", { class: "chain-step" }, h("span", { class: "label" }, `${places.length > 1 ? "4" : "3"} · Account`), searchSelect(account, { placeholder: "Cerca un account" }),
         CLI_NAMES[String(entry.model).split("/")[0]] && !others ? h("small", { class: "muted" }, tr("Per un secondo account collegalo in Impostazioni → Abbonamenti.")) : null) : null,
       twin ? h("p", { class: "notice warn", role: "alert" }, icon("alert"), h("span", {}, twin)) : null,
       h("div", { class: "chain-done" }, btn("Fatto", { icon: "check", cls: "sm", disabled: !entry.model || Boolean(twin), onclick: () => { entry.open = false; draw(); } }))));
@@ -2860,14 +2884,27 @@ function brainTab(agent) {
   return workspace;
 }
 
-function modelSelect(name, current, { allowDefault = true, harness = "" } = {}) {
+function modelSelect(name, current, { allowDefault = true, harness = "", place = "" } = {}) {
   const select = h("select", { name });
   if (allowDefault) select.append(h("option", { value: "" }, tr("Predefinito ({model})", { model: modelLabel(S.data.settings.defaultModel) })));
   const groups = {};
   const wanted = harness ? HARNESSES[harness]?.providers || [] : null;
+  // The place inside a harness (Ollama Cloud, this machine, DeepSeek, Kimi) narrows the same list.
+  const inPlace = (model) => {
+    if (!place) return true;
+    if (harness === "hermes") return hermesPlaceOf(model.id) === place;
+    if (harness === "pi") return piPlaceOf(model.id) === place;
+    if (harness === "cora") {
+      if (place === "orcarouter") return model.provider === "orcarouter";
+      if (place === "local") return model.provider === "ollama" && Boolean(model.local);
+      return model.provider === "ollama" && !model.local;
+    }
+    return true;
+  };
   // An Ollama on this machine also proxies the cloud models: they are not the same thing.
   for (const model of S.data.models) {
     if (wanted && !wanted.includes(model.provider)) continue;
+    if (!inPlace(model)) continue;
     (groups[model.provider === "ollama" && model.local ? "ollama-local" : model.provider] ||= []).push(model);
   }
   for (const provider of ["ollama-local", ...Object.keys(PROVIDERS)]) {
