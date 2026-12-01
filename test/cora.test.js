@@ -7169,6 +7169,20 @@ describe("talking with the agents", () => {
     assert.match(trace.error, /Billing or credits exhausted/);
   });
 
+  test("when the Hermes runtime prints only its bootstrap, the reported failure is the provider's reason", async (t) => {
+    await call("/api/state");
+    assert.equal((await call(`/api/agents/${olga.id}`, { method: "PUT", body: { model: "hermes/test-model" } })).status, 200);
+    t.after(() => call(`/api/agents/${olga.id}`, { method: "PUT", body: { model: "ollama/test-model" } }));
+    cli.set({ reply: "Mai detto.", hermesBroken: "HTTP 429: you have reached your monthly usage limit" });
+    discord.say({ content: "@Olga, come va?" });
+    await waitFor(() => posts("Olga").some((text) => text.includes("non riesco a rispondere")), { what: "Olga reporting the failure" });
+    await quiet();
+    assert.ok(!posts("Olga").some((text) => /Installing Python dependencies/i.test(text)), "the bootstrap is never posted as the agent's own words");
+    const trace = (await call(`/api/agents/${olga.id}/traces`)).data.find((item) => item.status === "error");
+    assert.match(trace.error, /429/);
+    assert.doesNotMatch(trace.error, /runtime failed to start/);
+  });
+
   test("when Hermes answers that the model gave it no content, the agent fails openly instead of saying that banner", async (t) => {
     await call("/api/state");
     assert.equal((await call(`/api/agents/${olga.id}`, { method: "PUT", body: { model: "hermes/test-model" } })).status, 200);

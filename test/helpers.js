@@ -885,6 +885,13 @@ const handle = async () => {
       if (argv.includes("--query-file")) process.exitCode = 1;
       return;
     }
+    // A runtime that prints only its Python bootstrap and exits 0, with the provider's
+    // real reason left in the usage report: what production showed as the agent's answer.
+    if (control.hermesBroken) {
+      if (usageFile) fs.writeFileSync(usageFile, JSON.stringify({ session_id: null, completed: false, failed: true, failure: control.hermesBroken }));
+      process.stdout.write("ermes runtime…\\n→ Installing Python dependencies…\\n✓ Installing Python dependencies\\n");
+      return;
+    }
     if (control.tool) {
       hermes.add({ role: "tool", content: record.output, tool_name: "mcp__cora__" + control.tool });
       hermes.add({ role: "assistant", content: answer, reasoning: control.hermesFinalThought || null });

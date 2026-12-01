@@ -689,15 +689,15 @@ export async function runHermes({ bin, model, system, prompt, mcp, toolNames, wo
     if (out.code !== 0 || /^hermes -z: agent failed/m.test(text) || /^hermes -z: agent failed/m.test(out.stderr)) {
       throw cliFailure(`hermes: ${(out.stderr || text).trim().slice(-240) || `exit ${out.code}`}`, out);
     }
+    let report = {};
+    try { report = JSON.parse(readFileSync(usageFile, "utf8")); } catch {}
+    // A provider's refusal (no credits, a bad key) comes back as the answer with exit 0:
+    // the report carries the real reason, and it is never said in the agent's name.
+    if (report.failed === true) throw new Error(`hermes: ${String(report.failure || text || `${model} failed`).slice(-240)}`);
     // The runtime's own bootstrap (its Python environment) is not the model's answer.
     if (/^ermes runtime|Installing Python dependencies/i.test(text)) {
       throw new Error("hermes: runtime failed to start (its Python environment did not come up)");
     }
-    let report = {};
-    try { report = JSON.parse(readFileSync(usageFile, "utf8")); } catch {}
-    // A provider's refusal (no credits, a bad key) comes back as the answer with exit 0:
-    // the report says the run failed, and that text is never said in the agent's name.
-    if (report.failed === true) throw new Error(`hermes: ${text.slice(-240) || `${model} failed`}`);
     // Hermes exits 0 and prints a banner when the model gave it nothing: that is a
     // failed turn, never something to say in the agent's name.
     if (!text || NO_REPLY.test(text)) throw new Error(`hermes: ${model} returned no content`);
