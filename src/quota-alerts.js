@@ -1,5 +1,5 @@
 const THRESHOLDS = [25, 5];
-const NAMES = { claude: "Claude", codex: "ChatGPT", grok: "Grok", muse: "Meta", gemini: "Gemini", kimi: "Kimi", qwen: "Qwen", ollama: "Ollama", deepseek: "DeepSeek" };
+const NAMES = { claude: "Claude", codex: "ChatGPT", grok: "Grok", muse: "Meta", gemini: "Gemini", kimi: "Kimi", qwen: "Qwen", mistral: "Mistral", ollama: "Ollama", deepseek: "DeepSeek" };
 const KINDS = {
   it: { session: "finestra di 5 ore", weekly: "limite settimanale", monthly: "limite mensile", custom: "limite", credits: "crediti" },
   en: { session: "5-hour window", weekly: "weekly limit", monthly: "monthly limit", custom: "limit", credits: "credits" },

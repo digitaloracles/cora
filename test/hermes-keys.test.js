@@ -256,7 +256,7 @@ test("the panel offers the Hermes ends and their keys, and the API keeps each pe
   panel.run(`window.__brain = brainPanel({ id: "ag_1", name: "Nico", model: "hermes/qwen3:14b", credentialId: "", subscriptionId: "", tools: true })`);
   panel.run(`document.getElementById("app").append(window.__brain.node)`);
   const ends = () => panel.app.querySelectorAll(".hermes-end").map((button) => button.textContent);
-  assert.deepEqual(ends(), ["Su questa macchina", "Ollama Cloud", "DeepSeek", "MartLLM"]);
+  assert.deepEqual(ends(), ["Su questa macchina", "Ollama Cloud", "DeepSeek", "MartLLM", "Mistral"]);
 
   panel.app.querySelectorAll(".hermes-end").find((button) => button.textContent === "DeepSeek").click();
   await new Promise((resolve) => setImmediate(resolve));

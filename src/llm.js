@@ -4,9 +4,9 @@ import { createHash, randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { runClaude, runCodex, runDeepSeek, runGemini, runGrok, runHermes, runKimi, runMuse, runPi, runQwen } from "./cli.js";
+import { runClaude, runCodex, runDeepSeek, runGemini, runGrok, runHermes, runKimi, runMistral, runMuse, runPi, runQwen } from "./cli.js";
 import { isSubscriptionProvider, subscriptionProviderOf } from "./harnesses.js";
-import { DEEPSEEK_CATALOG, HERMES_ENDS, HERMES_KEY_LABELS, hermesKeyBackend, hermesRemoteModel } from "./hermes-keys.js";
+import { DEEPSEEK_CATALOG, HERMES_ENDS, HERMES_KEY_LABELS, MISTRAL_CATALOG, hermesKeyBackend, hermesRemoteModel, mistralKeyModels } from "./hermes-keys.js";
 import { imageMime } from "./images.js";
 import { LOCAL_CATALOG, machineInfo, ollamaBinary, runOllamaSetup, setupState } from "./ollama-setup.js";
 import { routerUsage } from "./usage.js";
@@ -191,6 +191,7 @@ export const PROVIDERS = {
   gemini: "Gemini (abbonamento)",
   kimi: "Kimi (abbonamento)",
   qwen: "Qwen (abbonamento)",
+  mistral: "Mistral (abbonamento o chiave)",
   ollama: "Ollama Cloud",
   orcarouter: "OrcaRouter",
   hermes: "Hermes Agent",
@@ -318,6 +319,8 @@ const CLI_TRAITS = {
   muse: { vision: false, thinking: false },
   kimi: { vision: true, thinking: true },
   qwen: { vision: false, thinking: true },
+  // Vibe takes a text prompt: images reach the agent through its tools, as image parts of their results.
+  mistral: { vision: false, thinking: true },
 };
 
 function callId() {
@@ -342,7 +345,7 @@ export function onPath(bin) {
 }
 
 export class LLM {
-  constructor({ ollamaUrl, ollamaKey, orcaUrl = "https://api.orcarouter.ai/v1", orcaKey = "", claudeBin = "claude", codexBin = "codex", grokBin = "grok", museBin = "muse", geminiBin = "agy", kimiBin = "kimi", qwenBin = "qwen", piBin = "pi", grokHome = "", hermesBin = "hermes", hermesHome = "", hermesBaseUrl = "http://127.0.0.1:11434/v1", hermesEnds = null, deepseekBin = "dsh", deepseekKey = "", deepseekHome = "", martllmKey = "", cliWorkDir, bridge, codexModelsFile, subscriptions }) {
+  constructor({ ollamaUrl, ollamaKey, orcaUrl = "https://api.orcarouter.ai/v1", orcaKey = "", claudeBin = "claude", codexBin = "codex", grokBin = "grok", museBin = "muse", geminiBin = "agy", kimiBin = "kimi", qwenBin = "qwen", mistralBin = "vibe", piBin = "pi", grokHome = "", hermesBin = "hermes", hermesHome = "", hermesBaseUrl = "http://127.0.0.1:11434/v1", hermesEnds = null, deepseekBin = "dsh", deepseekKey = "", deepseekHome = "", martllmKey = "", mistralKey = "", cliWorkDir, bridge, codexModelsFile, subscriptions }) {
     this.hermes = { bin: hermesBin, home: hermesHome || join(homedir(), ".cora", "hermes-home"), baseUrl: String(hermesBaseUrl).replace(/\/$/, "") };
     const ollamaEnd = { ...HERMES_ENDS.ollama, ...(hermesEnds?.ollama || {}) };
     // A test (or a private endpoint) that only moves the catalog must check the key there too.
@@ -354,9 +357,12 @@ export class LLM {
       ollama: ollamaEnd,
       deepseek: { ...HERMES_ENDS.deepseek, ...(hermesEnds?.deepseek || {}) },
       martllm: { ...HERMES_ENDS.martllm, ...(hermesEnds?.martllm || {}) },
+      mistral: { ...HERMES_ENDS.mistral, ...(hermesEnds?.mistral || {}) },
     };
     // MartLLM's space key: Hermes runs its models with it, or with a person's own key.
     this.martllmKey = martllmKey;
+    // The space's Mistral API key: Hermes runs Mistral's models on it, unless the agent names a person's key.
+    this.mistralKey = mistralKey;
     // A person's own keys, sealed. Empty until the process that owns them attaches them.
     this.credentials = null;
     // DeepSeek Harness runs on the instance's own DeepSeek key, in a DSH_HOME of Cora's.
@@ -371,6 +377,7 @@ export class LLM {
     this.geminiBin = geminiBin;
     this.kimiBin = kimiBin;
     this.qwenBin = qwenBin;
+    this.mistralBin = mistralBin;
     this.piBin = piBin;
     // Grok's own home for the machine's login: Cora's MCP server lives in its config, never in the owner's.
     this.grokHome = grokHome || join(homedir(), ".cora", "grok-home");
@@ -498,6 +505,7 @@ export class LLM {
       gemini: onPath(this.geminiBin),
       kimi: onPath(this.kimiBin),
       qwen: onPath(this.qwenBin),
+      mistral: onPath(this.mistralBin),
       pi: onPath(this.piBin),
       ollama: Boolean(this.ollamaKey) || this.localOllama,
       // An Ollama on this machine is not an Ollama Cloud account: it lists the cloud
@@ -628,6 +636,7 @@ export class LLM {
     if (backend === "ollama") return this.ollamaKey || "";
     if (backend === "deepseek") return this.deepseek?.key || "";
     if (backend === "martllm") return this.martllmKey || "";
+    if (backend === "mistral") return this.mistralKey || "";
     return "";
   }
 
@@ -664,6 +673,8 @@ export class LLM {
     }
     const data = await response.json().catch(() => ({}));
     if (backend === "martllm") return martllmChatModels(data);
+    // Mistral lists every model with its capabilities: the chat models that call tools, one row each.
+    if (backend === "mistral") return mistralKeyModels(data, { minContext: HERMES_MIN_CONTEXT }).map(({ name, label, vision }) => ({ name, label, vision }));
     if (backend === "deepseek") {
       const ids = (data.data || []).map((model) => model.id).filter(Boolean);
       const names = ids.length ? ids : DEEPSEEK_MODELS.map((model) => model.name);
@@ -694,6 +705,7 @@ export class LLM {
     };
   }
 
+  /** The space's own key for a keyed end: Ollama Cloud's, DeepSeek's or Mistral's. */
   /**
    * The endpoint behind a Hermes model. `<router>/<model>` runs on that router with its
    * key; anything else runs on Hermes' own endpoint, which is this machine's Ollama.
@@ -730,6 +742,8 @@ export class LLM {
       kimi: () => KIMI_MODELS,
       // Qwen Code lists the models only for a signed-in account: none to guess before.
       qwen: () => [],
+      // So does Mistral Vibe: its catalog answers a key.
+      mistral: () => [],
     };
     const catalogs = await Promise.all(Object.keys(fallback).map(async (provider) => {
       if (!available[provider]) return [provider, []];
@@ -843,6 +857,15 @@ export class LLM {
             ...(model.context ? { context: model.context } : {}),
             ...(blocked ? { usable: false, reason: blocked } : {}) });
         }
+      }
+      // Mistral's models with tools: the ones the space key lists, else Mistral's own families.
+      let mistralListed = MISTRAL_CATALOG;
+      if (this.mistralKey) mistralListed = await this.listHermesKeyModels("mistral", this.mistralKey).catch(() => MISTRAL_CATALOG);
+      for (const model of mistralListed) {
+        const id = `hermes/mistral/${model.name}`;
+        if (seen.has(id)) continue;
+        seen.add(id);
+        models.push({ id, provider: "hermes", label: model.label, via: "Mistral", backend: "mistral", local: false, tools: true, vision: Boolean(model.vision), thinking: false });
       }
       for (const model of models.filter((item) => ROUTERS[item.provider])) {
         const id = `hermes/${model.provider}/${splitModel(model.id).name}`;
@@ -991,6 +1014,7 @@ export class LLM {
             gemini: { run: runGemini, bin: this.geminiBin },
             kimi: { run: runKimi, bin: this.kimiBin },
             qwen: { run: runQwen, bin: this.qwenBin },
+            mistral: { run: runMistral, bin: this.mistralBin },
           }[provider];
           const invoke = (authEnv, residentAuth) => cli.run({ bin: cli.bin, ...options, authEnv, residentAuth, home: this.grokHome,
             workDir: authEnv ? join(this.cliWorkDir, subscriptionId) : this.cliWorkDir });

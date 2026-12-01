@@ -9,11 +9,13 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { connectorForTool } from "./connectors/index.js";
 import { geminiSettings } from "./gemini-profile.js";
+import { mistralCheckKey, mistralKey } from "./mistral-auth.js";
+import { removeTree } from "./remove-tree.js";
 import { codexCredentialStore } from "./harnesses.js";
 import { deepSeekUsage, emptyMeter, mergeMeter } from "./usage.js";
 
 export const MCP_SCRIPT = fileURLToPath(new URL("./mcp-server.js", import.meta.url));
-const SECRET_ENV = ["DISCORD_BOT_TOKEN", "TELEGRAM_BOT_TOKEN", "SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "OLLAMA_API_KEY", "ORCAROUTER_API_KEY", "TYPESAFE_API_KEY", "SONIOX_API_KEY", "FISH_AUDIO_API_KEY", "DEEPSEEK_API_KEY", "MARTLLM_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "CORA_ADMIN_PASSWORD", "CORA_SESSION_KEY", "CORA_VAULT_KEY", "CORA_MAIL_REGISTRATION_TOKEN", "VAPID_KEY", "BRAIN_DATABASE_URL", "CORA_BRAIN_DATABASE_URL", "CORO_BRAIN_DATABASE_URL"];
+const SECRET_ENV = ["DISCORD_BOT_TOKEN", "TELEGRAM_BOT_TOKEN", "SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "OLLAMA_API_KEY", "ORCAROUTER_API_KEY", "TYPESAFE_API_KEY", "SONIOX_API_KEY", "FISH_AUDIO_API_KEY", "DEEPSEEK_API_KEY", "MARTLLM_API_KEY", "MISTRAL_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "CORA_ADMIN_PASSWORD", "CORA_SESSION_KEY", "CORA_VAULT_KEY", "CORA_MAIL_REGISTRATION_TOKEN", "VAPID_KEY", "BRAIN_DATABASE_URL", "CORA_BRAIN_DATABASE_URL", "CORO_BRAIN_DATABASE_URL"];
 const CODEX_CORA_INSTRUCTIONS = [
   "You are running inside Cora. Codex's read-only sandbox protects the local CLI host; its native shell, filesystem editing and browser tools are disabled.",
   "The mcp__cora tools are provided by Cora separately. When available, mcp__cora.shell executes on the agent's own Linux desktop, where files can be written and authorized remote connectors can be called. The local host sandbox does not make those connectors read-only.",
@@ -439,6 +441,166 @@ export async function runQwen({ bin, model, system, prompt, mcp, toolNames, work
       out: Number(usage.outputTokens) || 0,
     } };
   } finally { rmSync(directory, { recursive: true, force: true }); }
+}
+
+/** The levels Mistral Vibe's --thinking takes; which of them a model has, its catalog says (Cora clamps before the run). */
+const MISTRAL_THINKING = new Set(["off", "low", "medium", "high", "xhigh", "max"]);
+// Vibe retries a refused request for five minutes: a plan that ran out reaches Cora's next model sooner.
+const MISTRAL_RETRY_SECONDS = 30;
+
+const MISTRAL_CORA_INSTRUCTIONS = [
+  "## Cora's tools in Mistral Vibe",
+  "Cora's tools are the `mcp_cora` group: call them in `run_typescript` as `tools.mcp_cora.<tool>(args)`, reading a tool's details with `search_tool_functions` first when you are unsure of its arguments. Vibe's own file, shell and skill tools are switched off in this turn: use Cora's.",
+].join("\n");
+
+/**
+ * The settings of one Mistral Vibe run ($VIBE_HOME/config.toml). Only Cora's tools are let
+ * through (`enabled_tools`): under the auto-approve policy a tool that is not let through is
+ * refused, so Vibe's own file, shell, process and skill tools never run, and its TypeScript
+ * sandbox has no file system, process or network of its own. Cora's MCP server runs over stdio:
+ * Vibe 3.2 sometimes hangs closing an HTTP MCP session at startup. Updates, telemetry,
+ * connectors, subagents, project context and the commit signature are off.
+ */
+export function mistralConfig({ mcp = null, toolNames = [], timeoutMs = 600000 } = {}) {
+  const tools = Boolean(mcp && toolNames.length);
+  const lines = [
+    "include_project_context = false",
+    "include_commit_signature = false",
+    "enable_update_checks = false",
+    "enable_auto_update = false",
+    "enable_telemetry = false",
+    "enable_notifications = false",
+    "enable_connectors = false",
+    "enable_subagents = false",
+    "enable_background_processes = false",
+    // Vibe looks for its own skills too: Cora's skills reach the agent as Cora's tools.
+    'disabled_skills = ["*"]',
+    `enable_mcp = ${tools}`,
+    'outside_workdir = "deny"',
+    'enabled_tools = ["cora_*"]',
+    `api_retry_max_elapsed_time = ${MISTRAL_RETRY_SECONDS}`,
+    "",
+    "[session_logging]",
+    "generate_titles = false",
+    "",
+    "[experiments]",
+    "enable = false",
+  ];
+  if (tools) {
+    lines.push(
+      "",
+      "[[mcp_servers]]",
+      'name = "cora"',
+      'transport = "stdio"',
+      `command = ${tomlString(process.execPath)}`,
+      `args = [${tomlString(MCP_SCRIPT)}]`,
+      "startup_timeout_sec = 60",
+      `tool_timeout_sec = ${Math.max(60, Math.ceil(timeoutMs / 1000))}`,
+      "",
+      "[mcp_servers.env]",
+      `CORA_BRIDGE_URL = ${tomlString(mcp.url)}`,
+      `CORA_BRIDGE_TOKEN = ${tomlString(mcp.token)}`,
+    );
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+/**
+ * Why a Vibe run stopped, from the report it writes on every exit (`export.json`): its outcome,
+ * the error's code and words, and the tokens it used.
+ */
+export function mistralReport(directory) {
+  try {
+    const report = JSON.parse(readFileSync(join(directory, "export.json"), "utf8"));
+    return report && typeof report === "object" ? report : null;
+  } catch { return null; }
+}
+
+/** The words of a failed Vibe run, in a form Cora's chain reads: a refused key is an account to sign in again. */
+export function mistralFailure(report, out) {
+  const code = String(report?.error?.code || "");
+  const message = String(report?.error?.message || "").trim() || out.stderr.trim().split("\n").filter((line) => line && !/^Settings in your config/.test(line)).pop() || `exit ${out.code}`;
+  if (code === "invalid_api_key" || code === "model_unauthorized") return `mistral: not signed in, collega la subscription (${message.slice(0, 200)})`;
+  if (code === "usage_limit") return `mistral: usage limit reached (${message.slice(0, 200)})`;
+  return `mistral: ${message.slice(0, 240)}`;
+}
+
+/**
+ * One agent turn on Mistral Vibe, one-shot in headless mode (`vibe --prompt-file … --output
+ * streaming`). Each turn has a Vibe home of its own, gone when the turn ends: its config.toml,
+ * Cora's system prompt in place of Vibe's use-case instructions, and the account's key linked
+ * from the account's home (`.env`, where Vibe keeps it). An empty HOME keeps the owner's ~/.vibe,
+ * ~/.agents and skills out. The stream gives Vibe's history entries as each one completes:
+ * reasoning, tool effects and messages; the report it leaves in --output-dir gives the usage and,
+ * on a failure, why.
+ */
+export async function runMistral({ bin, model, system, prompt, mcp, toolNames, workDir, timeoutMs, onStep, effort = "", authEnv, residentAuth = false, signal }) {
+  if (!authEnv || (!authEnv.VIBE_HOME && !residentAuth)) throw new Error("subscription da collegare");
+  const account = authEnv.VIBE_HOME || join(homedir(), ".vibe");
+  if (!mistralKey(account)) throw new Error("mistral: not signed in, collega la subscription");
+  const directory = join(workDir, `mistral-${randomBytes(6).toString("hex")}`);
+  const home = join(directory, "home");
+  const vibeHome = join(directory, "vibe");
+  const cwd = join(directory, "work");
+  const outDir = join(directory, "out");
+  for (const folder of [home, vibeHome, cwd, outDir]) mkdirSync(folder, { recursive: true, mode: 0o700 });
+  symlinkSync(join(account, ".env"), join(vibeHome, ".env"));
+  writeFileSync(join(vibeHome, "config.toml"), mistralConfig({ mcp, toolNames, timeoutMs }), { mode: 0o600 });
+  const tools = Boolean(mcp && toolNames.length);
+  writeFileSync(join(directory, "system.md"), tools ? `${system}\n\n${MISTRAL_CORA_INSTRUCTIONS}` : system, { mode: 0o600 });
+  writeFileSync(join(directory, "prompt.md"), prompt, { mode: 0o600 });
+  const args = [
+    "--prompt-file", join(directory, "prompt.md"), "--output", "streaming",
+    "--system-prompt-file", join(directory, "system.md"), "--model", model,
+    "--auto-approve", "--output-dir", outDir,
+    ...(MISTRAL_THINKING.has(effort) ? ["--thinking", effort] : []),
+  ];
+  const env = {
+    HOME: home, VIBE_HOME: vibeHome,
+    PYTHON_KEYRING_BACKEND: "keyring.backends.null.Keyring",
+    VIBE_ENABLE_TELEMETRY: "false", VIBE_ENABLE_UPDATE_CHECKS: "false", VIBE_ENABLE_AUTO_UPDATE: "false",
+  };
+  const texts = textSteps(onStep);
+  let answer = null;
+  const onLine = (line) => {
+    const entry = JSON.parse(line);
+    if (!entry || typeof entry !== "object" || (entry.outcome && entry.outcome.type !== "committed")) return;
+    if (entry.type === "reasoning") {
+      const text = String(entry.text || "").trim();
+      if (text) onStep?.({ type: "thinking", text });
+    } else if (entry.type === "effect") {
+      // What it wrote before reaching for a tool was its reasoning, not the answer.
+      if (answer !== null) { texts.text(answer); answer = null; }
+      texts.flush();
+    } else if (entry.type === "message" && entry.role === "assistant") {
+      const text = (Array.isArray(entry.content) ? entry.content : []).filter((part) => part?.type === "text").map((part) => String(part.text || "")).join("");
+      if (!text.trim()) return;
+      if (answer !== null) texts.text(answer);
+      answer = text;
+    }
+  };
+  try {
+    const out = await run(bin, args, { cwd, timeoutMs, onLine, env, authEnv, signal });
+    signal?.throwIfAborted();
+    if (out.timedOut) throw cliFailure(`mistral: no answer within ${Math.round(timeoutMs / 1000)}s`, out);
+    const report = mistralReport(outDir);
+    if (out.code !== 0 || (report && report.outcome !== "finished")) {
+      let words = mistralFailure(report, out);
+      // A refused key shows as "Unknown model": without the account's catalog Vibe knows only its built-in models.
+      if (report?.outcome === "usage_error" && /unknown model/i.test(words)) {
+        const refused = await mistralCheckKey(mistralKey(account)).then(() => false, (error) => error.code === "MISTRAL_AUTH");
+        if (refused) words = "mistral: not signed in, collega la subscription (Mistral non accetta la chiave dell'account)";
+      }
+      throw cliFailure(words, out);
+    }
+    if (answer === null) throw cliFailure("mistral: returned no content", out);
+    texts.finish(answer);
+    const usage = report?.usage || {};
+    return { text: answer.trim(), usage: { in: Number(usage.input_tokens) || 0, out: Number(usage.output_tokens) || 0 } };
+  } finally {
+    // The account's key is a link: removing the run's home leaves the account's file in place.
+    removeTree(directory);
+  }
 }
 
 /** One agent turn on Claude Code with the owner's subscription; cora's tools arrive over MCP. */

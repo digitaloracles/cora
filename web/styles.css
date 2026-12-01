@@ -1106,6 +1106,13 @@ input.num { width: 92px; text-align: right; font-family: var(--mono); }
 .account-login .subscription-steps { margin-top: 12px; }
 .accounts-empty { margin: 0; padding: 14px 16px; border: 1px dashed var(--line); border-radius: var(--r-md); color: var(--muted); font-size: 13px; }
 .accounts-add { display: flex; flex-wrap: wrap; gap: 8px; }
+/* An account that is an API key (Mistral): the key form beside the browser sign-in. */
+.subscription-key { display: grid; gap: 10px; }
+.subscription-key .subscription-description a { display: inline-flex; align-items: center; gap: 4px; color: var(--amber); }
+.subscription-key .subscription-description a .ico { width: 13px; height: 13px; }
+.subscription-key .subscription-footer { justify-content: flex-end; }
+.account > .subscription-key, .accounts > .subscription-key { padding: 14px 16px; border: 1px dashed var(--line); border-radius: var(--r-md); background: color-mix(in srgb, var(--amber) 3%, transparent); }
+.account > .subscription-key { margin: 0 16px 14px; }
 @media (max-width: 480px) {
   .account-actions .btn:not(.only-icon) { width: 34px; padding: 0; }
   .account-actions .btn:not(.only-icon) span { display: none; }
