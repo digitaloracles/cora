@@ -28,6 +28,7 @@ that is not authorised for a connector does not even see its tool.
 | `higgsfield.js` | Higgsfield: the official remote MCP server (`mcp.higgsfield.ai/mcp`) with the owner's account, through OAuth on Higgsfield's Clerk with a dynamically registered public client, PKCE and refresh tokens; its catalog (over 200 tools) read on connection; the main tools are offered whole as `higgsfield_<name>`, the others through `higgsfield_tool_info` and `higgsfield_call`; pictures saved on the agent's computer. The MCP server takes no API key. |
 | `remote-mcp.js` | Shared JSON/SSE transport, sessions, recovery and image files for Lovable and Firecrawl. |
 | `lovable.js` | Lovable: the official MCP server (`mcp.lovable.dev`), reached by Cora as an MCP client with the owner's OAuth token; 31 `lovable_` actions (projects, the project agent's messages, diffs and files, knowledge, skills, database, deploy, analytics, uploads) and `lovable_mcp`. The account's workspaces are kept on the record; the owner picks a default one in the card, which tools use when the agent names none (`settle`, `dress`, `prepare` hooks). |
+| `ubercal.js` | Ubercal: the person's own ubercal (ubercal.fluxkit.dev) as an MCP server, with a dynamically registered public client and PKCE; its tools (`get_overview`, `list_events`, `find_free_time`, `list_bookings`, `list_google_calendars`, `create_event`, `sync_now`) become `ubercal_<name>`. The calendars are the ones already merged in Ubercal: no Google account is connected to Cora. |
 | `google.js` | Google: accounts connected through Cora's OAuth broker (`GoogleConnector`); 14 `gmail_` actions (send, reply, search, read, attachments, labels, archive, drafts) and `gmail_api`. |
 | `outlook.js` | Outlook: Microsoft accounts (Outlook.com, Hotmail, Microsoft 365) connected through Cora's broker on usecora.space; 12 `outlook_` actions on Microsoft Graph (search, read, conversations, send, reply, drafts, categories, flags, moves, folders, attachments) and `outlook_api`. |
 | `google-drive.js` | Google Drive on the same accounts: 16 `drive_` actions (search, file details, read as text, download and export, upload, create Docs/Sheets/Slides/text, rename/move/new version, folders, copy, trash, share/unshare, permissions, comments, shared drives) and `drive_api`. |
@@ -266,6 +267,17 @@ Official contracts: [MCP](https://docs.firecrawl.dev/mcp-server),
 [OAuth](https://docs.firecrawl.dev/oauth). OAuth tokens target the MCP resource,
 not the REST API. Keyless search/scrape/parse can verify the shared transport;
 account sign-in and paid tools still require an owner-authorized account check.
+
+## Ubercal
+
+`ubercal.js` reaches the person's own ubercal at `https://ubercal.fluxkit.dev/mcp`. Ubercal is
+its own OAuth authorization server: Cora registers a public client (`/oauth/register`), the owner
+signs in with Google on Ubercal and presses Allow, and Cora trades the code with PKCE and the MCP
+resource. The card shows the account `get_overview` names. Every Ubercal tool is offered whole as
+`ubercal_<name>`, with Ubercal's schema; names inside descriptions are rewritten to the agent's
+names. Ubercal already holds the Google grants of the calendars the person merged there, so
+agents read them, and add events to owned calendars through accounts that already let Ubercal add
+events, without Cora asking Google for anything. Disconnecting revokes the grant on Ubercal.
 
 ## Eärendil studio
 
