@@ -5091,6 +5091,7 @@ describe("talking with the agents", () => {
   test("called into a call from a thread: its jobs stay there unless a key is said aloud, and the call is read there without being posted", async () => {
     const FISCAL = "1599000000000000751";
     const NOT43 = "1599000000000000741";
+    discord.dispatch("THREAD_CREATE", { id: NOT43, guild_id: GUILD, parent_id: CHANNEL, type: 11, name: "NOT-43 voce dal vivo" });
     discord.dispatch("THREAD_CREATE", { id: FISCAL, guild_id: GUILD, parent_id: CHANNEL, type: 11, name: "Ricerca posizione fiscale sicura dal 2027" });
     await sleep(150);
     const prompts = [];
