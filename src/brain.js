@@ -158,7 +158,7 @@ export function asksToStop(text) {
 /** The account cannot answer at all (disconnected, refused, out of quota): another model may. */
 export function accountUnavailable(error) {
   if (!error || error.name === "AbortError") return false;
-  if (error.code === "GEMINI_QUOTA_EXHAUSTED") return true;
+  if (error.code === "GEMINI_QUOTA_EXHAUSTED" || error.code === "QWEN_QUOTA_EXHAUSTED") return true;
   return /subscription da collegare|collega la subscription|not logged in|unauthori[sz]ed|invalid.{0,20}(api.?key|token)|\b40[123]\b|quota|usage limit|rate.?limit|credit|insufficient balance/i.test(String(error.message || ""));
 }
 
@@ -1771,7 +1771,7 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
             error.harnessRecoveryChecked = true;
             controller.signal.throwIfAborted();
             trace.add({ type: "note", text: `Errore harness: ${String(error.message).slice(0, 1000)}`, harnessFailure: { code: error.code || "", exitCode: error.exitCode, signal: error.signal || "", timedOut: Boolean(error.timedOut) } });
-            if (recovered || !replace || halted || asked || blockedWork || error.name === "AbortError" || error.code === "GEMINI_QUOTA_EXHAUSTED" || (!touched && accountUnavailable(error))) throw error;
+            if (recovered || !replace || halted || asked || blockedWork || error.name === "AbortError" || error.code === "GEMINI_QUOTA_EXHAUSTED" || error.code === "QWEN_QUOTA_EXHAUSTED" || (!touched && accountUnavailable(error))) throw error;
             const evidence = trace.full();
             evidence.pendingTools = pendingTools.size;
             const decision = await this.harnessRecovery({ agent, error, trace: evidence }, controller.signal);

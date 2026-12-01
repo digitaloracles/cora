@@ -1,8 +1,8 @@
 const THRESHOLDS = [25, 5];
 const NAMES = { claude: "Claude", codex: "ChatGPT", grok: "Grok", muse: "Meta", gemini: "Gemini", kimi: "Kimi", qwen: "Qwen", ollama: "Ollama", deepseek: "DeepSeek" };
 const KINDS = {
-  it: { session: "finestra di 5 ore", weekly: "limite settimanale", monthly: "limite mensile", custom: "limite" },
-  en: { session: "5-hour window", weekly: "weekly limit", monthly: "monthly limit", custom: "limit" },
+  it: { session: "finestra di 5 ore", weekly: "limite settimanale", monthly: "limite mensile", custom: "limite", credits: "crediti" },
+  en: { session: "5-hour window", weekly: "weekly limit", monthly: "monthly limit", custom: "limit", credits: "credits" },
 };
 
 /**
@@ -62,10 +62,13 @@ export class QuotaAlerts {
     const sameDay = reset.toDateString() === new Date(this.now()).toDateString();
     const when = new Intl.DateTimeFormat(english ? "en-GB" : "it-IT", { timeZone: this.timezone, ...(sameDay ? {} : { weekday: "short", day: "numeric" }), hour: "2-digit", minute: "2-digit" }).format(reset);
     const percent = Math.max(0, Math.round(left));
+    // Qwen tells no percentage, only that the credits are used up.
+    const exhausted = window.state === "exhausted";
     this.notify({
       userId: this.ownerOf(record),
-      title: english ? `${name}: ${percent}% left` : `${name}: resta il ${percent}%`,
-      body: english ? `${words[window.kind] || words.custom} · resets ${when}` : `${words[window.kind] || words.custom} · si azzera ${sameDay ? "alle" : ""} ${when}`.replace(/\s+/g, " "),
+      title: exhausted ? (english ? `${name}: credits used up` : `${name}: crediti esauriti`) : english ? `${name}: ${percent}% left` : `${name}: resta il ${percent}%`,
+      body: (() => { const kind = exhausted && window.kind === "custom" ? words.credits : words[window.kind] || words.custom;
+        return english ? `${kind} · resets ${when}` : `${kind} · si azzera ${sameDay ? "alle" : ""} ${when}`.replace(/\s+/g, " "); })(),
       url: "/",
       tag: `quota-${record.id}-${window.id}`.slice(0, 64),
       data: { kind: "quota", subscriptionId: record.id, window: window.id, threshold },

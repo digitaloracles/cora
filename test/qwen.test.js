@@ -3,7 +3,10 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileS
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { qwenModelValue, qwenSettings, runQwen } from "../src/cli.js";
+import { QWEN_MAX_TOOLS, qwenModelValue, qwenQuotaOf, qwenSettings, qwenTools, runQwen } from "../src/cli.js";
+import { QuotaAlerts } from "../src/quota-alerts.js";
+import { parseSubscriptionUsage, qwenUsage } from "../src/subscription-usage.js";
+import { qwenQuotaMessage } from "../src/subscriptions.js";
 import { HARNESSES, subscriptionProviderOf } from "../src/harnesses.js";
 import { startCora } from "../src/main.js";
 import { qwenAccessToken, qwenAccount, qwenSaveLogin, qwenSignedIn } from "../src/qwen-auth.js";
@@ -52,6 +55,11 @@ process.stdin.on("data", (chunk) => {
       else if (params.configId === "reasoning_effort" && MODELS[model].reasoning.values.includes(params.value)) effort = params.value;
       else { send({ jsonrpc: "2.0", id, error: { code: -32602, message: "Invalid params: Unknown " + params.configId + ": " + params.value } }); continue; }
       send({ jsonrpc: "2.0", id, result: { configOptions: options() } });
+    } else if (method === "session/prompt" && params.prompt[0].text === "BROKEN") {
+      send({ jsonrpc: "2.0", id, error: { code: -32603, message: "Internal error", data: { details: "tools is invalid or too large" } } });
+    } else if (method === "session/prompt" && params.prompt[0].text === "QUOTA") {
+      const message = "You've used up your weekly credits. Your credits are expected to reset in 3 days and 4 hours. Please try again after the reset.";
+      send({ jsonrpc: "2.0", id, error: { code: -32603, message, data: { details: message, subscriptionQuota: { type: "subscription_quota", memberType: "pro", resetAt: 1798761600 } } } });
     } else if (method === "session/prompt") {
       const settings = JSON.parse(fs.readFileSync(process.env.QWEN_CODE_SYSTEM_SETTINGS_PATH, "utf8"));
       fs.writeFileSync(seen, JSON.stringify({ args: process.argv.slice(2), model, effort, prompt: params.prompt[0].text, system: fs.readFileSync(process.env.QWEN_SYSTEM_MD, "utf8"),
@@ -233,4 +241,107 @@ test("a Qwen account signs in with chat.qwen.ai's device code, says who it is, l
   assert.equal(run.qwenHome, profile);
   const usage = await request(`/api/subscriptions/${created.data.id}/usage`).catch(() => null);
   assert.ok(!usage || usage.status !== 500);
+});
+
+test("Qwen's quota is a state, from the plan and the refusal the CLI reports, never a percentage", () => {
+  assert.deepEqual(qwenQuotaOf({ type: "subscription_quota", memberType: "pro", resetAt: 1796083200, requestId: "r1" }), { memberType: "pro", resetsAt: "2026-12-01T00:00:00.000Z" });
+  assert.deepEqual(qwenQuotaOf({ type: "subscription_quota" }), { memberType: "", resetsAt: null });
+  assert.equal(qwenQuotaOf({ type: "other" }), null);
+  assert.equal(qwenQuotaOf(undefined), null);
+
+  const now = Date.parse("2026-11-28T10:00:00Z");
+  const available = parseSubscriptionUsage("qwen", qwenUsage({ plan: "pro", now }));
+  assert.deepEqual(available, [{ id: "credits", kind: "weekly", group: "", usedPercent: 0, resetsAt: null, minutes: null, state: "available", plan: "pro" }]);
+  const exhausted = parseSubscriptionUsage("qwen", qwenUsage({ plan: "pro", quota: { memberType: "pro", resetsAt: "2026-12-01T00:00:00.000Z" }, now }));
+  assert.deepEqual(exhausted, [{ id: "credits", kind: "weekly", group: "", usedPercent: 100, resetsAt: "2026-12-01T00:00:00.000Z", minutes: null, state: "exhausted", plan: "pro" }]);
+  assert.equal(parseSubscriptionUsage("qwen", qwenUsage({ plan: "pro", quota: { memberType: "pro", resetsAt: "2026-11-28T09:00:00.000Z" }, now }))[0].state, "available", "past its reset the credits are back");
+  assert.equal(qwenUsage({ plan: "", quota: { memberType: "", resetsAt: null }, now }).windows[0].kind, "custom", "a plan without a weekly limit");
+
+  assert.equal(qwenQuotaMessage({ quota: { memberType: "pro", resetsAt: "2026-12-01T00:00:00.000Z" }, language: "it", timezone: "Europe/Rome" }),
+    "L'abbonamento Qwen ha esaurito i crediti della settimana. Tornano il 1 dic 2026, 01:00 (Europe/Rome).");
+  assert.match(qwenQuotaMessage({ quota: { memberType: "", resetsAt: null }, language: "en" }), /^The Qwen subscription has used up its credits\. Qwen did not say when they come back\.$/);
+
+  // The owner hears it once per reset, as credits used up rather than "0% left".
+  const values = {}, notices = [], usage = { state: "ready", stale: false, windows: available };
+  const store = { settings: { language: "it" }, value: (key, fallback) => values[key] ?? fallback, setValue: (key, value) => { values[key] = value; } };
+  const alerts = new QuotaAlerts({ store, subscriptions: { list: () => [{ id: "sub_qwen", provider: "qwen", label: "", status: "ready" }], usage: { get: () => usage } },
+    notify: (notice) => { notices.push(notice); return Promise.resolve(); }, timezone: "Europe/Rome", now: () => now });
+  alerts.check(); assert.equal(notices.length, 0, "available credits never alert");
+  usage.windows = exhausted; alerts.check(); alerts.check();
+  assert.equal(notices.length, 1);
+  assert.equal(notices[0].title, "Qwen: crediti esauriti");
+  assert.match(notices[0].body, /^limite settimanale · si azzera (mar|lun) 1,? 01:00$/);
+});
+
+test("a Qwen turn refused for credits says when they come back, shows the account exhausted until then, and a turn that goes through clears it", async (t) => {
+  const home = tempHome();
+  const bins = mkdtempSync(join(tmpdir(), "cora-qwen-quota-"));
+  const qwen = fakeQwen(bins, join(bins, "seen.json"));
+  const api = qwenApi();
+  const app = startCora({ home, host: "127.0.0.1", port: 0, insecureCookies: true, adminPassword: "fixture-password", sessionKey: "fixture-session",
+    discordToken: "", telegramToken: "", ollamaKey: "", orcaKey: "", cloudUrl: "", cloudKey: "", cloudSpace: "",
+    claudeBin: "/missing/claude", codexBin: "/missing/codex", grokBin: "/missing/grok", museBin: "/missing/muse", geminiBin: "/missing/agy", piBin: "/missing/pi", kimiBin: "/missing/kimi", hermesBin: "/missing/hermes",
+    qwenBin: qwen, kimiFetch: api.fetchImpl, residentDirectories: { qwen: join(home, "no-resident-qwen") }, botTokenFor: () => "",
+    docker: fakeDocker().path, startBoxes: false, schedulerTickMs: 3600000, ownerInstructions: "/missing/instructions", sshAuthorizedKeys: "/missing/keys" });
+  await app.ready;
+  t.after(() => app.stop());
+  const base = `http://127.0.0.1:${app.server.address().port}`;
+  const login = await fetch(`${base}/api/login`, { method: "POST", headers: { "Content-Type": "application/json", "X-Cora": "1" }, body: JSON.stringify({ password: "fixture-password" }) });
+  const cookie = login.headers.get("set-cookie").split(";")[0];
+  const request = async (path, { method = "GET", body } = {}) => {
+    const response = await fetch(`${base}${path}`, { method, headers: { Cookie: cookie, "X-Cora": "1", "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
+    return { status: response.status, data: await response.json() };
+  };
+  const created = await request("/api/subscriptions", { method: "POST", body: { provider: "qwen", label: "Qwen" } });
+  await request(`/api/subscriptions/${created.data.id}/login`, { method: "POST" });
+  await waitFor(() => app.store.subscription(created.data.id).status === "ready", { what: "Qwen account ready" });
+  const id = created.data.id;
+  const credits = () => app.subscriptions.usage.get(id).windows[0];
+
+  await app.subscriptions.usage.refresh(id);
+  assert.deepEqual([app.subscriptions.usage.get(id).state, credits().state, credits().plan, credits().kind], ["ready", "available", "pro", "weekly"]);
+
+  const refused = await app.llm.runAgent({ model: "qwen/qwen4-max", subscriptionId: id, tools: [], system: "S", prompt: "QUOTA", timeoutMs: 15000 }).catch((error) => error);
+  assert.equal(refused.code, "QWEN_QUOTA_EXHAUSTED");
+  assert.match(refused.userMessage, /^L'abbonamento Qwen ha esaurito i crediti della settimana\. Tornano il /);
+  await waitFor(() => credits()?.state === "exhausted", { what: "Qwen shown exhausted" });
+  assert.equal(credits().resetsAt, "2027-01-01T00:00:00.000Z");
+  assert.equal(credits().usedPercent, 100);
+  const panel = await request(`/api/subscriptions/${id}/usage`);
+  assert.equal(panel.status, 200);
+  assert.equal(panel.data.windows[0].state, "exhausted");
+
+  const result = await app.llm.runAgent({ model: "qwen/qwen4-max", subscriptionId: id, tools: [], system: "S", prompt: "P", timeoutMs: 15000 });
+  assert.equal(result.text, "Ciao da Qwen");
+  await waitFor(() => credits()?.state === "available", { what: "Qwen shown available again" });
+  assert.equal(credits().resetsAt, null);
+});
+
+test("a Qwen turn declares at most 128 tools, Cora's own first, and tells the agent which ones it lacks", async () => {
+  const core = Array.from({ length: 100 }, (_, index) => `cora_tool_${index}`);
+  const connectors = [...Array.from({ length: 20 }, (_, index) => `linear_tool_${index}`), ...Array.from({ length: 20 }, (_, index) => `earendil_tool_${index}`)];
+  const mixed = [...connectors.slice(0, 10), ...core, ...connectors.slice(10)];
+  const fitted = qwenTools(mixed);
+  assert.equal(QWEN_MAX_TOOLS, 128);
+  assert.equal(fitted.names.length, 128);
+  assert.ok(core.every((name) => fitted.names.includes(name)), "every Cora tool stays");
+  assert.deepEqual(fitted.left, connectors.slice(28), "the connectors' last tools give way");
+  assert.deepEqual(fitted.names.slice(0, 10), connectors.slice(0, 10), "the order is kept");
+  assert.deepEqual(qwenTools(["say", "say", "remember"]), { names: ["say", "remember"], left: [] });
+
+  const dir = mkdtempSync(join(tmpdir(), "cora-qwen-tools-"));
+  const seen = join(dir, "seen.json");
+  const bin = fakeQwen(dir, seen);
+  const account = join(dir, "account");
+  await qwenSaveLogin(account, { access_token: "fixture-access-1", refresh_token: "fixture-refresh-1", expires_in: 3600 });
+  const options = { bin, model: "qwen4-max", system: "Sei Cora.", mcp: { url: "http://127.0.0.1:9", token: "fixture-token" }, workDir: join(dir, "work"), timeoutMs: 15000, authEnv: { PATH: process.env.PATH, QWEN_HOME: account } };
+  await runQwen({ ...options, prompt: "P", toolNames: mixed });
+  const run = JSON.parse(readFileSync(seen, "utf8"));
+  assert.equal(run.settings.mcpServers.cora.includeTools.length, 128);
+  assert.match(run.system, /^Sei Cora\.\n\n## Strumenti non disponibili in questo turno\nQwen accetta al massimo 128 strumenti per richiesta: in questo turno non hai earendil_tool_8, /);
+  await runQwen({ ...options, prompt: "P", toolNames: ["say"] });
+  assert.equal(JSON.parse(readFileSync(seen, "utf8")).system, "Sei Cora.", "nothing to say when they all fit");
+
+  // A refused request carries the API's own words, not only "Internal error".
+  await assert.rejects(runQwen({ ...options, prompt: "BROKEN", toolNames: ["say"] }), /^Error: qwen: Internal error: tools is invalid or too large$/);
 });

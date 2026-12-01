@@ -1020,7 +1020,7 @@ export class LLM {
       } catch (error) {
         runSignal?.throwIfAborted();
         const message = String(error.message || "");
-        if ((recoverHarness.getStore() && !BUSY.test(message)) || error.code === "GEMINI_QUOTA_EXHAUSTED" || attempt >= RETRIES || usedCount() || !TRANSIENT.test(message)) throw error;
+        if ((recoverHarness.getStore() && !BUSY.test(message)) || error.code === "GEMINI_QUOTA_EXHAUSTED" || error.code === "QWEN_QUOTA_EXHAUSTED" || attempt >= RETRIES || usedCount() || !TRANSIENT.test(message)) throw error;
         onStep?.({ type: "note", text: `${error.message} — riprovo (${attempt + 1}/${RETRIES}).` });
         await wait(RETRY_WAIT_MS * (attempt + 1));
       }

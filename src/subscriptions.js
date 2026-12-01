@@ -11,6 +11,7 @@ import { qwenAccount, qwenAuthorizeUrl, qwenDevice, qwenPoll, qwenSaveLogin } fr
 import { geminiQuotaMessage } from "./gemini-quota.js";
 import { nodeCli } from "./cli.js";
 import { VERSION } from "./version.js";
+import { qwenUsage } from "./subscription-usage.js";
 import { claudeEfforts, codexEfforts, grokEfforts, groupGeminiModels, museEfforts, qwenEfforts } from "./reasoning.js";
 
 const LOGIN_MS = 10 * 60 * 1000;
@@ -160,6 +161,23 @@ class CodexAccount {
 }
 
 /** The database selects an identity; the official CLI owns its protected credentials. */
+/** Where the last "credits used up" of a Qwen account is kept, until its reset or a turn that goes through. */
+const qwenQuotaKey = (id) => `qwenQuota:${id}`;
+
+/** What an agent says when its Qwen subscription refuses a turn: the plan's credits are used up, and when they come back. */
+export function qwenQuotaMessage({ quota, language = "it", timezone = "UTC" }) {
+  const english = language === "en";
+  const weekly = ["lite", "plus", "pro"].includes(String(quota?.memberType || "").toLowerCase());
+  const parts = [english ? `The Qwen subscription has used up its ${weekly ? "weekly " : ""}credits.` : `L'abbonamento Qwen ha esaurito i crediti${weekly ? " della settimana" : ""}.`];
+  if (quota?.resetsAt && Number.isFinite(Date.parse(quota.resetsAt))) {
+    let reset;
+    try { reset = new Intl.DateTimeFormat(english ? "en-GB" : "it-IT", { dateStyle: "medium", timeStyle: "short", timeZone: timezone }).format(new Date(quota.resetsAt)); }
+    catch { timezone = "UTC"; reset = new Date(quota.resetsAt).toISOString().slice(0, 16).replace("T", " "); }
+    parts.push(english ? `They come back on ${reset} (${timezone}).` : `Tornano il ${reset} (${timezone}).`);
+  } else parts.push(english ? "Qwen did not say when they come back." : "Qwen non ha indicato quando tornano.");
+  return parts.join(" ");
+}
+
 export class Subscriptions {
   constructor({ store, claudeBin, codexBin, grokBin = "grok", museBin = "muse", geminiBin = "agy", kimiBin = "kimi", qwenBin = "qwen", piBin = "pi", timezone = "UTC", residentDirectories = {}, ownerScoped = false, emit = () => {}, fetchImpl = null }) {
     this.fetchImpl = fetchImpl;
@@ -598,7 +616,12 @@ export class Subscriptions {
       } finally { signal?.removeEventListener("abort", abort); await rpc.close(); }
     }
     if (record.provider === "claude" && !await this.readClaude(record, signal)) throw unavailable("AUTH_REQUIRED");
-    if (record.provider === "pi" || record.provider === "qwen") throw unavailable("UNSUPPORTED");
+    if (record.provider === "pi") throw unavailable("UNSUPPORTED");
+    if (record.provider === "qwen") {
+      const account = await this.readQwen(record).catch(() => { throw unavailable(); });
+      if (!account) throw unavailable("AUTH_REQUIRED");
+      return qwenUsage({ plan: account.plan || record.plan, quota: this.store.value(qwenQuotaKey(id), null), now: Date.now() });
+    }
     if (record.provider === "kimi") {
       try { return await kimiUsage(this.kimiHome(record), { fetchImpl: this.fetchImpl || fetch }); }
       catch (error) { throw unavailable(error.code === "KIMI_AUTH" ? "AUTH_REQUIRED" : "UNAVAILABLE"); }
@@ -1069,8 +1092,20 @@ export class Subscriptions {
       signal?.throwIfAborted();
       if (provider === "claude" && !await this.readClaude(record, signal)) throw new Error("Claude: not logged in, collega la subscription");
       signal?.throwIfAborted();
-      return await execute(this.environment(record), Boolean(record.resident));
+      const result = await execute(this.environment(record), Boolean(record.resident));
+      if (provider === "qwen" && this.store.value(qwenQuotaKey(id), null)) {
+        // A turn went through: the credits are back, whatever the last refusal said.
+        this.store.setValue(qwenQuotaKey(id), null);
+        void this.usage?.recheck(id).catch(() => {});
+      }
+      return result;
     } catch (error) {
+      if (provider === "qwen" && error.code === "QWEN_QUOTA_EXHAUSTED") {
+        this.store.setValue(qwenQuotaKey(id), { ...error.quota, at: new Date().toISOString() });
+        error.message = qwenQuotaMessage({ quota: error.quota, language: this.store.settings.language, timezone: this.timezone });
+        error.userMessage = error.message;
+        void this.usage?.recheck(id).catch(() => {});
+      }
       if (provider === "gemini" && error.code === "GEMINI_QUOTA_EXHAUSTED") {
         signal?.throwIfAborted();
         let usage;
