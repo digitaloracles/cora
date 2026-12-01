@@ -1822,18 +1822,18 @@ const PI_PLACES = {
   chatgpt: ["ChatGPT", "I modelli del tuo abbonamento ChatGPT, con un account Pi collegato a ChatGPT.", "chip"],
 };
 
-function brainPanel(agent) {
+function brainPanel(link, { primary = false, onChange = () => {} } = {}) {
   const fallback = S.data.settings.defaultModel || "";
-  let harness = harnessOf(agent.model || fallback);
+  let harness = harnessOf(link.model || (primary ? fallback : ""));
   let place = "";
-  let chosen = agent.model || "";
+  let chosen = link.model || "";
   let hardware = null;
   let problem = "";
   // "" is the space key. A key_* id is the person's own key for that endpoint.
   // null means the person has not chosen yet: their own key if they have one, otherwise the space key.
   const keyChoice = { ollama: null, deepseek: null };
-  const startedOn = keyBackendOf(agent.model);
-  if (startedOn) keyChoice[startedOn] = agent.credentialId || "";
+  const startedOn = keyBackendOf(link.model);
+  if (startedOn) keyChoice[startedOn] = link.credentialId || "";
   const remoteModels = { ollama: [], deepseek: [] };
   const remoteStamp = { ollama: "", deepseek: "" };
   let remoteNote = "";
@@ -1841,16 +1841,16 @@ function brainPanel(agent) {
   let draftLabel = "";
   const addOpen = { ollama: false, deepseek: false };
   // The key the agent runs on now, as saved: "" the space key, a key_* id its own, null not on this endpoint.
-  const savedKey = (backend) => (startedOn === backend ? agent.credentialId || "" : null);
+  const savedKey = (backend) => (startedOn === backend ? link.credentialId || "" : null);
   let modelQuery = "";
   let queryFocused = false;
   const modelInput = h("input", { type: "hidden", name: "model", value: chosen });
-  const hostInput = h("input", { type: "hidden", name: "ollamaHost", value: agent.ollamaHost || "" });
+  const hostInput = h("input", { type: "hidden", name: "ollamaHost", value: link.ollamaHost || "" });
   const custom = h("input", {
     type: "text", name: "modelCustom", autocomplete: "off", autocapitalize: "off", spellcheck: "false",
     placeholder: "provider/modello, es. orcarouter/deepseek/deepseek-v4.1-flash",
   });
-  const subscription = subscriptionPicker(agent.subscriptionId);
+  const subscription = subscriptionPicker(link.subscriptionId);
   const harnessInput = h("div", { class: "harness-pick", role: "radiogroup", "aria-label": "Harness" });
   const harnessHint = h("small", { class: "muted" });
   const right = h("div", { class: "stack-sm brain-side" });
@@ -1877,8 +1877,8 @@ function brainPanel(agent) {
 
   /** The model a harness opens on: the agent's own if it belongs here, else the first that works. */
   const opening = (key) => {
-    if (agent.model && harnessOf(agent.model) === key && usableModel(agent.model)) return agent.model;
-    if (fallback && harnessOf(fallback) === key && usableModel(fallback)) return "";
+    if (link.model && harnessOf(link.model) === key && usableModel(link.model)) return link.model;
+    if (primary && fallback && harnessOf(fallback) === key && usableModel(fallback)) return "";
     for (const where of ["local", "cloud"]) {
       const first = modelsOf(key, where).find((model) => model.tools !== false && model.usable !== false);
       if (first) return first.id;
@@ -1954,9 +1954,9 @@ function brainPanel(agent) {
   }
 
   function defaultRow({ quiet = false } = {}) {
-    // The default belongs to one harness and to one side: offering it anywhere else
-    // is how "Predefinito (Ollama Cloud)" ended up under Claude Code.
-    if (!fallback || harnessOf(fallback) !== harness || placeOfModel(fallback) !== place) return null;
+    // The default belongs to the principal, and to one harness and one side: offering it
+    // to a reserve, or elsewhere, is how "Predefinito (Ollama Cloud)" ended up under Claude Code.
+    if (!primary || !fallback || harnessOf(fallback) !== harness || placeOfModel(fallback) !== place) return null;
     const known = S.data.models.find((item) => item.id === fallback) || { id: fallback, usable: false, reason: MISSING_MODEL };
     return modelRow({ ...known, id: "", label: tr("Predefinito dell'istanza") }, {
       subtitle: modelLabel(fallback), selected: !chosen, quiet,
@@ -2396,6 +2396,20 @@ function brainPanel(agent) {
     })))];
   }
 
+  // The link carries what this editor chose, so the line above it and the twin check stay true.
+  let committed = null;
+  function commit() {
+    const typed = custom.value.trim();
+    const next = typed || chosen;
+    link.model = next;
+    link.subscriptionId = typed ? "" : subscription.value();
+    link.credentialId = credentialFor(next);
+    link.ollamaHost = hostInput.value;
+    const key = JSON.stringify([next, link.subscriptionId, link.credentialId, link.ollamaHost]);
+    if (committed !== null && key !== committed) onChange();
+    committed = key;
+  }
+
   function drawRight() {
     const out = [];
     if (harness === "cora" && !harnessReady(harness)) {
@@ -2414,6 +2428,7 @@ function brainPanel(agent) {
       if (problem) out.push(h("p", { class: "notice warn", role: "alert" }, icon("alert"), h("span", {}, problem)));
       out.push(...(place === "local" ? localSide() : spaceKeySide(place)));
       right.replaceChildren(...out.filter(Boolean));
+      commit();
       return;
     }
     if (!harnessReady(harness)) {
@@ -2486,6 +2501,7 @@ function brainPanel(agent) {
     if (!keyedHermes || custom.value.trim()) out.push(h("details", { class: "brain-custom" }, h("summary", {}, tr("Scrivi tu l'id del modello")),
       h("div", { class: "stack-sm" }, custom, h("small", { class: "muted" }, "Se lo scrivi, vince su quello scelto qui sopra."))));
     right.replaceChildren(...out.filter(Boolean));
+    commit();
   }
 
   const loadHardware = () => api("/api/hardware").then(async (data) => {
@@ -2503,7 +2519,7 @@ function brainPanel(agent) {
     if (harness === "cora" && !harnessReady(harness)) problem = tr("L'harness di Cora non ha ancora un modello: collega Ollama o salva una chiave qui sopra.");
     else if (!harnessReady(harness)) problem = tr("{harness} non è installato su questa macchina: scegli un altro harness.", { harness: tr(HARNESSES[harness].label) });
     else if (typed) problem = harnessOf(typed) === harness ? "" : tr("L'id scritto appartiene a un altro harness.");
-    else if (!chosen && !(fallback && harnessOf(fallback) === harness && usableModel(fallback))) problem = tr("Scegli un modello: quello predefinito dell'istanza non gira con questo harness.");
+    else if (!chosen && !(primary && fallback && harnessOf(fallback) === harness && usableModel(fallback))) problem = tr("Scegli un modello: quello predefinito dell'istanza non gira con questo harness.");
     else if (chosen && !usableModel(chosen) && !chosen.startsWith("ollama/") && !chosen.startsWith("hermes/") && !chosen.startsWith("pi/")) problem = tr("Questo modello non è disponibile su questa macchina.");
     else if (accountOf(harness, place).provider && !SUBSCRIPTION_HARNESSES.includes(harness) && (harness === "pi" ? piPlaceOf : hermesPlaceOf)(typed || chosen) !== place) problem = tr("Scegli uno dei modelli di questo account.");
     else problem = hermesKeyProblem(typed || chosen);
@@ -2539,10 +2555,11 @@ function brainPanel(agent) {
   return {
     node,
     validate,
-    model: () => custom.value.trim() || chosen || fallback,
+    model: () => custom.value.trim() || chosen || (primary ? fallback : ""),
     onModel: (watch) => modelWatchers.push(watch),
     subscriptionId: () => subscription.value(),
     credentialId: () => credentialFor(custom.value.trim() || chosen),
+    ollamaHost: () => hostInput.value,
   };
 }
 
@@ -2714,19 +2731,20 @@ function chainAccount(modelId, subscriptionId = "", credentialId = "") {
   return "";
 }
 
-/** The harnesses a fallback can run on here: the ones installed, Cora's own when it has a model. */
-const chainHarnesses = () => Object.keys(HARNESSES).filter((key) => (key === "cora" ? (S.data.models || []).some((model) => harnessOf(model.id) === "cora") : harnessReady(key)));
-
 /**
  * The agent's models as a chain: the first answers; when it hits a limit or fails, even halfway
- * through a task, the next one takes over from what was already done. A link that is set
- * collapses to one line; Aggiungi riserva opens a new one: first the harness, then the model.
+ * through a task, the next one takes over from what was already done. Every link — the principal
+ * included — opens on the same editor: same harness, same places, same models, same accounts.
  */
-function modelChain(agent, brain) {
+function modelChain(agent) {
   const FALLBACKS = 4;
-  const links = (agent.fallbacks || []).map((entry) => ({ ...entry, open: false }));
+  const fallback = S.data.settings.defaultModel || "";
   let primaryOpen = !agent.model;
+  const primary = { model: agent.model || "", subscriptionId: agent.subscriptionId || "", credentialId: agent.credentialId || "", ollamaHost: agent.ollamaHost || "", editor: null };
+  const links = (agent.fallbacks || []).map((entry) => ({ model: entry.model || "", subscriptionId: entry.subscriptionId || "", credentialId: entry.credentialId || "", ollamaHost: entry.ollamaHost || "", open: false, editor: null }));
   const box = h("div", { class: "model-chain", role: "list", "aria-label": tr("Catena dei modelli") });
+  const watchers = [];
+
   const summary = (index, key, modelId, account, extra = []) => h("span", { class: "chain-summary" },
     h("span", { class: "chain-n", "aria-hidden": "true" }, String(index + 1)),
     harnessMark(key),
@@ -2736,94 +2754,125 @@ function modelChain(agent, brain) {
     ...extra);
   const toggle = (open, label) => h("span", { class: `chain-toggle${open ? " open" : ""}`, "aria-hidden": "true", title: tr(label) }, icon("next"));
 
-  const primary = h("div", { class: "chain-link primary", role: "listitem" });
-  const drawPrimary = () => {
-    const modelId = brain.model();
-    const head = h("button", { type: "button", class: "chain-head", "aria-expanded": String(primaryOpen), onclick: () => { primaryOpen = !primaryOpen; drawPrimary(); } },
-      summary(0, harnessOf(modelId), modelId, chainAccount(modelId, brain.subscriptionId(), brain.credentialId()), [badge("Principale", "on")]),
-      toggle(primaryOpen, primaryOpen ? "Chiudi" : "Modifica"));
-    brain.node.hidden = !primaryOpen;
-    primary.replaceChildren(head, h("div", { class: "chain-body", hidden: !primaryOpen }, brain.node));
+  // A change inside any editor redraws the chain around it: the line, the account and the twin check.
+  const changed = () => { draw(); for (const watch of watchers) watch(); };
+  const editorFor = (entry, isPrimary) => (entry.editor || (entry.editor = brainPanel(entry, { primary: isPrimary, onChange: changed })));
+
+  /** What a link holds right now: its open editor if it has one, else what was saved. */
+  const infoOf = (entry, isPrimary) => (entry.editor
+    ? { model: entry.editor.model(), subscriptionId: entry.editor.subscriptionId(), credentialId: entry.editor.credentialId() }
+    : { model: entry.model || (isPrimary ? fallback : ""), subscriptionId: entry.subscriptionId || "", credentialId: entry.credentialId || "" });
+  const keyOf = (entry, isPrimary) => { const info = infoOf(entry, isPrimary); return `${info.model}|${info.subscriptionId}|${info.credentialId}`; };
+  const twinOf = (entry) => {
+    const key = keyOf(entry, false);
+    if (key === "||") return "";
+    if (keyOf(primary, true) !== "||" && key === keyOf(primary, true)) return "principal";
+    return links.some((other) => other !== entry && keyOf(other, false) === key) ? "chain" : "";
   };
-  brain.onModel(() => { if (!primaryOpen) drawPrimary(); });
+
+  const primaryLink = h("div", { class: "chain-link primary", role: "listitem" });
+  const drawPrimary = () => {
+    const info = infoOf(primary, true);
+    const editor = primaryOpen ? editorFor(primary, true) : null;
+    const head = h("button", { type: "button", class: "chain-head", "aria-expanded": String(primaryOpen), onclick: () => { primaryOpen = !primaryOpen; draw(); } },
+      summary(0, harnessOf(info.model), info.model, chainAccount(info.model, info.subscriptionId, info.credentialId), [badge("Principale", "on")]),
+      toggle(primaryOpen, primaryOpen ? "Chiudi" : "Modifica"));
+    primaryLink.replaceChildren(head, ...(primaryOpen ? [h("div", { class: "chain-body" },
+      editor.node,
+      h("div", { class: "chain-done" }, btn(tr("Fatto"), { icon: "check", cls: "sm", onclick: () => { primaryOpen = false; draw(); } })))] : []));
+  };
 
   const fallbackLink = (entry, index) => {
-    const key = harnessOf(entry.model);
+    const info = infoOf(entry, false);
     const node = h("div", { class: `chain-link${entry.open ? " open" : ""}`, role: "listitem" });
     const remove = btn("", { icon: "trash", cls: "ghost sm only-icon", title: tr("Togli questa riserva"), onclick: () => { links.splice(index, 1); draw(); } });
     remove.setAttribute("aria-label", tr("Togli la riserva {number}", { number: index + 1 }));
     const up = index ? h("button", { type: "button", class: "btn ghost sm only-icon", title: tr("Prima nella catena"), "aria-label": tr("Sposta prima la riserva {number}", { number: index + 1 }), onclick: () => { links.splice(index - 1, 0, links.splice(index, 1)[0]); draw(); } }, icon("arrowUp")) : null;
     const head = h("div", { class: "chain-row" },
       h("button", { type: "button", class: "chain-head", "aria-expanded": String(entry.open), onclick: () => { entry.open = !entry.open; draw(); } },
-        summary(index + 1, key, entry.model, chainAccount(entry.model, entry.subscriptionId, entry.credentialId)),
+        summary(index + 1, harnessOf(info.model), info.model, chainAccount(info.model, info.subscriptionId, info.credentialId)),
         toggle(entry.open, entry.open ? "Chiudi" : "Modifica")),
       h("span", { class: "chain-actions" }, up, remove));
-    node.append(head);
-    if (!entry.open) return node;
-    const harnesses = chainHarnesses();
-    const chips = h("div", { class: "chain-harnesses", role: "radiogroup", "aria-label": tr("Harness della riserva {number}", { number: index + 1 }) },
-      ...harnesses.map((each) => h("button", { type: "button", role: "radio", class: `chain-harness${each === key ? " on" : ""}`, "aria-checked": String(each === key), title: harnessName(each), onclick: () => {
-        if (each === key) return;
-        const first = (S.data.models || []).find((model) => harnessOf(model.id) === each && model.tools !== false && model.usable !== false);
-        Object.assign(entry, { model: first?.id || "", subscriptionId: "", credentialId: "" });
-        draw();
-      } }, harnessMark(each), h("span", {}, tr(HARNESSES[each].label)))));
-    const models = modelSelect(`fallback${index}`, entry.model, { allowDefault: false, harness: key });
-    models.removeAttribute("name");
-    models.setAttribute("aria-label", tr("Modello della riserva {number}", { number: index + 1 }));
-    models.addEventListener("change", () => { Object.assign(entry, { model: models.value, subscriptionId: "", credentialId: "" }); draw(); });
-    const account = entry.model ? brainAccountSelect(entry.model, entry, tr("Account della riserva {number}", { number: index + 1 })) : null;
-    account?.addEventListener("change", () => { Object.assign(entry, brainAccountChange(entry.model, account.value, true)); draw(); });
-    const others = (S.data.subscriptions || []).filter((item) => item.provider === String(entry.model).split("/")[0] && !item.resident).length;
-    const keyOf = (item) => `${item.model}|${item.subscriptionId || ""}|${item.credentialId || ""}`;
-    const twin = keyOf(entry) === keyOf({ model: brain.model(), subscriptionId: brain.subscriptionId(), credentialId: brain.credentialId() })
-      ? tr("È uguale al principale: scegli un altro account o un altro modello.")
-      : links.some((item, at) => at < index && keyOf(item) === keyOf(entry)) ? tr("È già nella catena: scegli un altro account o un altro modello.") : "";
-    node.append(h("div", { class: "chain-body" },
-      h("div", { class: "chain-step" }, h("span", { class: "label" }, "1 · Harness"), chips),
-      h("div", { class: "chain-step" }, h("span", { class: "label" }, "2 · Modello"), searchSelect(models, { placeholder: "Cerca un modello" })),
-      account ? h("div", { class: "chain-step" }, h("span", { class: "label" }, "3 · Account"), searchSelect(account, { placeholder: "Cerca un account" }),
-        CLI_NAMES[String(entry.model).split("/")[0]] && !others ? h("small", { class: "muted" }, tr("Per un secondo account collegalo in Impostazioni → Abbonamenti.")) : null) : null,
-      twin ? h("p", { class: "notice warn", role: "alert" }, icon("alert"), h("span", {}, twin)) : null,
-      h("div", { class: "chain-done" }, btn("Fatto", { icon: "check", cls: "sm", disabled: !entry.model || Boolean(twin), onclick: () => { entry.open = false; draw(); } }))));
+    if (!entry.open) { node.append(head); return node; }
+    const twin = twinOf(entry);
+    const hint = twin === "principal" ? tr("È uguale al principale: scegli un altro account o un altro modello.")
+      : twin ? tr("È già nella catena: scegli un altro account o un altro modello.") : "";
+    node.replaceChildren(head, h("div", { class: "chain-body" },
+      editorFor(entry, false).node,
+      hint ? h("p", { class: "notice warn", role: "alert" }, icon("alert"), h("span", {}, hint)) : null,
+      h("div", { class: "chain-done" }, btn(tr("Fatto"), { icon: "check", cls: "sm", disabled: !info.model || Boolean(twin), onclick: () => { entry.open = false; draw(); } }))));
     return node;
   };
 
-  const draw = () => {
-    const rows = links.map(fallbackLink);
+  function draw() {
+    drawPrimary();
+    const rows = links.map((entry, index) => fallbackLink(entry, index));
     const add = links.length < FALLBACKS ? btn("Aggiungi riserva", { icon: "plus", cls: "ghost chain-add", onclick: () => {
       for (const link of links) link.open = false;
-      const own = brain.model();
-      // Another account of the same harness first, as Seb chains them; else the first other model that works.
+      const own = infoOf(primary, true).model || fallback;
       const provider = String(own).split("/")[0];
-      const taken = new Set([brain.subscriptionId(), ...links.map((link) => link.subscriptionId)].filter(Boolean));
+      const taken = new Set([primary.subscriptionId, ...links.map((link) => link.subscriptionId)].filter(Boolean));
       const account = CLI_NAMES[provider] && (S.data.subscriptions || []).find((item) => item.provider === provider && !item.resident && !taken.has(item.id));
       const other = (S.data.models || []).find((model) => model.id !== own && model.tools !== false && model.usable !== false);
-      links.push(account ? { model: own, subscriptionId: account.id, credentialId: "", open: true } : { model: other ? other.id : own, subscriptionId: "", credentialId: "", open: true });
+      links.push(account ? { model: own, subscriptionId: account.id, credentialId: "", ollamaHost: "", open: true, editor: null } : { model: other ? other.id : own, subscriptionId: "", credentialId: "", ollamaHost: "", open: true, editor: null });
       draw();
     } }) : null;
-    box.replaceChildren(primary, ...rows, ...(add ? [add] : []));
-  };
-  drawPrimary();
+    box.replaceChildren(primaryLink, ...rows, ...(add ? [add] : []));
+  }
   draw();
   const node = h("div", { class: "stack-sm" },
     h("p", { class: "muted chain-hint" }, tr("Il primo risponde. Se va in limite o in errore, anche a metà lavoro, passa al successivo con quello che è già stato fatto.")),
     box);
   return {
     node,
-    open: () => { primaryOpen = true; drawPrimary(); },
-    fallbacks: () => links.filter((link) => link.model).map(({ model, subscriptionId = "", credentialId = "" }) => ({ model, subscriptionId, credentialId })),
+    model: () => infoOf(primary, true).model,
+    effectiveModel: () => infoOf(primary, true).model,
+    ollamaHost: () => (primary.editor ? primary.editor.ollamaHost() : primary.ollamaHost || ""),
+    subscriptionId: () => infoOf(primary, true).subscriptionId,
+    credentialId: () => infoOf(primary, true).credentialId,
+    onModel: (watch) => watchers.push(watch),
+    fallbacks: () => {
+      const seen = new Set([keyOf(primary, true)]);
+      const out = [];
+      for (const link of links) {
+        const info = infoOf(link, false);
+        if (!info.model) continue;
+        const key = `${info.model}|${info.subscriptionId}|${info.credentialId}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        out.push({ model: info.model, subscriptionId: info.subscriptionId, credentialId: info.credentialId });
+      }
+      return out;
+    },
+    /** Every open editor must be able to think before the form is saved. */
+    validate: () => {
+      for (const [entry, isPrimary] of [[primary, true], ...links.map((link) => [link, false])]) {
+        if (!entry.editor) {
+          if (isPrimary && !entry.model && !fallback) {
+            primaryOpen = true;
+            draw();
+            return editorFor(primary, true).validate();
+          }
+          continue;
+        }
+        if (!entry.editor.validate()) {
+          if (isPrimary) primaryOpen = true; else entry.open = true;
+          draw();
+          return false;
+        }
+      }
+      return true;
+    },
   };
 }
 
 function brainTab(agent) {
-  const brain = brainPanel(agent);
-  const effort = effortSelect(agent, brain.model);
-  brain.onModel(effort.refresh);
-  const chain = modelChain(agent, brain);
+  const chain = modelChain(agent);
+  const effort = effortSelect(agent, chain.effectiveModel);
+  chain.onModel(effort.refresh);
   const model = panel({ icon: "chip", title: "Modello e account", hint: "Prima l'harness, poi il modello. Le riserve prendono il suo posto quando si ferma." }, chain.node);
   const effortPick = searchSelect(effort.select, { placeholder: "Cerca un livello" });
-  brain.onModel(effortPick.refresh);
+  chain.onModel(effortPick.refresh);
   const reasoning = panel({ icon: "spark", title: "Ragionamento", hint: "Quanto pensa prima di rispondere: più alto è più accurato ma più lento." }, setRows(
     setRow("Livello", effort.note, effortPick)));
   const computer = panel({ icon: "monitor", title: "Computer" }, setRows(
@@ -2841,13 +2890,13 @@ function brainTab(agent) {
   workspace.querySelector(".email-workspace-detail").append(form);
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
-    if (!brain.validate()) { chain.open(); workspace.selectSection("modello"); return; }
+    if (!chain.validate()) { workspace.selectSection("modello"); return; }
     const data = new FormData(form);
     const body = {
-      model: pickedModel(data, "model"),
-      ollamaHost: data.get("ollamaHost") || "",
-      subscriptionId: brain.subscriptionId(),
-      credentialId: brain.credentialId(),
+      model: chain.model(),
+      ollamaHost: chain.ollamaHost(),
+      subscriptionId: chain.subscriptionId(),
+      credentialId: chain.credentialId(),
       fallbacks: chain.fallbacks(),
       tools: form.elements.tools.checked,
       effort: data.get("effort"),
