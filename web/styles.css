@@ -3478,3 +3478,91 @@ img.ico.brand-logo { object-fit: contain; stroke: none; -webkit-user-drag: none;
   .meet-roll-row > .code-line, .meet-roll-row > .meet-roll-missing { grid-column: 1 / -1; }
   .meet-cal-list li { grid-template-columns: minmax(0, 1fr); gap: 2px; }
 }
+
+/* The agent's model chain (Cervello › Modello e account): one line per link, open to edit. */
+.model-chain { display: grid; gap: 8px; min-width: 0; }
+.chain-hint { margin: 0; font-size: 13px; line-height: 1.5; }
+.chain-link { min-width: 0; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--panel); }
+.chain-link.primary { border-color: var(--amber-line); }
+.chain-row { display: flex; align-items: center; gap: 4px; padding-right: 6px; min-width: 0; }
+.chain-head { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; padding: 8px 10px; background: none; border: 0; border-radius: var(--r-md); color: inherit; font: inherit; text-align: left; cursor: pointer; }
+.chain-head:hover { background: color-mix(in srgb, var(--amber) 4%, transparent); }
+.chain-head:focus-visible { outline: 2px solid var(--amber); outline-offset: -2px; }
+.chain-summary { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; }
+.chain-n { flex: none; width: 22px; height: 22px; display: grid; place-items: center; border-radius: 50%; border: 1px solid var(--line-strong); font: 600 11px/1 var(--mono); color: var(--amber); }
+.chain-summary .harness-mark { width: 28px; height: 28px; border-radius: 8px; }
+.chain-summary .harness-mark .brand-logo { width: 17px; height: 17px; }
+.chain-summary .harness-mark img { width: 20px; height: 20px; }
+.chain-text { display: grid; gap: 1px; flex: 1; min-width: 0; }
+.chain-text b { font: 700 14px/1.3 var(--body); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chain-text small { color: var(--muted); font: 400 12px/1.3 var(--body); overflow-wrap: anywhere; }
+.chain-summary .badge { flex: none; }
+.chain-toggle { flex: none; display: grid; place-items: center; width: 24px; height: 24px; color: var(--faint); }
+.chain-toggle .ico { width: 16px; height: 16px; transform: rotate(90deg); transition: transform .15s; }
+.chain-toggle.open .ico { transform: rotate(-90deg); }
+.chain-actions { display: flex; gap: 2px; flex: none; }
+.chain-link > .chain-head { width: 100%; }
+.chain-body { display: grid; gap: 12px; padding: 4px 12px 12px; border-top: 1px solid var(--line); padding-top: 12px; min-width: 0; }
+.chain-body[hidden] { display: none; }
+.chain-step { display: grid; gap: 6px; min-width: 0; }
+.chain-step select { width: 100%; min-width: 0; }
+.chain-harnesses { display: flex; flex-wrap: wrap; gap: 6px; }
+.chain-harness { display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 10px 0 4px; border: 1px solid var(--line); border-radius: 999px; background: var(--panel); color: inherit; font: 600 13px/1 var(--body); cursor: pointer; }
+.chain-harness .harness-mark { width: 26px; height: 26px; border-radius: 50%; }
+.chain-harness .harness-mark .brand-logo { width: 15px; height: 15px; }
+.chain-harness .harness-mark img { width: 18px; height: 18px; }
+.chain-harness:hover { border-color: var(--line-strong); }
+.chain-harness.on { border-color: var(--amber); background: var(--amber-wash); box-shadow: 0 0 0 1px var(--amber) inset; }
+.chain-harness:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; }
+.chain-done { display: flex; justify-content: flex-end; }
+.model-chain > .chain-add { justify-self: start; }
+/* Compact pickers inside the chain: the harness cards are one line, the model rows and the account card tighter. */
+.model-chain .harness-grid { grid-template-columns: repeat(auto-fill, minmax(156px, 1fr)); gap: 6px; }
+.model-chain .harness-option { gap: 6px; padding: 6px 8px; box-shadow: none; }
+.model-chain .harness-option.on { box-shadow: 0 0 0 1px var(--amber) inset; }
+.model-chain .harness-choice { gap: 8px; }
+.model-chain .harness-mark { width: 28px; height: 28px; border-radius: 8px; }
+.model-chain .harness-mark .brand-logo { width: 17px; height: 17px; }
+.model-chain .harness-mark img { width: 20px; height: 20px; }
+.model-chain .harness-mark b { font-size: 14px; }
+.model-chain .harness-choice-text small { display: none; }
+.model-chain .harness-choice-text b { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.model-chain .harness-group { gap: 6px; }
+.harness-later > summary { cursor: pointer; color: var(--muted); font: 600 12px/1.2 var(--body); padding: 4px 0; }
+.harness-later[open] > summary { margin-bottom: 6px; }
+.model-chain .row-link.model-row { padding: 7px 10px; }
+.model-chain .model-row .row-title { font-size: 14px; }
+.model-chain .subscription-content { padding: 12px 14px; gap: 10px; }
+.model-chain .subscription-head h3 { font-size: 15px; }
+.model-chain .subscription-mark { width: 32px; height: 32px; border-radius: 9px; }
+.model-chain .subscription-mark .ico { width: 18px; height: 18px; }
+.model-chain .subscription-identity { padding: 8px 0; }
+.model-chain .subscription-footer .btn { min-height: 34px; padding-top: 6px; padding-bottom: 6px; }
+@media (prefers-reduced-motion: reduce) { .chain-toggle .ico { transition: none; } }
+/* A list with its search always on top (searchSelect): replaces a native select, which stays hidden as the value. */
+.search-select { position: relative; min-width: 0; }
+.search-select > select[hidden] { display: none; }
+.search-select-button { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; height: 44px; padding: 0 10px 0 12px; background: var(--well); border: 1px solid var(--line); border-radius: var(--r-md); color: var(--text); font: inherit; font-size: 15px; text-align: left; cursor: pointer; transition: border-color .15s, box-shadow .15s; }
+.search-select-button:hover:not(:disabled) { border-color: var(--line-strong); }
+.search-select-button:focus-visible, .search-select.open .search-select-button { outline: none; border-color: var(--amber); box-shadow: 0 0 0 3px var(--amber-glow); }
+.search-select-button:disabled { opacity: .45; cursor: not-allowed; }
+.search-select-value { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.search-select-button > .ico { flex: none; width: 16px; height: 16px; color: var(--faint); transform: rotate(90deg); transition: transform .15s; }
+.search-select.open .search-select-button > .ico { transform: rotate(-90deg); }
+.search-select-pop { position: absolute; z-index: 40; left: 0; right: 0; top: calc(100% + 6px); display: grid; gap: 6px; padding: 8px; background: var(--panel); border: 1px solid var(--line-strong); border-radius: var(--r-md); box-shadow: 0 12px 32px var(--shade), 0 1px 0 var(--hi) inset; }
+.search-select-pop[hidden] { display: none; }
+.search-select-pop .search-select-input { height: 38px; font-size: 14px; }
+.search-select-list { max-height: 280px; overflow-y: auto; overscroll-behavior: contain; display: grid; gap: 1px; }
+.search-select-group { padding: 8px 8px 4px; color: var(--muted); font: 600 11.5px/1.2 var(--body); }
+.search-select-option { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 6px 8px; border-radius: var(--r-sm); font-size: 14px; line-height: 1.3; cursor: pointer; overflow-wrap: anywhere; }
+.search-select-option > span { flex: 1; min-width: 0; }
+.search-select-option > .ico { flex: none; width: 15px; height: 15px; color: var(--amber); }
+.search-select-option.active { background: var(--amber-wash); }
+.search-select-option.on { font-weight: 600; }
+.search-select-option[aria-disabled="true"] { opacity: .45; cursor: not-allowed; }
+.search-select-none { margin: 0; padding: 8px; color: var(--muted); font-size: 13px; }
+@media (min-width: 900px) { .search-select-button { height: 40px; font-size: 14px; } }
+@media (prefers-reduced-motion: reduce) { .search-select-button, .search-select-button > .ico { transition: none; } }
+.search-select-pop { min-width: max(100%, 240px); }
+.set-row .search-select { min-width: 200px; }
+.set-row .search-select-pop { left: auto; right: 0; }

@@ -42,6 +42,7 @@ const AGENT_FIELDS = {
   subscriptionId: str("Subscription that runs the model (sub_…), from cora_subscriptions_list; empty for the space's."),
   credentialId: str("Your own API key (key_…) for Hermes on Ollama Cloud or DeepSeek, from cora_credentials_list; empty for the space key."),
   ollamaHost: str("Ollama server URL for local models, from cora_hardware."),
+  fallbacks: list("Up to 4 fallbacks tried in order when the agent's model hits a limit or fails, even mid-task: any harness, several accounts of one harness allowed.", obj("Fallback", { model: str("Model id (harness/model)"), subscriptionId: str("sub_… of that harness; empty for the server's account"), credentialId: str("key_…") })),
   effort: { type: "string", enum: EFFORTS, description: "Reasoning effort, in the harness's own words; the levels each model takes are its efforts in the models list (an unsupported one moves to the nearest)." },
   think: bool("Show and use extended thinking where supported."),
   tools: bool("Give the agent its computer and tools."),

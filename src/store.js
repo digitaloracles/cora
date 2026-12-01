@@ -340,6 +340,8 @@ export function sanitizeAgent(input, previous = {}, { avatarBase = "" } = {}) {
     model: checkModel(merged.model),
     subscriptionId: cleanText(merged.subscriptionId, 80).trim(),
     credentialId: /^key_[a-f0-9]{12}$/.test(String(merged.credentialId || "")) ? String(merged.credentialId) : "",
+    // Who takes over, in order, when its own model hits a limit or fails: any harness, any account.
+    fallbacks: cleanBrainBackups(merged.fallbacks, AGENT_FALLBACKS),
     ownerId: owners[0] || "",
     ownerIds: owners,
     coOwnerIds: [...new Set((Array.isArray(merged.coOwnerIds) ? merged.coOwnerIds : []).map(id => cleanText(id, 160).trim()).filter(id => id && id !== merged.brainOwnerId))].slice(0, 20),
@@ -370,6 +372,8 @@ export function sanitizeAgent(input, previous = {}, { avatarBase = "" } = {}) {
   };
   // A model with no key of its own does not keep one hanging off it.
   if (!modelKeyBackend(agent.model)) agent.credentialId = "";
+  const own = `${agent.model}|${agent.subscriptionId}|${agent.credentialId}`;
+  agent.fallbacks = agent.fallbacks.filter((entry) => `${entry.model}|${entry.subscriptionId}|${entry.credentialId}` !== own);
   return { ...agent, ...avatarFields(agent, avatarBase) };
 }
 
@@ -380,6 +384,7 @@ const AGENT_ID = /^ag_[0-9a-f]{12}$/;
 const SUBSCRIPTION_ID = /^sub_[a-f0-9]{12}$/;
 const CREDENTIAL_ID = /^key_[a-f0-9]{12}$/;
 const BRAIN_BACKUPS = 3;
+const AGENT_FALLBACKS = 4;
 
 function cleanAccountId(value, pattern) {
   const id = String(value || "").trim();
@@ -387,7 +392,7 @@ function cleanAccountId(value, pattern) {
 }
 
 /** The librarian's backup models, in the order they are tried; an entry without a model is dropped. */
-function cleanBrainBackups(list) {
+function cleanBrainBackups(list, limit = BRAIN_BACKUPS) {
   const seen = new Set();
   const backups = [];
   for (const entry of Array.isArray(list) ? list : []) {
@@ -398,7 +403,7 @@ function cleanBrainBackups(list) {
     if (seen.has(key)) continue;
     seen.add(key);
     backups.push(backup);
-    if (backups.length === BRAIN_BACKUPS) break;
+    if (backups.length === limit) break;
   }
   return backups;
 }
@@ -427,13 +432,13 @@ export function decisionChain(settings) {
 }
 
 /**
- * The models an agent's reply is tried on: its own first, then the space's backups
- * (the brain's, then the decision maker's), each model and account once.
+ * The models an agent's reply is tried on: its own first, then its own fallbacks, then the
+ * space's backups (the brain's, then the decision maker's), each model and account once.
  */
 export function replyChain(settings, agent) {
   const own = { model: agent?.model || settings.defaultModel || "", subscriptionId: agent?.subscriptionId || "", credentialId: agent?.credentialId || "", own: true };
   const seen = new Set();
-  return [own, ...(settings.brainBackups || []), ...(settings.decisionBackups || [])].filter((entry) => {
+  return [own, ...(agent?.fallbacks || []), ...(settings.brainBackups || []), ...(settings.decisionBackups || [])].filter((entry) => {
     const key = `${entry.model}|${entry.subscriptionId || ""}|${entry.credentialId || ""}`;
     if (!entry.model || seen.has(key)) return false;
     seen.add(key);
@@ -1045,6 +1050,25 @@ CREATE INDEX IF NOT EXISTS thread_sessions_channel ON thread_sessions(channel_id
     if (!record || record.provider !== backend) throw new ValidationError("chiave incompatibile con il modello");
   }
 
+  /** Each fallback names an account of its own harness, or none (the server's); it may be signed out now and in later. */
+  checkAgentFallbacks(agent, previous = {}) {
+    const before = new Set((previous.fallbacks || []).map((entry) => `${entry.model}|${entry.subscriptionId}|${entry.credentialId}`));
+    agent.fallbacks.forEach((entry, index) => {
+      if (before.has(`${entry.model}|${entry.subscriptionId}|${entry.credentialId}`)) return;
+      const problem = (text) => new ValidationError(`riserva ${index + 1}: ${text}`);
+      const provider = subscriptionProviderOf(entry.model) || entry.model.split("/")[0];
+      if (entry.subscriptionId) {
+        const subscription = this.subscription(entry.subscriptionId);
+        if (!subscription || subscription.provider !== provider || (subscription.resident && !this.settings.useResidentSubscriptions)) throw problem("account incompatibile con il modello");
+        if (provider === "pi" && subscription.service !== entry.model.split("/")[1]) throw problem("account incompatibile con il modello");
+      }
+      if (entry.credentialId) {
+        const record = this.credential(entry.credentialId);
+        if (!record || record.provider !== modelKeyBackend(entry.model)) throw problem("chiave incompatibile con il modello");
+      }
+    });
+  }
+
   checkAgentSubscription(agent, { unchanged = false } = {}) {
     const model = agent.model || this.settings.defaultModel;
     const provider = subscriptionProviderOf(model) || model.split("/")[0];
@@ -1120,6 +1144,7 @@ CREATE INDEX IF NOT EXISTS thread_sessions_channel ON thread_sessions(channel_id
     if (agent.core) this.assertContentWriteAllowed();
     this.checkAgentSubscription(agent);
     this.checkAgentCredential(agent);
+    this.checkAgentFallbacks(agent);
     if (this.cachedAgents.some((other) => other.name.toLowerCase() === agent.name.toLowerCase())) {
       throw new ValidationError("an agent with this name already exists");
     }
@@ -1136,6 +1161,7 @@ CREATE INDEX IF NOT EXISTS thread_sessions_channel ON thread_sessions(channel_id
     if (agent.core !== previous.core) this.assertContentWriteAllowed();
     this.checkAgentSubscription(agent, { unchanged: (agent.subscriptionId || "") === (previous.subscriptionId || "") && (agent.model || this.settings.defaultModel).split("/")[0] === (previous.model || this.settings.defaultModel).split("/")[0] });
     this.checkAgentCredential(agent);
+    this.checkAgentFallbacks(agent, previous);
     if (this.cachedAgents.some((other) => other.id !== id && other.name.toLowerCase() === agent.name.toLowerCase())) {
       throw new ValidationError("an agent with this name already exists");
     }

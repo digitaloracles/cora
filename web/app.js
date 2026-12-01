@@ -292,6 +292,7 @@ const ICONS = {
   copy: '<rect x="8.5" y="8.5" width="12" height="12" rx="2"/><path d="M15.5 8.5V5a1.5 1.5 0 0 0-1.5-1.5H5A1.5 1.5 0 0 0 3.5 5v9A1.5 1.5 0 0 0 5 15.5h3.5"/>',
   terminal: '<rect x="2.5" y="4" width="19" height="16" rx="2"/><path d="m7 9 3 3-3 3M12.5 15H17"/>',
   upgrade: '<circle cx="12" cy="12" r="9"/><path d="M12 16.5v-9M8 11l4-4 4 4"/>',
+  arrowUp: '<path d="M12 19V5M6 11l6-6 6 6"/>',
   bell: '<path d="M6 9.5a6 6 0 0 1 12 0c0 6 2.5 7.5 2.5 7.5h-17S6 15.5 6 9.5z"/><path d="M10 20.5a2.2 2.2 0 0 0 4 0"/>',
   ask: '<circle cx="12" cy="12" r="9"/><path d="M9.6 9.3a2.5 2.5 0 0 1 4.8.9c0 1.7-2.4 2.3-2.4 3.8M12 17.2v.01"/>',
 };
@@ -1907,7 +1908,7 @@ function brainPanel(agent) {
     // Cora's own harness is part of Cora: never shown as missing, only as waiting for a model.
     const builtIn = key === "cora";
     return h("div", { class: `harness-option${on ? " on" : ""}${ready || builtIn ? "" : " missing"}${installing ? " installing" : ""}`, "data-harness": key },
-      h("button", { type: "button", class: "harness-choice", role: "radio", "aria-checked": String(on), onclick: () => chooseHarness(key) },
+      h("button", { type: "button", class: "harness-choice", role: "radio", "aria-checked": String(on), title: [tr(HARNESSES[key].label), maker, builtIn ? tr("integrato") : version].filter(Boolean).join(" · "), onclick: () => chooseHarness(key) },
         harnessMark(key),
         h("span", { class: "harness-choice-text" },
           h("b", {}, tr(HARNESSES[key].label)),
@@ -1926,7 +1927,9 @@ function brainPanel(agent) {
     const group = (label, list) => list.length
       ? h("div", { class: "harness-group" }, h("span", { class: "harness-group-label" }, tr(label), h("span", { class: "harness-count" }, String(list.length))), h("div", { class: "harness-grid" }, ...list.map(harnessCard)))
       : null;
-    harnessInput.replaceChildren(...[group("Pronti su questa macchina", ready), group("Non ancora pronti", missing)].filter(Boolean));
+    const later = group("Non ancora pronti", missing);
+    harnessInput.replaceChildren(...[group("Pronti su questa macchina", ready),
+      later ? h("details", { class: "harness-later", open: missing.includes(harness) ? "" : null }, h("summary", {}, tr("Altri harness ({count})", { count: missing.length })), later) : null].filter(Boolean));
     harnessHint.textContent = tr(HARNESSES[harness].hint);
   }
 
@@ -2601,13 +2604,228 @@ function effortSelect(agent, modelOf = () => agent.model || S.data.settings.defa
   return { select, note, refresh: draw };
 }
 
+/**
+ * A list to pick from with its search always on top, in place of a native select (which stays,
+ * hidden, as the value and its change event). Groups keep their names; the keyboard moves through
+ * what the search leaves, Enter picks, Escape closes.
+ */
+let searchSelectCount = 0;
+function searchSelect(select, { placeholder = "Cerca" } = {}) {
+  const id = `ss-${++searchSelectCount}`;
+  const value = h("span", { class: "search-select-value" });
+  const button = h("button", { type: "button", class: "search-select-button", "aria-haspopup": "listbox", "aria-expanded": "false", "aria-controls": `${id}-list` }, value, icon("next"));
+  if (select.getAttribute("aria-label")) button.setAttribute("aria-label", select.getAttribute("aria-label"));
+  const input = h("input", { type: "search", class: "search-select-input", placeholder, "aria-label": "Cerca", autocomplete: "off", autocapitalize: "off", spellcheck: "false", role: "combobox", "aria-controls": `${id}-list`, "aria-expanded": "true" });
+  const list = h("div", { class: "search-select-list", role: "listbox", id: `${id}-list` });
+  const pop = h("div", { class: "search-select-pop", hidden: true }, input, list);
+  const wrap = h("div", { class: "search-select" }, button, pop);
+  select.hidden = true;
+  select.tabIndex = -1;
+  select.after(wrap);
+  wrap.prepend(select);
+  let items = [];
+  let active = -1;
+  const sync = () => {
+    value.textContent = select.selectedOptions[0]?.textContent || "";
+    button.disabled = select.disabled;
+  };
+  const highlight = () => items.forEach((entry, index) => {
+    entry.node.classList.toggle("active", index === active);
+    if (index === active) { input.setAttribute("aria-activedescendant", entry.node.id); entry.node.scrollIntoView({ block: "nearest" }); }
+  });
+  const close = (focus = true) => {
+    pop.hidden = true;
+    button.setAttribute("aria-expanded", "false");
+    wrap.classList.remove("open");
+    document.removeEventListener("pointerdown", outside, true);
+    if (focus) button.focus();
+  };
+  const choose = (option) => {
+    if (option.disabled) return;
+    const changed = select.value !== option.value;
+    select.value = option.value;
+    sync();
+    close();
+    if (changed) select.dispatchEvent(new Event("change", { bubbles: true }));
+  };
+  const draw = () => {
+    const terms = input.value.toLowerCase().split(/\s+/).filter(Boolean);
+    const hits = (option, group) => terms.every((term) => `${option.textContent} ${option.value} ${group}`.toLowerCase().includes(term));
+    list.replaceChildren();
+    items = [];
+    for (const child of select.children) {
+      const group = child.tagName === "OPTGROUP" ? child.label : "";
+      const shown = (group ? [...child.children] : [child]).filter((option) => hits(option, group));
+      if (!shown.length) continue;
+      if (group) list.append(h("div", { class: "search-select-group", role: "presentation" }, raw(group)));
+      for (const option of shown) {
+        const node = h("div", { id: `${id}-${items.length}`, role: "option", class: `search-select-option${option.selected ? " on" : ""}`, "aria-selected": String(option.selected), "aria-disabled": option.disabled ? "true" : null,
+          onpointerdown: (event) => event.preventDefault(), onclick: () => choose(option) }, h("span", {}, raw(option.textContent)), option.selected ? icon("check") : null);
+        items.push({ node, option });
+        list.append(node);
+      }
+    }
+    if (!items.length) list.append(h("p", { class: "search-select-none" }, "Nessun risultato."));
+    active = Math.max(0, items.findIndex((entry) => entry.option.selected));
+    if (terms.length) active = Math.max(0, items.findIndex((entry) => !entry.option.disabled));
+    highlight();
+  };
+  const outside = (event) => { if (!wrap.contains(event.target)) close(false); };
+  const open = () => {
+    if (select.disabled) return;
+    input.value = "";
+    pop.hidden = false;
+    wrap.classList.add("open");
+    button.setAttribute("aria-expanded", "true");
+    draw();
+    input.focus();
+    document.addEventListener("pointerdown", outside, true);
+  };
+  button.addEventListener("click", () => (pop.hidden ? open() : close()));
+  button.addEventListener("keydown", (event) => { if (["ArrowDown", "ArrowUp"].includes(event.key)) { event.preventDefault(); open(); } });
+  input.addEventListener("input", draw);
+  input.addEventListener("keydown", (event) => {
+    const step = (by) => {
+      if (!items.length) return;
+      let next = active;
+      do { next = (next + by + items.length) % items.length; } while (items[next].option.disabled && next !== active);
+      active = next;
+      highlight();
+    };
+    if (event.key === "ArrowDown") { event.preventDefault(); step(1); }
+    else if (event.key === "ArrowUp") { event.preventDefault(); step(-1); }
+    else if (event.key === "Enter") { event.preventDefault(); if (items[active]) choose(items[active].option); }
+    else if (event.key === "Escape") { event.preventDefault(); close(); }
+    else if (event.key === "Tab") close(false);
+  });
+  sync();
+  wrap.refresh = sync;
+  return wrap;
+}
+
+/** Who a link of the chain runs on, in words: the account's email, the server's, or the key. */
+function chainAccount(modelId, subscriptionId = "", credentialId = "") {
+  const provider = String(modelId || "").split("/")[0];
+  if (CLI_NAMES[provider]) {
+    const record = (S.data.subscriptions || []).find((item) => item.id === subscriptionId);
+    return record ? record.email || record.label : tr("Account del server");
+  }
+  if (keyBackendOf(modelId)) return credentialId ? (S.data.credentials || []).find((item) => item.id === credentialId)?.label || credentialId : tr("Chiave dello space");
+  return "";
+}
+
+/** The harnesses a fallback can run on here: the ones installed, Cora's own when it has a model. */
+const chainHarnesses = () => Object.keys(HARNESSES).filter((key) => (key === "cora" ? (S.data.models || []).some((model) => harnessOf(model.id) === "cora") : harnessReady(key)));
+
+/**
+ * The agent's models as a chain: the first answers; when it hits a limit or fails, even halfway
+ * through a task, the next one takes over from what was already done. A link that is set
+ * collapses to one line; Aggiungi riserva opens a new one: first the harness, then the model.
+ */
+function modelChain(agent, brain) {
+  const FALLBACKS = 4;
+  const links = (agent.fallbacks || []).map((entry) => ({ ...entry, open: false }));
+  let primaryOpen = !agent.model;
+  const box = h("div", { class: "model-chain", role: "list", "aria-label": tr("Catena dei modelli") });
+  const summary = (index, key, modelId, account, extra = []) => h("span", { class: "chain-summary" },
+    h("span", { class: "chain-n", "aria-hidden": "true" }, String(index + 1)),
+    harnessMark(key),
+    h("span", { class: "chain-text" },
+      h("b", {}, raw(String(modelId ? modelLabel(modelId, { short: true }).split(" · ").slice(1).join(" · ") || modelId : tr("Predefinito dell'istanza")))),
+      h("small", {}, raw([tr(HARNESSES[key]?.label || key), account].filter(Boolean).join(" · ")))),
+    ...extra);
+  const toggle = (open, label) => h("span", { class: `chain-toggle${open ? " open" : ""}`, "aria-hidden": "true", title: tr(label) }, icon("next"));
+
+  const primary = h("div", { class: "chain-link primary", role: "listitem" });
+  const drawPrimary = () => {
+    const modelId = brain.model();
+    const head = h("button", { type: "button", class: "chain-head", "aria-expanded": String(primaryOpen), onclick: () => { primaryOpen = !primaryOpen; drawPrimary(); } },
+      summary(0, harnessOf(modelId), modelId, chainAccount(modelId, brain.subscriptionId(), brain.credentialId()), [badge("Principale", "on")]),
+      toggle(primaryOpen, primaryOpen ? "Chiudi" : "Modifica"));
+    brain.node.hidden = !primaryOpen;
+    primary.replaceChildren(head, h("div", { class: "chain-body", hidden: !primaryOpen }, brain.node));
+  };
+  brain.onModel(() => { if (!primaryOpen) drawPrimary(); });
+
+  const fallbackLink = (entry, index) => {
+    const key = harnessOf(entry.model);
+    const node = h("div", { class: `chain-link${entry.open ? " open" : ""}`, role: "listitem" });
+    const remove = btn("", { icon: "trash", cls: "ghost sm only-icon", title: tr("Togli questa riserva"), onclick: () => { links.splice(index, 1); draw(); } });
+    remove.setAttribute("aria-label", tr("Togli la riserva {number}", { number: index + 1 }));
+    const up = index ? h("button", { type: "button", class: "btn ghost sm only-icon", title: tr("Prima nella catena"), "aria-label": tr("Sposta prima la riserva {number}", { number: index + 1 }), onclick: () => { links.splice(index - 1, 0, links.splice(index, 1)[0]); draw(); } }, icon("arrowUp")) : null;
+    const head = h("div", { class: "chain-row" },
+      h("button", { type: "button", class: "chain-head", "aria-expanded": String(entry.open), onclick: () => { entry.open = !entry.open; draw(); } },
+        summary(index + 1, key, entry.model, chainAccount(entry.model, entry.subscriptionId, entry.credentialId)),
+        toggle(entry.open, entry.open ? "Chiudi" : "Modifica")),
+      h("span", { class: "chain-actions" }, up, remove));
+    node.append(head);
+    if (!entry.open) return node;
+    const harnesses = chainHarnesses();
+    const chips = h("div", { class: "chain-harnesses", role: "radiogroup", "aria-label": tr("Harness della riserva {number}", { number: index + 1 }) },
+      ...harnesses.map((each) => h("button", { type: "button", role: "radio", class: `chain-harness${each === key ? " on" : ""}`, "aria-checked": String(each === key), title: harnessName(each), onclick: () => {
+        if (each === key) return;
+        const first = (S.data.models || []).find((model) => harnessOf(model.id) === each && model.tools !== false && model.usable !== false);
+        Object.assign(entry, { model: first?.id || "", subscriptionId: "", credentialId: "" });
+        draw();
+      } }, harnessMark(each), h("span", {}, tr(HARNESSES[each].label)))));
+    const models = modelSelect(`fallback${index}`, entry.model, { allowDefault: false, harness: key });
+    models.removeAttribute("name");
+    models.setAttribute("aria-label", tr("Modello della riserva {number}", { number: index + 1 }));
+    models.addEventListener("change", () => { Object.assign(entry, { model: models.value, subscriptionId: "", credentialId: "" }); draw(); });
+    const account = entry.model ? brainAccountSelect(entry.model, entry, tr("Account della riserva {number}", { number: index + 1 })) : null;
+    account?.addEventListener("change", () => { Object.assign(entry, brainAccountChange(entry.model, account.value, true)); draw(); });
+    const others = (S.data.subscriptions || []).filter((item) => item.provider === String(entry.model).split("/")[0] && !item.resident).length;
+    const keyOf = (item) => `${item.model}|${item.subscriptionId || ""}|${item.credentialId || ""}`;
+    const twin = keyOf(entry) === keyOf({ model: brain.model(), subscriptionId: brain.subscriptionId(), credentialId: brain.credentialId() })
+      ? tr("È uguale al principale: scegli un altro account o un altro modello.")
+      : links.some((item, at) => at < index && keyOf(item) === keyOf(entry)) ? tr("È già nella catena: scegli un altro account o un altro modello.") : "";
+    node.append(h("div", { class: "chain-body" },
+      h("div", { class: "chain-step" }, h("span", { class: "label" }, "1 · Harness"), chips),
+      h("div", { class: "chain-step" }, h("span", { class: "label" }, "2 · Modello"), searchSelect(models, { placeholder: "Cerca un modello" })),
+      account ? h("div", { class: "chain-step" }, h("span", { class: "label" }, "3 · Account"), searchSelect(account, { placeholder: "Cerca un account" }),
+        CLI_NAMES[String(entry.model).split("/")[0]] && !others ? h("small", { class: "muted" }, tr("Per un secondo account collegalo in Impostazioni → Abbonamenti.")) : null) : null,
+      twin ? h("p", { class: "notice warn", role: "alert" }, icon("alert"), h("span", {}, twin)) : null,
+      h("div", { class: "chain-done" }, btn("Fatto", { icon: "check", cls: "sm", disabled: !entry.model || Boolean(twin), onclick: () => { entry.open = false; draw(); } }))));
+    return node;
+  };
+
+  const draw = () => {
+    const rows = links.map(fallbackLink);
+    const add = links.length < FALLBACKS ? btn("Aggiungi riserva", { icon: "plus", cls: "ghost chain-add", onclick: () => {
+      for (const link of links) link.open = false;
+      const own = brain.model();
+      // Another account of the same harness first, as Seb chains them; else the first other model that works.
+      const provider = String(own).split("/")[0];
+      const taken = new Set([brain.subscriptionId(), ...links.map((link) => link.subscriptionId)].filter(Boolean));
+      const account = CLI_NAMES[provider] && (S.data.subscriptions || []).find((item) => item.provider === provider && !item.resident && !taken.has(item.id));
+      const other = (S.data.models || []).find((model) => model.id !== own && model.tools !== false && model.usable !== false);
+      links.push(account ? { model: own, subscriptionId: account.id, credentialId: "", open: true } : { model: other ? other.id : own, subscriptionId: "", credentialId: "", open: true });
+      draw();
+    } }) : null;
+    box.replaceChildren(primary, ...rows, ...(add ? [add] : []));
+  };
+  drawPrimary();
+  draw();
+  const node = h("div", { class: "stack-sm" },
+    h("p", { class: "muted chain-hint" }, tr("Il primo risponde. Se va in limite o in errore, anche a metà lavoro, passa al successivo con quello che è già stato fatto.")),
+    box);
+  return {
+    node,
+    open: () => { primaryOpen = true; drawPrimary(); },
+    fallbacks: () => links.filter((link) => link.model).map(({ model, subscriptionId = "", credentialId = "" }) => ({ model, subscriptionId, credentialId })),
+  };
+}
+
 function brainTab(agent) {
   const brain = brainPanel(agent);
   const effort = effortSelect(agent, brain.model);
   brain.onModel(effort.refresh);
-  const model = panel({ icon: "chip", title: "Modello e account", hint: "Chi guida il ciclo, dove gira il modello e quale." }, brain.node);
+  const chain = modelChain(agent, brain);
+  const model = panel({ icon: "chip", title: "Modello e account", hint: "Prima l'harness, poi il modello. Le riserve prendono il suo posto quando si ferma." }, chain.node);
+  const effortPick = searchSelect(effort.select, { placeholder: "Cerca un livello" });
+  brain.onModel(effortPick.refresh);
   const reasoning = panel({ icon: "spark", title: "Ragionamento", hint: "Quanto pensa prima di rispondere: più alto è più accurato ma più lento." }, setRows(
-    setRow("Livello", effort.note, effort.select)));
+    setRow("Livello", effort.note, effortPick)));
   const computer = panel({ icon: "monitor", title: "Computer" }, setRows(
     setRow("Usa il suo computer", "Un desktop Linux tutto suo, che vedi anche tu.", switchInput("tools", "", agent.tools ?? true))));
   const form = h("form", { id: `agent-brain-${agent.id}`, class: "agent-settings-save" },
@@ -2623,13 +2841,14 @@ function brainTab(agent) {
   workspace.querySelector(".email-workspace-detail").append(form);
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
-    if (!brain.validate()) { workspace.selectSection("modello"); return; }
+    if (!brain.validate()) { chain.open(); workspace.selectSection("modello"); return; }
     const data = new FormData(form);
     const body = {
       model: pickedModel(data, "model"),
       ollamaHost: data.get("ollamaHost") || "",
       subscriptionId: brain.subscriptionId(),
       credentialId: brain.credentialId(),
+      fallbacks: chain.fallbacks(),
       tools: form.elements.tools.checked,
       effort: data.get("effort"),
       think: false,
