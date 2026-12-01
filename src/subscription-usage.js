@@ -13,11 +13,27 @@ function timestamp(value) {
   return Number.isFinite(ms) && ms > 0 && ms < 8640000000000000 ? new Date(ms).toISOString() : null;
 }
 
-function window(id, kind, used, reset, group = "", minutes = null) {
+function window(id, kind, used, reset, group = "", minutes = null, extra = {}) {
   const percent = number(used);
   if (percent === null) return null;
-  return { id: String(id).slice(0, 160), kind: ["session", "weekly", "monthly", "custom"].includes(kind) ? kind : "custom", group: String(group || "").replace(/[\r\n]/g, " ").slice(0, 100),
+  const item = { id: String(id).slice(0, 160), kind: ["session", "weekly", "monthly", "custom"].includes(kind) ? kind : "custom", group: String(group || "").replace(/[\r\n]/g, " ").slice(0, 100),
     usedPercent: Math.min(100, Math.max(0, percent)), resetsAt: timestamp(reset), minutes: number(minutes) };
+  if (["available", "exhausted"].includes(extra.state)) item.state = extra.state;
+  if (extra.plan) item.plan = String(extra.plan).replace(/[\r\n]/g, " ").slice(0, 80);
+  return item;
+}
+
+/**
+ * Qwen's subscription says nothing of how much is used: only a turn refused with 402
+ * insufficient_quota tells the plan and when its credits come back. So its one window is a state,
+ * "available" or "exhausted" until the reset, never a percentage.
+ */
+export function qwenUsage({ plan = "", quota = null, now = Date.now() } = {}) {
+  const member = String(quota?.memberType || plan || "").toLowerCase();
+  const reset = timestamp(quota?.resetsAt);
+  const exhausted = Boolean(quota) && (!reset || Date.parse(reset) > now);
+  return { normalized: true, windows: [{ id: "credits", kind: ["lite", "plus", "pro"].includes(member) ? "weekly" : "custom", usedPercent: exhausted ? 100 : 0,
+    resetsAt: exhausted ? reset : null, state: exhausted ? "exhausted" : "available", plan: member }] };
 }
 
 const kindFor = (minutes, fallback) => minutes === 300 ? "session" : minutes === 10080 ? "weekly" : minutes >= 42000 && minutes <= 44640 ? "monthly" : minutes > 0 ? "custom" : fallback;
@@ -25,7 +41,7 @@ const kindFor = (minutes, fallback) => minutes === 300 ? "session" : minutes ===
 export function parseSubscriptionUsage(provider, data) {
   const root = object(data);
   if (root.normalized === true) return (Array.isArray(root.windows) ? root.windows : []).map((item) =>
-    window(item.id, item.kind, item.usedPercent, item.resetsAt, item.group, item.minutes)).filter(Boolean);
+    window(item.id, item.kind, item.usedPercent, item.resetsAt, item.group, item.minutes, { state: item.state, plan: item.plan })).filter(Boolean);
   const windows = [];
   const add = (...args) => { const item = window(...args); if (item && !windows.some((old) => old.id === item.id)) windows.push(item); };
   if (provider === "claude") {
@@ -228,6 +244,17 @@ export class SubscriptionUsage {
       };
       if (this.workers < 3) start(); else this.queue.push(start);
     });
+  }
+
+  /** Reads an account again now, and tells the panel and the quota alerts: a turn just learnt something the reading had not. */
+  async recheck(id) {
+    const record = this.record(id);
+    if (!record || this.closed) return;
+    const cached = this.store.value(this.key(id), {}) || {};
+    if (cached.nextCheckAt) this.store.setValue(this.key(id), { ...cached, nextCheckAt: null });
+    await this.pending.get(id)?.promise;
+    await this.refresh(id);
+    if (!this.closed) this.emit();
   }
 
   drain() { while (this.workers < 3 && this.queue.length) this.queue.shift()(); }

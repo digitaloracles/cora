@@ -918,6 +918,10 @@ input[type=color] { width: 64px; height: 44px; padding: 4px; background: var(--w
 .quota-window.exhausted .quota-meter { color: var(--red); }
 .quota-window.exhausted .quota-meter::-webkit-progress-value { background: var(--red); }
 .quota-window.exhausted .quota-meter::-moz-progress-bar { background: var(--red); }
+.quota-window-state .quota-window-label { margin-bottom: 4px; }
+.quota-window-state .quota-state { color: var(--ok-text); }
+.quota-window-state.exhausted .quota-state { color: var(--red); }
+.quota-windows.stale .quota-window-state .quota-state { color: var(--muted); }
 .quota-windows.stale .quota-meter { color: var(--muted); }
 .quota-windows.stale .quota-meter::-webkit-progress-value { background: var(--muted); }
 .quota-windows.stale .quota-meter::-moz-progress-bar { background: var(--muted); }

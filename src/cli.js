@@ -284,6 +284,21 @@ export function qwenSettings({ mcp = null, toolNames = [] } = {}) {
   };
 }
 
+/** Qwen's API refuses a request that declares more than 128 tools, with only "Internal error" to show for it. */
+export const QWEN_MAX_TOOLS = 128;
+
+/**
+ * The tools a Qwen turn declares: all of them when they fit, otherwise Cora's own first and then
+ * the connectors' in their order, up to the cap; `left` are the ones that did not fit.
+ */
+export function qwenTools(toolNames = [], max = QWEN_MAX_TOOLS) {
+  const names = [...new Set(toolNames)];
+  if (names.length <= max) return { names, left: [] };
+  const core = names.filter((name) => !connectorForTool(name));
+  const keep = new Set([...core.slice(0, max), ...names.filter((name) => connectorForTool(name)).slice(0, Math.max(0, max - core.length))]);
+  return { names: names.filter((name) => keep.has(name)), left: names.filter((name) => !keep.has(name)) };
+}
+
 /** A session's option values, flat: the model ids and the reasoning levels it offers. */
 const optionValues = (option) => (option?.options || []).flatMap((choice) => ("value" in choice ? [choice.value] : (choice.options || []).map((nested) => nested.value)));
 
@@ -291,6 +306,16 @@ const optionValues = (option) => (option?.options || []).flatMap((choice) => ("v
 export function qwenModelValue(option, model) {
   const values = optionValues(option);
   return values.find((value) => value === model) || values.find((value) => String(value).replace(/\([^()]*\)$/, "") === model) || "";
+}
+
+/**
+ * The plan and the reset Qwen Code reports when a turn is refused because the subscription's
+ * credits are used up (HTTP 402 insufficient_quota, passed on in the ACP error's data).
+ */
+export function qwenQuotaOf(value) {
+  if (!value || typeof value !== "object" || value.type !== "subscription_quota") return null;
+  const resetAt = Number.isInteger(value.resetAt) && value.resetAt > 0 && value.resetAt < 8.64e12 ? value.resetAt : null;
+  return { memberType: typeof value.memberType === "string" ? value.memberType.slice(0, 40) : "", resetsAt: resetAt ? new Date(resetAt * 1000).toISOString() : null };
 }
 
 /**
@@ -306,8 +331,10 @@ export async function runQwen({ bin, model, system, prompt, mcp, toolNames, work
   mkdirSync(home, { recursive: true, mode: 0o700 });
   const systemFile = join(directory, "system.md");
   const settingsFile = join(directory, "settings.json");
-  writeFileSync(systemFile, system, { mode: 0o600 });
-  writeFileSync(settingsFile, JSON.stringify(qwenSettings({ mcp, toolNames })), { mode: 0o600 });
+  const tools = qwenTools(mcp ? toolNames : []);
+  const missing = tools.left.length ? `\n\n## Strumenti non disponibili in questo turno\nQwen accetta al massimo ${QWEN_MAX_TOOLS} strumenti per richiesta: in questo turno non hai ${tools.left.join(", ")}. Se ti servono, dillo a chi te lo chiede.` : "";
+  writeFileSync(systemFile, `${system}${missing}`, { mode: 0o600 });
+  writeFileSync(settingsFile, JSON.stringify(qwenSettings({ mcp, toolNames: tools.names })), { mode: 0o600 });
   const env = {
     HOME: home, ...(authEnv.QWEN_HOME ? {} : { QWEN_HOME: join(homedir(), ".qwen") }),
     QWEN_SYSTEM_MD: systemFile, QWEN_CODE_SYSTEM_SETTINGS_PATH: settingsFile,
@@ -320,6 +347,7 @@ export async function runQwen({ bin, model, system, prompt, mcp, toolNames, work
   let thought = "";
   let result = null;
   let failure = "";
+  let quota = null;
   const flushThought = () => {
     if (thought.trim()) onStep?.({ type: "thinking", text: thought.trim() });
     thought = "";
@@ -330,7 +358,10 @@ export async function runQwen({ bin, model, system, prompt, mcp, toolNames, work
     io.write({ jsonrpc: "2.0", id: nextId, method, params });
   };
   const fail = (io, error) => {
-    failure = String(error?.message || error || "");
+    // A failed request reaches ACP as "Internal error", with the API's own words in data.details.
+    const details = typeof error?.data?.details === "string" ? error.data.details.trim() : "";
+    failure = [String(error?.message || error || ""), details && !String(error?.message || "").includes(details) ? details : ""].filter(Boolean).join(": ");
+    quota = qwenQuotaOf(error?.data?.subscriptionQuota) || quota;
     io.close();
   };
   const start = (io) => request(io, "initialize", { protocolVersion: 1, clientCapabilities: {} }, (error) => {
@@ -398,6 +429,7 @@ export async function runQwen({ bin, model, system, prompt, mcp, toolNames, work
     const answer = fragment.trim();
     if (!result || failure || !["end_turn", "max_tokens"].includes(result.stopReason)) {
       if (/authentication required|use \/auth|not signed in|invalid qwen subscription credentials/i.test(`${failure} ${out.stderr}`)) throw new Error("qwen: not signed in, collega la subscription");
+      if (quota) throw Object.assign(new Error(`qwen: ${String(failure || "subscription credits used up").slice(0, 240)}`), { code: "QWEN_QUOTA_EXHAUSTED", quota });
       throw cliFailure(`qwen: ${String(failure || out.stderr.trim().split("\n").filter(Boolean).pop() || "Qwen Code non ha completato la richiesta").slice(0, 240)}`, out);
     }
     texts.finish(answer);

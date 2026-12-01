@@ -1511,6 +1511,16 @@ function subscriptionUsagePanel() {
           h("p", {}, raw(record.email || names[record.provider]), assigned.length ? raw(` · ${assigned.map((agent) => agent.name).join(", ")}`) : null)),
         badge(record.server ? tr("Account dello spazio") : !assigned.length ? tr("Nessun agente") : assigned.length === 1 ? tr("1 agente") : tr("{count} agenti", { count: assigned.length }))),
       windows.length ? h("div", { class: `quota-windows${stale ? " stale" : ""}` }, windows.map((item) => {
+        if (item.state) {
+          // Qwen publishes no percentage: its plan, and whether the credits are there or used up until the reset.
+          const out = item.state === "exhausted", plan = item.plan || record.plan;
+          const label = item.kind === "weekly" ? tr("Settimana") : tr("Crediti");
+          return h("div", { class: `quota-window quota-window-state${out ? " exhausted" : ""}` },
+            h("div", { class: "quota-window-label" }, h("span", {}, plan ? tr("Piano {plan}", { plan: subscriptionPlanLabel(plan) }) : tr("Tutti i modelli")),
+              h("strong", { class: "quota-state" }, out ? tr("Esaurita") : tr("Disponibile"))),
+            h("div", { class: "quota-window-meta" }, h("span", {}, label),
+              h("span", { title: item.resetsAt || "" }, out ? item.resetsAt ? tr("Fino a {date}", { date: date(item.resetsAt) }) : tr("Reset non indicato da Qwen") : tr("Qwen non pubblica la percentuale"))));
+        }
         const available = 100 - Math.min(100, Math.max(0, Number(item.usedPercent) || 0));
         const label = item.kind === "weekly" ? tr("Settimana") : item.kind === "monthly" ? tr("Mese") : item.kind === "session" ? tr("Sessione · 5 ore") : tr("Finestra · {minutes} min", { minutes: item.minutes || "—" });
         const percent = `${available.toLocaleString(LOCALE, { maximumFractionDigits: 1 })}%`;
