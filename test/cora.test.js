@@ -5088,6 +5088,60 @@ describe("talking with the agents", () => {
     assert.ok(!discord.state.webhookPosts.some((item) => item.channelId === VOICE_THREAD && /REF-73|REF-93|domini/.test(item.content)), "nothing of the other jobs is written in the NOT-43 thread");
   });
 
+  test("called into a call from a thread: its jobs stay there unless a key is said aloud, and the call is read there without being posted", async () => {
+    const FISCAL = "1599000000000000751";
+    const NOT43 = "1599000000000000741";
+    discord.dispatch("THREAD_CREATE", { id: FISCAL, guild_id: GUILD, parent_id: CHANNEL, type: 11, name: "Ricerca posizione fiscale sicura dal 2027" });
+    await sleep(150);
+    const prompts = [];
+    replies.set("Olga", (body) => { prompts.push(lastUserText(body)); return { content: "Ci lavoro." }; });
+    // The voice model wrote a key of its own into the task: the job stays where Olga was called from.
+    const stays = await app.orchestrator.fromCall({ agent: olga, channelId: FISCAL, fromOrigin: true, speakerId: OWNER, speakerName: "Sam", said: "Olga, confronta Srls e concordato", task: "NOT-101 Confrontare Srls e concordato per Sam", callName: "Cora voice" });
+    assert.equal(stays, FISCAL, "a key the person never said does not move the job");
+    await waitFor(() => discord.state.webhookPosts.some((item) => item.username === "Olga" && item.channelId === FISCAL), { what: "Olga working in the fiscal thread" });
+    await quiet();
+    assert.ok(!app.orchestrator.channels.list().some((place) => /NOT-101/.test(place.name || "")), "no NOT-101 thread is opened");
+    // Off the thread's words and without a key, it still stays: no thread of its own.
+    const offTopic = await app.orchestrator.fromCall({ agent: olga, channelId: FISCAL, fromOrigin: true, speakerId: OWNER, speakerName: "Sam", said: "Olga, guarda i domini", task: "Verificare i domini .it per musicfun", callName: "Cora voice" });
+    assert.equal(offTopic, FISCAL);
+    await waitFor(() => discord.state.webhookPosts.filter((item) => item.username === "Olga" && item.channelId === FISCAL).length >= 2, { what: "Olga working on the second job" });
+    await quiet();
+    // A key the person said aloud, as speech recognition writes it, sends it to that issue's thread.
+    const spoken = await app.orchestrator.fromCall({ agent: olga, channelId: FISCAL, fromOrigin: true, speakerId: OWNER, speakerName: "Sam", said: "Olga, questo mettilo su not 43", task: "Aggiungere il caso alla voce dal vivo", callName: "Cora voice" });
+    assert.equal(spoken, NOT43, "the issue named aloud");
+    await waitFor(() => discord.state.webhookPosts.some((item) => item.username === "Olga" && item.channelId === NOT43 && item.content === "Ci lavoro."), { what: "Olga in the NOT-43 thread" });
+    await quiet();
+
+    // The call's lines are read in the fiscal thread and never posted there; they survive a reload of its history.
+    const before = discord.state.webhookPosts.filter((item) => item.channelId === FISCAL).length;
+    const at = Date.now() - 5000;
+    await app.orchestrator.mirrorCall([FISCAL], [
+      { at, name: "Sam", userId: OWNER, agentId: null, text: "Olga, quanto era il limite del forfettario?" },
+      { at: at + 1000, name: "Olga", userId: null, agentId: olga.id, text: "Nel thread c'è scritto 85 mila." },
+    ], { callId: "v1:42", callName: "Cora voice", transcriptId: "web-t-000000000042", startedAt: at - 60000 });
+    assert.equal(discord.state.webhookPosts.filter((item) => item.channelId === FISCAL).length, before, "nothing of the call is posted on Discord");
+    const state = app.orchestrator.state(FISCAL);
+    state.loaded = false;
+    state.loading = null;
+    state.history = [];
+    state.seen = new Set();
+    await app.orchestrator.ensureHistory(state);
+    assert.deepEqual(state.history.filter((item) => item.call).map((item) => [item.authorName, item.content, item.passive]), [
+      ["Sam", "[in chiamata «Cora voice»] Olga, quanto era il limite del forfettario?", true],
+      ["Olga", "[in chiamata «Cora voice»] Nel thread c'è scritto 85 mila.", true],
+    ], "kept from the archive after a reload");
+    discord.say({ content: "@Olga, riprendi da quello che ci siamo detti in chiamata", channel: FISCAL });
+    await waitFor(() => prompts.some((text) => /riprendi da quello che ci siamo detti/.test(text)), { what: "Olga's written turn" });
+    await quiet();
+    const turn = prompts.findLast((text) => /riprendi da quello che ci siamo detti/.test(text));
+    assert.match(turn, /\[contesto passivo\]: \[in chiamata «Cora voice»\] Olga, quanto era il limite del forfettario\?/);
+    assert.match(turn, /\[contesto passivo\]: \[in chiamata «Cora voice»\] Nel thread c'è scritto 85 mila\./);
+    await app.orchestrator.mirrorCall([FISCAL], [], { callId: "v1:42", callName: "Cora voice", transcriptId: "web-t-000000000042", startedAt: at - 60000, ended: true, endedAt: at + 60000 });
+    const closing = await waitFor(() => discord.state.webhookPosts.find((item) => item.channelId === FISCAL && /^🎙️ Fine della chiamata «Cora voice», 2 min\./.test(item.content)), { what: "the end of the call in the thread" });
+    assert.equal(closing.username, "Cora");
+    await quiet();
+  });
+
   test("a thread named after an issue keeps its topic: another thread's work is stopped and sent there, a question about it passes", async () => {
     const HANDOVER = "1599000000000000731";
     const PAGES = "1599000000000000732";

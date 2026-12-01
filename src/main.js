@@ -287,7 +287,14 @@ export function startCora(overrides = {}) {
     store, bots, llm, fish, voice, log: activity, emit: live, language: (agent) => agent.voiceLanguage || store.settings.language || "it",
     // In a call the agent knows what it knows in writing, and every call is written down in a thread of its own.
     context: (agent, options) => brain.callContext(agent, options),
-    transcript: { open: (options) => orchestrator.callTranscript(options), write: (channelId, lines, options) => orchestrator.writeTranscript(channelId, lines, options) },
+    transcript: {
+      open: (options) => orchestrator.callTranscript(options),
+      write: (channelId, lines, options) => orchestrator.writeTranscript(channelId, lines, options),
+      // The thread an agent was called from reads the call as it goes, without it being posted there.
+      mirror: (channelIds, lines, options) => orchestrator.mirrorCall(channelIds, lines, options),
+    },
+    // The thread the agent was called from is in its voice prompt: the call continues what was written there.
+    origin: (agent, channelId, options) => brain.callOrigin(agent, channelId, options),
   });
   voiceCalls.refreshKey = fishFromVault;
   orchestrator.callVoice = voiceCalls;

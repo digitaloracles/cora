@@ -129,3 +129,63 @@ test("meet: the meeting is written in a thread beside the conversation that sent
   await meet.writeThread(agent, session, []);
   assert.equal(calls.length, 1, "nothing without a conversation or without words");
 });
+
+test("voice origin: the agent in a call reads the thread it was called from, its own answers included, without the lines of this call", () => {
+  const now = Date.now();
+  const thread = [
+    { id: "m1", kind: "owner", authorName: "Seb", at: now - 600000, content: "Srls dal 1° gennaio o ditta + concordato?" },
+    { id: "m2", kind: "agent", agentId: agent.id, authorName: "Radix", at: now - 500000, content: "Nel 2027 il forfettario non è possibile: incassi 2026 a 93,5k. " + "x".repeat(700) },
+    { id: "m3", kind: "owner", authorName: "Seb", at: now - 400000, content: "[in chiamata «Cora voice»] di prima", passive: true, call: { id: "v1:1", name: "Cora voice" } },
+    { id: "m4", kind: "owner", authorName: "Seb", at: now - 1000, content: "[in chiamata «Cora voice»] di adesso", passive: true, call: { id: "v1:2", name: "Cora voice" } },
+    { id: "m5", kind: "human", authorName: "Altro", at: now - 900, content: "di un'altra memoria" },
+  ];
+  const brain = brainFixture({ messages: {} });
+  const asked = [];
+  brain.channelLabel = (id) => ({ fiscale: "Ricerca posizione fiscale sicura dal 2027" })[id] || id;
+  brain.store.recentMessages = (channelId, limit) => { asked.push([channelId, limit]); return channelId === "fiscale" ? thread : []; };
+  brain.knowledge = { assertCurrent: () => {}, ownsMessage: (who, message) => message.id !== "m5" };
+  const text = brain.callOrigin(agent, "fiscale", { callId: "v1:2" });
+  assert.deepEqual(asked, [["fiscale", 30]]);
+  assert.match(text, /^«Ricerca posizione fiscale sicura dal 2027»:\n/);
+  assert.match(text, /Seb ★: Srls dal 1° gennaio o ditta \+ concordato\?/);
+  assert.match(text, /Tu \(Radix\): Nel 2027 il forfettario non è possibile: incassi 2026 a 93,5k\. x+…/, "its own answers, cut long");
+  assert.match(text, /\[contesto passivo\]: \[in chiamata «Cora voice»\] di prima/, "an earlier call is part of the thread");
+  assert.doesNotMatch(text, /di adesso/, "the call under way is in the call already");
+  assert.doesNotMatch(text, /un'altra memoria/, "only what this agent's memory owns");
+  assert.equal(brain.callOrigin(agent, ""), "");
+  assert.equal(brain.callOrigin(agent, "vuoto"), "");
+  assert.equal(brain.callOrigin({ ...agent, brainSource: "external" }, "fiscale"), "");
+});
+
+test("voice origin: the call's lines go to the threads it was called from as passive context, never posted; the end is one line with the transcript", async () => {
+  const { orchestrator, archived, posted } = orchestratorFixture({ openThread: async () => ({ id: "t" }) });
+  const states = new Map();
+  const emitted = [];
+  const notices = [];
+  orchestrator.state = (id) => { if (!states.has(id)) states.set(id, { id, history: [], seen: new Set(), loaded: true }); return states.get(id); };
+  orchestrator.push = (state, item) => { state.history.push(item); return true; };
+  orchestrator.emit = (event) => emitted.push(event);
+  orchestrator.notice = async (channelId, text) => notices.push([channelId, text]);
+  orchestrator.instanceUrl = "https://notseb.usecora.space";
+  const at = Date.parse("2026-12-01T10:59:00Z");
+  const lines = [
+    { at, name: "Seb", userId: "u-seb", agentId: null, text: "Primo, conviene il forfettario?" },
+    { at: at + 3000, name: "Primo", userId: null, agentId: "ag_primo", text: "Nel thread ho scritto di no." },
+    { at: at + 4000, name: "Seb", userId: "u-seb", agentId: null, text: "  " },
+  ];
+  const options = { callId: "v1:1", callName: "Cora voice", transcriptId: "web-t-a34f08b2ad1b", startedAt: at - 60000 };
+  await orchestrator.mirrorCall(["1577253015289733140", "web-t-000000000009", "", "1577253015289733140"], lines, options);
+  assert.equal(posted.length, 0, "nothing posted on Discord");
+  assert.deepEqual(notices, [], "no notice before the end");
+  assert.deepEqual(archived.map((item) => [item.channelId, item.kind, item.authorName, item.agentId, item.content, item.passive, item.call]), [
+    ["1577253015289733140", "owner", "Seb", null, "[in chiamata «Cora voice»] Primo, conviene il forfettario?", true, { id: "v1:1", name: "Cora voice" }],
+    ["1577253015289733140", "agent", "Primo", "ag_primo", "[in chiamata «Cora voice»] Nel thread ho scritto di no.", true, { id: "v1:1", name: "Cora voice" }],
+    ["web-t-000000000009", "owner", "Seb", null, "[in chiamata «Cora voice»] Primo, conviene il forfettario?", true, { id: "v1:1", name: "Cora voice" }],
+    ["web-t-000000000009", "agent", "Primo", "ag_primo", "[in chiamata «Cora voice»] Nel thread ho scritto di no.", true, { id: "v1:1", name: "Cora voice" }],
+  ], "once per thread, blank lines left out");
+  assert.equal(states.get("1577253015289733140").history.length, 2, "the written agent reads them at its next turn");
+  assert.deepEqual(emitted.map((event) => event.room), ["web-t-000000000009", "web-t-000000000009"], "a panel thread shows them live");
+  await orchestrator.mirrorCall(["1577253015289733140"], [], { ...options, ended: true, endedAt: at + 120000 });
+  assert.deepEqual(notices, [["1577253015289733140", "🎙️ Fine della chiamata «Cora voice», 3 min. Quello che vi siete detti è nel contesto di questo thread per i suoi agenti. Trascrizione: <https://notseb.usecora.space/#/chat/web-t-a34f08b2ad1b>"]]);
+  assert.equal(posted.length, 0);
+});
