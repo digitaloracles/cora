@@ -4,6 +4,7 @@ import { accountUnavailable, modelFailed } from "../src/brain.js";
 import { startCora } from "../src/main.js";
 import { Store, replyChain } from "../src/store.js";
 import { CHANNEL, OWNER, fakeDocker, fakeOllama, tempHome } from "./helpers.js";
+import { knowledgeWorld } from "./knowledge-fixtures.js";
 
 test("an account that cannot answer is told apart from any other failure", () => {
   for (const message of ["subscription da collegare", "Claude: not logged in, collega la subscription", "ollama 500: out of credits", "429 rate limit", "You've hit your usage limit", "401 Unauthorized", "Insufficient Balance", "invalid api key",
@@ -152,4 +153,23 @@ test("an agent's own chain: two accounts and another harness, in order, and the 
   prompts.length = 0;
   await turn();
   assert.deepEqual(asked, ["second-account", "other-harness"]);
+});
+
+test("an agent's fallbacks may only use accounts and keys the person connected, and their owner cannot be removed while one does", async (t) => {
+  const f = await knowledgeWorld({ subscriptionUsageIntervalMs: 0 }); t.after(f.close);
+  const alices = f.app.store.createSubscription({ provider: "claude", label: "Alice Claude", connectedBy: { id: f.alice.user.id } });
+  const bobs = f.app.store.createSubscription({ provider: "claude", label: "Bob Claude", connectedBy: { id: f.bob.user.id } });
+  const bobsCodex = f.app.store.createSubscription({ provider: "codex", label: "Bob ChatGPT", connectedBy: { id: f.bob.user.id } });
+  for (const record of [alices, bobs, bobsCodex]) f.app.store.updateSubscription(record.id, { status: "ready" });
+  const created = await f.request(f.alice, "/api/agents", { method: "POST", body: { name: "Chain", model: "claude/test", subscriptionId: alices.id, fallbacks: [{ model: "claude/test", subscriptionId: bobs.id }], enabled: false, tools: false } });
+  assert.equal(created.status, 403, "a new agent cannot take someone else's private account as a fallback");
+  const agent = (await f.request(f.alice, "/api/agents", { method: "POST", body: { name: "Chain", model: "claude/test", subscriptionId: alices.id, enabled: false, tools: false } })).data;
+  assert.equal((await f.request(f.alice, `/api/agents/${agent.id}`, { method: "PUT", body: { fallbacks: [{ model: "codex/test", subscriptionId: bobsCodex.id }] } })).status, 403);
+  assert.deepEqual(f.app.store.agent(agent.id).fallbacks, []);
+  await f.request(f.alice, `/api/agents/${agent.id}/owners`, { method: "PUT", body: { users: [f.alice.user.id, f.bob.user.id], contacts: [] } });
+  assert.equal((await f.request(f.bob, `/api/agents/${agent.id}`, { method: "PUT", body: { fallbacks: [{ model: "codex/test", subscriptionId: bobsCodex.id }] } })).status, 200, "a co-owner may add an account of their own");
+  assert.equal((await f.request(f.alice, `/api/agents/${agent.id}`, { method: "PUT", body: { fallbacks: [{ model: "codex/test", subscriptionId: bobsCodex.id }, { model: "claude/test" }] } })).status, 200, "a fallback already on the agent stays when someone else edits the chain");
+  assert.equal((await f.request(f.alice, `/api/agents/${agent.id}/owners`, { method: "PUT", body: { users: [f.alice.user.id], contacts: [] } })).status, 409, "removing an owner cannot keep their account in the chain");
+  assert.equal((await f.request(f.alice, `/api/agents/${agent.id}`, { method: "PUT", body: { fallbacks: [{ model: "claude/test" }] } })).status, 200);
+  assert.equal((await f.request(f.alice, `/api/agents/${agent.id}/owners`, { method: "PUT", body: { users: [f.alice.user.id], contacts: [] } })).status, 200);
 });

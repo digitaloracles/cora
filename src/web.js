@@ -1161,8 +1161,10 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
         if (body.version !== undefined && body.version !== version) throw new HttpError(409, "I proprietari sono cambiati. Ricarica prima di salvare.");
         if (!Array.isArray(body.users) || body.users.length > 20 || !body.users.includes(primaryId) || body.users.some(id => !people.some(person => person.id === id))) throw new HttpError(400, "Scegli i proprietari dello spazio e mantieni il proprietario originale.");
         if (!Array.isArray(body.contacts) || body.contacts.length > 20 || body.contacts.some(id => !contacts.some(person => person.id === id))) throw new HttpError(400, "Scegli persone conosciute nei canali dell'agente.");
-        const selectedAccount = store.subscription(agent.subscriptionId || "");
-        if (selectedAccount?.connectedBy?.id && knowledge.proprietorIds(agent).includes(selectedAccount.connectedBy.id) && !body.users.includes(selectedAccount.connectedBy.id)) throw new HttpError(409, "L’agente usa l’account di questa persona. Cambia account prima di rimuoverla.");
+        for (const id of [agent.subscriptionId, ...(agent.fallbacks || []).map((entry) => entry.subscriptionId)].filter(Boolean)) {
+          const selectedAccount = store.subscription(id);
+          if (selectedAccount?.connectedBy?.id && knowledge.proprietorIds(agent).includes(selectedAccount.connectedBy.id) && !body.users.includes(selectedAccount.connectedBy.id)) throw new HttpError(409, "L’agente usa l’account di questa persona. Cambia account prima di rimuoverla.");
+        }
         const updated = store.updateAgent(agent.id, { brainOwnerId: primaryId, coOwnerIds: body.users.filter(id => id !== primaryId), ownerIds: body.contacts });
         broadcast({ type: "agent-owners" });
         return send(res, 200, { ...await publicAgent(updated), ownersVersion: JSON.stringify([primaryId, updated.coOwnerIds || [], store.agentOwnerChats(updated)]) });
@@ -2017,6 +2019,16 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
     }
 
 
+    // A fallback, like the agent's own model, may only run on an account or key the person connected.
+    const checkFallbackAccounts = (previous, body) => {
+      if (!Array.isArray(body.fallbacks)) return;
+      const kept = new Set((previous?.fallbacks || []).flatMap((entry) => [entry.subscriptionId, entry.credentialId]).filter(Boolean));
+      for (const entry of body.fallbacks) {
+        const subscriptionId = String(entry?.subscriptionId || ""), credentialId = String(entry?.credentialId || "");
+        if (knowledge?.ownerMemory && subscriptionId && !kept.has(subscriptionId) && store.subscription(subscriptionId)?.connectedBy?.id !== user.id) throw new HttpError(403, "Subscription privata.");
+        if (credentialId && !kept.has(credentialId) && store.credential(credentialId)?.connectedBy?.id !== user.id) throw new HttpError(403, "Chiave privata.");
+      }
+    };
     const checkCredentialChoice = (previous, body) => {
       const model = body.model !== undefined ? body.model : previous?.model || "";
       const credentialId = body.credentialId !== undefined ? String(body.credentialId || "") : previous?.credentialId || "";
@@ -2098,6 +2110,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       body.brainOwnerId = user.id;
       if (knowledge?.ownerMemory && body.subscriptionId && store.subscription(body.subscriptionId)?.connectedBy?.id !== user.id) throw new HttpError(403, "Subscription privata.");
       checkCredentialChoice(null, body);
+      checkFallbackAccounts(null, body);
       const agent = store.createAgent(body);
       bots?.sync();
       tgBots?.sync();
@@ -2123,6 +2136,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
         if (body.core !== undefined) checkAgentMemory(agent.id, user);
         if (knowledge?.ownerMemory && body.subscriptionId && body.subscriptionId !== agent.subscriptionId && store.subscription(body.subscriptionId)?.connectedBy?.id !== user.id) throw new HttpError(403, "Subscription privata.");
         checkCredentialChoice(agent, body);
+        checkFallbackAccounts(agent, body);
         if (agent.brainSource === "external") delete body.core;
         const updated = store.updateAgent(agent.id, body);
         bots?.envName(agent);
