@@ -285,15 +285,15 @@ test("an account says whose it is, and a member's new agent starts on the accoun
     })()`);
   })();
   assert.deepEqual(connections.groups, ["Context", "Channels", "Connectors", "Intelligence", "Agents", "People", "General"], "the agents' context opens Settings");
-  assert.deepEqual(connections.ids.slice(0, 11), ["contesto", "discord", "telegram", "slack", "email", "connettori", "mcp", "app", "server", "claude", "codex"]);
+  assert.deepEqual(connections.ids.slice(0, 11), ["contesto", "discord", "telegram", "slack", "google-meet", "email", "connettori", "mcp", "app", "server", "claude"]);
   const firstKey = connections.ids.indexOf("chiavi-api");
   assert.ok(firstKey > connections.ids.indexOf("codex"));
   assert.equal(connections.ids.filter((id) => ["ollama", "orcarouter", "deepseek", "typesafe", "soniox"].includes(id)).length, 0);
-  assert.deepEqual(connections.ids.slice(firstKey + 1), ["regia", "modelli", "domini", "accesso", "ssh", "spazio", "cifratura", "controlli", "aspetto", "preferenze"], "agent permissions and GitHub apps live inside each agent; Domains stay with the agents, Spazio and Aspetto with general settings");
+  assert.deepEqual(connections.ids.slice(firstKey + 1), ["regia", "modelli", "domini", "accesso", "ssh", "spazio", "cifratura", "controlli", "pulizia", "aspetto", "preferenze"], "agent permissions and GitHub apps live inside each agent; Domains stay with the agents, Spazio and Aspetto with general settings");
   assert.match(connections.codex, /ChatGPT \/ Codex2 accounts/, "the server's account and Sara's, both ready");
   assert.deepEqual([connections.open, connections.className], [["codex"], "rail open"]);
   assert.deepEqual([connections.after, connections.active], [["chiavi-api"], ["chiavi-api"]]);
-  assert.deepEqual(connections.keys, ["Ollama", "OrcaRouter", "DeepSeek", "TypeSafe", "Soniox"]);
+  assert.deepEqual(connections.keys, ["Ollama", "OrcaRouter", "DeepSeek", "MartLLM", "TypeSafe", "Soniox"]);
 
   // A harness's page lists every account it has, and "Add account" connects one more.
   const accounts = await (async () => {

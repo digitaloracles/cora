@@ -6,7 +6,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { runClaude, runCodex, runDeepSeek, runGemini, runGrok, runHermes, runKimi, runMuse, runPi, runQwen } from "./cli.js";
 import { isSubscriptionProvider, subscriptionProviderOf } from "./harnesses.js";
-import { DEEPSEEK_CATALOG, HERMES_ENDS, hermesKeyBackend, hermesRemoteModel } from "./hermes-keys.js";
+import { DEEPSEEK_CATALOG, HERMES_ENDS, HERMES_KEY_LABELS, hermesKeyBackend, hermesRemoteModel } from "./hermes-keys.js";
 import { imageMime } from "./images.js";
 import { LOCAL_CATALOG, machineInfo, ollamaBinary, runOllamaSetup, setupState } from "./ollama-setup.js";
 import { routerUsage } from "./usage.js";
@@ -212,6 +212,31 @@ const VISION = /(gpt-4o|gpt-4\.1|gpt-5|o3|o4|claude|gemini|grok-4|pixtral|vision
 // The models DeepSeek's API and dsh both answer as.
 const DEEPSEEK_MODELS = DEEPSEEK_CATALOG;
 
+/**
+ * MartLLM's chat catalog, as Hermes sees it: every model that answers on /v1/chat/completions
+ * and takes tools (an agent without tools can do nothing), with what it can do. Ids keep their
+ * vendor (`deepseek/deepseek-v4.1-flash`). A model not on sale now stays in the list, marked.
+ */
+export function martllmChatModels(data) {
+  return (Array.isArray(data?.data) ? data.data : [])
+    .filter((model) => model?.id && (model.type || "chat") === "chat" && model.supports_tools !== false
+      && (!Array.isArray(model.endpoints) || model.endpoints.includes("/v1/chat/completions")))
+    .map((model) => ({
+      name: String(model.id), label: String(model.display_name || model.id),
+      tools: model.supports_tools !== false, vision: Boolean(model.supports_vision), reasoning: Boolean(model.supports_reasoning),
+      available: model.available !== false,
+      context: Number(model.context_length || model.top_provider?.context_length) || 0,
+    }));
+}
+
+/** Why a MartLLM model cannot run an agent now, or "" when it can. */
+export function martllmBlocked(model) {
+  if (model.available === false) return MARTLLM_UNAVAILABLE;
+  if (model.context && model.context < HERMES_MIN_CONTEXT) return HERMES_TOO_SHORT;
+  return "";
+}
+const MARTLLM_UNAVAILABLE = "MartLLM non lo offre in questo momento";
+
 // Claude Code 2.1 gives every one of them low…max, none switched off; its answer to initialize, when there is one, wins.
 const CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 const CLAUDE_MODELS = [
@@ -256,6 +281,8 @@ export function deriveEfforts(models) {
       else if (head === "anthropic") source = byId.get(`claude/${rest}`) || { efforts: CLAUDE_EFFORTS };
       else if (head === "openai-codex") source = byId.get(`codex/${rest}`);
       else if (ROUTERS[head]) source = byId.get(`${head}/${rest}`);
+      // MartLLM says which models reason: those get the generic levels, the others none.
+      else if (head === "martllm") source = { efforts: model.reasoning === false ? [] : GENERIC_EFFORTS };
       else source = { efforts: ollama(head === "ollama" ? rest : name) };
       if (source && provider === "pi" && Array.isArray(source.efforts)) source = { efforts: source.efforts.map((level) => (level === "none" ? "off" : level)).filter((level) => PI_EFFORTS.includes(level)), defaultEffort: source.defaultEffort };
       if (source && provider === "hermes" && Array.isArray(source.efforts)) source = { efforts: source.efforts.map((level) => (level === "off" ? "none" : level)), defaultEffort: source.defaultEffort };
@@ -315,7 +342,7 @@ export function onPath(bin) {
 }
 
 export class LLM {
-  constructor({ ollamaUrl, ollamaKey, orcaUrl = "https://api.orcarouter.ai/v1", orcaKey = "", claudeBin = "claude", codexBin = "codex", grokBin = "grok", museBin = "muse", geminiBin = "agy", kimiBin = "kimi", qwenBin = "qwen", piBin = "pi", grokHome = "", hermesBin = "hermes", hermesHome = "", hermesBaseUrl = "http://127.0.0.1:11434/v1", hermesEnds = null, deepseekBin = "dsh", deepseekKey = "", deepseekHome = "", cliWorkDir, bridge, codexModelsFile, subscriptions }) {
+  constructor({ ollamaUrl, ollamaKey, orcaUrl = "https://api.orcarouter.ai/v1", orcaKey = "", claudeBin = "claude", codexBin = "codex", grokBin = "grok", museBin = "muse", geminiBin = "agy", kimiBin = "kimi", qwenBin = "qwen", piBin = "pi", grokHome = "", hermesBin = "hermes", hermesHome = "", hermesBaseUrl = "http://127.0.0.1:11434/v1", hermesEnds = null, deepseekBin = "dsh", deepseekKey = "", deepseekHome = "", martllmKey = "", cliWorkDir, bridge, codexModelsFile, subscriptions }) {
     this.hermes = { bin: hermesBin, home: hermesHome || join(homedir(), ".cora", "hermes-home"), baseUrl: String(hermesBaseUrl).replace(/\/$/, "") };
     const ollamaEnd = { ...HERMES_ENDS.ollama, ...(hermesEnds?.ollama || {}) };
     // A test (or a private endpoint) that only moves the catalog must check the key there too.
@@ -326,7 +353,10 @@ export class LLM {
     this.hermesEnds = {
       ollama: ollamaEnd,
       deepseek: { ...HERMES_ENDS.deepseek, ...(hermesEnds?.deepseek || {}) },
+      martllm: { ...HERMES_ENDS.martllm, ...(hermesEnds?.martllm || {}) },
     };
+    // MartLLM's space key: Hermes runs its models with it, or with a person's own key.
+    this.martllmKey = martllmKey;
     // A person's own keys, sealed. Empty until the process that owns them attaches them.
     this.credentials = null;
     // DeepSeek Harness runs on the instance's own DeepSeek key, in a DSH_HOME of Cora's.
@@ -534,7 +564,11 @@ export class LLM {
    */
   async contextLength(model, host = "") {
     const { provider, name } = splitModel(model);
-    if (provider !== "ollama") return 0;
+    // MartLLM's catalog says how much each of its models holds.
+    if (provider !== "ollama") {
+      if (hermesKeyBackend(model) !== "martllm") return 0;
+      return (await this.martllmCatalog()).find((item) => item.name === hermesRemoteModel(model))?.context || 0;
+    }
     const url = host || this.ollamaUrl;
     this.contextCache ||= new Map();
     const key = `${url}|${name}`;
@@ -589,37 +623,47 @@ export class LLM {
     return isSubscriptionProvider(splitModel(model).provider) || ["hermes", "deepseek", "pi"].includes(splitModel(model).provider);
   }
 
+  /** The space key of a keyed Hermes end: Ollama Cloud, DeepSeek or MartLLM. */
+  spaceKey(backend) {
+    if (backend === "ollama") return this.ollamaKey || "";
+    if (backend === "deepseek") return this.deepseek?.key || "";
+    if (backend === "martllm") return this.martllmKey || "";
+    return "";
+  }
+
   /**
-   * Models a person's key, or the space key, can actually run on Ollama Cloud or DeepSeek.
+   * Models a person's key, or the space key, can actually run on Ollama Cloud, DeepSeek or MartLLM.
    * A refused key throws; the value itself never comes back.
    */
   async listHermesKeyModels(backend, apiKey) {
     const end = this.hermesEnds[backend];
     if (!end || !apiKey) throw Object.assign(new Error("chiave API mancante"), { status: 400 });
-    if (backend === "ollama" && end.authUrl) {
+    const name = HERMES_KEY_LABELS[backend] || backend;
+    const silent = () => Object.assign(new Error(`${name} non risponde: riprova tra poco`), { status: 502 });
+    const refused = () => Object.assign(new Error(`${name} non accetta questa chiave`), { status: 400 });
+    // A public catalog says nothing about the key: Ollama Cloud and MartLLM check it on a request of their own.
+    if (end.authUrl && backend !== "deepseek") {
       let auth;
       try {
-        auth = await fetch(end.authUrl, { method: "POST", headers: { Authorization: `Bearer ${apiKey}` }, signal: AbortSignal.timeout(15000) });
+        auth = await fetch(end.authUrl, { method: end.authMethod || "POST", headers: { Authorization: `Bearer ${apiKey}` }, signal: AbortSignal.timeout(15000) });
       } catch {
-        throw Object.assign(new Error("Ollama non risponde: riprova tra poco"), { status: 502 });
-      }
-      if (!auth.ok) {
-        await auth.body?.cancel().catch(() => {});
-        throw Object.assign(new Error("Ollama non accetta questa chiave"), { status: 400 });
+        throw silent();
       }
       await auth.body?.cancel().catch(() => {});
+      if (!auth.ok) throw refused();
     }
     let response;
     try {
       response = await fetch(end.modelsUrl, { headers: { Authorization: `Bearer ${apiKey}` }, signal: AbortSignal.timeout(15000) });
     } catch {
-      throw Object.assign(new Error(backend === "ollama" ? "Ollama non risponde: riprova tra poco" : "DeepSeek non risponde: riprova tra poco"), { status: 502 });
+      throw silent();
     }
     if (!response.ok) {
       await response.body?.cancel().catch(() => {});
-      throw Object.assign(new Error(backend === "ollama" ? "Ollama non accetta questa chiave" : "DeepSeek non accetta questa chiave"), { status: 400 });
+      throw refused();
     }
     const data = await response.json().catch(() => ({}));
+    if (backend === "martllm") return martllmChatModels(data);
     if (backend === "deepseek") {
       const ids = (data.data || []).map((model) => model.id).filter(Boolean);
       const names = ids.length ? ids : DEEPSEEK_MODELS.map((model) => model.name);
@@ -631,18 +675,16 @@ export class LLM {
   }
 
   /**
-   * Where one Hermes turn actually talks. A keyed id (`ollama/` or `deepseek/`)
+   * Where one Hermes turn actually talks. A keyed id (`ollama/`, `deepseek/` or `martllm/`)
    * uses that endpoint and either the person's key or the space key.
    * Anything else is unchanged: a router with the space key, or this machine's Ollama.
    */
   hermesRunTarget(name, host = "", credentialId = "") {
     const backend = hermesKeyBackend(`hermes/${name}`);
     if (!backend) return this.hermesEndpoint(name, host);
-    const apiKey = credentialId
-      ? (this.credentials?.secret(credentialId) || "")
-      : (backend === "ollama" ? this.ollamaKey : this.deepseek.key);
+    const apiKey = credentialId ? (this.credentials?.secret(credentialId) || "") : this.spaceKey(backend);
     if (!apiKey) {
-      throw new Error(credentialId ? "chiave API non trovata" : `manca la chiave ${backend === "ollama" ? "Ollama" : "DeepSeek"} dello space`);
+      throw new Error(credentialId ? "chiave API non trovata" : `manca la chiave ${HERMES_KEY_LABELS[backend] || backend} dello space`);
     }
     return {
       baseUrl: this.hermesEnds[backend].baseUrl,
@@ -789,6 +831,19 @@ export class LLM {
         seen.add(id);
         models.push({ id, provider: "hermes", label: model.label, via: "DeepSeek", backend: "deepseek", local: false, tools: true, vision: model.vision, thinking: true });
       }
+      // MartLLM's catalog, once the space has its key: a person's own key lists them in the panel.
+      if (this.martllmKey) {
+        const listed = await this.listHermesKeyModels("martllm", this.martllmKey).catch(() => []);
+        for (const model of listed) {
+          const id = `hermes/martllm/${model.name}`;
+          if (seen.has(id)) continue;
+          seen.add(id);
+          const blocked = martllmBlocked(model);
+          models.push({ id, provider: "hermes", label: model.label, via: "MartLLM", backend: "martllm", local: false, tools: model.tools, vision: model.vision, thinking: model.reasoning, reasoning: model.reasoning,
+            ...(model.context ? { context: model.context } : {}),
+            ...(blocked ? { usable: false, reason: blocked } : {}) });
+        }
+      }
       for (const model of models.filter((item) => ROUTERS[item.provider])) {
         const id = `hermes/${model.provider}/${splitModel(model.id).name}`;
         if (seen.has(id)) continue;
@@ -860,7 +915,26 @@ export class LLM {
     const variant = provider === "gemini" ? geminiVariant(name) : null;
     const base = variant && listed.find((item) => item.id === `gemini/${variant.name}`);
     if (base) return { ...base, id: model, variantEffort: variant.effort };
+    // A MartLLM model on a person's own key is not in the space's list: its public catalog says what it can do.
+    if (hermesKeyBackend(model) === "martllm") {
+      const found = (await this.martllmCatalog()).find((item) => item.name === hermesRemoteModel(model));
+      if (found) return deriveEfforts([{ id: model, provider, label: found.label, backend: "martllm", tools: found.tools, vision: found.vision, thinking: found.reasoning, reasoning: found.reasoning, ...(found.context ? { context: found.context } : {}) }])[0];
+    }
     return { id: model, provider, tools: true, vision: provider !== "ollama" && !/^gemini\/gpt-oss-/i.test(model), thinking: false };
+  }
+
+  /** MartLLM's public catalog, for what a model can do whoever's key runs it. Ten minutes fresh; empty when it does not answer. */
+  async martllmCatalog() {
+    if (this.martllmCache && Date.now() - this.martllmCache.at < 10 * 60 * 1000) return this.martllmCache.models;
+    let models = [];
+    try {
+      const response = await fetch(this.hermesEnds.martllm.modelsUrl, { signal: AbortSignal.timeout(8000) });
+      if (response.ok) models = martllmChatModels(await response.json());
+      else await response.body?.cancel().catch(() => {});
+    } catch {}
+    // A catalog that did not answer is asked again within a minute.
+    this.martllmCache = { at: models.length ? Date.now() : Date.now() - 9 * 60 * 1000, models };
+    return models;
   }
 
   /**

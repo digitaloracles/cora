@@ -741,6 +741,8 @@ input[type=color] { width: 64px; height: 44px; padding: 4px; background: var(--w
 .segmented.hermes-places { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); width: 100%; }
 .segmented.hermes-places.four { grid-template-columns: repeat(4, minmax(0, 1fr)); }
 .segmented.hermes-places.five { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+/* Six places do not fit one row of the Brain's side: two rows of three. */
+.segmented.hermes-places.six { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .segmented.hermes-places button { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 5px; min-height: 58px; padding: 8px 6px; line-height: 1.2; text-align: center; }
 .segmented.hermes-places button .ico { width: 18px; height: 18px; margin: 0; vertical-align: 0; }
 .segmented.hermes-places button:not(.on) .ico { color: var(--faint); }
@@ -762,7 +764,7 @@ input[type=color] { width: 64px; height: 44px; padding: 4px; background: var(--w
 .hermes-key-form { margin-top: 10px; }
 @media (max-width: 600px) {
   .segmented.hermes-places.four { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .segmented.hermes-places.five { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .segmented.hermes-places.five, .segmented.hermes-places.six { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .hermes-key-add, .hermes-typed { flex-direction: column; align-items: stretch; }
   .hermes-key-add > input, .hermes-key-add > .paste-field, .hermes-typed > input { flex: none; width: 100%; }
   .hermes-key-form .row > .btn, .hermes-typed > .btn { width: 100%; justify-content: center; }

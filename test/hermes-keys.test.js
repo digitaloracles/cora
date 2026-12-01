@@ -154,7 +154,7 @@ test("Hermes runs local Ollama, Ollama Cloud and DeepSeek, with the person's key
   assert.equal(models.find((model) => model.id === "hermes/deepseek/deepseek-v4-pro").vision, false);
 });
 
-test("the panel offers the three Hermes ends and both keys, and the API keeps each person's key to themselves", async (t) => {
+test("the panel offers the Hermes ends and their keys, and the API keeps each person's key to themselves", async (t) => {
   const api = await keyApi();
   t.after(() => api.close());
   const home = tempHome();
@@ -256,7 +256,7 @@ test("the panel offers the three Hermes ends and both keys, and the API keeps ea
   panel.run(`window.__brain = brainPanel({ id: "ag_1", name: "Nico", model: "hermes/qwen3:14b", credentialId: "", subscriptionId: "", tools: true })`);
   panel.run(`document.getElementById("app").append(window.__brain.node)`);
   const ends = () => panel.app.querySelectorAll(".hermes-end").map((button) => button.textContent);
-  assert.deepEqual(ends(), ["Su questa macchina", "Ollama Cloud", "DeepSeek"]);
+  assert.deepEqual(ends(), ["Su questa macchina", "Ollama Cloud", "DeepSeek", "MartLLM"]);
 
   panel.app.querySelectorAll(".hermes-end").find((button) => button.textContent === "DeepSeek").click();
   await new Promise((resolve) => setImmediate(resolve));

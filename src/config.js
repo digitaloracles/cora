@@ -53,6 +53,8 @@ export const config = {
   deepseekBin: setting("DSH_BIN") || "dsh",
   deepseekHome: setting("DSH_HOME") || "",
   deepseekApi: (setting("DEEPSEEK_API") || "https://api.deepseek.com").replace(/\/$/, ""),
+  // MartLLM, a model marketplace Hermes can run on: the space key (hush CORA_MARTLLM_API_KEY).
+  martllmKey: env.MARTLLM_API_KEY || "",
   // Soniox: agents hear voice messages and answer in a voice of their own. ffmpeg makes the voice notes.
   sonioxKey: env.SONIOX_API_KEY || "",
   // Fish Audio: live voice calls in Discord voice channels (realtime speech to text and streaming speech).
