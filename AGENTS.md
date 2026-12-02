@@ -319,7 +319,7 @@ Both deploy scripts take `--skip-box` (leave the desktop image alone), `--build-
 
 ## Releases and versioning
 
-Cora uses semantic versioning (`MAJOR.MINOR.PATCH`, before 1.0: minor = features or changed behaviour, patch = fixes only). The version lives in `package.json` (and `package-lock.json`); each release is a commit on `main` that only sets that version, tagged `vX.Y.Z` on that commit, with a GitHub release of the same name linking to `https://usecora.space/docs/changelog`. The changelog and the versioning rules are the cora-website pages `cloud/docs/changelog.md` and `cloud/docs/versioning.md`: the release's entry (date of the tag, New / Improved / Fixed, Upgrade notes when a step is needed after updating) is written and deployed together with the release, and the "current release" line in `cloud/docs/introduction.md` moves with it. Never move or delete a published tag. Versions 0.1.0–0.3.0 were tagged afterwards on the last `main` commit of each week (31/10, 8/11, 15/11/2026).
+Every release follows [`RELEASING.md`](RELEASING.md): semantic version in `package.json`, a release pull request on `main`, the changelog entry in the cora-website repository, the tag and GitHub Release on that `main` commit, rollout to spaces only from the tag, and Done only after the served version is verified. Never move or delete a published tag. The public rules are the cora-website pages `cloud/docs/versioning.md` and `cloud/docs/changelog.md`; keep them consistent with `RELEASING.md`.
 
 ## Connector catalog
 
