@@ -3506,7 +3506,7 @@ img.ico.brand-logo { object-fit: contain; stroke: none; -webkit-user-drag: none;
 /* The agent's model chain (Cervello › Modello e account): one line per link, open to edit. */
 .model-chain { display: grid; gap: 8px; min-width: 0; }
 .chain-hint { margin: 0; font-size: 13px; line-height: 1.5; }
-.chain-link { min-width: 0; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--panel); }
+.chain-link { position: relative; min-width: 0; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--panel); }
 .chain-link.primary { border-color: var(--amber-line); }
 .chain-row { display: flex; align-items: center; gap: 4px; padding-right: 6px; min-width: 0; }
 .chain-head { display: flex; align-items: center; gap: 10px; flex: 1; min-width: 0; padding: 8px 10px; background: none; border: 0; border-radius: var(--r-md); color: inherit; font: inherit; text-align: left; cursor: pointer; }
@@ -3525,11 +3525,23 @@ img.ico.brand-logo { object-fit: contain; stroke: none; -webkit-user-drag: none;
 .chain-toggle .ico { width: 16px; height: 16px; transform: rotate(90deg); transition: transform .15s; }
 .chain-toggle.open .ico { transform: rotate(-90deg); }
 .chain-actions { display: flex; gap: 2px; flex: none; }
+.chain-drag { flex: none; display: grid; place-items: center; width: 26px; height: 34px; padding: 0; border: 0; border-radius: var(--r-sm); background: none; color: var(--faint); cursor: grab; touch-action: none; }
+.chain-drag .ico { width: 14px; height: 14px; }
+.chain-drag:hover { color: var(--text); background: color-mix(in srgb, var(--amber) 6%, transparent); }
+.chain-drag:active { cursor: grabbing; }
+.chain-drag:focus-visible { outline: 2px solid var(--amber); outline-offset: 1px; }
+.chain-link.dragging { opacity: .5; }
+.chain-link.drop-before::before, .chain-link.drop-after::after { content: ""; position: absolute; left: 6px; right: 6px; height: 2px; border-radius: 2px; background: var(--amber); }
+.chain-link.drop-before::before { top: -5px; }
+.chain-link.drop-after::after { bottom: -5px; }
 .chain-link > .chain-head { width: 100%; }
 .chain-body { display: grid; gap: 12px; padding: 4px 12px 12px; border-top: 1px solid var(--line); padding-top: 12px; min-width: 0; }
 .chain-body[hidden] { display: none; }
 .chain-step { display: grid; gap: 6px; min-width: 0; }
 .chain-step select { width: 100%; min-width: 0; }
+.account-join { display: grid; gap: 14px; padding: 14px; border: 1px solid var(--line); border-radius: var(--r-md); background: color-mix(in srgb, var(--amber) 3%, transparent); min-width: 0; }
+.account-join:empty { display: none; }
+.account-join .subscription-steps { gap: 18px; }
 .chain-harnesses { display: flex; flex-wrap: wrap; gap: 6px; }
 .chain-harness { display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 10px 0 4px; border: 1px solid var(--line); border-radius: 999px; background: var(--panel); color: inherit; font: 600 13px/1 var(--body); cursor: pointer; }
 .chain-harness .harness-mark { width: 26px; height: 26px; border-radius: 50%; }
@@ -3566,7 +3578,7 @@ img.ico.brand-logo { object-fit: contain; stroke: none; -webkit-user-drag: none;
 /* A list with its search always on top (searchSelect): replaces a native select, which stays hidden as the value. */
 .search-select { position: relative; min-width: 0; }
 .search-select > select[hidden] { display: none; }
-.search-select-button { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; height: 44px; padding: 0 10px 0 12px; background: var(--well); border: 1px solid var(--line); border-radius: var(--r-md); color: var(--text); font: inherit; font-size: 15px; text-align: left; cursor: pointer; transition: border-color .15s, box-shadow .15s; }
+.search-select-button { display: flex; align-items: center; gap: 8px; width: 100%; min-width: 0; height: 44px; padding: 0 10px 0 12px; background: var(--panel); border: 1px solid var(--line); border-radius: var(--r-md); color: var(--text); font: inherit; font-size: 15px; text-align: left; cursor: pointer; transition: border-color .15s, box-shadow .15s; }
 .search-select-button:hover:not(:disabled) { border-color: var(--line-strong); }
 .search-select-button:focus-visible, .search-select.open .search-select-button { outline: none; border-color: var(--amber); box-shadow: 0 0 0 3px var(--amber-glow); }
 .search-select-button:disabled { opacity: .45; cursor: not-allowed; }
@@ -3585,6 +3597,8 @@ img.ico.brand-logo { object-fit: contain; stroke: none; -webkit-user-drag: none;
 .search-select-option.on { font-weight: 600; }
 .search-select-option[aria-disabled="true"] { opacity: .45; cursor: not-allowed; }
 .search-select-none { margin: 0; padding: 8px; color: var(--muted); font-size: 13px; }
+.search-select-rule { height: 1px; margin: 4px 2px; background: var(--line); }
+.search-select-action { color: var(--amber); font-weight: 600; }
 @media (min-width: 900px) { .search-select-button { height: 40px; font-size: 14px; } }
 @media (prefers-reduced-motion: reduce) { .search-select-button, .search-select-button > .ico { transition: none; } }
 .search-select-pop { min-width: max(100%, 240px); }

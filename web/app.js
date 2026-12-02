@@ -249,6 +249,7 @@ const ICONS = {
   plus: '<path d="M12 5v14M5 12h14"/>',
   minus: '<path d="M5 12h14"/>',
   list: '<path d="M9 6h11.5M9 12h11.5M9 18h11.5"/><circle cx="4.5" cy="6" r="1"/><circle cx="4.5" cy="12" r="1"/><circle cx="4.5" cy="18" r="1"/>',
+  grip: '<circle cx="9" cy="6" r="1.15" fill="currentColor" stroke="none"/><circle cx="15" cy="6" r="1.15" fill="currentColor" stroke="none"/><circle cx="9" cy="12" r="1.15" fill="currentColor" stroke="none"/><circle cx="15" cy="12" r="1.15" fill="currentColor" stroke="none"/><circle cx="9" cy="18" r="1.15" fill="currentColor" stroke="none"/><circle cx="15" cy="18" r="1.15" fill="currentColor" stroke="none"/>',
   graph: '<circle cx="6" cy="7" r="2.5"/><circle cx="17.5" cy="5.5" r="2"/><circle cx="16" cy="17" r="3"/><circle cx="5.5" cy="18" r="1.8"/><path d="M8.3 7.9 13.4 15M8.4 6.6l7.2-.9M17.2 7.5l-.8 6.5M7.3 17.6l5.7-.4"/>',
   trash: '<path d="M3.5 6h17M9 6V4h6v2M18.5 6l-.9 13.1a2 2 0 0 1-2 1.9H8.4a2 2 0 0 1-2-1.9L5.5 6"/>',
   edit: '<path d="M4 20h4L19.5 8.5a2.1 2.1 0 0 0-4-4L4 16z"/>',
@@ -2694,20 +2695,27 @@ function searchSelect(select, { placeholder = "Cerca" } = {}) {
   };
   const choose = (option) => {
     if (option.disabled) return;
+    // An action row (data-action) asks for something, it is not a value: the list keeps the one it had.
+    const action = option.getAttribute("data-action");
+    const before = select.value;
     const changed = select.value !== option.value;
     select.value = option.value;
-    sync();
+    if (!action) sync();
     close();
     if (changed) select.dispatchEvent(new Event("change", { bubbles: true }));
+    if (action) { select.value = before; sync(); }
   };
   const draw = () => {
     const terms = input.value.toLowerCase().split(/\s+/).filter(Boolean);
     const hits = (option, group) => terms.every((term) => `${option.textContent} ${option.value} ${group}`.toLowerCase().includes(term));
     list.replaceChildren();
     items = [];
+    const actions = [];
     for (const child of select.children) {
       const group = child.tagName === "OPTGROUP" ? child.label : "";
-      const shown = (group ? [...child.children] : [child]).filter((option) => hits(option, group));
+      const options = group ? [...child.children] : [child];
+      actions.push(...options.filter((option) => option.getAttribute("data-action")));
+      const shown = options.filter((option) => !option.getAttribute("data-action") && hits(option, group));
       if (!shown.length) continue;
       if (group) list.append(h("div", { class: "search-select-group", role: "presentation" }, raw(group)));
       for (const option of shown) {
@@ -2718,8 +2726,17 @@ function searchSelect(select, { placeholder = "Cerca" } = {}) {
       }
     }
     if (!items.length) list.append(h("p", { class: "search-select-none" }, "Nessun risultato."));
+    const found = items.length;
+    if (actions.length) list.append(h("div", { class: "search-select-rule", role: "separator" }));
+    for (const option of actions) {
+      const node = h("div", { id: `${id}-${items.length}`, role: "option", class: "search-select-option search-select-action", "aria-selected": "false",
+        onpointerdown: (event) => event.preventDefault(), onclick: () => choose(option) }, icon(option.getAttribute("data-action")), h("span", {}, raw(option.textContent)));
+      items.push({ node, option });
+      list.append(node);
+    }
     active = Math.max(0, items.findIndex((entry) => entry.option.selected));
-    if (terms.length) active = Math.max(0, items.findIndex((entry) => !entry.option.disabled));
+    // Typing looks for a value: Enter takes the first one found, never an action by surprise.
+    if (terms.length) active = found ? Math.max(0, items.findIndex((entry) => !entry.option.disabled)) : -1;
     highlight();
   };
   // A finger on the page may be scrolling it to bring the rest of the list into view: on touch
@@ -2796,10 +2813,25 @@ const chainHarnesses = () => Object.keys(HARNESSES).filter((key) => (key === "co
  */
 function modelChain(agent) {
   const FALLBACKS = 4;
-  const links = (agent.fallbacks || []).map((entry) => ({ ...entry, open: false }));
-  const primary = { model: agent.model || "", subscriptionId: agent.subscriptionId || "", credentialId: agent.credentialId || "", open: !agent.model };
+  let links = (agent.fallbacks || []).map((entry) => ({ ...entry, open: false }));
+  let primary = { model: agent.model || "", subscriptionId: agent.subscriptionId || "", credentialId: agent.credentialId || "", open: !agent.model };
   const box = h("div", { class: "model-chain", role: "list", "aria-label": tr("Catena dei modelli") });
   let watcher = () => {};
+  // An account or key still being added for a link is dropped when the link moves elsewhere.
+  const endJoin = (entry) => { entry.join?.abandon(); entry.join = null; };
+  // The chain is a list of entries: moving one keeps its own state with it, and the first one answers.
+  const move = (from, to) => {
+    if (from === to) return false;
+    const order = [primary, ...links];
+    if (from < 0 || from >= order.length || to < 0 || to >= order.length) return false;
+    const [moved] = order.splice(from, 1);
+    order.splice(to, 0, moved);
+    primary = order[0];
+    links = order.slice(1);
+    watcher();
+    draw();
+    return true;
+  };
 
   const summary = (index, entry, extra = []) => {
     const key = harnessOf(entry.model || (index === 0 ? S.data.settings.defaultModel : "") || "");
@@ -2821,6 +2853,7 @@ function modelChain(agent) {
       ...harnesses.map((each) => h("button", { type: "button", role: "radio", class: `chain-harness${each === key ? " on" : ""}`, "aria-checked": String(each === key), title: harnessName(each), onclick: () => {
         if (each === key) return;
         const firstModel = (S.data.models || []).find((model) => harnessOf(model.id) === each && model.tools !== false && model.usable !== false);
+        endJoin(entry);
         Object.assign(entry, { model: firstModel?.id || "", subscriptionId: "", credentialId: "", place: "" });
         draw();
         watcher();
@@ -2838,14 +2871,18 @@ function modelChain(agent) {
       return true;
     }) : [];
     const place = places.includes(entry.place) ? entry.place : places.includes(placeOf(entry.model)) ? placeOf(entry.model) : places[0] || "";
-    const placeTabs = places.length > 1 ? h("div", { class: `segmented hermes-places${places.length > 3 ? " four" : ""}${places.length > 4 ? " five" : ""}${places.length > 5 ? " six" : ""}`, role: "tablist", "aria-label": tr(first ? "Dove gira il modello principale" : "Dove gira la riserva {number}", { number: index }) },
-      ...places.map((each) => h("button", { type: "button", role: "tab", class: `hermes-end${place === each ? " on" : ""}`, "aria-selected": String(place === each), onclick: () => {
-        if (each === place) return;
-        const firstModel = (S.data.models || []).find((model) => model.tools !== false && model.usable !== false && harnessOf(model.id) === key && (key === "hermes" ? hermesPlaceOf(model.id) : key === "pi" ? piPlaceOf(model.id) : placeOf(model.id)) === each);
-        Object.assign(entry, { model: firstModel?.id || "", subscriptionId: "", credentialId: "", place: each });
-        draw();
-        watcher();
-      } }, icon(placeBook[each][2]), h("span", {}, tr(placeBook[each][0]))))) : null;
+    // Where it runs is picked from a list, like the model and the account.
+    const placeList = places.length > 1 ? h("select", { "aria-label": tr(first ? "Dove gira il modello principale" : "Dove gira la riserva {number}", { number: index }) },
+      ...places.map((each) => h("option", { value: each, selected: place === each }, tr(placeBook[each][0])))) : null;
+    placeList?.addEventListener("change", () => {
+      const each = placeList.value;
+      if (each === place) return;
+      const firstModel = (S.data.models || []).find((model) => model.tools !== false && model.usable !== false && harnessOf(model.id) === key && (key === "hermes" ? hermesPlaceOf(model.id) : key === "pi" ? piPlaceOf(model.id) : placeOf(model.id)) === each);
+      endJoin(entry);
+      Object.assign(entry, { model: firstModel?.id || "", subscriptionId: "", credentialId: "", place: each });
+      draw();
+      watcher();
+    });
     const models = modelSelect(`model-${first ? "primary" : index}`, entry.model, { allowDefault: first, harness: key, place });
     models.removeAttribute("name");
     models.setAttribute("aria-label", tr(first ? "Modello principale" : "Modello della riserva {number}", { number: index }));
@@ -2853,16 +2890,32 @@ function modelChain(agent) {
     const keepsAccount = (before, after) => String(before).split("/")[0] === String(after).split("/")[0] && keyBackendOf(before) === keyBackendOf(after);
     models.addEventListener("change", () => {
       const same = keepsAccount(entry.model, models.value);
+      if (!same) endJoin(entry);
       Object.assign(entry, { model: models.value, ...(same ? {} : { subscriptionId: "", credentialId: "" }) });
       watcher();
       draw();
     });
     const account = entry.model ? brainAccountSelect(entry.model, entry, tr(first ? "Account del modello principale" : "Account della riserva {number}", { number: index })) : null;
-    account?.addEventListener("change", () => { Object.assign(entry, brainAccountChange(entry.model, account.value, true)); draw(); });
-    const others = (S.data.subscriptions || []).filter((item) => item.provider === String(entry.model).split("/")[0] && !item.resident).length;
+    // The list ends with the ways Settings has to add one more: they open right here, under it.
+    const ways = account ? accountWays(entry.model) : [];
+    for (const [value, label, mark] of ways) account.append(h("option", { value, "data-action": mark }, label));
+    account?.addEventListener("change", () => {
+      const way = ways.find(([value]) => value === account.value)?.[0];
+      endJoin(entry);
+      if (!way) {
+        Object.assign(entry, brainAccountChange(entry.model, account.value, true));
+        draw();
+        return;
+      }
+      const modelId = entry.model;
+      entry.join = accountJoin(modelId, way, { service: accountOf(key, place).service,
+        onDone: (id) => { entry.join = null; if (entry.model === modelId) Object.assign(entry, brainAccountChange(modelId, id, true)); draw(); },
+        onClose: () => { entry.join = null; draw(); } });
+      draw();
+    });
     const custom = h("input", { type: "text", autocomplete: "off", autocapitalize: "off", spellcheck: "false", placeholder: tr("id del modello, es. orcarouter/deepseek/deepseek-v4.1-flash") });
     custom.value = entry.model && !(S.data.models || []).some((model) => model.id === entry.model) ? entry.model : "";
-    const useCustom = () => { const id = custom.value.trim(); if (!id) return; const same = keepsAccount(entry.model, id); Object.assign(entry, { model: id, ...(same ? {} : { subscriptionId: "", credentialId: "" }) }); watcher(); draw(); };
+    const useCustom = () => { const id = custom.value.trim(); if (!id) return; const same = keepsAccount(entry.model, id); if (!same) endJoin(entry); Object.assign(entry, { model: id, ...(same ? {} : { subscriptionId: "", credentialId: "" }) }); watcher(); draw(); };
     // A local place downloads what it lacks: the list only offers models already on this machine.
     const localPull = place === "local" ? (() => {
       const name = h("input", { type: "text", placeholder: tr("nome del modello, es. qwen3:14b"), autocomplete: "off", spellcheck: "false" });
@@ -2888,13 +2941,13 @@ function modelChain(agent) {
       : links.some((item, at) => at < index - 1 && keyOf(item) === keyOf(entry)) ? tr("È già nella catena: scegli un altro account o un altro modello.") : "";
     return h("div", { class: "chain-body" },
       h("div", { class: "chain-step" }, h("span", { class: "label" }, "1 · Harness"), chips),
-      placeTabs ? h("div", { class: "chain-step" }, h("span", { class: "label" }, "2 · Dove gira"), placeTabs) : null,
+      placeList ? h("div", { class: "chain-step" }, h("span", { class: "label" }, "2 · Dove gira"), searchSelect(placeList, { placeholder: "Cerca dove gira" })) : null,
       h("div", { class: "chain-step" }, h("span", { class: "label" }, `${places.length > 1 ? "3" : "2"} · Modello`),
         searchSelect(models, { placeholder: "Cerca un modello" }),
         h("details", { class: "chain-custom" }, h("summary", {}, tr("Scrivi tu l'id")), h("div", { class: "input-row" }, custom, btn("Usa", { cls: "sm", onclick: useCustom }))),
         localPull),
       account ? h("div", { class: "chain-step" }, h("span", { class: "label" }, `${places.length > 1 ? "4" : "3"} · Account`), searchSelect(account, { placeholder: "Cerca un account" }),
-        CLI_NAMES[String(entry.model).split("/")[0]] && !others ? h("small", { class: "muted" }, tr("Per un secondo account collegalo in Impostazioni → Abbonamenti.")) : null) : null,
+        entry.join?.wake()) : null,
       twin ? h("p", { class: "notice warn", role: "alert" }, icon("alert"), h("span", {}, twin)) : null,
       h("div", { class: "chain-done" }, btn("Fatto", { icon: "check", cls: "sm", disabled: Boolean(twin), onclick: () => { entry.open = false; draw(); } })));
   };
@@ -2902,10 +2955,57 @@ function modelChain(agent) {
   const link = (entry, index) => {
     const first = index === 0;
     const node = h("div", { class: `chain-link${entry.open ? " open" : ""}${first ? " primary" : ""}`, role: "listitem" });
-    const remove = !first ? btn("", { icon: "trash", cls: "ghost sm only-icon", title: tr("Togli questa riserva"), onclick: () => { links.splice(index - 1, 1); draw(); } }) : null;
+    const remove = !first ? btn("", { icon: "trash", cls: "ghost sm only-icon", title: tr("Togli questa riserva"), onclick: () => { endJoin(entry); links.splice(index - 1, 1); draw(); } }) : null;
     remove?.setAttribute("aria-label", tr("Togli la riserva {number}", { number: index }));
-    const up = index > 1 ? h("button", { type: "button", class: "btn ghost sm only-icon", title: tr("Prima nella catena"), "aria-label": tr("Sposta prima la riserva {number}", { number: index }), onclick: () => { links.splice(index - 2, 0, links.splice(index - 1, 1)[0]); draw(); } }, icon("arrowUp")) : null;
+    const up = index > 1 ? h("button", { type: "button", class: "btn ghost sm only-icon", title: tr("Prima nella catena"), "aria-label": tr("Sposta prima la riserva {number}", { number: index }), onclick: () => move(index, index - 1) }, icon("arrowUp")) : null;
+    const grip = entry.model ? h("button", { type: "button", class: "chain-drag", title: tr("Trascina per riordinare, o usa le frecce"), "aria-label": tr("Sposta il modello {number} nella catena", { number: index + 1 }) }, icon("grip")) : null;
+    grip?.addEventListener("keydown", (event) => {
+      const step = event.key === "ArrowUp" ? -1 : event.key === "ArrowDown" ? 1 : 0;
+      if (!step) return;
+      event.preventDefault();
+      if (move(index, index + step)) box.querySelectorAll(".chain-drag")[index + step]?.focus();
+    });
+    grip?.addEventListener("pointerdown", (event) => {
+      if (event.pointerType === "mouse" && event.button > 0) return;
+      event.preventDefault();
+      grip.focus?.();
+      const rows = [...box.querySelectorAll(".chain-link")];
+      const place = (y) => {
+        for (let at = 0; at < rows.length; at += 1) {
+          const rect = rows[at].getBoundingClientRect?.();
+          if (rect && y < rect.top + rect.height / 2) return at;
+        }
+        return rows.length;
+      };
+      const mark = (at) => {
+        for (const row of rows) row.classList.remove("drop-before", "drop-after");
+        if (at < rows.length) rows[at].classList.add("drop-before");
+        else rows[rows.length - 1]?.classList.add("drop-after");
+      };
+      let to = index;
+      node.classList.add("dragging");
+      try { grip.setPointerCapture(event.pointerId); } catch {}
+      const moved = (moving) => {
+        const at = place(moving.clientY);
+        to = at > index ? at - 1 : at;
+        if (to === index) for (const row of rows) row.classList.remove("drop-before", "drop-after");
+        else mark(at);
+      };
+      const done = () => {
+        grip.removeEventListener("pointermove", moved);
+        grip.removeEventListener("pointerup", done);
+        grip.removeEventListener("pointercancel", done);
+        node.classList.remove("dragging");
+        for (const row of rows) row.classList.remove("drop-before", "drop-after");
+        if (!move(index, to)) draw();
+      };
+      moved(event);
+      grip.addEventListener("pointermove", moved);
+      grip.addEventListener("pointerup", done);
+      grip.addEventListener("pointercancel", done);
+    });
     const head = h("div", { class: "chain-row" },
+      grip,
       h("button", { type: "button", class: "chain-head", "aria-expanded": String(entry.open), onclick: () => { entry.open = !entry.open; draw(); } },
         summary(index, entry, first ? [badge("Principale", "on")] : []),
         h("span", { class: `chain-toggle${entry.open ? " open" : ""}`, "aria-hidden": "true", title: tr(entry.open ? "Chiudi" : "Modifica") }, icon("next"))),
@@ -2938,7 +3038,7 @@ function modelChain(agent) {
   };
   draw();
   const node = h("div", { class: "stack-sm" },
-    h("p", { class: "muted chain-hint" }, tr("Il primo risponde. Se va in limite o in errore, anche a metà lavoro, passa al successivo con quello che è già stato fatto.")),
+    h("p", { class: "muted chain-hint" }, tr("Il primo risponde. Se va in limite o in errore, anche a metà lavoro, passa al successivo con quello che è già stato fatto. Trascina la maniglia per cambiare l'ordine.")),
     box);
   return {
     node,
@@ -3182,6 +3282,169 @@ function subscriptionKeyForm(provider, input, { submit, busy = false, cancel = n
       h("a", { href: info.page, target: "_blank", rel: "noopener" }, "Apri la pagina delle chiavi", icon("external"))),
     h("div", { class: "input-row token" }, pasteField(input, { confirm: button, ready: () => !busy }), button),
     cancel ? h("div", { class: "subscription-footer" }, btn("Annulla", { cls: "ghost", disabled: busy, onclick: cancel })) : null);
+}
+
+/**
+ * What closes a Brain account list: the ways Settings has to add one more. A subscription harness
+ * installed here offers «Collega un altro account» (and «Usa una chiave API» where an account can be
+ * a key); a model on a key offers «Aggiungi la tua chiave». Each is [value, label, icon].
+ */
+function accountWays(modelId) {
+  const provider = String(modelId || "").split("/")[0];
+  if (CLI_NAMES[provider]) return S.data.providers?.[provider]
+    ? [["+login", "Collega un altro account", "plus"], ...(KEY_ACCOUNTS[provider] ? [["+key", "Usa una chiave API", "key"]] : [])] : [];
+  return keyBackendOf(modelId) ? [["+credential", "Aggiungi la tua chiave", "plus"]] : [];
+}
+
+/**
+ * One more account or key, asked for at the end of a Brain account list, with Settings' own steps
+ * in place under it: «Collega un altro account» signs in from the browser at once, «Usa una chiave
+ * API» and «Aggiungi la tua chiave» open their key field. `onDone(id)` hands over the new account or
+ * key as soon as it is ready; «Annulla» removes the account it made and calls `onClose()`.
+ */
+function accountJoin(modelId, way, { service = "", onDone = () => {}, onClose = () => {} } = {}) {
+  const provider = String(modelId || "").split("/")[0];
+  const backend = keyBackendOf(modelId);
+  const keyed = way === "+credential";
+  const name = provider === "pi" && PI_SERVICES[service] ? `Pi · ${PI_SERVICES[service]}` : PROVIDER_SHORT[keyed ? backend : provider] || provider;
+  const root = h("div", { class: "account-join", role: "group", "aria-label": keyed ? "Aggiungi la tua chiave" : way === "+key" ? "Usa una chiave API" : "Collega un altro account" });
+  const authCode = h("input", { type: "password", autocomplete: "off", autocapitalize: "off", spellcheck: "false", "aria-label": "Codice di autorizzazione", placeholder: "Incolla il codice di autorizzazione" });
+  authCode.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    root.querySelector(".subscription-complete")?.click();
+  });
+  const keyInput = way === "+key" ? subscriptionKeyInput(provider) : null;
+  const secret = keyed ? h("input", { type: "password", autocomplete: "new-password", autocapitalize: "off", spellcheck: "false", placeholder: "Incolla la chiave API", "aria-label": "La tua chiave API" }) : null;
+  const label = keyed ? h("input", { type: "text", autocomplete: "off", placeholder: "Nome, se ti serve", "aria-label": "Nome della chiave" }) : null;
+  let madeId = "";
+  let busy = false;
+  let progress = "";
+  let error = "";
+  let ended = false;
+  let polling = false;
+  let away = 0;
+  let snapshot = "";
+  const made = () => (S.data.subscriptions || []).find((item) => item.id === madeId);
+
+  async function act(fn, message = "Verifica del collegamento…") {
+    if (busy || ended) return;
+    busy = true;
+    progress = message;
+    error = "";
+    draw();
+    try { await fn(); }
+    catch (failure) { error = failure.message; }
+    if (!keyed) {
+      try { await refreshSubscriptions(provider); }
+      catch { error ||= "Impossibile aggiornare il collegamento. Riprova."; }
+    }
+    busy = false;
+    draw();
+    wake();
+  }
+  // The account this list made and that never got ready goes with it: no «Da collegare» left behind.
+  const drop = () => {
+    const record = made();
+    if (!record || record.status === "ready") return;
+    api(`/api/subscriptions/${record.id}`, { method: "DELETE" }).then(() => refreshSubscriptions(provider)).catch(() => {});
+  };
+  const close = () => {
+    if (ended) return;
+    ended = true;
+    drop();
+    onClose();
+  };
+  const signIn = () => act(async () => {
+    if (!madeId) {
+      const record = await api("/api/subscriptions", { method: "POST", body: { provider, label: provider === "pi" ? `Pi · ${PI_SERVICES[service] || ""}` : PROVIDER_SHORT[provider], ...(provider === "pi" ? { service } : {}) } });
+      madeId = record.id;
+    }
+    await api(`/api/subscriptions/${madeId}/login`, { method: "POST" });
+  }, "Preparazione dell'accesso…");
+  const sendKey = (key) => act(async () => {
+    const record = await api("/api/subscriptions", { method: "POST", body: { provider, label: PROVIDER_SHORT[provider] } });
+    try { await api(`/api/subscriptions/${record.id}/key`, { method: "POST", body: { key } }); }
+    catch (failure) {
+      await api(`/api/subscriptions/${record.id}`, { method: "DELETE" }).catch(() => {});
+      throw failure;
+    }
+    keyInput.value = "";
+    madeId = record.id;
+  }, "Verifica della chiave…");
+  const addKey = () => act(async () => {
+    const value = secret.value.trim();
+    if (!value) return;
+    const { models, ...saved } = await api("/api/credentials", { method: "POST", body: { provider: backend, secret: value, label: label.value.trim() } });
+    S.data.credentials = [...(S.data.credentials || []).filter((item) => item.id !== saved.id), saved];
+    secret.value = "";
+    madeId = saved.id;
+  }, "Verifica della chiave…");
+
+  function draw() {
+    if (ended) return;
+    const record = made();
+    if (!busy && madeId && (keyed ? !error : record?.status === "ready")) {
+      ended = true;
+      onDone(madeId);
+      return;
+    }
+    // «Annulla» in the sign-in steps: back to the list as it was.
+    if (!busy && !error && way === "+login" && madeId && (!record || record.status === "disconnected")) { close(); return; }
+    const next = JSON.stringify({ busy, progress, error, status: record?.status, login: record?.login, issue: record?.issue });
+    if (next === snapshot) return;
+    snapshot = next;
+    const kids = [];
+    if (error) kids.push(h("p", { class: "subscription-error", role: "alert" }, icon("alert"), tr(error)));
+    if (way === "+login") {
+      if (record?.status === "connecting") kids.push(...subscriptionLoginSteps(record, name, { authCode, act, busy }));
+      else if (busy) kids.push(subscriptionProgress(progress));
+      else {
+        if (record?.status === "error") kids.push(h("p", { class: "subscription-error", role: "alert" }, icon("alert"), record.issue === "isolation"
+          ? "Questa istanza non supporta ancora il collegamento. Aggiorna Claude Code sul server e riprova."
+          : "L'accesso non è stato completato. Riprova quando vuoi."));
+        kids.push(h("div", { class: "subscription-footer" },
+          btn(tr("Collega {provider}", { provider: name }), { icon: "external", cls: "primary", onclick: signIn }),
+          btn("Annulla", { cls: "ghost", onclick: close })));
+      }
+    } else if (way === "+key") kids.push(subscriptionKeyForm(provider, keyInput, { submit: sendKey, busy, cancel: close }));
+    else {
+      const add = btn(busy ? "Verifica della chiave…" : "Aggiungi la tua chiave", { icon: busy ? "refresh" : "plus", cls: "primary", onclick: addKey });
+      secret.disabled = busy;
+      label.disabled = busy;
+      kids.push(h("div", { class: "input-row hermes-key-add" }, pasteField(secret, { confirm: add, ready: () => !busy }), label),
+        h("div", { class: "subscription-footer" }, add, btn("Annulla", { cls: "ghost", disabled: busy, onclick: close })));
+    }
+    root.replaceChildren(...kids);
+  }
+
+  // While the sign-in waits for the browser, its state is read again, as in Settings.
+  const poll = async () => {
+    away = root.isConnected ? 0 : away + 1;
+    if (ended || away > 40) { polling = false; return; }
+    if (!busy && made()?.status === "connecting") {
+      try { await refreshSubscriptions(provider); } catch {}
+      draw();
+    }
+    setTimeout(poll, 1500);
+  };
+  function wake() {
+    away = 0;
+    if (!polling && !ended) { polling = true; setTimeout(poll, 1500); }
+    return root;
+  }
+  draw();
+  if (way === "+login") signIn();
+  return {
+    node: root,
+    wake,
+    /** The link moved on (another harness, place or model): the half-made account goes. */
+    abandon() {
+      if (ended) return;
+      ended = true;
+      drop();
+    },
+  };
 }
 
 function subscriptionKeyInput(provider) {
