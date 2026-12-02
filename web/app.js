@@ -1309,6 +1309,7 @@ async function renderDashboard() {
   const next = active.filter((routine) => routine.nextRunAt).sort((a, b) => Date.parse(a.nextRunAt) - Date.parse(b.nextRunAt))[0];
   const recentSlot = h("div", {}, skeleton());
   const who = info.user ? (info.kind === "telegram" ? `@${info.user.username}` : info.user.username) : "";
+  const disk = S.data.currentUser?.role === "owner" && !S.data.preview ? storagePane("banco") : null;
   shell([
     pageHead(h("span", {}, "Co", h("em", {}, "ra")), platformsOn().length > 1 ? tr("Vive su {transports}.", { transports: platformsOn().map((kind) => TRANSPORTS[kind].label).join(", ") }) : tr("Vive su {transport}: {where}.", { transport: info.label, where: tr(info.where) }), [btn("Archivio", { icon: "book", href: "#/archivio" }), btn("Salotto", { icon: "chat", href: "#/salotto" }), btn("Nuovo agente", { icon: "plus", href: "#/new", cls: "primary" })]),
     banners(),
@@ -1318,6 +1319,7 @@ async function renderDashboard() {
       statCard({ icon: "radio", value: `${agents.filter((agent) => agent.enabled).length}/${agents.length}`, label: "agenti in onda", href: "#/agenti" }),
       statCard({ icon: "monitor", value: desktops, label: "desktop accesi" }),
       statCard({ icon: "clock", value: active.length, label: "attività programmate", sub: next ? tr("prossima {time} · {name}", { time: fmtTime(next.nextRunAt), name: agents.find((agent) => agent.id === next.agentId)?.name || "" }) : "" })),
+    disk,
     panel({ icon: "users", title: "Agenti", hint: "Ognuno con il suo cervello, la sua memoria e il suo computer.", actions: btn("", { icon: "plus", href: "#/new", title: "Nuovo agente", cls: "sm" }) },
       agents.length ? h("div", { class: "agent-grid" }, agents.map(agentCard)) : empty("users", "Ancora nessun agente.", btn("Crea il primo", { icon: "plus", href: "#/new", cls: "primary" }))),
     h("div", { class: "split" },
@@ -1325,6 +1327,7 @@ async function renderDashboard() {
       panel({ icon: "bulb", title: "Ultimi ragionamenti", hint: "Cosa hanno pensato e fatto, turno per turno." },
         recentSlot)),
   ], { title: "Banco" });
+  if (disk) void disk.load();
   S.timers.push(setInterval(() => {
     for (const img of document.querySelectorAll(".agent-card .monitor img")) img.src = img.src.replace(/t=\d+/, `t=${Date.now()}`);
   }, 20000));
@@ -12173,7 +12176,8 @@ function harnessPane() {
   return node;
 }
 
-function storagePane() {
+/** Disk space and cleanup: the policy lives in Settings › Pulizia e backup, the free space and the manual operations on the Banco. */
+function storagePane(view = "settings") {
   const root = h("div", { class: "stack" });
   let busy = false;
   let poll;
@@ -12196,76 +12200,103 @@ function storagePane() {
     finally { busy = false; root.inert = false; await load(); }
   }
 
-  function draw({ settings, timezone, last, running, hours }) {
+  function policyPanel({ settings, timezone }) {
     const save = (key, value) => send("/api/storage", "PUT", { [key]: value });
     const toggle = (key, label, hint) => {
       const input = h("input", { type: "checkbox", role: "switch", "aria-label": label, checked: settings[key], onchange: () => save(key, input.checked) });
       return setRow(label, hint, h("label", { class: "switch" }, input, h("span", { class: "rocker" })));
     };
+    const number = (key, label, min, max) => {
+      const input = h("input", { type: "number", min, max, step: 1, required: true, value: String(settings[key]), "aria-label": label, onchange: () => input.reportValidity() && save(key, input.valueAsNumber) });
+      return input;
+    };
     const time = h("input", { type: "time", required: true, value: settings.time, "aria-label": "Ora della pulizia", onchange: () => time.reportValidity() && save("time", time.value) });
-    const keep = h("input", { type: "number", min: 1, max: 90, required: true, value: String(settings.keep), "aria-label": "Copie per tipo", onchange: () => keep.reportValidity() && save("keep", keep.valueAsNumber) });
-    const releaseDays = h("input", { type: "number", min: 1, max: 90, required: true, value: String(settings.releaseDays), "aria-label": "Giorni dei backup di rilascio", onchange: () => releaseDays.reportValidity() && save("releaseDays", releaseDays.valueAsNumber) });
-    const days = h("input", { type: "number", min: 1, max: 90, required: true, value: String(settings.sampleDays), "aria-label": "Giorni di storico", onchange: () => days.reportValidity() && save("sampleDays", days.valueAsNumber) });
     const allTurns = h("input", { type: "checkbox", role: "switch", "aria-label": "Conserva tutti i turni", checked: settings.turns === 0, onchange: () => save("turns", allTurns.checked ? 0 : 300) });
     const turns = h("input", { type: "number", min: 50, max: 100000, step: 1, required: true, value: String(settings.turns || 300), "aria-label": "Turni per agente", onchange: () => turns.reportValidity() && save("turns", turns.valueAsNumber) });
-    const policy = panel({ title: "Pulizia e backup", icon: "layers", hint: "Scegli quando intervenire e quali dati conservare." }, setRows(
+    const workOn = h("input", { type: "checkbox", role: "switch", "aria-label": "Svuota le cartelle di lavoro ferme", checked: settings.workDays !== 0, onchange: () => save("workDays", workOn.checked ? 14 : 0) });
+    return panel({ title: "Pulizia e backup", icon: "layers", hint: "Scegli quando intervenire e quali dati conservare. Lo spazio libero e le operazioni manuali sono sul Banco." }, setRows(
       setRow("Conserva tutti i turni", "Tieni lo storico completo dei turni degli agenti, con passi e strumenti. Il database cresce nel tempo.", h("label", { class: "switch" }, allTurns, h("span", { class: "rocker" }))),
       settings.turns !== 0 && setRow("Turni per agente", "Da 50 a 100000. Oltre questo numero Cora cancella i turni più vecchi di ogni agente.", turns),
-      toggle("desktopCache", "Pulizia nei desktop", "Ogni desktop elimina ogni giorno i file di cache Go e Babel inutilizzati da oltre sette giorni e le node_modules dei progetti in ~/work che nessuno tocca da sette giorni e che hanno un lockfile, così si reinstallano con npm ci. I sorgenti restano al loro posto."),
-      toggle("automatic", "Pulizia automatica", "Esegui le operazioni selezionate a orari programmati."),
+      toggle("desktopCache", "Pulizia nei desktop", "Ogni desktop fa ogni giorno la sua pulizia: cache inutilizzate, node_modules dei progetti fermi da sette giorni (si reinstallano con npm ci) e, se acceso qui sotto, le cartelle di lavoro ferme."),
+      settings.desktopCache && setRow("Cache ferme da", "Giorni, da 1 a 365. Le voci di ~/.cache che nessuno cambia da tanto si scaricano di nuovo quando servono. Restano i profili dei browser, con i loro accessi, e l'ultima versione di ogni browser di Playwright.", number("cacheDays", "Giorni delle cache", 1, 365)),
+      settings.desktopCache && setRow("Svuota le cartelle di lavoro ferme", "Toglie da ~/work ogni cartella e file in cui non cambia niente da tanto. Restano le cartelle citate da routine e promemoria dell'agente, quelle in uso, quelle con un file .cora-keep e ogni repository con modifiche o commit non ancora su GitHub.", h("label", { class: "switch" }, workOn, h("span", { class: "rocker" }))),
+      settings.desktopCache && settings.workDays !== 0 && setRow("Cartelle di lavoro ferme da", "Giorni, da 7 a 365.", number("workDays", "Giorni delle cartelle di lavoro", 7, 365)),
+      toggle("automatic", "Pulizia automatica", "Esegui le operazioni selezionate a orari programmati. Ogni notte Cora condivide anche i blocchi identici degli eseguibili Grok."),
       setRow("Ora della pulizia", timezone, time),
       toggle("backups", "Ruota i backup", "Conserva le copie notturne verificate. Le copie di rilascio sono escluse."),
-      setRow("Copie per tipo", "Da 1 a 90 per database e Brain. Se la verifica fallisce, Cora conserva tutto.", keep),
-      toggle("leftovers", "Backup di rilascio e cartelle temporanee", "Elimina ogni notte i backup fatti prima dei rilasci più vecchi dei giorni scelti e le cartelle lasciate dai turni dei CLI interrotti. Le copie notturne restano."),
-      setRow("Giorni dei backup di rilascio", "Da 1 a 90.", releaseDays),
-      toggle("grok", "Deduplica Grok", "Su Btrfs condivide i blocchi identici mantenendo ogni eseguibile al suo posto."),
+      setRow("Copie per tipo", "Da 1 a 90 per database e Brain. Se la verifica fallisce, Cora conserva tutto.", number("keep", "Copie per tipo", 1, 90)),
+      toggle("leftovers", "Backup di rilascio e cartelle temporanee", "Elimina ogni notte i backup fatti prima dei rilasci oltre i limiti qui sotto e le cartelle lasciate dai turni dei CLI interrotti. Le copie notturne restano."),
+      setRow("Copie di rilascio da tenere", "Da 1 a 90. Le copie del database fatte prima dei rilasci oltre le più recenti vanno via, qualunque età abbiano.", number("releaseKeep", "Copie di rilascio da tenere", 1, 90)),
+      setRow("Giorni dei backup di rilascio", "Da 1 a 90. Vale per tutto quello che resta di un rilascio, archivi del codice compresi.", number("releaseDays", "Giorni dei backup di rilascio", 1, 90)),
       toggle("monitor", "Misura lo spazio ogni ora", "Usa il minuto scelto sopra per misurare host e desktop degli agenti."),
-      setRow("Giorni di storico", "Conserva una misura dello spazio per ora.", days)));
-    const task = (action, label) => {
-      const report = last[action], r = report?.result;
-      const run = preview => {
-        if (action === "backups" && !preview && !window.confirm(tr("Eliminare le copie notturne oltre la conservazione scelta, dopo la verifica?"))) return;
-        return send("/api/storage/run", "POST", { action, preview });
-      };
-      const actions = h("div", { class: "actions" },
-        action !== "monitor" && btn("Anteprima", { cls: "ghost", disabled: !!running, onclick: () => run(true) }),
-        btn(action === "monitor" ? "Misura ora" : "Esegui ora", { disabled: !!running, onclick: () => run(false) }));
-      const info = [];
-      if (running?.action === action) info.push(h("p", { role: "status" }, "In corso…"));
-      if (report) {
-        info.push(h("small", { class: "muted" }, raw(new Date(report.at).toLocaleString()), " · ", report.preview ? "Anteprima" : "Esecuzione"));
-        if (report.error) info.push(h("p", { class: "notice warn" }, raw(report.error)));
-        else if (action === "backups") info.push(tr("{count} copie verificate · {expired} oltre il limite · {size}", { count: r.validated, expired: r.expired, size: fmtBytes(r.bytes) }));
-        else if (action === "leftovers") info.push(tr("{backups} backup di rilascio · {runs} cartelle temporanee · {size}", { backups: r.backups.entries, runs: r.runs.entries, size: fmtBytes(r.backups.bytes + r.runs.bytes) }));
-        else if (action === "grok") info.push(r.supported ? tr("{count} copie identiche", { count: r.copies }) : tr("Deduplicazione disponibile sui volumi Btrfs con eseguibili Grok."));
-        else {
-          info.push(tr("{size} disponibili · {count} desktop misurati", { size: fmtBytes(r.available), count: Object.keys(r.scopes).length - 1 }));
-          if (r.warning) info.push(h("p", { class: "notice warn" }, raw(r.warning)));
-          const labels = { logs: "Log", backups: "Backup", cache: "Cache", work: "Directory di lavoro", traces: "Tracce", other: "Altro" };
-          for (const change of r.growth) info.push(h("small", {}, raw(change.scope + " · " + tr(labels[change.category]) + " +" + fmtBytes(change.delta))));
-          const breakdown = h("div", { class: "stack-sm" });
-          const show = sample => breakdown.replaceChildren(
-            ...Object.entries(sample.scopes).map(([name, stats]) => h("div", { class: "stack-sm" }, h("b", {}, raw(name)),
-              h("small", {}, raw(Object.entries(stats.bytes).map(([key, value]) => tr(labels[key]) + " " + fmtBytes(value)).join(" · "))),
-              stats.unreadable_count ? h("small", {}, tr("{count} directory inaccessibili", { count: stats.unreadable_count })) : null)),
-            ...sample.unavailable.map(name => h("p", {}, raw(name), " · ", "Non disponibile")));
-          show(r);
-          const history = h("select", { "aria-label": "Ora della misura" }, [...hours].reverse().map(hour =>
-            h("option", { value: hour }, raw(new Date(hour + ":00:00Z").toLocaleString()))));
-          history.addEventListener("change", async () => {
-            history.disabled = true;
-            try { show(await api("/api/storage/sample?hour=" + encodeURIComponent(history.value))); }
-            catch (error) { breakdown.replaceChildren(h("p", { class: "notice warn" }, raw(error.message))); }
-            finally { history.disabled = false; }
-          });
-          info.push(h("details", {}, h("summary", {}, "Dettaglio per host e desktop"), hours.length > 1 && history, breakdown));
-        }
-      }
-      return setRow(label, "", h("div", { class: "stack-sm" }, actions, ...info), { stack: true });
+      setRow("Giorni di storico", "Conserva una misura dello spazio per ora.", number("sampleDays", "Giorni di storico", 1, 90))));
+  }
+
+  function task({ last, running, hours }, action, label) {
+    const report = last[action], r = report?.result;
+    const run = preview => {
+      if (action === "backups" && !preview && !window.confirm(tr("Eliminare le copie notturne oltre la conservazione scelta, dopo la verifica?"))) return;
+      return send("/api/storage/run", "POST", { action, preview });
     };
-    root.replaceChildren(policy, panel({ title: "Operazioni manuali", icon: "sliders", hint: "Avvia una singola operazione e controlla il risultato." },
-      setRows(task("backups", "Backup notturni"), task("leftovers", "Backup di rilascio e cartelle temporanee"), task("grok", "Eseguibili Grok"), task("monitor", "Spazio disco"))));
-    if (running) poll = setTimeout(() => { if (active()) load(); }, 1000);
+    const actions = h("div", { class: "actions" },
+      action !== "monitor" && btn("Anteprima", { cls: "ghost", disabled: !!running, onclick: () => run(true) }),
+      btn(action === "monitor" ? "Misura ora" : "Esegui ora", { disabled: !!running, onclick: () => run(false) }));
+    const info = [];
+    if (running?.action === action) info.push(h("p", { role: "status" }, "In corso…"));
+    if (report) {
+      info.push(h("small", { class: "muted" }, raw(new Date(report.at).toLocaleString()), " · ", report.preview ? "Anteprima" : "Esecuzione"));
+      if (report.error) info.push(h("p", { class: "notice warn" }, raw(report.error)));
+      else if (action === "backups") info.push(tr("{count} copie verificate · {expired} oltre il limite · {size}", { count: r.validated, expired: r.expired, size: fmtBytes(r.bytes) }));
+      else if (action === "leftovers") info.push(tr("{backups} backup di rilascio · {runs} cartelle temporanee · {size}", { backups: r.backups.entries, runs: r.runs.entries, size: fmtBytes(r.backups.bytes + r.runs.bytes) }));
+      else if (action === "grok") info.push(r.supported ? tr("{count} copie identiche", { count: r.copies }) : tr("Deduplicazione disponibile sui volumi Btrfs con eseguibili Grok."));
+      else {
+        info.push(tr("{size} disponibili · {count} desktop misurati", { size: fmtBytes(r.available), count: Object.keys(r.scopes).length - 1 }));
+        if (r.warning) info.push(h("p", { class: "notice warn" }, raw(r.warning)));
+        const labels = { logs: "Log", backups: "Backup", cache: "Cache", work: "Directory di lavoro", traces: "Tracce", other: "Altro" };
+        for (const change of r.growth) info.push(h("small", {}, raw(change.scope + " · " + tr(labels[change.category]) + " +" + fmtBytes(change.delta))));
+        const breakdown = h("div", { class: "stack-sm" });
+        const show = sample => breakdown.replaceChildren(
+          ...Object.entries(sample.scopes).map(([name, stats]) => h("div", { class: "stack-sm" }, h("b", {}, raw(name)),
+            h("small", {}, raw(Object.entries(stats.bytes).map(([key, value]) => tr(labels[key]) + " " + fmtBytes(value)).join(" · "))),
+            stats.unreadable_count ? h("small", {}, tr("{count} directory inaccessibili", { count: stats.unreadable_count })) : null)),
+          ...sample.unavailable.map(name => h("p", {}, raw(name), " · ", "Non disponibile")));
+        show(r);
+        const history = h("select", { "aria-label": "Ora della misura" }, [...hours].reverse().map(hour =>
+          h("option", { value: hour }, raw(new Date(hour + ":00:00Z").toLocaleString()))));
+        history.addEventListener("change", async () => {
+          history.disabled = true;
+          try { show(await api("/api/storage/sample?hour=" + encodeURIComponent(history.value))); }
+          catch (error) { breakdown.replaceChildren(h("p", { class: "notice warn" }, raw(error.message))); }
+          finally { history.disabled = false; }
+        });
+        info.push(h("details", {}, h("summary", {}, "Dettaglio per host e desktop"), hours.length > 1 && history, breakdown));
+      }
+    }
+    return setRow(label, "", h("div", { class: "stack-sm" }, actions, ...info), { stack: true });
+  }
+
+  // The Banco shows what is left on the disk first; when it runs low it says so and points at the cleanup right below.
+  function deskPanel(status) {
+    const { disk, settings, timezone } = status;
+    const ratio = disk?.total ? disk.free / disk.total : null;
+    const level = ratio === null ? "" : ratio < 0.1 ? "critical" : ratio < 0.2 ? "low" : "";
+    const meter = disk?.total ? h("progress", { class: "disk-meter", max: disk.total, value: disk.total - disk.free, "aria-label": tr("Spazio occupato sul disco") }) : null;
+    const schedule = settings.automatic
+      ? tr("Pulizia automatica ogni notte alle {time} ({timezone}).", { time: settings.time, timezone })
+      : tr("Pulizia automatica spenta.");
+    const gauge = h("div", { class: `disk-gauge${level ? " " + level : ""}` },
+      disk ? h("p", { class: "disk-free" }, h("b", {}, raw(fmtBytes(disk.free))), h("span", {}, raw(tr("liberi di {total}", { total: fmtBytes(disk.total) })))) : h("p", { class: "muted" }, "Spazio sul disco non disponibile."),
+      meter,
+      level ? h("p", { class: "notice warn", role: "status" }, level === "critical" ? "Il disco è quasi pieno. Avvia la pulizia qui sotto: prima l'anteprima, poi Esegui ora." : "Lo spazio sta finendo. Puoi liberarne subito con la pulizia qui sotto.") : null,
+      h("small", { class: "muted" }, raw(schedule), " ", h("a", { href: "#/settings/pulizia" }, "Cambia le regole")));
+    return panel({ title: "Spazio sul disco", icon: "layers", hint: "Quanto resta sulla macchina di Cora e cosa si può liberare adesso.", cls: "disk-panel" },
+      gauge,
+      setRows(task(status, "leftovers", "Backup di rilascio e cartelle temporanee"), task(status, "backups", "Backup notturni"), task(status, "grok", "Eseguibili Grok"), task(status, "monitor", "Spazio disco")));
+  }
+
+  function draw(status) {
+    root.replaceChildren(view === "banco" ? deskPanel(status) : policyPanel(status));
+    if (status.running) poll = setTimeout(() => { if (active()) load(); }, 1000);
   }
   root.load = load;
   return root;

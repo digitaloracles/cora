@@ -1,7 +1,7 @@
 import { DesktopCache } from "./desktop-cache.js";
 import { runProcess } from "./box.js";
 import { execFile } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, statfsSync } from "node:fs";
 import { readFile, statfs } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
@@ -11,7 +11,7 @@ import { TRACES_KEPT_PER_AGENT } from "./store.js";
 
 const exec = promisify(execFile);
 const script = name => fileURLToPath(new URL(name, import.meta.url));
-const defaults = { automatic: true, desktopCache: true, time: "05:20", backups: true, keep: 7, leftovers: true, releaseDays: 3, grok: false, monitor: false, sampleDays: 31, turns: TRACES_KEPT_PER_AGENT };
+const defaults = { automatic: true, desktopCache: true, cacheDays: 7, workDays: 14, time: "05:20", backups: true, keep: 7, leftovers: true, releaseDays: 3, releaseKeep: 3, monitor: false, sampleDays: 31, turns: TRACES_KEPT_PER_AGENT };
 const actions = ["backups", "leftovers", "grok", "monitor"];
 const daily = ["backups", "leftovers", "grok"];
 
@@ -44,10 +44,17 @@ export class StorageMaintenance {
 
   settings() {
     const hour = String(this.store.settings.librarianHour).padStart(2, "0");
-    return { ...defaults, time: `${hour}:20`, ...this.store.value("storagePolicy", {}) };
+    // Grok deduplication is not a choice: it always runs with the nightly jobs.
+    return { ...defaults, time: `${hour}:20`, ...this.store.value("storagePolicy", {}), grok: true };
+  }
+  disk() {
+    try {
+      const disk = statfsSync(this.home);
+      return { free: disk.bavail * disk.bsize, total: disk.blocks * disk.bsize };
+    } catch { return null; }
   }
   status() {
-    return { settings: this.settings(), timezone: this.timezone, running: this.running, last: this.store.value("storageLast", {}), hours: this.store.value("storageHours", []) };
+    return { settings: this.settings(), timezone: this.timezone, running: this.running, disk: this.disk(), last: this.store.value("storageLast", {}), hours: this.store.value("storageHours", []) };
   }
 
   // What runs on its own for one agent: its desktop's daily cache cleanup and the space's nightly sweep.
@@ -68,7 +75,8 @@ export class StorageMaintenance {
     const space = last.leftovers && { at: last.leftovers.at, preview: last.leftovers.preview, error: last.leftovers.error || "", ...(last.leftovers.result || {}) };
     return {
       desktopEnabled: settings.desktopCache, desktop,
-      spaceEnabled: settings.automatic && settings.leftovers, time: settings.time, timezone: this.timezone, releaseDays: settings.releaseDays,
+      cacheDays: settings.cacheDays, workDays: settings.workDays,
+      spaceEnabled: settings.automatic && settings.leftovers, time: settings.time, timezone: this.timezone, releaseDays: settings.releaseDays, releaseKeep: settings.releaseKeep,
       space: space || null, running: this.running?.action === "leftovers"
     };
   }
@@ -90,12 +98,17 @@ export class StorageMaintenance {
         if (!Number.isInteger(value) || value < 1 || value > 90) throw invalid("Keep between 1 and 90 days of measurements");
       } else if (key === "turns") {
         if (!Number.isInteger(value) || (value !== 0 && (value < 50 || value > 100000))) throw invalid("Keep every turn (0) or between 50 and 100000 turns per agent");
-      } else if (key === "keep" || key === "releaseDays") {
-        if (!Number.isInteger(value) || value < 1 || value > 90) throw invalid(key === "keep" ? "Keep between 1 and 90 backups" : "Keep release backups between 1 and 90 days");
+      } else if (key === "keep" || key === "releaseDays" || key === "releaseKeep") {
+        if (!Number.isInteger(value) || value < 1 || value > 90) throw invalid(key === "keep" ? "Keep between 1 and 90 backups" : key === "releaseKeep" ? "Keep between 1 and 90 release database copies" : "Keep release backups between 1 and 90 days");
+      } else if (key === "cacheDays") {
+        if (!Number.isInteger(value) || value < 1 || value > 365) throw invalid("Clear caches idle between 1 and 365 days");
+      } else if (key === "workDays") {
+        if (!Number.isInteger(value) || (value !== 0 && (value < 7 || value > 365))) throw invalid("Never (0) or between 7 and 365 days for idle work folders");
       } else if (typeof value !== "boolean") throw invalid("Expected a switch");
     }
-    this.store.setValue("storagePolicy", { ...this.settings(), ...patch });
-    if (Object.hasOwn(patch, "desktopCache")) this.desktopCache.writePolicy();
+    const { grok, ...saved } = { ...this.settings(), ...patch };
+    this.store.setValue("storagePolicy", saved);
+    if (["desktopCache", "cacheDays", "workDays"].some(key => Object.hasOwn(patch, key))) this.desktopCache.writePolicy();
     return this.status();
   }
 
@@ -152,7 +165,7 @@ export class StorageMaintenance {
           })]);
         } else if (action === "leftovers") {
           report.result = await jsonCommand(process.execPath, ["--disable-warning=ExperimentalWarning", script("./storage-leftovers-worker.js"), JSON.stringify({
-            backups: join(this.home, "backups"), cliWork: join(this.home, "cli-work"), backupDays: settings.releaseDays, now: now.getTime(), preview
+            backups: join(this.home, "backups"), cliWork: join(this.home, "cli-work"), backupDays: settings.releaseDays, backupCopies: settings.releaseKeep, now: now.getTime(), preview
           })]);
         } else if (action === "grok") {
           report.result = await jsonCommand("python3", ["-I", script("./storage-grok.py"), join(this.home, "cli-work"), preview ? "preview" : "apply", join(this.home, "storage-grok.json")]);

@@ -5,6 +5,23 @@ import { runProcess } from "./box.js";
 
 const worker = readFileSync(new URL("./desktop-cache.py", import.meta.url));
 const workerHash = createHash("sha256").update(worker).digest("hex");
+const KEEP_FILE = "$HOME/.local/state/cora/keep-work.json";
+
+/**
+ * The ~/work folders an agent's routines and reminders name. A routine reads its templates and scripts on schedule
+ * without changing them, so they look idle; the desktop keeps every folder listed here, however old.
+ */
+export function routineFolders(routines) {
+  const names = new Set();
+  for (const routine of routines) {
+    for (const match of JSON.stringify(routine).matchAll(/(?:\/home\/agent\/work|~\/work|\$HOME\/work|\$\{HOME\}\/work)\/([^\s/"'`\\)*?<>|;,]+)/g)) {
+      names.add(match[1]);
+      const bare = match[1].replace(/[.:]+$/, "");
+      if (bare) names.add(bare);
+    }
+  }
+  return [...names].sort();
+}
 
 // Only reconcile worker availability here. Each desktop keeps its own clock and receipt.
 export class DesktopCache {
@@ -28,8 +45,14 @@ export class DesktopCache {
     renameSync(temp, target);
   }
 
+  // The desktop worker reads this file every few seconds: the switch and how many idle days its rules wait.
+  policy() {
+    const saved = this.store.value("storagePolicy", {}) || {};
+    return JSON.stringify({ enabled: saved.desktopCache !== false, cacheDays: saved.cacheDays ?? 7, workDays: saved.workDays ?? 14 });
+  }
+
   writePolicy() {
-    this.publish("policy", this.store.value("storagePolicy", {})?.desktopCache === false ? "off" : "on");
+    this.publish("policy", this.policy());
   }
 
   tick(now) {
@@ -50,6 +73,7 @@ export class DesktopCache {
     const agents = this.store.agents();
     if (!agents.length) return;
     const enabled = this.store.value("storagePolicy", {})?.desktopCache !== false;
+    const policy = this.policy();
     const list = await runProcess(this.docker, ["ps", "--filter", "label=cora.agent", "--format", '{{.Names}}|{{.Label "cora.desktop-cache"}}'], { timeoutMs: 15000 });
     if (list.code !== 0) throw new Error("Desktop cache cleanup: Docker inventory unavailable");
     const known = new Map(agents.map(agent => [this.boxes.name(agent.id), agent]));
@@ -68,13 +92,17 @@ export class DesktopCache {
       const agent = known.get(name.replace(/^\//, ""));
       if (!agent || running !== "true") continue;
       const supervised = native.has(name.replace(/^\//, ""));
-      const signature = startedAt + ":" + (supervised ? workerHash : enabled);
+      const keep = JSON.stringify(routineFolders(this.store.routines?.(agent.id) || []));
+      const signature = startedAt + ":" + (supervised ? workerHash : policy) + ":" + keep;
       const previous = current.get(agent.id);
       if (previous?.signature === signature && now < previous.checkAfter) {
         this.checked.set(agent.id, previous);
         continue;
       }
-      const ok = supervised ? await this.refresh(agent, enabled) : (await runProcess(this.docker, this.boxes.execArgs(agent.id, ["python3", "-I", "-", enabled ? "on" : "off"]), { input: worker, timeoutMs: 45000, maxBytes: 2048 })).code === 0;
+      // The list goes in before the worker (re)starts: a worker without it never removes work folders.
+      const listed = (await runProcess(this.docker, this.boxes.execArgs(agent.id, ["sh", "-c", `mkdir -p "$HOME/.local/state/cora" && tee "${KEEP_FILE}.new" > /dev/null && mv -f "${KEEP_FILE}.new" "${KEEP_FILE}"`]), { input: keep, timeoutMs: 15000, maxBytes: 1024 })).code === 0;
+      const started = supervised ? await this.refresh(agent, enabled) : (await runProcess(this.docker, this.boxes.execArgs(agent.id, ["python3", "-I", "-", ...(enabled ? ["on", policy] : ["off"])]), { input: worker, timeoutMs: 45000, maxBytes: 2048 })).code === 0;
+      const ok = listed && started;
       if (!ok) failures.push(agent.id);
       else this.checked.set(agent.id, { signature, checkAfter: now + 15 * 60000 });
     }
@@ -88,7 +116,7 @@ export class DesktopCache {
     if (read.code !== 0) return false;
     const [version, running] = read.stdout.toString().split("\n").map(line => line.trim());
     if (running !== "running") {
-      const start = await runProcess(this.docker, this.boxes.execArgs(agent.id, ["python3", "-I", "-", enabled ? "on" : "off"]), { input: worker, timeoutMs: 45000, maxBytes: 2048 });
+      const start = await runProcess(this.docker, this.boxes.execArgs(agent.id, ["python3", "-I", "-", ...(enabled ? ["on", this.policy()] : ["off"])]), { input: worker, timeoutMs: 45000, maxBytes: 2048 });
       return start.code === 0;
     }
     if (version === workerHash) return true;

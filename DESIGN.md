@@ -427,3 +427,7 @@ No native dropdowns in new work: a list to pick from is `searchSelect(select)`, 
 ## Share links of a space on this computer
 
 When the space runs on the person's own computer (the Mac app: loopback, no usecora.space), links answer at `http://<label>.cora.local:<port>/`, or `<label>.localhost` where mDNS is missing. The *Nuovo link* hint says so. Access offers *Su questo computer* (`monitor` icon, a plain notice, not a warning) and *Con password*. *Persone precise* is not offered, because nobody signs in here. In the list, a local link shows its address without the scheme and has no access chips. Under it is a row with the `folder` icon, the Finder path in mono small muted with the home folder written as `~`, and a small ghost *Mostra nel Finder* button (`external`) that asks the server to open the folder in the Finder.
+
+## Disk space on the Banco
+
+The owner's Banco carries **Spazio sul disco** right under the stat cards (`storagePane("banco")`): the free space as a 32px display figure with *liberi di* the total beside it, an 8px native `progress` of the used space (`.disk-meter`), then a one-line schedule note with *Cambia le regole* linking to Settings › Pulizia e backup, and the manual operations as setting rows (*Anteprima* ghost, *Esegui ora* / *Misura ora*, the last result under them). Like the quota meters, the meter is green while at least 20% is free, the accent below 20% and red below 10%; at the two low levels the figure takes the same color and a `notice warn` says to start the cleanup below. Settings keeps only the rules.
