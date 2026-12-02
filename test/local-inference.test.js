@@ -112,6 +112,7 @@ test("on an Apple M chip the place «Su questa macchina» shows the Mac, what ea
   assert.ok(calls.some((call) => call.url === "/api/state"), "and the models");
   assert.equal(chain.primary().model, "ollama/qwen3.5:9b", "downloading does not change the link's model");
   assert.ok(select("Modello principale"));
+  assert.match(text(body().querySelector(".chain-downloads")), /qwen3\.5:35b è pronto\./, "the finished download says so after the chain is drawn again");
 });
 
 test("on a card of its own the place says how much of it is free, and the list is for this machine", async () => {

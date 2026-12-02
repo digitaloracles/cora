@@ -1845,6 +1845,9 @@ function loadMachine({ fresh = false } = {}) {
 
 // Downloads and installs report through the event stream: every block on the page that shows them hears it.
 const OLLAMA_HEARD = { pull: new Set(), setup: new Set() };
+// The outcome of a download outlives the block it was shown in: the chain is drawn again when the
+// machine and the models are read, and without this the person never sees it finish.
+const LAST_PULL = new Map();
 function hearOllama(kind, node, fn) {
   const now = Date.now();
   // A link drawn again leaves its old block behind: that one stops listening once it is off the page.
@@ -1974,10 +1977,13 @@ function ollamaDownloads({ hardware, host, card, held }, { harness, onReady }) {
     "data-badges": JSON.stringify([...(model.name === suggested ? [["consigliato", "on"]] : []), ...(fit ? [[fit.text, fit.kind]] : [])]),
   }, raw(`${model.name} · ${tr("{size} GB · {about}", { size: gbFromBytes(model.size), about: tr(model.about) })}${model.vision ? tr(" · vede") : ""}${model.thinking ? tr(" · ragiona") : ""}`))));
   const status = h("small", { class: "muted", role: "status" });
+  const pullKey = `${host?.url || ""}|${harness}`;
+  status.textContent = LAST_PULL.get(pullKey) || "";
   const get = btn("Scarica", { icon: "download", cls: "primary sm", onclick: async () => {
     const name = select.value;
     if (!name || !host) return;
     if (!confirm(tr("Scarico {model} su {card}? Ollama lo installa e lo configura da sé; l'avanzamento lo vedi qui.", { model: name, card: where }))) return;
+    LAST_PULL.delete(pullKey);
     get.disabled = true;
     status.textContent = tr("comincio…");
     if (!await guard(api("/api/ollama/pull", { method: "POST", body: { model: name, host: host.url } }), tr("Scarico {model}", { model: name }))) get.disabled = false;
@@ -1985,7 +1991,9 @@ function ollamaDownloads({ hardware, host, card, held }, { harness, onReady }) {
   hearOllama("pull", status, (event) => {
     if (!host || event.host !== host.url) return;
     if (event.done) {
-      status.textContent = event.ok ? tr("{model} è pronto.", { model: event.model }) : tr("{model}: {error}", { model: event.model, error: event.error });
+      const line = event.ok ? tr("{model} è pronto.", { model: event.model }) : tr("{model}: {error}", { model: event.model, error: event.error });
+      LAST_PULL.set(pullKey, line);
+      status.textContent = line;
       get.disabled = false;
       if (event.ok) onReady();
       return;

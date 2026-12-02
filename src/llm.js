@@ -424,16 +424,25 @@ export class LLM {
    * is how an agent is put on a card: its address is the choice.
    */
   ollamaHostList(extra = []) {
-    const seen = new Set();
+    const seen = new Map();
     const list = [];
     const hosts = [{ url: this.ollamaUrl, label: "", gpu: "" }, ...extra];
     // An install that talks to Ollama Cloud still has its own machine: a Mac, or one with Ollama on it.
     if (!hosts.some((host) => isLocalUrl(host?.url)) && this.machineCanRunModels()) hosts.push({ url: this.hermes.baseUrl.replace(/\/v1$/, ""), label: "", gpu: "" });
     for (const host of hosts) {
       const url = String(host?.url || "").replace(/\/$/, "");
-      if (!url || seen.has(url)) continue;
-      seen.add(url);
-      list.push({ url, label: String(host?.label || ""), gpu: String(host?.gpu || ""), local: isLocalUrl(url) });
+      if (!url) continue;
+      const known = seen.get(url);
+      if (known) {
+        // The same server can arrive first as this install's own, with no card, and then as a
+        // card's from the settings: keep the label and GPU that say which card it runs on.
+        if (!known.label) known.label = String(host?.label || "");
+        if (!known.gpu) known.gpu = String(host?.gpu || "");
+        continue;
+      }
+      const item = { url, label: String(host?.label || ""), gpu: String(host?.gpu || ""), local: isLocalUrl(url) };
+      seen.set(url, item);
+      list.push(item);
     }
     return list;
   }
