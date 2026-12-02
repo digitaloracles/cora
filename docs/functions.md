@@ -2,8 +2,8 @@
 
 A function gives a site folder in Artifacts some code to run. Upload a static site, add a
 `function.json` and a program to the same folder, and the folder's links serve the pages
-and run the program for the API routes. It is meant for small internal backends (an
-invo-like tool), not as a production platform, so it stays simple:
+and run the program for the API routes. It is meant for small backends (an invo-like
+tool) that answer like any web service, so it stays simple:
 
 - **No new object.** A folder whose published version has a `function.json` at its root is
   a dynamic site. Code, pages, review, versions and links are the folder's own.
@@ -16,24 +16,26 @@ invo-like tool), not as a production platform, so it stays simple:
 
 ## `function.json`
 
-`function.json` says two things, the first and the last line of the container, and both are
-required:
+`function.json` says the first and the last line of the container, both required, and,
+when the program needs them, the other artifacts it reaches:
 
 ```json
 {
   "image": "node:22-alpine",
-  "command": ["node", "server.js"]
+  "command": ["node", "server.js"],
+  "artifacts": ["progetti/report", "archivio/*"]
 }
 ```
 
 | Field | Meaning |
 | --- | --- |
-| `image` | Any Docker image (`node:22-alpine`, `python:3.13-alpine`, `golang:1.23-alpine`…), pulled the first time it is needed. |
-| `command` | What starts the program, in `/app`: a list of words run as they are, or one line run with `/bin/sh -c` (the image must have a shell). It must listen on `0.0.0.0:$PORT`. |
+| `image` | Required. Any Docker image (`node:22-alpine`, `python:3.13-alpine`, `golang:1.23-alpine`…), pulled the first time it is needed. |
+| `command` | Required. What starts the program, in `/app`: a list of words run as they are, or one line run with `/bin/sh -c` (the image must have a shell). It must listen on `0.0.0.0:$PORT`. |
+| `artifacts` | Optional. Up to 20 other folders the program reads and writes on `$CORA_API` (see [Artifacts](#artifacts)): a folder (`progetti/report`), a level with every folder under it (`archivio/*`), or every folder (`*`). |
 
-Everything in between is Cora's, the same for every function, and `function.json` cannot
-change it: the user, the filesystem, the capabilities, the network, the limits, `/data` and
-the routes. Any other field is refused, so there is no build step and no variables: the
+Everything else is Cora's, the same for every function, and `function.json` cannot change
+it: the user, the filesystem, the capabilities, the network, the limits, `/data` and the
+routes. Any other field is refused, so there is no build step and no variables: the
 program's dependencies live in the folder (for example `node_modules`) or in the image,
 and secrets are bound by the owner.
 
@@ -44,33 +46,105 @@ from the folder's files exactly as for a site.
 
 ## Runtime
 
-- One container per function, named `cora-fn-<folder id>`, on the published version only. It
-  starts on the first request and is removed after 10 minutes without requests; the next
-  request starts it again.
-- The container runs the agent's image with its command as entrypoint, as uid 1000 with
-  every capability dropped, `no-new-privileges`, a read-only root filesystem, `/tmp` in
-  memory (64 MB), 512 MB of memory without swap, 1 CPU and 256 processes. The image's own
-  entrypoint, user and working directory do not apply; its anonymous volumes are removed
-  with the container.
-- `/app` holds the folder's files at the published version, read-only, copied once per
-  version into a volume of their own.
+A function is on air while its folder's published version has a `function.json`: it starts
+when the version is published, not at its first request, so no request waits for a
+container to start.
+
+- **Containers.** The program runs in `cora-fn-<folder id>-a` or `cora-fn-<folder id>-b`,
+  the two slots of the function, with the agent's image and its command as entrypoint, as
+  uid 1000 with every capability dropped, `no-new-privileges`, a read-only root filesystem,
+  `/tmp` in memory (64 MB), 512 MB of memory without swap, 1 CPU and 256 processes. The
+  image's own entrypoint, user and working directory do not apply; its anonymous volumes
+  are removed with the container. The slot `a` listens on `$PORT` 8080, the slot `b` on 8081.
+- **A new version without a gap.** A newly published version starts in the slot the
+  function is not using, while the version before keeps answering; requests move to the new
+  one when it answers on its port, and the old one finishes the requests it holds (up to
+  the 60 second limit) before it goes. A version that does not start leaves the one before
+  on air and says why in the panel; it is tried again at the next publication or with
+  **Restart**. With no version on air, requests try it again at most every 10 seconds and
+  get its error meanwhile.
+- **Pause.** After 5 minutes without requests the container is paused (`docker pause`,
+  through the Docker Engine API when Cora reaches its socket): it keeps its memory and uses
+  no CPU. The next request thaws it.
+- **Crashes.** A program that exits or runs out of memory is started again at once: the
+  request it was serving gets a 502 with the reason (for example `the function ran out of
+  memory (512 MB)`), the next ones are answered. Every 30 seconds Cora also checks that
+  each function's container is there and starts the missing ones.
+- **Cora restarts.** The containers outlive Cora. When Cora starts, it takes back the
+  containers that run the published version (labels `cora.function` and
+  `cora.functionVersion`) behind a guard with the current network policy, removes the
+  others, and starts the functions that are not running.
+- `/app` holds the folder's files at the version the function runs, read-only, copied once
+  per version into a volume of their own.
 - Cora's own parts run on a small helper image, `cora-fn-helper:<hash>` (Alpine with
-  iptables and tar), built on the host the first time a function starts: the network
-  guard, the copy of the files and the copies of `/data`. The desktop image is not used.
-- Publishing a version pulls its image and prepares the helper in the background, so its
-  first request does not wait for downloads.
+  iptables, tar and socat), built on the host the first time a function starts: the
+  network guard, the copy of the files and the copies of `/data`. The desktop image is not
+  used.
 - `/data` is a volume of the folder's own that survives versions and restarts: put the
   SQLite database there. Before a new version goes on air, Cora saves a copy of `/data`
-  (the last 10 are kept).
-- A request waits at most 60 seconds (504 after that); the program has 30 seconds to start
-  listening.
+  while the version on air is paused, so the copy is consistent (the last 10 are kept).
+- A request waits at most 60 seconds (504 after that); a new container has 30 seconds to
+  start listening.
+- When the folder is deleted its containers, guard and file volumes are removed; `/data`
+  and its copies stay on the host.
+
+### Measured
+
+On a DigitalOcean droplet with 2 vCPUs and 4 GB of memory (Ubuntu 24.04, Docker 29.1.3),
+requests sent from the same host through a password link:
+
+| What | Time |
+| --- | --- |
+| A request to a running function (median of 30) | 9 ms |
+| A request to a paused function (median of 5) | 35 ms |
+| The first request after the version is published | 85 ms |
+| A version on air after its upload | 3.4 s with the images on the host, 11.6 s when they are downloaded |
+| A new version answering after its upload, the old one serving meanwhile | 2.1 s; 229 requests during the switch, all answered, the slowest 555 ms while `/data` was copied |
+| The first request after Cora restarts | 211 ms, same container |
+| The first answer after the program crashed | 1.1 s |
+| Restart from the panel to the first answer | 1.0 s |
 
 ## Network
 
 The function lives in a sealed network namespace, as a sealed desktop does: a guard
 container `cora-fn-net-<folder id>` holds the firewall (outbound internet allowed; private,
-loopback, link-local and metadata ranges refused; inbound only the function's port) and the
-function joins its namespace. Cora reaches the function only on `127.0.0.1`.
+loopback, link-local and metadata ranges refused; inbound only the function's two ports)
+and both slots join its namespace. The guard publishes ports 8080 and 8081 on `127.0.0.1`
+only, so Cora reaches the function on the host's loopback and nothing else does. The guard
+lives as long as the function, so a container starts again with one `docker run`.
+
+## Artifacts
+
+The program reads and writes artifacts over HTTP on `$CORA_API`
+(`http://127.0.0.1:4400`), without a token. The guard relays that port to a unix socket
+Cora opens for this function alone (`<home>/functions/<folder id>/api/s.sock`, mounted
+read-only into the guard): the connection itself says which function is calling, so there
+is no key to store, rotate or leak.
+
+It reaches its own folder and the folders `function.json` lists in `artifacts`, and acts
+with the rights of whoever uploaded the code it runs (the author of the published commit
+that brought it), with one more rule for writes:
+
+- it **reads** the published version of a folder that agent or person may read;
+- it **writes** only where they may write **and** the folder publishes at once (Settings →
+  Publishing: «Pubblica subito»). Every write is a commit published at once, signed
+  `funzione di <folder>`; in any other folder it only reads;
+- it never changes its own `function.json`, and its writes into its own folder do not
+  restart it: it keeps running the code it was published with.
+
+| Request | Answer |
+| --- | --- |
+| `GET /folders` | `{ self, folders: [{ path, read, write, why, reason, self }] }`: the folders it reaches and what it may do there. |
+| `GET /files?folder=<path>` | The files of the folder's published version: `{ folder, version, write, files: [{ path, size }] }`. |
+| `GET` or `HEAD /file?folder=<path>&path=<file>` | The file's bytes at the published version, with the version in `X-Cora-Version`. |
+| `PUT /file?folder=<path>&path=<file>` | Writes the body (25 MB at most) as that file: `201 { published, folder, path, version }`, or 200 when nothing changed. |
+| `DELETE /file?folder=<path>&path=<file>` | Deletes the file, also as a published commit. |
+
+Without `folder` a request is about the function's own folder. A folder that does not exist
+answers 404; one it does not reach answers 403 with the reason (not listed in
+`function.json`, the uploader may not read or write it, or it waits for reviews). A write that looks like a
+token or a private key is refused with 422, as for any push, and so is a `function.json`
+that is not valid. Encrypted and sealed folders are never reachable.
 
 ## Requests
 
@@ -78,7 +152,8 @@ function joins its namespace. Cora reaches the function only on `127.0.0.1`.
 - Cora adds `X-Cora-Access` (`people`, `password` or `public`) and, for a link for people,
   `X-Cora-Email` with the verified address. It removes its own cookies and
   `X-Cora-Password` before forwarding.
-- A script opens a password link by sending the password in `X-Cora-Password`.
+- A script opens a password link by sending the password in `X-Cora-Password`. A password
+  that opened the link in the last ten minutes is checked from memory, without scrypt.
 - Requests that change state (anything but GET, HEAD and OPTIONS) from a browser signed in
   to the link are accepted only from the same origin.
 - A level's link runs the function of each folder under its own path
@@ -95,23 +170,27 @@ answer only when that commit is the published one.
 
 Secrets come from the vault by name. The folder's owner binds them in the panel (folder →
 Function → Secrets): a commit cannot. They reach the program as environment variables
-with the same names, and their values are replaced by `[NAME]` in everything Cora shows of
-the function: output, errors and the request log.
+with the same names (not `PORT`, `HOME`, `PATH`, `HOSTNAME`, `CORA_API` or the Docker and
+proxy variables), and their values are replaced by `[NAME]` in everything Cora shows of the
+function: output, errors and the request log.
 
 ## What people and agents see
 
 - **Panel**, folder page, **Function** tab (when the published version has a
-  `function.json`): state, version, image, command and limits, the last 100 requests (time,
-  method, path, status, duration), the program's output (last 300 lines), **Restart**, and
-  the secret bindings.
+  `function.json`): the state (running, paused, starting, a new version starting beside the
+  one answering, a new version that did not start, stopped, error), version, start and last
+  request, image, command, limits and routes; the secret bindings; the **Artifacts** the
+  function reaches, each with what it may do there (reads and writes, reads, nothing) and
+  why; the last 100 requests (time, method, path, status, duration, who called); the
+  program's output (last 300 lines, also of the containers before); and **Restart**.
 - **Agents**: they push with `artifact_push` as for any folder. `artifact_function_logs`
   returns the state, requests and output of a folder's function; `artifact_function_call`
   sends one request to the published function (it sees `X-Cora-Access: agent`). Both only
   for the agents who may push to that folder.
 - **API** (panel session, owner and reviewers of the folder):
-  `GET /api/artifacts/folders/:id/function` (state, spec, limits, requests, output, backups),
-  `POST /api/artifacts/folders/:id/function/restart`, and for the owner alone
-  `PUT /api/artifacts/folders/:id/function/secrets` with `{ "secrets": ["NAME"] }`.
+  `GET /api/artifacts/folders/:id/function` (state, spec, limits, artifacts, requests,
+  output, backups), `POST /api/artifacts/folders/:id/function/restart`, and for the owner
+  alone `PUT /api/artifacts/folders/:id/function/secrets` with `{ "secrets": ["NAME"] }`.
 
 ## Not in this version
 
