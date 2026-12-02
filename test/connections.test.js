@@ -405,6 +405,15 @@ test("Gemini connects through Google's manual authorization and keeps each subsc
   const { app, home, identity, request } = await fixture(t, { harnesses: ["claude", "codex", "gemini"] });
   assert.equal(app.store.residentSubscription("gemini"), null, "the machine's shared keyring is never borrowed");
   assert.equal((await request("/api/state")).data.providers.gemini, true);
+  // Before any account, the models Antigravity ships with, as Claude and Codex offer theirs: an agent's chip picks one at once.
+  const shipped = (await app.llm.listModels({ fresh: true })).filter((model) => model.provider === "gemini");
+  assert.deepEqual(shipped.map(({ id, label, efforts, defaultEffort, vision }) => ({ id, label, efforts, defaultEffort, vision })), [
+    { id: "gemini/gemini-4-neon", label: "Gemini 4 Neon", efforts: ["low", "medium", "high", "xhigh"], defaultEffort: "high", vision: true },
+    { id: "gemini/gemini-4-carbon", label: "Gemini 4 Carbon", efforts: ["low", "medium", "high"], defaultEffort: "high", vision: true },
+    { id: "gemini/gemini-4-hydrogen", label: "Gemini 4 Hydrogen", efforts: ["low", "medium", "high", "xhigh"], defaultEffort: "high", vision: true },
+    { id: "gemini/claude-opus-5-5", label: "Claude Opus 5.5", efforts: ["low", "medium", "high"], defaultEffort: "high", vision: true },
+    { id: "gemini/claude-sonnet-5-5", label: "Claude Sonnet 5.5", efforts: ["low", "medium", "high"], defaultEffort: "high", vision: true },
+  ]);
   const accounts = [];
   for (const label of ["Personal Gemini", "Other Gemini"]) {
     const created = await request("/api/subscriptions", { method: "POST", body: { provider: "gemini", label } });
