@@ -935,7 +935,7 @@ test("shared agent owners gain its Brain, memories, conversation and quotas with
   assert.equal((await f.request(f.bob, "/api/brain" + scope)).status, 403, "sharing an external Brain cannot open its owner's unrelated internal Brain");
 });
 
-test("shared owner controls preserve drafts and the selected shared account, and Brain links keep their owner scope", async (t) => {
+test("shared owner controls save each panel owner at once from the In app tab, keep the selected shared account, and Brain links keep their owner scope", async (t) => {
   const f = await knowledgeWorld({ subscriptionUsageIntervalMs: 0 }); t.after(f.close);
   const account = f.app.store.createSubscription({ provider: "claude", label: "Alice Claude", connectedBy: { id: f.alice.user.id } });
   f.app.store.updateSubscription(account.id, { status: "ready", email: "alice@owner.test" });
@@ -947,26 +947,33 @@ test("shared owner controls preserve drafts and the selected shared account, and
   };
   const panel = panelHarness({ fetch: fetchAs(f.alice), hash: `#/agent/${agent.id}/settings` });
   panel.run(`S.data = ${JSON.stringify((await f.request(f.alice, "/api/state")).data)}`);
-  const owners = panel.run(`(() => {const node = agentOwnerPanel(S.data.agents[0]); app.append(node); return node;})()`);
-  await owners.readyOwners;
-  const bob = owners.querySelectorAll("input").find(input => input.value === f.bob.user.id);
-  assert.ok(bob); bob.checked = true; bob.dispatch("change");
-  const save = owners.querySelectorAll("button").find(button => /Salva proprietari/.test(button.textContent)); save.click();
+  // The panel's timers run at once here, so a saved row leaves «Salvo…» as it does in the browser.
+  panel.run(`setTimeout = (fn) => { Promise.resolve().then(fn); return 1; }`);
+  const people = (await f.request(f.alice, `/api/agents/${agent.id}/owners`)).data.people;
+  const nameOf = (id) => people.find((person) => person.id === id).name;
+  const owners = panel.run(`(() => {const node = agentPermissionsPane(S.data.agents[0]); app.append(node); return node;})()`);
+  const rowOf = (id) => owners.querySelectorAll(".perm-row").find((row) => row.querySelector("b").textContent === nameOf(id));
+  const shown = (id) => rowOf(id)?.querySelector(".perm-roles")?.querySelector(".on")?.getAttribute("data-role");
+  const pick = (id, role) => rowOf(id).querySelector(".perm-roles").querySelectorAll("button").find((button) => button.getAttribute("data-role") === role).click();
+  const saved = (id) => rowOf(id)?.getAttribute("aria-busy") === "false";
+  await waitFor(() => rowOf(f.bob.user.id));
+  assert.ok(rowOf(f.alice.user.id).querySelector(".perm-fixed"), "the original Brain owner stays an owner");
+  assert.equal(shown(f.bob.user.id), "none");
+  pick(f.bob.user.id, "owner");
+  assert.equal(shown(f.bob.user.id), "owner", "the pick shows before the server answers");
   await waitFor(() => f.app.store.agent(agent.id).coOwnerIds.includes(f.bob.user.id));
-  await waitFor(() => /Proprietari aggiornati/.test(owners.textContent));
-  bob.checked = false; bob.dispatch("change"); save.click();
+  await waitFor(() => saved(f.bob.user.id) && shown(f.bob.user.id) === "owner");
+  pick(f.bob.user.id, "none");
   await waitFor(() => !f.app.store.agent(agent.id).coOwnerIds.includes(f.bob.user.id));
-  await waitFor(() => /Proprietari aggiornati/.test(owners.textContent));
-  bob.checked = true; bob.dispatch("change"); save.click();
+  await waitFor(() => saved(f.bob.user.id) && shown(f.bob.user.id) === "none");
+  // A change made elsewhere in between (another tab, another person) moves the version: the next pick reads it again and goes through.
+  assert.equal((await f.request(f.alice, `/api/agents/${agent.id}/owners`, { method: "PUT", body: { users: [f.alice.user.id], contacts: [] } })).status, 200);
+  pick(f.bob.user.id, "owner");
   await waitFor(() => f.app.store.agent(agent.id).coOwnerIds.includes(f.bob.user.id));
-  await waitFor(() => /Proprietari aggiornati/.test(owners.textContent));
-  await owners.refreshOwners();
-  assert.equal(owners.querySelectorAll("input").find(input => input.value === f.bob.user.id), bob, "a background ownership event preserves the saved fields");
-  assert.match(owners.textContent, /Proprietari aggiornati/);
-  bob.checked = false; bob.dispatch("change"); await owners.refreshOwners();
-  assert.equal(bob.checked, false, "background refresh preserves unsaved ownership choices");
-  owners.querySelectorAll("button").find(button => /Ricarica/.test(button.textContent)).click();
-  await waitFor(() => owners.querySelectorAll("input").find(input => input.value === f.bob.user.id)?.checked === true);
+  await waitFor(() => saved(f.bob.user.id));
+  await owners.refreshPermissions();
+  assert.equal(shown(f.bob.user.id), "owner", "a background refresh shows the saved owner");
+  assert.equal(f.app.store.agent(agent.id).subscriptionId, account.id, "the selected shared account is kept");
   const shared = panelHarness({ fetch: fetchAs(f.bob), hash: `#/brain/p/joint-ui?ownerId=${f.alice.user.id}` });
   shared.run(`S.data = ${JSON.stringify((await f.request(f.bob, "/api/state")).data)}`);
   const picker = shared.run(`(() => {const p = subscriptionPicker(${JSON.stringify(account.id)}); p.setProvider("claude"); return p;})()`);

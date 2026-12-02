@@ -354,10 +354,21 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
     for (const grant of store.settings.permissions) {
       if ((grant.agents.includes("*") || grant.agents.includes(agent.id)) && !people.some((person) => person.id === grant.id)) people.push({ id: grant.id, transport: grant.id.split(":")[0], name: grant.name || grant.id, last: 0 });
     }
+    for (const id of store.agentOwnerChats(agent)) {
+      const owner = store.agentOwner({ ownerId: id });
+      if (owner && !people.some((person) => person.id === id)) people.push({ id, transport: owner.transport, name: owner.name, last: 0 });
+    }
+    // A username tells apart two people who show the same name.
+    const handle = (person) => (orchestrator.personNames?.(person.transport, person.id.slice(person.transport.length + 1)) || [])
+      .find((name) => name !== person.name && /^[a-z0-9_.]{2,32}$/.test(name)) || "";
+    // One role each: owner (their word counts as the owner's), work (talks and gives work), talk (only talks), none.
+    // The owner of the space answers for their own agents from the space settings: that one is not changed here.
+    const roleOf = (person) => store.agentOwnerChats(agent).includes(person.id) || ownsAgent(person) ? "owner"
+      : store.hasAgentPermission(person.id, agent.id) ? "work" : store.mayTalkToAgent(person.id, agent.id) ? "talk" : "none";
     // On a shared space an agent answers only the people allowed; on a single owner's space it answers everyone, and the permission is about work.
     return { canManage: knowledge?.ownerMemory ? knowledge.canManage(agent, user) : user.role === "owner", answersAll: !knowledge?.ownerMemory, people: people.map((person) => ({
-      ...person, allowed: store.hasAgentPermission(person.id, agent.id), inherent: store.agentOwnerChats(agent).includes(person.id) || ownsAgent(person),
-      ...(isSpaceOwner(person) ? { spaceOwner: true } : {}),
+      ...person, role: roleOf(person), allowed: store.hasAgentPermission(person.id, agent.id), inherent: roleOf(person) === "owner",
+      ...(ownsAgent(person) ? { locked: true } : {}), ...(isSpaceOwner(person) ? { spaceOwner: true } : {}), ...(handle(person) ? { handle: handle(person) } : {}),
     })) };
   };
   /** Every Slack app brought in line with the panel now, Cora's own first. */
@@ -1205,24 +1216,40 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
         if (!view.canManage) throw new HttpError(403, "Solo il proprietario dell'agente cambia le autorizzazioni.");
         const body = await readJson(req, 2048);
         const person = view.people.find((entry) => entry.id === body.id);
-        if (!person || person.inherent || typeof body.allowed !== "boolean") throw new HttpError(400, "Persona o autorizzazione non valida.");
+        // `allowed` is the older switch: work or nothing, and never on one of the agent's owners.
+        const role = typeof body.role === "string" ? body.role : typeof body.allowed === "boolean" && !person?.inherent ? (body.allowed ? "work" : "none") : "";
+        if (!person || !["owner", "work", "talk", "none"].includes(role)) throw new HttpError(400, "Persona o autorizzazione non valida.");
+        if (person.locked) throw new HttpError(409, "È il proprietario dello spazio: risponde sempre per i suoi agenti.");
         // Recheck ownership after the channel access lookups.
         checkAgentMemory(agent.id, user);
-        const grants = store.settings.permissions.map((grant) => ({ ...grant }));
-        const grant = grants.find((entry) => entry.id === person.id);
-        if (grant?.agents.includes("*")) {
-          if (!body.allowed && !grant.excludedAgents?.includes(agent.id) && grant.excludedAgents?.length >= 50) throw new HttpError(409, "Troppe eccezioni per questa persona.");
-          grant.excludedAgents = body.allowed ? (grant.excludedAgents || []).filter((id) => id !== agent.id) : [...new Set([...(grant.excludedAgents || []), agent.id])];
-        } else if (grant) {
-          if (body.allowed && !grant.agents.includes(agent.id) && grant.agents.length >= 50) throw new HttpError(409, "Troppi agenti autorizzati per questa persona.");
-          grant.agents = body.allowed ? [...new Set([...grant.agents, agent.id])] : grant.agents.filter((id) => id !== agent.id);
-        }
-        else if (body.allowed) {
+        const owners = store.agentOwnerChats(agent);
+        if (role === "owner" && !owners.includes(person.id) && owners.length >= 20) throw new HttpError(409, "Troppi proprietari in chat per questo agente.");
+        const grants = store.settings.permissions.map((grant) => ({ ...grant, agents: [...grant.agents], talk: [...(grant.talk || [])], excludedAgents: [...(grant.excludedAgents || [])] }));
+        let grant = grants.find((entry) => entry.id === person.id);
+        if (!grant && (role === "work" || role === "talk")) {
           if (grants.length >= 100) throw new HttpError(409, "Troppe persone autorizzate.");
-          grants.push({ id: person.id, name: person.name, agents: [agent.id] });
+          grant = { id: person.id, name: person.name, agents: [], talk: [], excludedAgents: [] };
+          grants.push(grant);
+        }
+        if (grant) {
+          const work = role === "work";
+          if (grant.agents.includes("*")) {
+            if (!work && !grant.excludedAgents.includes(agent.id) && grant.excludedAgents.length >= 50) throw new HttpError(409, "Troppe eccezioni per questa persona.");
+            grant.excludedAgents = work ? grant.excludedAgents.filter((id) => id !== agent.id) : [...new Set([...grant.excludedAgents, agent.id])];
+          } else {
+            if (work && !grant.agents.includes(agent.id) && grant.agents.length >= 50) throw new HttpError(409, "Troppi agenti autorizzati per questa persona.");
+            grant.agents = work ? [...new Set([...grant.agents, agent.id])] : grant.agents.filter((id) => id !== agent.id);
+          }
+          if (role === "talk" && !grant.talk.includes(agent.id) && grant.talk.length >= 50) throw new HttpError(409, "Troppi agenti per questa persona.");
+          grant.talk = role === "talk" ? [...new Set([...grant.talk, agent.id])] : grant.talk.filter((id) => id !== agent.id);
         }
         store.updateSettings({ permissions: grants });
-        return send(res, 200, { ...view, people: view.people.map((entry) => ({ ...entry, allowed: store.hasAgentPermission(entry.id, agent.id) })) });
+        const nextOwners = role === "owner" ? [...new Set([...owners, person.id])] : owners.filter((id) => id !== person.id);
+        if (nextOwners.length !== owners.length) {
+          store.updateAgent(agent.id, { ownerIds: nextOwners });
+          broadcast({ type: "agent-owners" });
+        }
+        return send(res, 200, await agentPermissionsView(store.agent(agent.id), user));
       }
       return send(res, 200, view);
     }
@@ -1243,7 +1270,11 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
         const body = await readJson(req, 65536);
         if (!Array.isArray(body.grants)) throw new HttpError(400, "permessi non validi");
         const names = new Map(store.speakers(1000).map((person) => [`${person.transport}:${person.userId}`, person.name]));
-        store.updateSettings({ permissions: body.grants.map((grant) => ({ ...grant, name: names.get(String(grant?.id)) || grant?.name })) });
+        // Talk-only grants are set per agent: a list written without them keeps them.
+        const talk = new Map(store.settings.permissions.filter((grant) => grant.talk?.length).map((grant) => [grant.id, grant.talk]));
+        const written = body.grants.map((grant) => ({ ...grant, name: names.get(String(grant?.id)) || grant?.name, ...(grant?.talk === undefined && talk.has(String(grant?.id)) ? { talk: talk.get(String(grant.id)) } : {}) }));
+        for (const grant of store.settings.permissions) if (grant.talk?.length && !written.some((entry) => String(entry?.id) === grant.id)) written.push({ id: grant.id, name: grant.name, agents: [], talk: grant.talk });
+        store.updateSettings({ permissions: written });
       } else if (method !== "GET") throw new HttpError(405, "metodo non supportato");
       return send(res, 200, permissionsView(user));
     }

@@ -1018,23 +1018,48 @@ test("Artefatti, a commit in conflict: ignore it, reject it or force it", async 
   assert.equal(panel.app.querySelector(".art-decide"), null, "nothing left to decide");
 });
 
-test("agent ownership offers admitted panel people and multiple chat contacts, retaining the primary owner", async () => {
-  const panel = panelHarness({ fetch: async (path) => {
-    if (path === "/api/agents/ag_1/owners") return { ok: true, status: 200, json: async () => ({ version: "fixture", primaryId: "panel-primary", users: ["panel-primary"], contacts: ["discord:526403555016441894"], people: [{ id: "panel-primary", name: "Primary" }, { id: "panel-other", name: "Other" }], chatPeople: [
-      { id: "discord:526403555016441894", transport: "discord", name: "Sncl" }, { id: "discord:7001", transport: "discord", name: "Giulia" }, { id: "slack:U0KIM", transport: "slack", name: "Kim" },
-    ] }) };
+test("agent authorizations: In app first with the original owner fixed, then one tab per channel the agent is on, one role per person", async () => {
+  const puts = [];
+  let giulia = "none";
+  const chat = () => ({ canManage: true, answersAll: false, people: [
+    { id: "discord:111", transport: "discord", name: "Seb", role: "owner", locked: true, spaceOwner: true, last: 3 },
+    { id: "discord:526403555016441894", transport: "discord", name: "Sncl", role: "owner", last: 2 },
+    { id: "discord:7001", transport: "discord", name: "Giulia", role: giulia, last: 1 },
+    { id: "discord:7002", transport: "discord", name: "Jitzu", handle: "jitzu_14342", role: "work", last: 1 },
+    { id: "discord:7003", transport: "discord", name: "Jitzu", handle: "0xjitzu", role: "talk", last: 1 },
+    { id: "slack:U0KIM", transport: "slack", name: "Kim", role: "work", last: 1 },
+  ] });
+  const panel = panelHarness({ fetch: async (path, options = {}) => {
+    if (options.method === "PUT") { const body = JSON.parse(options.body); puts.push({ path, body }); giulia = body.role; }
+    if (path === "/api/agents/ag_1/owners") return { ok: true, status: 200, json: async () => ({ version: "fixture", primaryId: "panel-primary", users: ["panel-primary"], contacts: [], people: [{ id: "panel-primary", name: "Primary" }, { id: "panel-other", name: "Other" }] }) };
+    if (path === "/api/agents/ag_1/permissions") return { ok: true, status: 200, json: async () => chat() };
     return { ok: true, status: 200, json: async () => ({}) };
   } });
-  const box = panel.run(`agentOwnerPanel({ id: "ag_1", ownerId: "discord:526403555016441894", owner: { id: "discord:526403555016441894", transport: "discord", userId: "526403555016441894", name: "Sncl" } })`);
-  for (let i = 0; i < 6; i += 1) await new Promise((resolve) => setImmediate(resolve));
-  const inputs = box.querySelectorAll("input");
-  assert.equal(inputs.length, 5);
-  const primary = inputs.find(input => input.value === "panel-primary");
-  assert.equal(primary.checked, true);
-  assert.equal(primary.disabled, true);
-  assert.equal(inputs.find(input => input.value === "discord:526403555016441894").checked, true);
-  assert.equal(Boolean(inputs.find(input => input.value === "discord:7001").checked), false);
-  assert.match(box.textContent, /Sncl.*Giulia.*Kim/);
+  panel.run(`S.data = { transport: "discord", transports: ["discord", "telegram"], currentUser: { id: "panel-primary", role: "owner" }, agents: [] }; setTimeout = (fn) => { Promise.resolve().then(fn); return 1; }`);
+  const box = panel.run(`agentPermissionsPane({ id: "ag_1", name: "Nico", platformsOff: ["telegram"] })`);
+  const settle = async () => { for (let i = 0; i < 8; i += 1) await new Promise((resolve) => setImmediate(resolve)); };
+  await settle();
+  const tabs = () => box.querySelector(".perm-tabs").querySelectorAll("button").map((button) => button.textContent + (button.getAttribute("aria-selected") === "true" ? "*" : ""));
+  assert.deepEqual(tabs(), ["In app*", "Discord"], "In app opens first; only the channels this agent is on, Slack is not on");
+  const rows = () => box.querySelectorAll(".perm-row");
+  const roleOf = (row) => row.querySelector(".perm-roles")?.querySelector(".on")?.getAttribute("data-role") || (row.querySelector(".perm-fixed") ? "fixed" : "");
+  assert.deepEqual(rows().map((row) => row.querySelector("b").textContent + "=" + roleOf(row)), ["Primary=fixed", "Other=none"], "the original owner stays, the others are picked");
+  assert.deepEqual(rows()[1].querySelector(".perm-roles").querySelectorAll("button").map((button) => button.textContent), ["Proprietario", "Nessun accesso"]);
+
+  box.querySelector(".perm-tabs").querySelectorAll("button").find((button) => button.textContent === "Discord").click();
+  assert.deepEqual(tabs(), ["In app", "Discord*"]);
+  assert.deepEqual(rows().map((row) => row.querySelector("b").textContent + "=" + roleOf(row)), ["Seb=fixed", "Sncl=owner", "Jitzu=work", "Jitzu=talk", "Giulia=none"], "a chat owner is changed like anyone else; the space owner stays fixed; no Slack person here");
+  assert.match(rows()[2].textContent, /@jitzu_14342/); assert.match(rows()[3].textContent, /@0xjitzu/);
+  assert.deepEqual(rows()[1].querySelector(".perm-roles").querySelectorAll("button").map((button) => button.textContent), ["Proprietario", "Affida lavori", "Solo chat", "Non risponde"]);
+
+  rows()[4].querySelector(".perm-roles").querySelectorAll("button").find((button) => button.getAttribute("data-role") === "talk").click();
+  assert.equal(roleOf(rows()[4]), "talk", "the pick shows at once");
+  assert.match(rows()[4].textContent, /Salvo…/);
+  await settle();
+  assert.deepEqual(puts, [{ path: "/api/agents/ag_1/permissions", body: { id: "discord:7001", role: "talk" } }]);
+  assert.equal(roleOf(rows()[4]), "talk");
+  assert.doesNotMatch(rows()[4].textContent, /Salvo…/);
+  assert.equal(rows()[4].querySelector("b").textContent, "Giulia", "the row stays where it was");
 });
 
 test("platforms on together: each agent has a row per platform, and Settings offers turning one on, off or primary", async () => {
