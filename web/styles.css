@@ -3515,6 +3515,9 @@ img.ico.brand-logo { object-fit: contain; stroke: none; -webkit-user-drag: none;
 .chain-body[hidden] { display: none; }
 .chain-step { display: grid; gap: 6px; min-width: 0; }
 .chain-step select { width: 100%; min-width: 0; }
+.account-join { display: grid; gap: 14px; padding: 14px; border: 1px solid var(--line); border-radius: var(--r-md); background: color-mix(in srgb, var(--amber) 3%, transparent); min-width: 0; }
+.account-join:empty { display: none; }
+.account-join .subscription-steps { gap: 18px; }
 .chain-harnesses { display: flex; flex-wrap: wrap; gap: 6px; }
 .chain-harness { display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 10px 0 4px; border: 1px solid var(--line); border-radius: 999px; background: var(--panel); color: inherit; font: 600 13px/1 var(--body); cursor: pointer; }
 .chain-harness .harness-mark { width: 26px; height: 26px; border-radius: 50%; }
@@ -3570,6 +3573,8 @@ img.ico.brand-logo { object-fit: contain; stroke: none; -webkit-user-drag: none;
 .search-select-option.on { font-weight: 600; }
 .search-select-option[aria-disabled="true"] { opacity: .45; cursor: not-allowed; }
 .search-select-none { margin: 0; padding: 8px; color: var(--muted); font-size: 13px; }
+.search-select-rule { height: 1px; margin: 4px 2px; background: var(--line); }
+.search-select-action { color: var(--amber); font-weight: 600; }
 @media (min-width: 900px) { .search-select-button { height: 40px; font-size: 14px; } }
 @media (prefers-reduced-motion: reduce) { .search-select-button, .search-select-button > .ico { transition: none; } }
 .search-select-pop { min-width: max(100%, 240px); }
