@@ -12103,6 +12103,120 @@ function sharedMeetSettings() {
   return pane;
 }
 
+function serverUpdatesPane() {
+  const pane = h("div", { class: "stack" }, skeleton("rows", 3));
+  const path = "/api/server-updates";
+  const modes = { manual: "Manuale", notify: "Avvisami", automatic: "Automatico" };
+  let data;
+  let timeout;
+  let busy = false;
+  let awaitingRestart = false;
+  let observed = "";
+  const notice = h("p", { class: "notice server-update-status", role: "status", hidden: true });
+
+  const message = (text, warn = false) => {
+    notice.hidden = !text;
+    notice.classList.toggle("warn", warn);
+    notice.replaceChildren(icon(warn ? "alert" : "clock"), h("span", {}, text));
+  };
+  const display = (next) => {
+    const changed = data && (next.current.build !== data.current.build || next.current.commit !== data.current.commit);
+    data = next;
+    if (awaitingRestart && changed) {
+      location.reload();
+      return;
+    }
+    const fingerprint = JSON.stringify([data, busy]);
+    if (observed === fingerprint) return;
+    observed = fingerprint;
+    draw();
+  };
+  const poll = async () => {
+    clearTimeout(timeout);
+    if (!pane.isConnected) return;
+    try {
+      display(await api(path));
+    } catch (error) {
+      if (!data?.pending && !awaitingRestart) {
+        message(raw(error.message), true);
+        if (!data) pane.replaceChildren(panel({ icon: "download", title: "Aggiornamenti" }, notice));
+      }
+    } finally {
+      if (pane.isConnected && !pane.closest("[hidden]")) timeout = setTimeout(poll, data?.pending || awaitingRestart ? 2000 : 15000);
+    }
+  };
+  const submit = async (method, body) => {
+    if (busy) return;
+    busy = true;
+    draw();
+    try {
+      display(await api(path, { method, body }));
+      if (body.action === "install") awaitingRestart = true;
+    } catch (error) {
+      busy = false;
+      draw();
+      message(raw(error.message), true);
+    } finally {
+      busy = false;
+      draw();
+      clearTimeout(timeout);
+      timeout = setTimeout(poll, 1800);
+    }
+  };
+  function draw() {
+    if (!data) return;
+    const { current, latest, enabled, mode, lockedMode, pending, result, checkFailed } = data;
+    const hint = {
+      manual: "Verifichi e installi quando vuoi.",
+      notify: "Cora ti avvisa qui. L’installazione parte quando premi Aggiorna ora.",
+      automatic: "Cora installa gli aggiornamenti tra le 03:00 e le 04:00 ({timezone}).",
+    };
+    const modeControl = !mode ? null : lockedMode
+      ? h("strong", {}, modes[mode])
+      : h("select", { "aria-label": tr("Modalità di aggiornamento"), disabled: busy || Boolean(pending), onchange: (event) => submit("PUT", { mode: event.target.value }) },
+        Object.entries(modes).map(([key, label]) => h("option", { value: key, selected: key === mode }, label)));
+    const check = btn("Verifica aggiornamenti", { cls: "sm ghost", disabled: !enabled || busy || Boolean(pending), onclick: () => submit("POST", { action: "check" }) });
+    const install = data.available && latest ? btn("Aggiorna ora", {
+      icon: "download", cls: "sm primary", disabled: !enabled || busy || Boolean(pending),
+      onclick: () => submit("POST", { action: "install", version: latest.version, commit: latest.commit }),
+    }) : null;
+    const outcome = result && {
+      installed: tr("Installata la versione {version}.", { version: result.version }),
+      "rolled-back": tr("La versione {version} non si è avviata. Ripristinata la {restored}.", { version: result.version, restored: result.restored }),
+      failed: tr("Installazione della versione {version} non riuscita.", { version: result.version }),
+      "release-changed": tr("La release è cambiata. Controlla la nuova versione prima di installarla."),
+    }[result.outcome];
+
+    if (pending === "install") message(tr("Aggiornamento in corso. Cora si riavvia durante l’installazione."));
+    else if (pending === "check") message(tr("Verifica degli aggiornamenti in corso…"));
+    else if (outcome) message(outcome, result.outcome !== "installed");
+    else if (checkFailed) message(tr("Cora non riesce a leggere le release. Riprova con Verifica aggiornamenti."), true);
+    else message("");
+    if (!pending) awaitingRestart = false;
+
+    const release = latest
+      ? h("div", { class: "stack" },
+        setRow(data.available ? "Aggiornamento disponibile" : "Ultima release", raw("v" + latest.version), install),
+        h("details", { class: "server-release-notes", open: Boolean(pane.querySelector(".server-release-notes")?.open) },
+          h("summary", {}, "Note di rilascio"),
+          h("div", { class: "md" }, markdown(latest.notes || "")),
+          h("a", { href: latest.url, target: "_blank", rel: "noopener noreferrer" }, "Apri la release su GitHub")))
+      : setRow(data.checkedAt && !checkFailed ? "Nessun aggiornamento disponibile" : "Verifica delle release", null, null);
+    pane.replaceChildren(
+      panel({ icon: "monitor", title: "Versione server" },
+        setRows(setRow("Versione in uso", null, h("strong", {}, raw("v" + current.version))),
+          setRow("Build del pannello", null, h("code", {}, raw(current.build))),
+          setRow("Commit", null, current.commit ? h("code", { title: current.commit }, raw(current.commit.slice(0, 12))) : h("span", {}, "Commit non registrato")))),
+      panel({ icon: "download", title: "Aggiornamenti", actions: enabled ? check : null },
+        setRows(mode ? setRow("Modalità di aggiornamento", tr(hint[mode], { timezone: data.timezone || "" }), modeControl) : null,
+          !enabled ? setRow("Aggiornamenti dal pannello", "L’installazione degli aggiornamenti si gestisce da questo host.", null) : null,
+          release),
+        notice));
+  }
+  pane.load = poll;
+  return pane;
+}
+
 function renderSettings() {
   if (route()[1] === "permessi") { location.hash = "#/agenti"; return; }
   const settings = S.data.settings;
@@ -12119,7 +12233,7 @@ function renderSettings() {
   const back = () => btn("Impostazioni", { icon: "back", cls: "sm ghost rail-back", onclick: () => show("") });
   const page = (id, ...content) => {
     const root = h("div", { class: "stack" }, back(), content);
-    const unchanged = ["regia", "modelli", "harness", "connettori", "google-meet", "mcp", "app", "email", "server", "spazio", "cifratura", "accesso", "ssh", "controlli", "preferenze", "aspetto", "pulizia", ...ACCOUNT_HARNESSES].includes(id);
+    const unchanged = ["regia", "modelli", "harness", "connettori", "google-meet", "mcp", "app", "email", "server", "spazio", "cifratura", "accesso", "ssh", "controlli", "preferenze", "aspetto", "pulizia", "aggiornamenti", ...ACCOUNT_HARNESSES].includes(id);
     const configured = ["discord", "telegram", "slack"].includes(id) ? transportInfo(id).state !== "missing-token" || S.data.agents.some((agent) => id === "discord" ? agent.bot?.user : id === "telegram" ? agent.telegramBot?.user : agent.slackBot?.user)
       : true;
     pages.set(id, unchanged ? root : settingsDisclosures(root, id, expanded, configured));
@@ -12548,6 +12662,8 @@ function renderSettings() {
   page("aspetto", appearancePane());
   const storage = S.data.currentUser?.role === "owner" ? storagePane() : null;
   if (storage) page("pulizia", storage);
+  const serverUpdates = S.data.currentUser?.role === "owner" ? serverUpdatesPane() : null;
+  if (serverUpdates) page("aggiornamenti", serverUpdates);
 
   /* ---------- the list ---------- */
   const doc = S.data.doc || {};
@@ -12577,6 +12693,8 @@ function renderSettings() {
     } }] : []),
     { id: "cifratura", group: "Generale", label: "Spazio cifrato", mark: "lock", state: () => [null, tr("Passkeys e cartelle cifrate")] },
     { id: "controlli", group: "Generale", label: "Controlli di doc", mark: "shield", state: () => [doc.installed ? "on" : "off", doc.installed ? tr("doc attivo") : tr("doc non installato")] },
+    ...(serverUpdates ? [{ id: "aggiornamenti", group: "Generale", label: "Aggiornamenti", mark: "download", state: () => S.data.access?.serverUpdateAvailable
+      ? ["warn", tr("Aggiornamento disponibile")] : [null, tr("Versione server e release")] }] : []),
     ...(storage ? [{ id: "pulizia", group: "Generale", label: "Pulizia e backup", mark: "layers", state: () => [null, tr("Conservazione e spazio disco")] }] : []),
     { id: "aspetto", group: "Generale", label: "Aspetto", mark: "palette", state: () => [null, tr(S.data.appearance?.theme === "custom" ? "Personalizzata" : THEMES.find(([id]) => id === (S.data.appearance?.theme || "cora"))?.[1] || "Cora")] },
     { id: "preferenze", group: "Generale", label: "Lingua e notifiche", mark: "globe", state: () => [null, LANGS[LANG]] },
@@ -12611,6 +12729,7 @@ function renderSettings() {
     drawNav();
     if (updateRoute) history.replaceState(null, "", current ? `#/settings/${current}` : "#/settings");
     if (current === "pulizia") storage.load();
+    if (current === "aggiornamenti") requestAnimationFrame(serverUpdates.load);
     if (current === "google-meet") sharedMeet.load();
     if (updateRoute && current === "connettori") pages.get(current).querySelector(".connectors-pane")?.openCatalog?.();
     if ((current || fallback()) === "discord") discordOwners?.loadPeople();

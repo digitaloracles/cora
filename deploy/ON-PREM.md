@@ -139,6 +139,16 @@ machine itself for the day the cloud cannot be reached.
 
 ## Updating
 
-Run `deploy/linux.sh` again. It rsyncs the new checkout, rebuilds the desktop image only when
-`box/` changed, and restarts the service. The database (`~/.cora/cora.db`), the hush vault and the
-desktops' volumes are untouched; back up `~/.cora/cora.db` before a big change.
+Bootstrap by deploying a tagged release with `deploy/linux.sh` or `deploy/macos.sh`. On the
+host, run `sh ~/Services/cora/deploy/install-server-updater.sh` as the Cora service user.
+Set `CORA_NODE`, `CORA_HOME`, `CORA_INSTALL_ROOT`, `PORT`, `CORA_TZ`, `CORA_BOX_IMAGE` and
+(on Linux) `CORA_SERVER_SERVICE` if they differ from the service defaults. The installed timer
+or launch agent runs separately from Cora.
+
+Space owners can manage releases from **Settings → Updates**. Install the updater for notseb
+with `CORA_SERVER_UPDATE_MODE_LOCK=notify`. The updater downloads from the public Cora GitHub
+Releases and checks the bundle digest and tag commit. It keeps copies of the previous source
+and database in Cora's usual backup directory. If the candidate fails its `/healthz` check,
+the updater restores the previous release and database.
+
+Local spaces managed by the Mac app continue to update with the app.

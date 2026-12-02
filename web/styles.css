@@ -978,6 +978,10 @@ input[type=color] { width: 64px; height: 44px; padding: 4px; background: var(--w
 .set-rows > .set-row:first-child { border-top: 0; padding-top: 2px; }
 .set-rows > .set-row:last-child { padding-bottom: 2px; }
 .set-row.stack { grid-template-columns: minmax(0, 1fr); }
+.server-release-notes { padding-top: 12px; border-top: 1px solid var(--line); }
+.server-release-notes summary { cursor: pointer; }
+.server-release-notes .md { margin: 12px 0; color: var(--muted); }
+.server-update-status[hidden] { display: none; }
 /* A row holding only an account picker that has nothing to ask disappears with it. */
 .set-row:has(> .subscription-picker[hidden]) { display: none; }
 .set-text { min-width: 0; }
