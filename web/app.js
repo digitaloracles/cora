@@ -43,6 +43,8 @@ const PROVIDERS = {
   muse: "Meta Muse (abbonamento)",
   gemini: "Gemini (abbonamento)",
   kimi: "Kimi (abbonamento)",
+  qwen: "Qwen (abbonamento)",
+  mistral: "Mistral (abbonamento o chiave)",
   ollama: "Ollama Cloud",
   orcarouter: "OrcaRouter",
   hermes: "Hermes Agent",
@@ -50,7 +52,7 @@ const PROVIDERS = {
   pi: "Pi",
 };
 // Who runs the loop is one choice; which model thinks is another. Cora's own harness
-// drives Ollama and the routers; Claude Code, Codex, Grok Build, Muse Code, Hermes and DeepSeek Harness drive themselves.
+// drives Ollama and the routers; Claude Code, Codex, Grok Build, Muse Code, Kimi Code, Qwen Code, Hermes and DeepSeek Harness drive themselves.
 const HARNESSES = {
   cora: { label: "Harness di Cora", hint: "Cora guida il modello e gli passa gli strumenti.", providers: ["ollama", "orcarouter"] },
   claude: { label: "Claude Code", hint: "Claude guida sé stesso con l'account scelto qui sotto.", providers: ["claude"] },
@@ -59,8 +61,10 @@ const HARNESSES = {
   muse: { label: "Muse Code", hint: "Muse guida sé stesso con l'account Meta scelto qui sotto.", providers: ["muse"] },
   gemini: { label: "Antigravity CLI", hint: "Gemini usa l'abbonamento Google AI dell'account scelto qui sotto.", providers: ["gemini"] },
   kimi: { label: "Kimi Code", hint: "Kimi Code guida sé stesso con l'abbonamento Kimi scelto qui sotto.", providers: ["kimi"] },
+  qwen: { label: "Qwen Code", hint: "Qwen Code guida sé stesso con l'abbonamento Qwen scelto qui sotto.", providers: ["qwen"] },
+  mistral: { label: "Mistral Vibe", hint: "Mistral Vibe guida sé stesso con l'account Mistral scelto qui sotto, collegato con l'accesso Mistral o con una chiave API.", providers: ["mistral"] },
   pi: { label: "Pi", hint: "Pi guida sé stesso: con una chiave DeepSeek o Ollama Cloud, o con un abbonamento Kimi, Claude o ChatGPT.", providers: ["pi"] },
-  hermes: { label: "Hermes", hint: "Hermes guida sé stesso: su questa macchina, su Ollama Cloud, su DeepSeek o con l'abbonamento Kimi.", providers: ["hermes"] },
+  hermes: { label: "Hermes", hint: "Hermes guida sé stesso: su questa macchina, su Ollama Cloud, su DeepSeek, su MartLLM o con l'abbonamento Kimi.", providers: ["hermes"] },
   deepseek: { label: "DeepSeek Harness", hint: "dsh, l'harness di DeepSeek, guida sé stesso con la tua chiave DeepSeek o quella dello space.", providers: ["deepseek"] },
 };
 const harnessOf = (model) => {
@@ -114,6 +118,8 @@ const HARNESS_MARKS = {
   muse: { maker: "Meta", brand: "meta" },
   gemini: { maker: "Google", brand: "antigravity" },
   kimi: { maker: "Moonshot AI", brand: "kimi" },
+  qwen: { maker: "Alibaba", brand: "qwen" },
+  mistral: { maker: "Mistral AI", brand: "mistral" },
   pi: { maker: "Earendil", brand: "pi" },
   hermes: { maker: "Nous Research", brand: "hermes" },
   deepseek: { maker: "DeepSeek", brand: "deepseek" },
@@ -151,6 +157,8 @@ const CONNECTIONS = [
   ["muse", "Muse Code"],
   ["gemini", "Antigravity CLI"],
   ["kimi", "Kimi Code"],
+  ["qwen", "Qwen Code"],
+  ["mistral", "Mistral Vibe"],
   ["hermes", "Hermes Agent"],
   ["pi", "Pi"],
   ["deepseek", "DeepSeek Harness"],
@@ -162,6 +170,8 @@ const PROVIDER_HINTS = {
   muse: "Muse Code non trovato su questa macchina",
   gemini: "Antigravity CLI non trovato su questa macchina",
   kimi: "Kimi Code non trovato su questa macchina",
+  qwen: "Qwen Code non trovato su questa macchina",
+  mistral: "Mistral Vibe non trovato su questa macchina",
   pi: "Pi non trovato su questa macchina",
   ollama: "questa macchina non è collegata a Ollama Cloud, e manca CORA_OLLAMA_API_KEY in hush",
   ollamaLocal: "nessun Ollama in ascolto su questa macchina",
@@ -170,11 +180,11 @@ const PROVIDER_HINTS = {
   hermes: "Hermes non trovato su questa macchina",
   deepseek: "serve dsh su questa macchina e una chiave DeepSeek, tua o dello space",
 };
-const PROVIDER_SHORT = { claude: "Claude", codex: "ChatGPT", grok: "Grok", muse: "Meta", gemini: "Gemini", kimi: "Kimi", pi: "Pi", ollama: "Ollama", orcarouter: "OrcaRouter", hermes: "Hermes", deepseek: "DeepSeek" };
+const PROVIDER_SHORT = { claude: "Claude", codex: "ChatGPT", grok: "Grok", muse: "Meta", gemini: "Gemini", kimi: "Kimi", qwen: "Qwen", mistral: "Mistral", pi: "Pi", ollama: "Ollama", orcarouter: "OrcaRouter", hermes: "Hermes", deepseek: "DeepSeek" };
 /** Each subscription's mark, so two accounts are told apart at a glance. */
-const SUBSCRIPTION_ICONS = { claude: "brand:claude", codex: "brand:openai", grok: "brand:grok", muse: "brand:meta", gemini: "brand:gemini", kimi: "brand:kimi", pi: "brand:pi", ollama: "brand:ollama", deepseek: "brand:deepseek" };
+const SUBSCRIPTION_ICONS = { claude: "brand:claude", codex: "brand:openai", grok: "brand:grok", muse: "brand:meta", gemini: "brand:gemini", kimi: "brand:kimi", qwen: "brand:qwen", mistral: "brand:mistral", pi: "brand:pi", ollama: "brand:ollama", deepseek: "brand:deepseek" };
 /** The account's name and the program that uses it, as Settings lists them. */
-const SUBSCRIPTION_NAMES = { claude: "Claude", codex: "ChatGPT / Codex", grok: "Grok / Grok Build", muse: "Meta / Muse Code", gemini: "Gemini / Antigravity", kimi: "Kimi / Kimi Code", pi: "Pi" };
+const SUBSCRIPTION_NAMES = { claude: "Claude", codex: "ChatGPT / Codex", grok: "Grok / Grok Build", muse: "Meta / Muse Code", gemini: "Gemini / Antigravity", kimi: "Kimi / Kimi Code", qwen: "Qwen / Qwen Code", mistral: "Mistral / Mistral Vibe", pi: "Pi" };
 /** The services a Pi account signs in to itself, as the server names them. */
 const PI_SERVICES = { anthropic: "Claude", "openai-codex": "ChatGPT" };
 const PRESETS = [
@@ -230,6 +240,7 @@ const ICONS = {
   bulb: '<path d="M9 18h6M10 21h4"/><path d="M12 3a6 6 0 0 0-3.6 10.8c.7.5 1.1 1.3 1.1 2.2v.5h5V16c0-.9.4-1.7 1.1-2.2A6 6 0 0 0 12 3z"/>',
   book: '<path d="M2.5 4.5h6a3.5 3.5 0 0 1 3.5 3.5v12.5a2.5 2.5 0 0 0-2.5-2.5h-7z"/><path d="M21.5 4.5h-6A3.5 3.5 0 0 0 12 8v12.5a2.5 2.5 0 0 1 2.5-2.5h7z"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/>',
+  phone: '<rect x="6.5" y="2.5" width="11" height="19" rx="2.5"/><path d="M10.5 18.5h3"/>',
   monitor: '<rect x="2.5" y="3.5" width="19" height="13" rx="2"/><path d="M8 21h8M12 16.5V21"/>',
   pulse: '<path d="M3 12h4l3-8 4 16 3-8h4"/>',
   sliders: '<path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/>',
@@ -238,6 +249,7 @@ const ICONS = {
   plus: '<path d="M12 5v14M5 12h14"/>',
   minus: '<path d="M5 12h14"/>',
   list: '<path d="M9 6h11.5M9 12h11.5M9 18h11.5"/><circle cx="4.5" cy="6" r="1"/><circle cx="4.5" cy="12" r="1"/><circle cx="4.5" cy="18" r="1"/>',
+  grip: '<circle cx="9" cy="6" r="1.15" fill="currentColor" stroke="none"/><circle cx="15" cy="6" r="1.15" fill="currentColor" stroke="none"/><circle cx="9" cy="12" r="1.15" fill="currentColor" stroke="none"/><circle cx="15" cy="12" r="1.15" fill="currentColor" stroke="none"/><circle cx="9" cy="18" r="1.15" fill="currentColor" stroke="none"/><circle cx="15" cy="18" r="1.15" fill="currentColor" stroke="none"/>',
   graph: '<circle cx="6" cy="7" r="2.5"/><circle cx="17.5" cy="5.5" r="2"/><circle cx="16" cy="17" r="3"/><circle cx="5.5" cy="18" r="1.8"/><path d="M8.3 7.9 13.4 15M8.4 6.6l7.2-.9M17.2 7.5l-.8 6.5M7.3 17.6l5.7-.4"/>',
   trash: '<path d="M3.5 6h17M9 6V4h6v2M18.5 6l-.9 13.1a2 2 0 0 1-2 1.9H8.4a2 2 0 0 1-2-1.9L5.5 6"/>',
   edit: '<path d="M4 20h4L19.5 8.5a2.1 2.1 0 0 0-4-4L4 16z"/>',
@@ -287,6 +299,7 @@ const ICONS = {
   copy: '<rect x="8.5" y="8.5" width="12" height="12" rx="2"/><path d="M15.5 8.5V5a1.5 1.5 0 0 0-1.5-1.5H5A1.5 1.5 0 0 0 3.5 5v9A1.5 1.5 0 0 0 5 15.5h3.5"/>',
   terminal: '<rect x="2.5" y="4" width="19" height="16" rx="2"/><path d="m7 9 3 3-3 3M12.5 15H17"/>',
   upgrade: '<circle cx="12" cy="12" r="9"/><path d="M12 16.5v-9M8 11l4-4 4 4"/>',
+  arrowUp: '<path d="M12 19V5M6 11l6-6 6 6"/>',
   bell: '<path d="M6 9.5a6 6 0 0 1 12 0c0 6 2.5 7.5 2.5 7.5h-17S6 15.5 6 9.5z"/><path d="M10 20.5a2.2 2.2 0 0 0 4 0"/>',
   ask: '<circle cx="12" cy="12" r="9"/><path d="M9.6 9.3a2.5 2.5 0 0 1 4.8.9c0 1.7-2.4 2.3-2.4 3.8M12 17.2v.01"/>',
 };
@@ -969,11 +982,11 @@ function shell(content, { title = "Cora", back = "", mode = "" } = {}) {
     ["agenti", "Agenti", "users", ["agenti", "agent", "new", "importa"].includes(section)],
     // The salotto opens from the Banco: it is one of the desk's rooms, not a section of its own.
     ["banco", "Banco", "grid", section === "banco" || section === "salotto"],
-    ["brain", "Brain", "bulb", section === "brain"],
+    // Contesto lives in the Brain: what every agent reads sits next to what the team knows.
+    ["brain", "Brain", "bulb", section === "brain" || section === "contesto"],
     ["thread", "Thread", "hash", section === "thread" || section === "chat"],
     ["artefatti", "Artefatti", "archive", section === "artefatti", S.data?.artifacts?.reviews || 0],
-    // Contesto opens from Impostazioni: what the agents read is a setting of the space, not a place of its own.
-    ["settings", "Impostazioni", "sliders", section === "settings" || section === "contesto" || section === "domini"],
+    ["settings", "Impostazioni", "sliders", section === "settings" || section === "domini"],
   ];
   const info = S.data ? transportInfo() : { icon: "radio", label: "Cora", where: tr("Caricamento…") };
   app.replaceChildren(h("div", { class: `app${mode ? ` mode-${mode}` : ""}` },
@@ -1479,7 +1492,7 @@ function subscriptionUsagePanel() {
   const body = h("div", { class: "quota-accounts" });
   const tabs = h("div", { class: "quota-tabs", role: "tablist", "aria-label": "Abbonamenti" });
   const slots = new Map(), snapshots = new Map(), buttons = new Map();
-  const labels = { claude: "Claude", codex: "ChatGPT", gemini: "Gemini", grok: "Grok", muse: "Muse", kimi: "Kimi", pi: "Pi", ollama: "Ollama", deepseek: "DeepSeek" };
+  const labels = { claude: "Claude", codex: "ChatGPT", gemini: "Gemini", grok: "Grok", muse: "Muse", kimi: "Kimi", qwen: "Qwen", mistral: "Mistral", pi: "Pi", ollama: "Ollama", deepseek: "DeepSeek" };
   const names = { ...SUBSCRIPTION_NAMES, ollama: "Ollama Cloud", deepseek: "DeepSeek API" };
   const date = (value) => Number.isFinite(Date.parse(value)) ? new Date(value).toLocaleString(LOCALE, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "";
   const foot = (data) => [h("span", {}, data.fetchedAt ? tr("Lettura {date}", { date: date(data.fetchedAt) }) : tr("Nessuna lettura disponibile")),
@@ -1506,6 +1519,16 @@ function subscriptionUsagePanel() {
           h("p", {}, raw(record.email || names[record.provider]), assigned.length ? raw(` · ${assigned.map((agent) => agent.name).join(", ")}`) : null)),
         badge(record.server ? tr("Account dello spazio") : !assigned.length ? tr("Nessun agente") : assigned.length === 1 ? tr("1 agente") : tr("{count} agenti", { count: assigned.length }))),
       windows.length ? h("div", { class: `quota-windows${stale ? " stale" : ""}` }, windows.map((item) => {
+        if (item.state) {
+          // Qwen publishes no percentage: its plan, and whether the credits are there or used up until the reset.
+          const out = item.state === "exhausted", plan = item.plan || record.plan;
+          const label = item.kind === "weekly" ? tr("Settimana") : tr("Crediti");
+          return h("div", { class: `quota-window quota-window-state${out ? " exhausted" : ""}` },
+            h("div", { class: "quota-window-label" }, h("span", {}, plan ? tr("Piano {plan}", { plan: subscriptionPlanLabel(plan) }) : tr("Tutti i modelli")),
+              h("strong", { class: "quota-state" }, out ? tr("Esaurita") : tr("Disponibile"))),
+            h("div", { class: "quota-window-meta" }, h("span", {}, label),
+              h("span", { title: item.resetsAt || "" }, out ? item.resetsAt ? tr("Fino a {date}", { date: date(item.resetsAt) }) : tr("Reset non indicato da Qwen") : tr("Qwen non pubblica la percentuale"))));
+        }
         const available = 100 - Math.min(100, Math.max(0, Number(item.usedPercent) || 0));
         const label = item.kind === "weekly" ? tr("Settimana") : item.kind === "monthly" ? tr("Mese") : item.kind === "session" ? tr("Sessione · 5 ore") : tr("Finestra · {minutes} min", { minutes: item.minutes || "—" });
         const percent = `${available.toLocaleString(LOCALE, { maximumFractionDigits: 1 })}%`;
@@ -1577,11 +1600,39 @@ function usageOverviewMode() {
 function usageOverview(usage, subscriptions) {
   const global = panel({ icon: "chart", title: "Consumi globali", hint: "Tutti gli agenti, giorno per giorno.", actions: heatLegend() }, usage.global);
   const quotas = subscriptions.node;
-  const root = h("div", { class: "usage-overview" }, global, quotas);
-  if (!quotas) return root;
-  const switches = [global, quotas].map((node) => {
+  // Each agent's heatmap only when asked for, from the top: a fresh page starts without it.
+  const byAgent = panel({ icon: "users", title: "Consumi per agente", hint: "Quanti token spende ognuno, giorno per giorno.", actions: heatLegend(), cls: "agent-usage" }, usage.individual);
+  byAgent.id = "agent-usage";
+  const root = h("div", { class: "usage-overview" }, global, quotas, byAgent);
+  const actionsOf = (node) => {
     let actions = node.querySelector(".panel-actions");
     if (!actions) { actions = h("div", { class: "panel-actions" }); node.querySelector(".panel-head").append(actions); }
+    return actions;
+  };
+  const openers = [global, quotas].filter(Boolean).map((node) => {
+    const actions = actionsOf(node);
+    actions.querySelector(".agent-usage-toggle")?.remove();
+    const button = btn("Per agente", { icon: "users", cls: "agent-usage-toggle", onclick: () => {
+      S.agentUsageOpen = !S.agentUsageOpen;
+      reveal();
+      // The button stays in sight: scroll only when the opened panel would start below the fold.
+      if (S.agentUsageOpen && byAgent.getBoundingClientRect?.().top > window.innerHeight - 96) byAgent.scrollIntoView({ block: "start", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+    } });
+    button.setAttribute("aria-controls", "agent-usage");
+    actions.append(button); return button;
+  });
+  const reveal = () => {
+    const open = Boolean(S.agentUsageOpen);
+    byAgent.hidden = !open;
+    for (const button of openers) {
+      button.setAttribute("aria-expanded", String(open));
+      button.setAttribute("title", tr(open ? "Nascondi consumi per agente" : "Mostra consumi per agente"));
+    }
+  };
+  reveal();
+  if (!quotas) return root;
+  const switches = [global, quotas].map((node) => {
+    const actions = actionsOf(node);
     actions.querySelector(".usage-toggle")?.remove();
     const button = btn("", { icon: "swap", cls: "ghost usage-toggle", title: "Alterna consumi e quote", onclick: () => {
       S.usageView = global.hidden ? "usage" : "quotas";
@@ -1624,7 +1675,6 @@ function renderAgents() {
             h("span", { class: "row-meta" }, `${modelLabel(agent.model, { short: true })} · ${tr(agent.box?.running ? "desktop acceso" : "desktop spento")} · ${account.toLowerCase()}`)),
           icon("next", "chev"));
       })) : empty("users", "Ancora nessun agente.", btn("Crea il primo", { icon: "plus", href: "#/new", cls: "primary" }))),
-    panel({ icon: "chart", title: "Consumi per agente", hint: "Quanti token spende ognuno, giorno per giorno.", actions: heatLegend() }, usage.individual),
   ], { title: "Agenti" });
   subscriptions.start();
 }
@@ -1686,6 +1736,8 @@ const HARNESS_NEEDS = {
   muse: "Muse Code non è installato su questa macchina: installalo sul server con l'utente di Cora.",
   gemini: "Antigravity CLI non è installato su questa macchina: installalo sul server con l'utente di Cora.",
   kimi: "Kimi Code non è installato su questa macchina: installalo sul server con l'utente di Cora (npm i -g @moonshot-ai/kimi-code).",
+  qwen: "Qwen Code non è installato su questa macchina: installalo sul server con l'utente di Cora (npm i -g @qwen-code/qwen-code).",
+  mistral: "Mistral Vibe non è installato su questa macchina: installalo dal pannello o sul server con l'utente di Cora (curl -LsSf https://mistral.ai/vibe/install.sh | bash).",
   pi: "Pi non è installato su questa macchina: installalo sul server con l'utente di Cora (npm i -g @earendil-works/pi-coding-agent).",
   hermes: "Hermes non è installato su questa macchina: installalo sul server con l'utente di Cora.",
   deepseek: "DeepSeek Harness ha bisogno di dsh sul server (npm i -g @deepseek-ai/dsh) e di una chiave DeepSeek: la tua, oppure quella dello space in Impostazioni → DeepSeek.",
@@ -1707,7 +1759,7 @@ const HERMES_MIN_CONTEXT = 64000;
 const HERMES_TOO_SHORT = "troppo poco contesto per Hermes, che ne vuole almeno 64K";
 
 /** The harnesses that run on someone's subscription: the account is part of the choice. */
-const SUBSCRIPTION_HARNESSES = ["claude", "codex", "grok", "muse", "gemini", "kimi"];
+const SUBSCRIPTION_HARNESSES = ["claude", "codex", "grok", "muse", "gemini", "kimi", "qwen", "mistral"];
 /** Every account Settings lists, Pi's own sign-ins included. */
 const ACCOUNT_HARNESSES = [...SUBSCRIPTION_HARNESSES, "pi"];
 
@@ -1738,12 +1790,22 @@ const usableModel = (id) => {
  * default that belongs to a different one, and it cannot be saved half-chosen.
  */
 
-/** Hermes or Pi on a keyed endpoint: `hermes|pi/ollama/<model>` or `hermes|pi/deepseek/<model>`. */
+/** Hermes or Pi on a keyed endpoint: `hermes|pi/ollama/<model>`, `hermes|pi/deepseek/<model>`, `hermes/martllm/<vendor>/<model>` or `hermes/mistral/<model>`. */
 function hermesBackendOf(model) {
   const parts = String(model || "").split("/");
   if ((parts[0] !== "hermes" && parts[0] !== "pi") || parts.length < 3) return "";
+  if (parts[0] === "hermes" && (parts[1] === "martllm" || parts[1] === "mistral")) return parts[1];
   return parts[1] === "ollama" || parts[1] === "deepseek" ? parts[1] : "";
 }
+
+/** What a keyed end is called in the Brain, and what its rows say they run on. */
+const KEYED_ENDS = {
+  ollama: { via: "Ollama Cloud", placeholder: "qwen3-coder:480b", empty: "Scrivi il nome del modello, oppure aspetta l'elenco della chiave.", slashes: false },
+  deepseek: { via: "DeepSeek", placeholder: "deepseek-flash", empty: "I modelli compaiono appena la chiave risponde.", slashes: false },
+  // MartLLM names keep their vendor: deepseek/deepseek-v4.1-flash.
+  martllm: { via: "MartLLM", placeholder: "deepseek/deepseek-v4.1-flash", empty: "I modelli compaiono appena la chiave risponde.", slashes: true },
+  mistral: { via: "Mistral", placeholder: "mistral-medium-latest", empty: "I modelli compaiono appena la chiave risponde.", slashes: false },
+};
 
 /** The key a model id needs: a keyed Hermes or Pi end, or DeepSeek Harness itself. */
 function keyBackendOf(model) {
@@ -1786,6 +1848,8 @@ const HERMES_PLACES = {
   local: ["Su questa macchina", "I pesi stanno qui: niente esce, e la scheda decide la velocità.", "chip"],
   ollama: ["Ollama Cloud", "I modelli cloud di Ollama, con la tua chiave o quella dello space.", "layers"],
   deepseek: ["DeepSeek", "I modelli DeepSeek, con la tua chiave o quella dello space.", "spark"],
+  martllm: ["MartLLM", "I modelli del marketplace MartLLM, con la tua chiave o quella dello space.", "grid"],
+  mistral: ["Mistral", "I modelli dell'API Mistral, con la tua chiave o quella dello space.", "spark"],
   orcarouter: ["OrcaRouter", "I modelli del router, con la chiave dello space.", "swap"],
   kimi: ["Kimi", "I modelli dell'abbonamento Kimi, con l'account scelto qui sotto.", "layers"],
 };
@@ -1814,15 +1878,15 @@ function brainPanel(agent) {
   let problem = "";
   // "" is the space key. A key_* id is the person's own key for that endpoint.
   // null means the person has not chosen yet: their own key if they have one, otherwise the space key.
-  const keyChoice = { ollama: null, deepseek: null };
+  const keyChoice = { ollama: null, deepseek: null, martllm: null, mistral: null };
   const startedOn = keyBackendOf(agent.model);
   if (startedOn) keyChoice[startedOn] = agent.credentialId || "";
-  const remoteModels = { ollama: [], deepseek: [] };
-  const remoteStamp = { ollama: "", deepseek: "" };
+  const remoteModels = { ollama: [], deepseek: [], martllm: [], mistral: [] };
+  const remoteStamp = { ollama: "", deepseek: "", martllm: "", mistral: "" };
   let remoteNote = "";
   let draftSecret = "";
   let draftLabel = "";
-  const addOpen = { ollama: false, deepseek: false };
+  const addOpen = { ollama: false, deepseek: false, martllm: false, mistral: false };
   // The key the agent runs on now, as saved: "" the space key, a key_* id its own, null not on this endpoint.
   const savedKey = (backend) => (startedOn === backend ? agent.credentialId || "" : null);
   let modelQuery = "";
@@ -1838,9 +1902,13 @@ function brainPanel(agent) {
   const harnessHint = h("small", { class: "muted" });
   const right = h("div", { class: "stack-sm brain-side" });
 
+  // The reasoning levels beside the picker follow the model it holds.
+  const modelWatchers = [];
+  const announceModel = () => { for (const watch of modelWatchers) watch(); };
   custom.addEventListener("input", () => {
     modelInput.disabled = Boolean(custom.value.trim());
     right.classList.toggle("dim", modelInput.disabled);
+    announceModel();
   });
 
   const pick = (id) => {
@@ -1851,6 +1919,7 @@ function brainPanel(agent) {
     problem = "";
     right.classList.remove("dim");
     drawRight();
+    announceModel();
   };
 
   /** The model a harness opens on: the agent's own if it belongs here, else the first that works. */
@@ -1874,6 +1943,7 @@ function brainPanel(agent) {
     problem = "";
     drawHarness();
     drawRight();
+    announceModel();
   };
   function harnessCard(key) {
     const ready = harnessReady(key);
@@ -1885,7 +1955,7 @@ function brainPanel(agent) {
     // Cora's own harness is part of Cora: never shown as missing, only as waiting for a model.
     const builtIn = key === "cora";
     return h("div", { class: `harness-option${on ? " on" : ""}${ready || builtIn ? "" : " missing"}${installing ? " installing" : ""}`, "data-harness": key },
-      h("button", { type: "button", class: "harness-choice", role: "radio", "aria-checked": String(on), onclick: () => chooseHarness(key) },
+      h("button", { type: "button", class: "harness-choice", role: "radio", "aria-checked": String(on), title: [tr(HARNESSES[key].label), maker, builtIn ? tr("integrato") : version].filter(Boolean).join(" · "), onclick: () => chooseHarness(key) },
         harnessMark(key),
         h("span", { class: "harness-choice-text" },
           h("b", {}, tr(HARNESSES[key].label)),
@@ -1904,7 +1974,9 @@ function brainPanel(agent) {
     const group = (label, list) => list.length
       ? h("div", { class: "harness-group" }, h("span", { class: "harness-group-label" }, tr(label), h("span", { class: "harness-count" }, String(list.length))), h("div", { class: "harness-grid" }, ...list.map(harnessCard)))
       : null;
-    harnessInput.replaceChildren(...[group("Pronti su questa macchina", ready), group("Non ancora pronti", missing)].filter(Boolean));
+    const later = group("Non ancora pronti", missing);
+    harnessInput.replaceChildren(...[group("Pronti su questa macchina", ready),
+      later ? h("details", { class: "harness-later", open: missing.includes(harness) ? "" : null }, h("summary", {}, tr("Altri harness ({count})", { count: missing.length })), later) : null].filter(Boolean));
     harnessHint.textContent = tr(HARNESSES[harness].hint);
   }
 
@@ -2303,7 +2375,10 @@ function brainPanel(agent) {
     const extra = (remoteModels[backend] || []).flatMap((model) => {
       const id = `${prefix}/${backend}/${model.name}`;
       if (!model.name || known.some((item) => item.id === id)) return [];
-      return [{ id, label: model.label || model.name, tools: true, via: backend === "deepseek" ? "DeepSeek" : "Ollama Cloud" }];
+      // A catalog that says a model has no tools, or is not on sale now, shows it disabled: the list stays whole.
+      const blocked = model.available === false ? "MartLLM non lo offre in questo momento"
+        : model.context && model.context < 64000 ? "troppo poco contesto per Hermes, che ne vuole almeno 64K" : "";
+      return [{ id, label: model.label || model.name, tools: model.tools !== false, vision: model.vision, via: KEYED_ENDS[backend].via, ...(blocked ? { usable: false, reason: blocked } : {}) }];
     });
     const rows = [...known, ...extra];
     if (chosen && placeOf(chosen) === backend && !rows.some((model) => model.id === chosen)) {
@@ -2314,20 +2389,21 @@ function brainPanel(agent) {
     if (remoteNote) out.push(h("p", { class: "notice warn", role: "status" }, icon("alert"), h("span", {}, tr(remoteNote))));
     if (rows.length) {
       out.push(...modelList(rows, (model) => modelRow(model, {
-        subtitle: tr(model.via || (backend === "deepseek" ? "DeepSeek" : "Ollama Cloud")),
+        subtitle: tr(model.via || KEYED_ENDS[backend].via),
         selected: model.id === chosen,
       })));
     } else {
-      out.push(h("small", { class: "muted" }, backend === "deepseek" ? "I modelli compaiono appena la chiave risponde." : "Scrivi il nome del modello, oppure aspetta l'elenco della chiave."));
+      out.push(h("small", { class: "muted" }, KEYED_ENDS[backend].empty));
     }
     const typed = h("input", {
       type: "text", class: "hermes-model-name", autocomplete: "off", autocapitalize: "off", spellcheck: "false",
-      placeholder: backend === "deepseek" ? "deepseek-flash" : "qwen3-coder:480b", "aria-label": "Nome del modello",
+      placeholder: KEYED_ENDS[backend].placeholder, "aria-label": "Nome del modello",
     });
     const useTyped = () => {
       const name = typed.value.trim();
-      if (!name || /[\s/]/.test(name)) {
-        problem = tr("Il nome del modello non ha spazi né barre.");
+      const bad = KEYED_ENDS[backend].slashes ? /\s|^\/|\/$|\/\// : /[\s/]/;
+      if (!name || bad.test(name)) {
+        problem = tr(KEYED_ENDS[backend].slashes ? "Il nome del modello non ha spazi: fornitore/modello, come nell'elenco." : "Il nome del modello non ha spazi né barre.");
         drawRight();
         return;
       }
@@ -2417,11 +2493,11 @@ function brainPanel(agent) {
       }
       out.push(h("div", { class: "field" }, h("span", { class: "label" }, "Dove gira"), switcher, h("small", {}, tr(PI_PLACES[place][1]))));
     } else if (harness === "hermes") {
-      const ends = ["local", "ollama", "deepseek"];
+      const ends = ["local", "ollama", "deepseek", "martllm", "mistral"];
       if (S.data.providers?.kimi) ends.push("kimi");
       if ((S.data.models || []).some((model) => String(model.id).startsWith("hermes/orcarouter/"))) ends.push("orcarouter");
       if (!ends.includes(place)) place = ends.includes(hermesPlaceOf(chosen || fallback)) ? hermesPlaceOf(chosen || fallback) : "local";
-      const switcher = h("div", { class: `segmented hermes-places${ends.length > 3 ? " four" : ""}${ends.length > 4 ? " five" : ""}`, role: "tablist", "aria-label": "Dove gira Hermes" });
+      const switcher = h("div", { class: `segmented hermes-places${ends.length > 3 ? " four" : ""}${ends.length > 4 ? " five" : ""}${ends.length > 5 ? " six" : ""}`, role: "tablist", "aria-label": "Dove gira Hermes" });
       for (const key of ends) {
         switcher.append(h("button", {
           type: "button", role: "tab", class: `hermes-end${place === key ? " on" : ""}`, "aria-selected": String(place === key),
@@ -2455,9 +2531,11 @@ function brainPanel(agent) {
     else if (harness === "hermes" && place === "kimi") out.push(...accountSide("hermes/kimi/"));
     else if (harness === "hermes" && place === "ollama") out.push(...keyedSide("ollama"));
     else if (harness === "hermes" && place === "deepseek") out.push(...keyedSide("deepseek"));
+    else if (harness === "hermes" && place === "martllm") out.push(...keyedSide("martllm"));
+    else if (harness === "hermes" && place === "mistral") out.push(...keyedSide("mistral"));
     else if (harness === "hermes" && place === "orcarouter") out.push(...routerSide());
     else out.push(...(place === "local" ? localSide() : cloudSide()));
-    const keyedHermes = (harness === "hermes" && (place === "ollama" || place === "deepseek" || place === "kimi")) || harness === "pi";
+    const keyedHermes = (harness === "hermes" && (place === "ollama" || place === "deepseek" || place === "martllm" || place === "mistral" || place === "kimi")) || harness === "pi";
     if (!keyedHermes || custom.value.trim()) out.push(h("details", { class: "brain-custom" }, h("summary", {}, tr("Scrivi tu l'id del modello")),
       h("div", { class: "stack-sm" }, custom, h("small", { class: "muted" }, "Se lo scrivi, vince su quello scelto qui sopra."))));
     right.replaceChildren(...out.filter(Boolean));
@@ -2502,33 +2580,503 @@ function brainPanel(agent) {
     }
     drawHarness();
     drawRight();
+    announceModel();
   };
   node.refreshModels = () => {
     if (harness !== "gemini") return;
     if (!chosen) { chosen = opening(harness) || ""; modelInput.value = chosen; place = "cloud"; }
     drawHarness();
     drawRight();
+    announceModel();
   };
   return {
     node,
     validate,
+    model: () => custom.value.trim() || chosen || fallback,
+    onModel: (watch) => modelWatchers.push(watch),
     subscriptionId: () => subscription.value(),
     credentialId: () => credentialFor(custom.value.trim() || chosen),
   };
 }
 
-/** How long an agent thinks before it answers: the same four levels wherever it is chosen. */
-function effortSelect(agent) {
-  return h("select", { name: "effort", "aria-label": tr("Ragionamento") },
-    [["", "Automatico"], ["low", "Basso"], ["medium", "Medio"], ["high", "Alto"]].map(([value, label]) =>
-      h("option", { value, selected: (agent.effort || (agent.think ? "high" : "")) === value }, label)));
+/** The reasoning levels in their order, as the harnesses name them ("off" is Pi's and dsh's "none"). */
+const EFFORT_LADDER = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
+const EFFORT_NAMES = { off: "Spento", none: "Spento", minimal: "Minimo", low: "Basso", medium: "Medio", high: "Alto", xhigh: "Molto alto", max: "Massimo", ultra: "Ultra" };
+const GENERIC_EFFORTS = ["low", "medium", "high"];
+const effortRank = (level) => (level === "off" ? 0 : EFFORT_LADDER.indexOf(level));
+
+/** The level a model would really run on: the one asked, else the nearest it has above, else below (as the server does). */
+function clampEffort(levels, wanted) {
+  if (!wanted || !levels.length) return "";
+  if (levels.includes(wanted)) return wanted;
+  const twin = { off: "none", none: "off" }[wanted];
+  if (twin && levels.includes(twin)) return twin;
+  const above = levels.filter((level) => effortRank(level) > effortRank(wanted)).sort((a, b) => effortRank(a) - effortRank(b));
+  return above[0] || [...levels].sort((a, b) => effortRank(b) - effortRank(a))[0];
+}
+
+/** A model's levels as its harness gives them; an older Antigravity id with the level in it reads its model's. */
+function modelEfforts(id) {
+  const models = S.data?.models || [];
+  let known = models.find((item) => item.id === id);
+  const variant = !known && String(id).match(/^gemini\/(.+)-(low|medium|high|xhigh)$/);
+  if (variant) known = models.find((item) => item.id === `gemini/${variant[1]}`);
+  return { known, levels: Array.isArray(known?.efforts) ? known.efforts : null, fallback: known?.defaultEffort || "", variant: variant ? variant[2] : "" };
+}
+
+/**
+ * How long an agent thinks before it answers: the levels the chosen model really has, as its
+ * harness lists them, and its default in Automatico. It follows the model picked beside it.
+ */
+function effortSelect(agent, modelOf = () => agent.model || S.data.settings.defaultModel) {
+  let wanted = agent.effort || (agent.think ? "high" : "");
+  const select = h("select", { name: "effort", "aria-label": tr("Ragionamento") });
+  const note = h("span", { class: "effort-note" });
+  const draw = () => {
+    const id = modelOf();
+    const { known, levels, fallback, variant } = modelEfforts(id);
+    const list = levels ?? GENERIC_EFFORTS;
+    const current = clampEffort(list, wanted);
+    const automatic = fallback || variant;
+    select.replaceChildren(
+      h("option", { value: "", selected: !current }, automatic ? tr("Automatico ({level})", { level: tr(EFFORT_NAMES[automatic]) }) : tr("Automatico")),
+      ...list.map((level) => h("option", { value: level, selected: level === current }, EFFORT_NAMES[level] || level)));
+    select.disabled = Boolean(levels) && !levels.length;
+    const name = known?.label || String(id).split("/").slice(1).join("/") || id;
+    const harness = tr(HARNESSES[harnessOf(id)]?.label || "");
+    note.textContent = !levels
+      ? tr("{harness} non dice quali livelli ha {model}: restano i tre generici.", { harness, model: name })
+      : !levels.length
+        ? tr("{model} non ha livelli da scegliere: ragiona come decide {harness}.", { model: name, harness })
+        : wanted && current !== wanted
+          ? tr("{model} non ha «{wanted}»: userà «{level}».", { model: name, wanted: tr(EFFORT_NAMES[wanted] || wanted), level: tr(EFFORT_NAMES[current]) })
+          : tr("I livelli di {model}, come li dà {harness}.", { model: name, harness });
+  };
+  select.addEventListener("change", () => { wanted = select.value; draw(); });
+  draw();
+  return { select, note, refresh: draw };
+}
+
+/**
+ * A list to pick from with its search always on top, in place of a native select (which stays,
+ * hidden, as the value and its change event). Groups keep their names; the keyboard moves through
+ * what the search leaves, Enter picks, Escape closes.
+ */
+let searchSelectCount = 0;
+function searchSelect(select, { placeholder = "Cerca" } = {}) {
+  const id = `ss-${++searchSelectCount}`;
+  const value = h("span", { class: "search-select-value" });
+  const button = h("button", { type: "button", class: "search-select-button", "aria-haspopup": "listbox", "aria-expanded": "false", "aria-controls": `${id}-list` }, value, icon("next"));
+  if (select.getAttribute("aria-label")) button.setAttribute("aria-label", select.getAttribute("aria-label"));
+  const input = h("input", { type: "search", class: "search-select-input", placeholder, "aria-label": "Cerca", autocomplete: "off", autocapitalize: "off", spellcheck: "false", role: "combobox", "aria-controls": `${id}-list`, "aria-expanded": "true" });
+  const list = h("div", { class: "search-select-list", role: "listbox", id: `${id}-list` });
+  const pop = h("div", { class: "search-select-pop", hidden: true }, input, list);
+  const wrap = h("div", { class: "search-select" }, button, pop);
+  select.hidden = true;
+  select.tabIndex = -1;
+  select.after(wrap);
+  wrap.prepend(select);
+  let items = [];
+  let active = -1;
+  const sync = () => {
+    value.textContent = select.selectedOptions[0]?.textContent || "";
+    button.disabled = select.disabled;
+  };
+  const highlight = () => items.forEach((entry, index) => {
+    entry.node.classList.toggle("active", index === active);
+    if (index === active) { input.setAttribute("aria-activedescendant", entry.node.id); entry.node.scrollIntoView({ block: "nearest" }); }
+  });
+  const close = (focus = true) => {
+    pop.hidden = true;
+    button.setAttribute("aria-expanded", "false");
+    wrap.classList.remove("open");
+    listen(false);
+    if (focus) button.focus();
+  };
+  const choose = (option) => {
+    if (option.disabled) return;
+    // An action row (data-action) asks for something, it is not a value: the list keeps the one it had.
+    const action = option.getAttribute("data-action");
+    const before = select.value;
+    const changed = select.value !== option.value;
+    select.value = option.value;
+    if (!action) sync();
+    close();
+    if (changed) select.dispatchEvent(new Event("change", { bubbles: true }));
+    if (action) { select.value = before; sync(); }
+  };
+  const draw = () => {
+    const terms = input.value.toLowerCase().split(/\s+/).filter(Boolean);
+    const hits = (option, group) => terms.every((term) => `${option.textContent} ${option.value} ${group}`.toLowerCase().includes(term));
+    list.replaceChildren();
+    items = [];
+    const actions = [];
+    for (const child of select.children) {
+      const group = child.tagName === "OPTGROUP" ? child.label : "";
+      const options = group ? [...child.children] : [child];
+      actions.push(...options.filter((option) => option.getAttribute("data-action")));
+      const shown = options.filter((option) => !option.getAttribute("data-action") && hits(option, group));
+      if (!shown.length) continue;
+      if (group) list.append(h("div", { class: "search-select-group", role: "presentation" }, raw(group)));
+      for (const option of shown) {
+        const node = h("div", { id: `${id}-${items.length}`, role: "option", class: `search-select-option${option.selected ? " on" : ""}`, "aria-selected": String(option.selected), "aria-disabled": option.disabled ? "true" : null,
+          onpointerdown: (event) => event.preventDefault(), onclick: () => choose(option) }, h("span", {}, raw(option.textContent)), option.selected ? icon("check") : null);
+        items.push({ node, option });
+        list.append(node);
+      }
+    }
+    if (!items.length) list.append(h("p", { class: "search-select-none" }, "Nessun risultato."));
+    const found = items.length;
+    if (actions.length) list.append(h("div", { class: "search-select-rule", role: "separator" }));
+    for (const option of actions) {
+      const node = h("div", { id: `${id}-${items.length}`, role: "option", class: "search-select-option search-select-action", "aria-selected": "false",
+        onpointerdown: (event) => event.preventDefault(), onclick: () => choose(option) }, icon(option.getAttribute("data-action")), h("span", {}, raw(option.textContent)));
+      items.push({ node, option });
+      list.append(node);
+    }
+    active = Math.max(0, items.findIndex((entry) => entry.option.selected));
+    // Typing looks for a value: Enter takes the first one found, never an action by surprise.
+    if (terms.length) active = found ? Math.max(0, items.findIndex((entry) => !entry.option.disabled)) : -1;
+    highlight();
+  };
+  // A finger on the page may be scrolling it to bring the rest of the list into view: on touch
+  // only a tap outside closes the list (a scroll ends in pointercancel, not pointerup).
+  let touchOutside = null;
+  const outside = (event) => {
+    if (wrap.contains(event.target)) return;
+    if (event.pointerType !== "touch") { if (event.type === "pointerdown") close(false); return; }
+    if (event.type === "pointerdown") touchOutside = event.pointerId;
+    else if (event.type === "pointerup" && event.pointerId === touchOutside) close(false);
+    else touchOutside = null;
+  };
+  const listen = (on) => ["pointerdown", "pointerup", "pointercancel"].forEach((type) => (on ? document.addEventListener(type, outside, true) : document.removeEventListener(type, outside, true)));
+  // Opened by a finger, the search field does not take the focus: on a phone that raises the keyboard over the list.
+  // The list comes into view instead; the keyboard rises only when the search field is tapped.
+  const open = ({ search = true } = {}) => {
+    if (select.disabled) return;
+    input.value = "";
+    pop.hidden = false;
+    wrap.classList.add("open");
+    button.setAttribute("aria-expanded", "true");
+    draw();
+    touchOutside = null;
+    if (search) input.focus();
+    else pop.scrollIntoView({ block: "nearest" });
+    listen(true);
+  };
+  let opener = "";
+  button.addEventListener("pointerdown", (event) => { opener = event.pointerType || ""; });
+  button.addEventListener("click", () => {
+    const touch = opener === "touch";
+    opener = "";
+    if (pop.hidden) open({ search: !touch }); else close();
+  });
+  button.addEventListener("keydown", (event) => { if (["ArrowDown", "ArrowUp"].includes(event.key)) { event.preventDefault(); open(); } });
+  input.addEventListener("input", draw);
+  input.addEventListener("keydown", (event) => {
+    const step = (by) => {
+      if (!items.length) return;
+      let next = active;
+      do { next = (next + by + items.length) % items.length; } while (items[next].option.disabled && next !== active);
+      active = next;
+      highlight();
+    };
+    if (event.key === "ArrowDown") { event.preventDefault(); step(1); }
+    else if (event.key === "ArrowUp") { event.preventDefault(); step(-1); }
+    else if (event.key === "Enter") { event.preventDefault(); if (items[active]) choose(items[active].option); }
+    else if (event.key === "Escape") { event.preventDefault(); close(); }
+    else if (event.key === "Tab") close(false);
+  });
+  sync();
+  wrap.refresh = sync;
+  return wrap;
+}
+
+/** Who a link of the chain runs on, in words: the account's email, the server's, or the key. */
+function chainAccount(modelId, subscriptionId = "", credentialId = "") {
+  const provider = String(modelId || "").split("/")[0];
+  if (CLI_NAMES[provider]) {
+    const record = (S.data.subscriptions || []).find((item) => item.id === subscriptionId);
+    return record ? record.email || record.label : tr("Account del server");
+  }
+  if (keyBackendOf(modelId)) return credentialId ? (S.data.credentials || []).find((item) => item.id === credentialId)?.label || credentialId : tr("Chiave dello space");
+  return "";
+}
+
+/** The harnesses a fallback can run on here: the ones installed, Cora's own when it has a model. */
+const chainHarnesses = () => Object.keys(HARNESSES).filter((key) => (key === "cora" ? (S.data.models || []).some((model) => harnessOf(model.id) === "cora") : harnessReady(key)));
+
+/**
+ * The grip that opens a row of an ordered list (the model chain, the backups of the librarian and of
+ * the decider): dragged with the mouse or a finger it moves its row anywhere in the list, and the
+ * arrow keys do the same once it has the focus. `move(from, to, keyboard)` reorders and answers
+ * whether anything moved; `idle` runs when a drag ends where it started.
+ */
+function reorderGrip({ list, rows, row, index, label, move, idle = () => {} }) {
+  const grip = h("button", { type: "button", class: "chain-drag", title: tr("Trascina per riordinare, o usa le frecce"), "aria-label": label }, icon("grip"));
+  grip.addEventListener("keydown", (event) => {
+    const step = event.key === "ArrowUp" ? -1 : event.key === "ArrowDown" ? 1 : 0;
+    if (!step) return;
+    event.preventDefault();
+    move(index, index + step, true);
+  });
+  grip.addEventListener("pointerdown", (event) => {
+    if (event.pointerType === "mouse" && event.button > 0) return;
+    event.preventDefault();
+    grip.focus?.();
+    const items = [...list.querySelectorAll(rows)];
+    const place = (y) => {
+      for (let at = 0; at < items.length; at += 1) {
+        const rect = items[at].getBoundingClientRect?.();
+        if (rect && y < rect.top + rect.height / 2) return at;
+      }
+      return items.length;
+    };
+    const clear = () => { for (const item of items) item.classList.remove("drop-before", "drop-after"); };
+    let to = index;
+    row.classList.add("dragging");
+    try { grip.setPointerCapture(event.pointerId); } catch {}
+    const moved = (moving) => {
+      const at = place(moving.clientY);
+      to = at > index ? at - 1 : at;
+      clear();
+      if (to === index) return;
+      if (at < items.length) items[at].classList.add("drop-before");
+      else items.at(-1)?.classList.add("drop-after");
+    };
+    const done = () => {
+      grip.removeEventListener("pointermove", moved);
+      grip.removeEventListener("pointerup", done);
+      grip.removeEventListener("pointercancel", done);
+      row.classList.remove("dragging");
+      clear();
+      if (!move(index, to, false)) idle();
+    };
+    moved(event);
+    grip.addEventListener("pointermove", moved);
+    grip.addEventListener("pointerup", done);
+    grip.addEventListener("pointercancel", done);
+  });
+  return grip;
+}
+
+/** After a row moved from the keyboard, its grip keeps the focus in the row's new place. */
+const focusGrip = (list, rows, at) => list.querySelectorAll(rows)[at]?.querySelector(".chain-drag")?.focus();
+
+/**
+ * The agent's models as a chain: the first answers; when it hits a limit or fails, even halfway
+ * through a task, the next one takes over from what was already done. The first link and every
+ * reserve are edited the same way: the harness, where it runs, the model, the account.
+ */
+function modelChain(agent) {
+  const FALLBACKS = 4;
+  let links = (agent.fallbacks || []).map((entry) => ({ ...entry, open: false }));
+  let primary = { model: agent.model || "", subscriptionId: agent.subscriptionId || "", credentialId: agent.credentialId || "", open: !agent.model };
+  const box = h("div", { class: "model-chain", role: "list", "aria-label": tr("Catena dei modelli") });
+  let watcher = () => {};
+  // An account or key still being added for a link is dropped when the link moves elsewhere.
+  const endJoin = (entry) => { entry.join?.abandon(); entry.join = null; };
+  // The chain is a list of entries: moving one keeps its own state with it, and the first one answers.
+  const move = (from, to) => {
+    if (from === to) return false;
+    const order = [primary, ...links];
+    if (from < 0 || from >= order.length || to < 0 || to >= order.length) return false;
+    const [moved] = order.splice(from, 1);
+    order.splice(to, 0, moved);
+    primary = order[0];
+    links = order.slice(1);
+    watcher();
+    draw();
+    return true;
+  };
+
+  const summary = (index, entry, extra = []) => {
+    const key = harnessOf(entry.model || (index === 0 ? S.data.settings.defaultModel : "") || "");
+    return h("span", { class: "chain-summary" },
+      h("span", { class: "chain-n", "aria-hidden": "true" }, String(index + 1)),
+      harnessMark(key),
+      h("span", { class: "chain-text" },
+        h("b", {}, raw(entry.model ? modelLabel(entry.model, { short: true }).split(" · ").slice(1).join(" · ") || entry.model : tr("Predefinito dell'istanza"))),
+        h("small", {}, raw([tr(HARNESSES[key]?.label || key), chainAccount(entry.model, entry.subscriptionId, entry.credentialId)].filter(Boolean).join(" · ")))),
+      ...extra);
+  };
+
+  // The same editor for the first link and every reserve: harness, where it runs, model, account.
+  const editor = (entry, index, first) => {
+    const key = harnessOf(entry.model || (first ? S.data.settings.defaultModel : "") || "");
+    const ready = chainHarnesses();
+    const harnesses = Object.keys(HARNESSES).filter((each) => each === key || ready.includes(each));
+    const chips = h("div", { class: "chain-harnesses", role: "radiogroup", "aria-label": tr("Harness") },
+      ...harnesses.map((each) => h("button", { type: "button", role: "radio", class: `chain-harness${each === key ? " on" : ""}`, "aria-checked": String(each === key), title: harnessName(each), onclick: () => {
+        if (each === key) return;
+        const firstModel = (S.data.models || []).find((model) => harnessOf(model.id) === each && model.tools !== false && model.usable !== false);
+        endJoin(entry);
+        Object.assign(entry, { model: firstModel?.id || "", subscriptionId: "", credentialId: "", place: "" });
+        draw();
+        watcher();
+      } }, harnessMark(each), h("span", {}, tr(HARNESSES[each].label)))));
+    const placeBook = key === "hermes" ? HERMES_PLACES : key === "pi" ? PI_PLACES : key === "cora" ? CORA_PLACES : null;
+    const placeOf = (id) => {
+      if (!id) return "";
+      if (key === "hermes") return hermesPlaceOf(id);
+      if (key === "pi") return piPlaceOf(id);
+      return (S.data.models || []).find((model) => model.id === id)?.local ? "local" : "ollama";
+    };
+    const places = placeBook ? Object.keys(placeBook).filter((each) => {
+      if (each === "kimi") return Boolean(S.data.providers?.kimi);
+      if (each === "orcarouter") return (S.data.models || []).some((model) => String(model.id).startsWith("hermes/orcarouter/"));
+      return true;
+    }) : [];
+    const place = places.includes(entry.place) ? entry.place : places.includes(placeOf(entry.model)) ? placeOf(entry.model) : places[0] || "";
+    // Where it runs is picked from a list, like the model and the account.
+    const placeList = places.length > 1 ? h("select", { "aria-label": tr(first ? "Dove gira il modello principale" : "Dove gira la riserva {number}", { number: index }) },
+      ...places.map((each) => h("option", { value: each, selected: place === each }, tr(placeBook[each][0])))) : null;
+    placeList?.addEventListener("change", () => {
+      const each = placeList.value;
+      if (each === place) return;
+      const firstModel = (S.data.models || []).find((model) => model.tools !== false && model.usable !== false && harnessOf(model.id) === key && (key === "hermes" ? hermesPlaceOf(model.id) : key === "pi" ? piPlaceOf(model.id) : placeOf(model.id)) === each);
+      endJoin(entry);
+      Object.assign(entry, { model: firstModel?.id || "", subscriptionId: "", credentialId: "", place: each });
+      draw();
+      watcher();
+    });
+    const models = modelSelect(`model-${first ? "primary" : index}`, entry.model, { allowDefault: first, harness: key, place });
+    models.removeAttribute("name");
+    models.setAttribute("aria-label", tr(first ? "Modello principale" : "Modello della riserva {number}", { number: index }));
+    // A model of the same harness keeps the account chosen for it; another harness does not.
+    const keepsAccount = (before, after) => String(before).split("/")[0] === String(after).split("/")[0] && keyBackendOf(before) === keyBackendOf(after);
+    models.addEventListener("change", () => {
+      const same = keepsAccount(entry.model, models.value);
+      if (!same) endJoin(entry);
+      Object.assign(entry, { model: models.value, ...(same ? {} : { subscriptionId: "", credentialId: "" }) });
+      watcher();
+      draw();
+    });
+    const account = entry.model ? brainAccountSelect(entry.model, entry, tr(first ? "Account del modello principale" : "Account della riserva {number}", { number: index })) : null;
+    // The list ends with the ways Settings has to add one more: they open right here, under it.
+    const ways = account ? accountWays(entry.model) : [];
+    for (const [value, label, mark] of ways) account.append(h("option", { value, "data-action": mark }, label));
+    account?.addEventListener("change", () => {
+      const way = ways.find(([value]) => value === account.value)?.[0];
+      endJoin(entry);
+      if (!way) {
+        Object.assign(entry, brainAccountChange(entry.model, account.value, true));
+        draw();
+        return;
+      }
+      const modelId = entry.model;
+      entry.join = accountJoin(modelId, way, { service: accountOf(key, place).service,
+        onDone: (id) => { entry.join = null; if (entry.model === modelId) Object.assign(entry, brainAccountChange(modelId, id, true)); draw(); },
+        onClose: () => { entry.join = null; draw(); } });
+      draw();
+    });
+    const custom = h("input", { type: "text", autocomplete: "off", autocapitalize: "off", spellcheck: "false", placeholder: tr("id del modello, es. orcarouter/deepseek/deepseek-v4.1-flash") });
+    custom.value = entry.model && !(S.data.models || []).some((model) => model.id === entry.model) ? entry.model : "";
+    const useCustom = () => { const id = custom.value.trim(); if (!id) return; const same = keepsAccount(entry.model, id); if (!same) endJoin(entry); Object.assign(entry, { model: id, ...(same ? {} : { subscriptionId: "", credentialId: "" }) }); watcher(); draw(); };
+    // A local place downloads what it lacks: the list only offers models already on this machine.
+    const localPull = place === "local" ? (() => {
+      const name = h("input", { type: "text", placeholder: tr("nome del modello, es. qwen3:14b"), autocomplete: "off", spellcheck: "false" });
+      const status = h("small", { class: "muted", role: "status" });
+      const get = btn("Scarica", { icon: "download", cls: "sm", onclick: async () => {
+        const model = name.value.trim();
+        if (!model) return;
+        status.textContent = tr("Comincio: {model}.", { model });
+        if (!await guard(api("/api/ollama/pull", { method: "POST", body: { model, host: "" } }), tr("Scarico {model}", { model }))) return;
+        status.textContent = tr("Ollama lo sta scaricando: comparirà nell'elenco appena è pronto.", {});
+      } });
+      S.onPull = (event) => {
+        if (!status.isConnected || !event?.model) return;
+        if (event.done) status.textContent = event.ok ? tr("{model} è pronto nell'elenco.", { model: event.model }) : tr("{model}: {error}", { model: event.model, error: event.error || "" });
+        else status.textContent = `${event.model}: ${event.status}${event.total ? ` ${Math.round((event.completed / event.total) * 100)}%` : ""}`;
+        if (event.done && event.ok) loadState().then(() => draw()).catch(() => {});
+      };
+      return h("details", { class: "chain-custom" }, h("summary", {}, tr("Scarica un modello su questa macchina")),
+        h("div", { class: "input-row" }, name, get), status);
+    })() : null;
+    const keyOf = (item) => `${item.model}|${item.subscriptionId || ""}|${item.credentialId || ""}`;
+    const twin = first || !entry.model ? "" : keyOf(entry) === keyOf(primary) ? tr("È uguale al principale: scegli un altro account o un altro modello.")
+      : links.some((item, at) => at < index - 1 && keyOf(item) === keyOf(entry)) ? tr("È già nella catena: scegli un altro account o un altro modello.") : "";
+    return h("div", { class: "chain-body" },
+      h("div", { class: "chain-step" }, h("span", { class: "label" }, "1 · Harness"), chips),
+      placeList ? h("div", { class: "chain-step" }, h("span", { class: "label" }, "2 · Dove gira"), searchSelect(placeList, { placeholder: "Cerca dove gira" })) : null,
+      h("div", { class: "chain-step" }, h("span", { class: "label" }, `${places.length > 1 ? "3" : "2"} · Modello`),
+        searchSelect(models, { placeholder: "Cerca un modello" }),
+        h("details", { class: "chain-custom" }, h("summary", {}, tr("Scrivi tu l'id")), h("div", { class: "input-row" }, custom, btn("Usa", { cls: "sm", onclick: useCustom }))),
+        localPull),
+      account ? h("div", { class: "chain-step" }, h("span", { class: "label" }, `${places.length > 1 ? "4" : "3"} · Account`), searchSelect(account, { placeholder: "Cerca un account" }),
+        entry.join?.wake()) : null,
+      twin ? h("p", { class: "notice warn", role: "alert" }, icon("alert"), h("span", {}, twin)) : null,
+      h("div", { class: "chain-done" }, btn("Fatto", { icon: "check", cls: "sm", disabled: Boolean(twin), onclick: () => { entry.open = false; draw(); } })));
+  };
+
+  const link = (entry, index) => {
+    const first = index === 0;
+    const node = h("div", { class: `chain-link${entry.open ? " open" : ""}${first ? " primary" : ""}`, role: "listitem" });
+    const remove = !first ? btn("", { icon: "trash", cls: "ghost sm only-icon", title: tr("Togli questa riserva"), onclick: () => { endJoin(entry); links.splice(index - 1, 1); draw(); } }) : null;
+    remove?.setAttribute("aria-label", tr("Togli la riserva {number}", { number: index }));
+    const up = index > 1 ? h("button", { type: "button", class: "btn ghost sm only-icon", title: tr("Prima nella catena"), "aria-label": tr("Sposta prima la riserva {number}", { number: index }), onclick: () => move(index, index - 1) }, icon("arrowUp")) : null;
+    const grip = entry.model ? reorderGrip({ list: box, rows: ".chain-link", row: node, index, idle: draw,
+      label: tr("Sposta il modello {number} nella catena", { number: index + 1 }),
+      move: (from, to, keyboard) => {
+        const moved = move(from, to);
+        if (moved && keyboard) focusGrip(box, ".chain-link", to);
+        return moved;
+      } }) : null;
+    const head = h("div", { class: "chain-row" },
+      grip,
+      h("button", { type: "button", class: "chain-head", "aria-expanded": String(entry.open), onclick: () => { entry.open = !entry.open; draw(); } },
+        summary(index, entry, first ? [badge("Principale", "on")] : []),
+        h("span", { class: `chain-toggle${entry.open ? " open" : ""}`, "aria-hidden": "true", title: tr(entry.open ? "Chiudi" : "Modifica") }, icon("next"))),
+      first ? null : h("span", { class: "chain-actions" }, up, remove));
+    node.append(head);
+    if (entry.open) node.append(editor(entry, index, first));
+    return node;
+  };
+
+  const draw = () => {
+    const add = links.length < FALLBACKS ? btn("Aggiungi riserva", { icon: "plus", cls: "ghost chain-add", onclick: () => {
+      for (const one of links) one.open = false;
+      const own = primary.model || S.data.settings.defaultModel || "";
+      const provider = String(own).split("/")[0];
+      const taken = new Set([primary.subscriptionId, ...links.map((item) => item.subscriptionId)].filter(Boolean));
+      // Another account of the same harness first, as Seb chains them; otherwise another model of
+      // the same harness on an account that answers. Never a harness picked for the person out of the blue.
+      const ready = CLI_NAMES[provider] ? (S.data.subscriptions || []).filter((item) => item.provider === provider && !item.resident && item.status === "ready") : [];
+      const free = ready.find((item) => !taken.has(item.id));
+      const key = harnessOf(own);
+      const sibling = (S.data.models || []).find((model) => model.id !== own && harnessOf(model.id) === key && model.tools !== false && model.usable !== false);
+      links.push(free ? { model: own, subscriptionId: free.id, credentialId: "", open: true }
+        : { model: sibling?.id || own, subscriptionId: ready[0]?.id || "", credentialId: "", open: true });
+      draw();
+    } }) : null;
+    const space = [...(S.data.settings.brainBackups || []), ...(S.data.settings.decisionBackups || [])].filter((entry) => entry?.model).map((entry) => modelLabel(entry.model, { short: true })).filter((label, at, all) => all.indexOf(label) === at);
+    const rows = [link(primary, 0), ...links.map((entry, at) => link(entry, at + 1)), ...(add ? [add] : [])];
+    if (space.length) rows.push(h("p", { class: "chain-hint muted" }, tr("Se nessuna di queste risponde, Cora prova le riserve dello Space: {list}.", { list: space.join(", ") })));
+    box.replaceChildren(...rows);
+  };
+  draw();
+  const node = h("div", { class: "stack-sm" },
+    h("p", { class: "muted chain-hint" }, tr("Il primo risponde. Se va in limite o in errore, anche a metà lavoro, passa al successivo con quello che è già stato fatto. Trascina la maniglia per cambiare l'ordine.")),
+    box);
+  return {
+    node,
+    open: () => { primary.open = true; draw(); },
+    model: () => primary.model,
+    primary: () => ({ model: primary.model, subscriptionId: primary.subscriptionId, credentialId: primary.credentialId }),
+    fallbacks: () => links.filter((item) => item.model).map(({ model, subscriptionId = "", credentialId = "" }) => ({ model, subscriptionId, credentialId })),
+    onModel: (fn) => { watcher = fn; },
+  };
 }
 
 function brainTab(agent) {
-  const brain = brainPanel(agent);
-  const model = panel({ icon: "chip", title: "Modello e account", hint: "Chi guida il ciclo, dove gira il modello e quale." }, brain.node);
-  const reasoning = panel({ icon: "spark", title: "Ragionamento" }, setRows(
-    setRow("Ragionamento", "Quanto pensa prima di rispondere: più alto è più accurato ma più lento.", effortSelect(agent))));
+  const chain = modelChain(agent);
+  const effort = effortSelect(agent, () => chain.model() || S.data.settings.defaultModel || "");
+  chain.onModel(effort.refresh);
+  const model = panel({ icon: "chip", title: "Modello e account", hint: "Harness, dove gira, modello e account: uguale per il principale e per le riserve." }, chain.node);
+  const effortPick = searchSelect(effort.select, { placeholder: "Cerca un livello" });
+  chain.onModel(effortPick.refresh);
+  const reasoning = panel({ icon: "spark", title: "Ragionamento", hint: "Quanto pensa prima di rispondere: più alto è più accurato ma più lento." }, setRows(
+    setRow("Livello", effort.note, effortPick)));
   const computer = panel({ icon: "monitor", title: "Computer" }, setRows(
     setRow("Usa il suo computer", "Un desktop Linux tutto suo, che vedi anche tu.", switchInput("tools", "", agent.tools ?? true))));
   const form = h("form", { id: `agent-brain-${agent.id}`, class: "agent-settings-save" },
@@ -2544,13 +3092,14 @@ function brainTab(agent) {
   workspace.querySelector(".email-workspace-detail").append(form);
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
-    if (!brain.validate()) { workspace.selectSection("modello"); return; }
     const data = new FormData(form);
+    const chosen = chain.primary();
     const body = {
-      model: pickedModel(data, "model"),
-      ollamaHost: data.get("ollamaHost") || "",
-      subscriptionId: brain.subscriptionId(),
-      credentialId: brain.credentialId(),
+      model: chosen.model,
+      ollamaHost: agent.ollamaHost || "",
+      subscriptionId: chosen.model ? chosen.subscriptionId : "",
+      credentialId: chosen.model ? chosen.credentialId : "",
+      fallbacks: chain.fallbacks(),
       tools: form.elements.tools.checked,
       effort: data.get("effort"),
       think: false,
@@ -2562,14 +3111,27 @@ function brainTab(agent) {
   return workspace;
 }
 
-function modelSelect(name, current, { allowDefault = true, harness = "" } = {}) {
+function modelSelect(name, current, { allowDefault = true, harness = "", place = "" } = {}) {
   const select = h("select", { name });
   if (allowDefault) select.append(h("option", { value: "" }, tr("Predefinito ({model})", { model: modelLabel(S.data.settings.defaultModel) })));
   const groups = {};
   const wanted = harness ? HARNESSES[harness]?.providers || [] : null;
+  // The place inside a harness (Ollama Cloud, this machine, DeepSeek, Kimi) narrows the same list.
+  const inPlace = (model) => {
+    if (!place) return true;
+    if (harness === "hermes") return hermesPlaceOf(model.id) === place;
+    if (harness === "pi") return piPlaceOf(model.id) === place;
+    if (harness === "cora") {
+      if (place === "orcarouter") return model.provider === "orcarouter";
+      if (place === "local") return model.provider === "ollama" && Boolean(model.local);
+      return model.provider === "ollama" && !model.local;
+    }
+    return true;
+  };
   // An Ollama on this machine also proxies the cloud models: they are not the same thing.
   for (const model of S.data.models) {
     if (wanted && !wanted.includes(model.provider)) continue;
+    if (!inPlace(model)) continue;
     (groups[model.provider === "ollama" && model.local ? "ollama-local" : model.provider] ||= []).push(model);
   }
   for (const provider of ["ollama-local", ...Object.keys(PROVIDERS)]) {
@@ -2623,18 +3185,71 @@ function brainAccountChange(modelId, value, plain = false) {
   return { brainSubscriptionId: keyed ? "" : value, brainCredentialId: keyed ? value : "" };
 }
 
+/**
+ * The models the librarian or the decider try in order when their own does not answer. Every
+ * change is saved at once; a grip moves a backup anywhere in the list, and when the save fails the
+ * list goes back to the saved order.
+ */
+function modelBackups({ key, name, row, label, empty, first, max = 3 }) {
+  const box = h("div", { class: "brain-backups" });
+  const pickedOf = (picker) => picker.querySelector("input").value.trim() || picker.querySelector("select").value;
+  const draw = (backups = (S.data.settings[key] || []).map((entry) => ({ ...entry }))) => {
+    const save = (next) => saveSettings({ [key]: next }, row).then((saved) => { draw(); return saved; });
+    const move = (from, to, keyboard) => {
+      if (from === to || to < 0 || to >= backups.length) return false;
+      const next = [...backups];
+      next.splice(to, 0, next.splice(from, 1)[0]);
+      draw(next);
+      if (keyboard) focusGrip(box, ".brain-backup", to);
+      save(next).then((saved) => { if (keyboard) focusGrip(box, ".brain-backup", saved ? to : from); });
+      return true;
+    };
+    const rows = backups.map((entry, index) => {
+      const picker = modelPicker(`${name}${index}`, entry.model, {});
+      picker.querySelector("select").setAttribute("aria-label", tr(label, { number: index + 1 }));
+      picker.querySelector("input").setAttribute("aria-label", tr("ID della riserva {number}", { number: index + 1 }));
+      const slot = h("div", { class: "brain-account" });
+      const drawSlot = (modelId) => {
+        const select = brainAccountSelect(modelId, entry, "Account della riserva");
+        slot.replaceChildren(...(select ? [select] : []));
+        select?.addEventListener("change", () => save(backups.map((item, at) => at === index ? { ...item, ...brainAccountChange(modelId, select.value, true) } : item)));
+      };
+      drawSlot(entry.model);
+      picker.addEventListener("change", () => {
+        const value = pickedOf(picker);
+        if (value && value !== entry.model) save(backups.map((item, at) => at === index ? { model: value, subscriptionId: "", credentialId: "" } : item));
+      });
+      const node = h("div", { class: "brain-backup" });
+      node.append(
+        h("div", { class: "brain-backup-lead" },
+          reorderGrip({ list: box, rows: ".brain-backup", row: node, index, move, label: tr("Sposta la riserva {number}", { number: index + 1 }) }),
+          h("span", { class: "brain-backup-n", "aria-hidden": "true" }, String(index + 1))),
+        h("div", { class: "grow stack-sm" }, picker, slot),
+        btn("", { icon: "trash", cls: "ghost", title: tr("Togli questa riserva"), onclick: () => save(backups.filter((_, at) => at !== index)) }));
+      return node;
+    });
+    const add = backups.length < max ? btn("Aggiungi riserva", { icon: "plus", cls: backups.length ? "ghost" : "", onclick: () => {
+      const model = first();
+      if (model) save([...backups, { model, subscriptionId: "", credentialId: "" }]);
+    } }) : null;
+    box.replaceChildren(...rows, ...(rows.length ? [] : [h("p", { class: "muted" }, tr(empty))]), ...(add ? [add] : []));
+  };
+  draw();
+  return box;
+}
+
 /** The model a form asks for: the typed id if there is one, otherwise the list. */
 function pickedModel(data, name) {
   return String(data.get(`${name}Custom`) || "").trim() || data.get(name) || "";
 }
 
 /** The program each subscription runs through, which is what has to be installed. */
-const CLI_NAMES = { claude: "Claude Code", codex: "Codex", grok: "Grok Build", muse: "Muse Code", gemini: "Antigravity CLI", kimi: "Kimi Code", pi: "Pi" };
+const CLI_NAMES = { claude: "Claude Code", codex: "Codex", grok: "Grok Build", muse: "Muse Code", gemini: "Antigravity CLI", kimi: "Kimi Code", qwen: "Qwen Code", mistral: "Mistral Vibe", pi: "Pi" };
 const SUBSCRIPTION_STATES = { disconnected: "Da collegare", connecting: "Accesso in corso", ready: "Collegata", error: "Accesso non riuscito" };
 
 function subscriptionDisplay(record) {
-  const { id, provider, resident, email, label, status, installed, issue, connectedBy, login } = record;
-  return { id, provider, resident, email, label, status, installed, issue, connectedBy, login };
+  const { id, provider, resident, email, label, plan, status, installed, issue, connectedBy, login } = record;
+  return { id, provider, resident, email, label, plan, status, installed, issue, connectedBy, login };
 }
 
 async function refreshSubscriptions(provider) {
@@ -2711,6 +3326,202 @@ function subscriptionLoginSteps(record, name, { authCode, act, busy = false }) {
   return out;
 }
 
+/** The harnesses whose account is an API key: signed in from the browser or pasted (Mistral). */
+const KEY_ACCOUNTS = { mistral: { page: "https://console.mistral.ai/api-keys", where: "console.mistral.ai → API Keys" } };
+
+/**
+ * The key form of an account that is an API key, beside the browser sign-in: a password field with
+ * «Incolla» and «Collega», kept across redraws. `submit(key)` sends it; Mistral checks it first.
+ */
+function subscriptionKeyForm(provider, input, { submit, busy = false, cancel = null }) {
+  const info = KEY_ACCOUNTS[provider];
+  const button = btn(busy ? "Verifica della chiave…" : "Collega", { icon: busy ? "refresh" : "check", cls: "primary subscription-key-submit", disabled: busy || !input.value.trim(), onclick: () => {
+    if (!input.value.trim()) { input.focus(); return; }
+    submit(input.value.trim());
+  } });
+  input.disabled = busy;
+  if (!input.keyBound) {
+    input.keyBound = true;
+    input.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter") return;
+      event.preventDefault();
+      input.closest(".subscription-key")?.querySelector(".subscription-key-submit")?.click();
+    });
+  }
+  return h("div", { class: "subscription-key" },
+    h("p", { class: "subscription-description" }, tr("Incolla una chiave API {provider} ({where}): Cora la verifica con {provider} prima di salvarla.", { provider: PROVIDER_SHORT[provider], where: info.where }), " ",
+      h("a", { href: info.page, target: "_blank", rel: "noopener" }, "Apri la pagina delle chiavi", icon("external"))),
+    h("div", { class: "input-row token" }, pasteField(input, { confirm: button, ready: () => !busy }), button),
+    cancel ? h("div", { class: "subscription-footer" }, btn("Annulla", { cls: "ghost", disabled: busy, onclick: cancel })) : null);
+}
+
+/**
+ * What closes a Brain account list: the ways Settings has to add one more. A subscription harness
+ * installed here offers «Collega un altro account» (and «Usa una chiave API» where an account can be
+ * a key); a model on a key offers «Aggiungi la tua chiave». Each is [value, label, icon].
+ */
+function accountWays(modelId) {
+  const provider = String(modelId || "").split("/")[0];
+  if (CLI_NAMES[provider]) return S.data.providers?.[provider]
+    ? [["+login", "Collega un altro account", "plus"], ...(KEY_ACCOUNTS[provider] ? [["+key", "Usa una chiave API", "key"]] : [])] : [];
+  return keyBackendOf(modelId) ? [["+credential", "Aggiungi la tua chiave", "plus"]] : [];
+}
+
+/**
+ * One more account or key, asked for at the end of a Brain account list, with Settings' own steps
+ * in place under it: «Collega un altro account» signs in from the browser at once, «Usa una chiave
+ * API» and «Aggiungi la tua chiave» open their key field. `onDone(id)` hands over the new account or
+ * key as soon as it is ready; «Annulla» removes the account it made and calls `onClose()`.
+ */
+function accountJoin(modelId, way, { service = "", onDone = () => {}, onClose = () => {} } = {}) {
+  const provider = String(modelId || "").split("/")[0];
+  const backend = keyBackendOf(modelId);
+  const keyed = way === "+credential";
+  const name = provider === "pi" && PI_SERVICES[service] ? `Pi · ${PI_SERVICES[service]}` : PROVIDER_SHORT[keyed ? backend : provider] || provider;
+  const root = h("div", { class: "account-join", role: "group", "aria-label": keyed ? "Aggiungi la tua chiave" : way === "+key" ? "Usa una chiave API" : "Collega un altro account" });
+  const authCode = h("input", { type: "password", autocomplete: "off", autocapitalize: "off", spellcheck: "false", "aria-label": "Codice di autorizzazione", placeholder: "Incolla il codice di autorizzazione" });
+  authCode.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    root.querySelector(".subscription-complete")?.click();
+  });
+  const keyInput = way === "+key" ? subscriptionKeyInput(provider) : null;
+  const secret = keyed ? h("input", { type: "password", autocomplete: "new-password", autocapitalize: "off", spellcheck: "false", placeholder: "Incolla la chiave API", "aria-label": "La tua chiave API" }) : null;
+  const label = keyed ? h("input", { type: "text", autocomplete: "off", placeholder: "Nome, se ti serve", "aria-label": "Nome della chiave" }) : null;
+  let madeId = "";
+  let busy = false;
+  let progress = "";
+  let error = "";
+  let ended = false;
+  let polling = false;
+  let away = 0;
+  let snapshot = "";
+  const made = () => (S.data.subscriptions || []).find((item) => item.id === madeId);
+
+  async function act(fn, message = "Verifica del collegamento…") {
+    if (busy || ended) return;
+    busy = true;
+    progress = message;
+    error = "";
+    draw();
+    try { await fn(); }
+    catch (failure) { error = failure.message; }
+    if (!keyed) {
+      try { await refreshSubscriptions(provider); }
+      catch { error ||= "Impossibile aggiornare il collegamento. Riprova."; }
+    }
+    busy = false;
+    draw();
+    wake();
+  }
+  // The account this list made and that never got ready goes with it: no «Da collegare» left behind.
+  const drop = () => {
+    const record = made();
+    if (!record || record.status === "ready") return;
+    api(`/api/subscriptions/${record.id}`, { method: "DELETE" }).then(() => refreshSubscriptions(provider)).catch(() => {});
+  };
+  const close = () => {
+    if (ended) return;
+    ended = true;
+    drop();
+    onClose();
+  };
+  const signIn = () => act(async () => {
+    if (!madeId) {
+      const record = await api("/api/subscriptions", { method: "POST", body: { provider, label: provider === "pi" ? `Pi · ${PI_SERVICES[service] || ""}` : PROVIDER_SHORT[provider], ...(provider === "pi" ? { service } : {}) } });
+      madeId = record.id;
+    }
+    await api(`/api/subscriptions/${madeId}/login`, { method: "POST" });
+  }, "Preparazione dell'accesso…");
+  const sendKey = (key) => act(async () => {
+    const record = await api("/api/subscriptions", { method: "POST", body: { provider, label: PROVIDER_SHORT[provider] } });
+    try { await api(`/api/subscriptions/${record.id}/key`, { method: "POST", body: { key } }); }
+    catch (failure) {
+      await api(`/api/subscriptions/${record.id}`, { method: "DELETE" }).catch(() => {});
+      throw failure;
+    }
+    keyInput.value = "";
+    madeId = record.id;
+  }, "Verifica della chiave…");
+  const addKey = () => act(async () => {
+    const value = secret.value.trim();
+    if (!value) return;
+    const { models, ...saved } = await api("/api/credentials", { method: "POST", body: { provider: backend, secret: value, label: label.value.trim() } });
+    S.data.credentials = [...(S.data.credentials || []).filter((item) => item.id !== saved.id), saved];
+    secret.value = "";
+    madeId = saved.id;
+  }, "Verifica della chiave…");
+
+  function draw() {
+    if (ended) return;
+    const record = made();
+    if (!busy && madeId && (keyed ? !error : record?.status === "ready")) {
+      ended = true;
+      onDone(madeId);
+      return;
+    }
+    // «Annulla» in the sign-in steps: back to the list as it was.
+    if (!busy && !error && way === "+login" && madeId && (!record || record.status === "disconnected")) { close(); return; }
+    const next = JSON.stringify({ busy, progress, error, status: record?.status, login: record?.login, issue: record?.issue });
+    if (next === snapshot) return;
+    snapshot = next;
+    const kids = [];
+    if (error) kids.push(h("p", { class: "subscription-error", role: "alert" }, icon("alert"), tr(error)));
+    if (way === "+login") {
+      if (record?.status === "connecting") kids.push(...subscriptionLoginSteps(record, name, { authCode, act, busy }));
+      else if (busy) kids.push(subscriptionProgress(progress));
+      else {
+        if (record?.status === "error") kids.push(h("p", { class: "subscription-error", role: "alert" }, icon("alert"), record.issue === "isolation"
+          ? "Questa istanza non supporta ancora il collegamento. Aggiorna Claude Code sul server e riprova."
+          : "L'accesso non è stato completato. Riprova quando vuoi."));
+        kids.push(h("div", { class: "subscription-footer" },
+          btn(tr("Collega {provider}", { provider: name }), { icon: "external", cls: "primary", onclick: signIn }),
+          btn("Annulla", { cls: "ghost", onclick: close })));
+      }
+    } else if (way === "+key") kids.push(subscriptionKeyForm(provider, keyInput, { submit: sendKey, busy, cancel: close }));
+    else {
+      const add = btn(busy ? "Verifica della chiave…" : "Aggiungi la tua chiave", { icon: busy ? "refresh" : "plus", cls: "primary", onclick: addKey });
+      secret.disabled = busy;
+      label.disabled = busy;
+      kids.push(h("div", { class: "input-row hermes-key-add" }, pasteField(secret, { confirm: add, ready: () => !busy }), label),
+        h("div", { class: "subscription-footer" }, add, btn("Annulla", { cls: "ghost", disabled: busy, onclick: close })));
+    }
+    root.replaceChildren(...kids);
+  }
+
+  // While the sign-in waits for the browser, its state is read again, as in Settings.
+  const poll = async () => {
+    away = root.isConnected ? 0 : away + 1;
+    if (ended || away > 40) { polling = false; return; }
+    if (!busy && made()?.status === "connecting") {
+      try { await refreshSubscriptions(provider); } catch {}
+      draw();
+    }
+    setTimeout(poll, 1500);
+  };
+  function wake() {
+    away = 0;
+    if (!polling && !ended) { polling = true; setTimeout(poll, 1500); }
+    return root;
+  }
+  draw();
+  if (way === "+login") signIn();
+  return {
+    node: root,
+    wake,
+    /** The link moved on (another harness, place or model): the half-made account goes. */
+    abandon() {
+      if (ended) return;
+      ended = true;
+      drop();
+    },
+  };
+}
+
+function subscriptionKeyInput(provider) {
+  return h("input", { type: "password", autocomplete: "off", autocapitalize: "off", spellcheck: "false", "aria-label": tr("Chiave API {provider}", { provider: PROVIDER_SHORT[provider] }), placeholder: tr("Chiave API {provider}", { provider: PROVIDER_SHORT[provider] }) });
+}
+
 /**
  * Every account of one subscription harness, as Settings manages them: whose
  * it is, its state, which agents use it, a check and a removal, and
@@ -2721,6 +3532,9 @@ function subscriptionAccounts(provider, { onChange = () => {} } = {}) {
   const name = PROVIDER_SHORT[provider];
   const root = h("div", { class: "accounts", "data-provider": provider });
   const codes = new Map();
+  // An account that is a key: the field and whose key it becomes ("new" for one more account).
+  const keyInput = KEY_ACCOUNTS[provider] ? subscriptionKeyInput(provider) : null;
+  let keyFor = "";
   let busy = false;
   let progress = "";
   let error = "";
@@ -2742,6 +3556,19 @@ function subscriptionAccounts(provider, { onChange = () => {} } = {}) {
     const record = await api("/api/subscriptions", { method: "POST", body: { provider, label: service ? `Pi · ${PI_SERVICES[service]}` : name, ...(service ? { service } : {}) } });
     await api(`/api/subscriptions/${record.id}/login`, { method: "POST" });
   }, "Preparazione dell'accesso…");
+  const submitKey = (key) => act(async () => {
+    if (keyFor && keyFor !== "new") await api(`/api/subscriptions/${keyFor}/key`, { method: "POST", body: { key } });
+    else {
+      const record = await api("/api/subscriptions", { method: "POST", body: { provider, label: name } });
+      try { await api(`/api/subscriptions/${record.id}/key`, { method: "POST", body: { key } }); }
+      catch (failure) {
+        await api(`/api/subscriptions/${record.id}`, { method: "DELETE" }).catch(() => {});
+        throw failure;
+      }
+    }
+    keyInput.value = "";
+    keyFor = "";
+  }, "Verifica della chiave…");
   function draw(force = false) {
     const records = (S.data.subscriptions || []).filter((item) => item.provider === provider && !item.resident);
     for (const [id, code] of codes) {
@@ -2749,7 +3576,8 @@ function subscriptionAccounts(provider, { onChange = () => {} } = {}) {
       if (!record || record.status === "ready" || record.status === "disconnected") code.value = "";
       if (!record) codes.delete(id);
     }
-    const next = JSON.stringify({ records: records.map(subscriptionDisplay), busy, progress, error, usage: (S.data.agents || []).map((agent) => [agent.id, agent.subscriptionId]) });
+    if (keyFor && keyFor !== "new" && !records.some((record) => record.id === keyFor)) keyFor = "";
+    const next = JSON.stringify({ records: records.map(subscriptionDisplay), busy, progress, error, keyFor, usage: (S.data.agents || []).map((agent) => [agent.id, agent.subscriptionId]) });
     if (!force && next === snapshot) return;
     snapshot = next;
     root.setAttribute("aria-busy", String(busy || records.some((record) => record.login?.phase === "verifying")));
@@ -2763,13 +3591,17 @@ function subscriptionAccounts(provider, { onChange = () => {} } = {}) {
         h("div", { class: "account-row" },
           h("span", { class: `subscription-option-dot ${record.status}`, "aria-hidden": "true" }),
           h("div", { class: "grow" }, h("b", {}, raw(record.email || record.label || name)),
-            h("small", {}, raw(`${accountOwner(record)} · `), SUBSCRIPTION_STATES[record.status] || raw(record.status),
+            // An account that is a key has no address to tell it apart: its plan does.
+            h("small", {}, raw(`${accountOwner(record)} · `), KEY_ACCOUNTS[provider] && record.plan ? raw(`${record.plan} · `) : null, SUBSCRIPTION_STATES[record.status] || raw(record.status),
               used ? raw(` · ${used === 1 ? tr("Usato da un agente") : tr("Usato da {count} agenti", { count: used })}`) : null)),
           h("div", { class: "account-actions" },
             record.status === "ready" ? btn("", { icon: "refresh", cls: "sm ghost", title: "Verifica collegamento", disabled: busy, onclick: () => act(() => api(`/api/subscriptions/${record.id}/check`, { method: "POST" })) }) : null,
             record.status === "disconnected" || record.status === "error"
               ? btn("Ricollega", { icon: "external", cls: "sm", title: "Ricollega", disabled: busy, onclick: () => act(() => api(`/api/subscriptions/${record.id}/login`, { method: "POST" }), "Preparazione dell'accesso…") }) : null,
+            keyInput && (record.status === "disconnected" || record.status === "error")
+              ? btn("Usa una chiave", { icon: "key", cls: "sm ghost", disabled: busy, onclick: () => { keyFor = keyFor === record.id ? "" : record.id; draw(true); keyInput.focus(); } }) : null,
             remove)),
+        keyInput && keyFor === record.id ? subscriptionKeyForm(provider, keyInput, { submit: submitKey, busy, cancel: () => { keyFor = ""; draw(true); } }) : null,
         record.status === "error" ? h("p", { class: "subscription-error", role: "alert" }, icon("alert"), record.issue === "isolation"
           ? "Questa istanza non supporta ancora il collegamento. Aggiorna Claude Code sul server e riprova."
           : "L'accesso non è stato completato. Riprova quando vuoi.") : null,
@@ -2783,7 +3615,9 @@ function subscriptionAccounts(provider, { onChange = () => {} } = {}) {
           : tr("{cli} non è installato su questa macchina, quindi non c'è ancora niente da collegare. Installalo sul server con l'utente di Cora e questa scheda si accende da sola.", { cli: CLI_NAMES[provider] || name })),
       installed ? h("div", { class: "accounts-add" }, provider === "pi"
         ? Object.entries(PI_SERVICES).map(([service, label]) => btn(tr("Collega {provider}", { provider: label }), { icon: "plus", cls: rows.length ? "" : "primary", disabled: busy, onclick: () => add(service) }))
-        : btn("Aggiungi account", { icon: "plus", cls: rows.length ? "" : "primary", disabled: busy, onclick: () => add() })) : null,
+        : [btn(keyInput ? tr("Accedi con {provider}", { provider: name }) : "Aggiungi account", { icon: keyInput ? "external" : "plus", cls: rows.length ? "" : "primary", disabled: busy, onclick: () => add() }),
+          keyInput ? btn("Usa una chiave API", { icon: "key", cls: "ghost", disabled: busy, onclick: () => { keyFor = keyFor === "new" ? "" : "new"; draw(true); if (keyFor) keyInput.focus(); } }) : null]) : null,
+      installed && keyInput && keyFor === "new" ? subscriptionKeyForm(provider, keyInput, { submit: submitKey, busy, cancel: () => { keyFor = ""; draw(true); } }) : null,
     ].filter(Boolean));
     onChange();
   }
@@ -2817,6 +3651,10 @@ function subscriptionPicker(currentId, { manage = false, isNew = false } = {}) {
   let actionError = "";
   let snapshot = "";
   const selections = new Map();
+  // An account that is a key (Mistral): its field per provider, kept across redraws, and whether it is open.
+  const keyInputs = new Map();
+  const keyInput = () => keyInputs.get(provider) || keyInputs.set(provider, subscriptionKeyInput(provider)).get(provider);
+  let keyOpen = false;
   const input = h("input", { type: "hidden", name: "subscriptionId" });
   const content = h("div", { class: "subscription-content" });
   const root = h("section", { class: "subscription-picker", "aria-label": "Account del modello" }, input, content);
@@ -2857,6 +3695,29 @@ function subscriptionPicker(currentId, { manage = false, isNew = false } = {}) {
     }, "Preparazione dell'accesso…");
   }
 
+  /** Connects the account with a key: the one shown, or a new one when there is none to fix. */
+  const connectKey = (record) => (key) => action(async () => {
+    let id = record && !record.resident ? record.id : "";
+    if (id) await api(`/api/subscriptions/${id}/key`, { method: "POST", body: { key } });
+    else {
+      const created = await api("/api/subscriptions", { method: "POST", body: { provider, label: PROVIDER_SHORT[provider] } });
+      try { await api(`/api/subscriptions/${created.id}/key`, { method: "POST", body: { key } }); }
+      catch (failure) {
+        await api(`/api/subscriptions/${created.id}`, { method: "DELETE" }).catch(() => {});
+        throw failure;
+      }
+      id = created.id;
+    }
+    keyInput().value = "";
+    keyOpen = false;
+    selections.set(provider, id);
+    selectedId = id;
+    choosing = false;
+  }, "Verifica della chiave…");
+  const keyToggle = () => KEY_ACCOUNTS[provider] ? btn("Usa una chiave API", { icon: "key", cls: "ghost", onclick: () => { keyOpen = !keyOpen; draw(true); if (keyOpen) keyInput().focus(); } }) : null;
+  const keyForm = (record) => KEY_ACCOUNTS[provider] && keyOpen
+    ? subscriptionKeyForm(provider, keyInput(), { submit: connectKey(record), busy: requestBusy, cancel: () => { keyOpen = false; draw(true); } }) : null;
+
   function changeAccount() {
     choosing = !choosing;
     actionError = "";
@@ -2868,7 +3729,7 @@ function subscriptionPicker(currentId, { manage = false, isNew = false } = {}) {
     const records = all.filter((record) => !record.resident);
     const resident = !manage && S.data.settings.useResidentSubscriptions && all.find((record) => record.resident);
     const record = all.find((item) => item.id === selectedId) || (!selectedId && !choosing ? resident : null);
-    const next = JSON.stringify({ provider, selectedId, choosing, records: all.map(subscriptionDisplay), requestBusy, actionError });
+    const next = JSON.stringify({ provider, selectedId, choosing, keyOpen, records: all.map(subscriptionDisplay), requestBusy, actionError });
     if (!force && next === snapshot) return;
     snapshot = next;
     input.value = record?.resident ? "" : record?.id || "";
@@ -2917,7 +3778,10 @@ function subscriptionPicker(currentId, { manage = false, isNew = false } = {}) {
       }
       content.append(list, h("div", { class: "subscription-footer" },
         btn("Collega un altro account", { icon: "plus", onclick: connectNew }),
+        keyToggle(),
         record ? btn("Indietro", { cls: "ghost", onclick: changeAccount }) : null));
+      const form = keyForm(null);
+      if (form) content.append(form);
     } else if (record?.status === "ready") {
       authCode.value = "";
       content.append(h("span", { class: "subscription-source" }, record.resident ? "Account del server · predefinito" : raw(accountOwner(record))));
@@ -2950,10 +3814,15 @@ function subscriptionPicker(currentId, { manage = false, isNew = false } = {}) {
           h("div", { class: "subscription-footer" }, btn(tr("Collega {provider}", { provider: name }), { icon: "external", cls: "primary", onclick: connectNew }),
             records.length ? btn("Cambia account", { cls: "ghost", onclick: changeAccount }) : null,
             btn("Impostazioni", { cls: "ghost", href: `#/settings/${provider}` })));
-      } else content.append(h("div", { class: "subscription-footer" },
-        btn(requestBusy ? "Preparazione dell'accesso…" : tr("Collega {provider}", { provider: name }), { icon: requestBusy ? "refresh" : "external", cls: "primary", onclick: record
-          ? () => action(() => api(`/api/subscriptions/${record.id}/login`, { method: "POST" }), "Preparazione dell'accesso…") : connectNew }),
-        records.length ? btn("Cambia account", { cls: "ghost", onclick: changeAccount }) : null));
+      } else {
+        content.append(h("div", { class: "subscription-footer" },
+          btn(requestBusy ? "Preparazione dell'accesso…" : tr("Collega {provider}", { provider: name }), { icon: requestBusy ? "refresh" : "external", cls: "primary", onclick: record
+            ? () => action(() => api(`/api/subscriptions/${record.id}/login`, { method: "POST" }), "Preparazione dell'accesso…") : connectNew }),
+          keyToggle(),
+          records.length ? btn("Cambia account", { cls: "ghost", onclick: changeAccount }) : null));
+        const form = keyForm(record);
+        if (form) content.append(form);
+      }
       if (provider === "codex") content.append(subscriptionDeviceHelp());
     }
     if (choosing && record && !record.resident && !(S.data.agents || []).some((agent) => agent.subscriptionId === record.id)) {
@@ -3009,6 +3878,7 @@ function subscriptionPicker(currentId, { manage = false, isNew = false } = {}) {
         }
         actionError = "";
         authCode.value = "";
+        keyOpen = false;
       }
       draw();
     },
@@ -3314,11 +4184,12 @@ function agentForm(agent, { only = "", knowledge = null } = {}) {
     h("option", { value: key, selected: key === harness }, raw(harnessName(key))))) : null;
   const harnessHint = wantsBrain ? h("span", {}, tr(HARNESSES[harness].hint)) : null;
   const subscription = wantsBrain ? subscriptionPicker(agent.subscriptionId, { isNew }) : null;
+  const pickedNow = () => model.querySelector("input").value.trim() || model.querySelector("select").value || S.data.settings.defaultModel;
+  const effort = wantsBrain ? effortSelect(agent, pickedNow) : null;
   if (wantsBrain) {
     const syncSubscription = () => {
-      const select = model.querySelector("select");
-      const typed = model.querySelector("input");
-      subscription.setProvider((typed.value.trim() || select.value || S.data.settings.defaultModel).split("/")[0]);
+      subscription.setProvider(pickedNow().split("/")[0]);
+      effort.refresh();
     };
     model.addEventListener("change", syncSubscription);
     model.addEventListener("input", syncSubscription);
@@ -3348,7 +4219,7 @@ function agentForm(agent, { only = "", knowledge = null } = {}) {
         setRow("Harness", harnessHint, harnessPick),
         setRow("Modello", "Il modello che pensa, per l'harness scelto.", model, { stack: true }),
         h("div", { class: "set-row stack" }, subscription.node),
-        setRow("Ragionamento", "Quanto pensa prima di rispondere: più alto è più accurato ma più lento.", effortSelect(agent)),
+        setRow("Ragionamento", effort.note, effort.select),
         setRow("Usa il suo computer", "Un desktop Linux tutto suo, che vedi anche tu.", switchInput("tools", "", agent.tools ?? true)))) : null,
     isNew ? panel({ icon: "lock", title: "Isolamento" }, setRows(setRow("Agente sigillato",
       "Parte senza Brain condiviso. Ricorda solo le sue conversazioni e usa le risorse assegnate per nome. Computer e artefatti restano isolati.",
@@ -4542,15 +5413,48 @@ function panelMcpPane() {
   return root;
 }
 
+/** The device this panel page runs on, from the browser that opened it: the app opens it in Safari or its own sheet. */
+function appDevice() {
+  const agent = navigator.userAgent || "";
+  if (/iPhone|iPod/.test(agent)) return "iphone";
+  if (/iPad/.test(agent) || (/Macintosh/.test(agent) && navigator.maxTouchPoints > 1)) return "ipad";
+  if (/Macintosh|Mac OS X/.test(agent)) return "mac";
+  return "other";
+}
+
+const APP_DEVICE_TEXT = {
+  iphone: { authorize: "Autorizza questo iPhone", asking: "L’app Cora sul tuo iPhone chiede di collegarsi a questo spazio con l’account qui sotto." },
+  ipad: { authorize: "Autorizza questo iPad", asking: "L’app Cora sul tuo iPad chiede di collegarsi a questo spazio con l’account qui sotto." },
+  mac: { authorize: "Autorizza questo Mac", asking: "L’app Cora sul tuo Mac chiede di collegarsi a questo spazio con l’account qui sotto." },
+  other: { authorize: "Autorizza questo dispositivo", asking: "L’app Cora chiede di collegarsi a questo spazio con l’account qui sotto." },
+};
+
+/** Who the app will act as: the name, the address or the password login, and a warning when that account sees no agent. */
+function appAccountNotice(validState) {
+  const user = S.data?.currentUser;
+  if (!user) return null;
+  const agents = (S.data.agents || []).length;
+  const who = h("div", { class: "row app-account" }, userMark(user),
+    h("div", { class: "stack-sm" }, h("b", {}, raw(user.name || user.email)),
+      h("small", { class: "muted" }, user.email ? raw(user.email) : tr("Accesso con la password del pannello"))),
+    tag(agents === 1 ? tr("1 agente") : tr("{n} agenti", { n: agents }), agents ? "ok" : "err"));
+  const out = [setRows(setRow(validState ? "Autorizzi come" : "Account", "L’app vedrà quello che vede questo account nel pannello.", who, { stack: true }))];
+  if (!agents) out.push(h("p", { class: "notice warn", role: "alert" }, icon("alert"), h("span", {}, validState
+    ? tr("Questo account non ha agenti: l’app resterebbe vuota. Se i tuoi agenti sono su un altro account, esci dal pannello, rientra con quello e riapri il collegamento dall’app.")
+    : tr("Questo account non ha agenti: un’app collegata qui resterebbe vuota."))));
+  return out;
+}
+
 function macAppPane() {
   const parameters = new URLSearchParams(location.hash.split("?")[1] || "");
   const state = parameters.get("state") || "";
   const challenge = parameters.get("panel_challenge") || "";
   const validState = /^[A-Za-z0-9_-]{16,128}$/.test(state);
   const opensPanel = validState && /^[A-Za-z0-9_-]{43}$/.test(challenge);
+  const device = appDevice(), text = APP_DEVICE_TEXT[device];
   const feedback = h("p", { role: "status", class: "muted" });
-  const rows = h("div", { class: "mcp-token-list" }, h("p", { class: "muted", role: "status" }, "Carico i Mac collegati…"));
-  const open = btn(opensPanel ? "Autorizza il pannello su iPhone" : validState ? "Autorizza questo Mac" : "Apri nell’app", { icon: "link", cls: "primary", onclick: async () => {
+  const rows = h("div", { class: "mcp-token-list" }, h("p", { class: "muted", role: "status" }, "Carico i dispositivi collegati…"));
+  const open = btn(opensPanel ? "Autorizza il pannello su iPhone" : validState ? text.authorize : "Apri nell’app", { icon: "link", cls: "primary", onclick: async () => {
     open.disabled = true; feedback.className = "muted"; feedback.textContent = tr("Apro l’app…");
     try {
       const data = await api("/api/app/pairings", { method: "POST", body: opensPanel ? { state, panelChallenge: challenge } : validState ? { state } : {} });
@@ -4562,13 +5466,15 @@ function macAppPane() {
   } });
   if (opensPanel) return panel({ icon: "monitor", title: "App per iPhone" },
     h("p", {}, "Questo iPhone potrà aprire il pannello con il tuo account e i tuoi permessi."), open, feedback);
+  const phone = device === "iphone" || device === "ipad";
   const root = h("div", { class: "stack panel-mcp mac-app" },
-    panel({ icon: "monitor", title: "App per macOS", hint: "Agenti, quote e ragionamento dal vivo nella barra dei menu del Mac." },
-      validState ? h("p", {}, "L’app Cora sul tuo Mac chiede di collegarsi a questo spazio con il tuo account.") : h("p", {}, "Collega l’app al tuo account: vedrà gli agenti, le quote e il lavoro che vedi qui, in sola lettura."),
-      h("p", { class: "muted" }, "L’app non modifica impostazioni e non vede risorse private di altre persone. Puoi scollegare ogni Mac quando vuoi."),
-      h("div", { class: "row" }, open, btn("Scarica l’app", { icon: "download", cls: "ghost", href: "https://github.com/digitaloracles/cora-app/releases/latest", target: "_blank" })),
+    panel({ icon: phone ? "phone" : "monitor", title: "App Cora", hint: phone ? "Agenti, quote e ragionamento dal vivo sul telefono." : "Agenti, quote e ragionamento dal vivo nella barra dei menu del Mac." },
+      validState ? h("p", {}, text.asking) : h("p", {}, "Collega l’app al tuo account: vedrà gli agenti, le quote e il lavoro che vedi qui, in sola lettura."),
+      appAccountNotice(validState),
+      h("p", { class: "muted" }, "L’app non modifica impostazioni e non vede risorse private di altre persone. Puoi scollegare ogni dispositivo quando vuoi."),
+      h("div", { class: "row" }, open, phone ? null : btn("Scarica l’app", { icon: "download", cls: "ghost", href: "https://github.com/digitaloracles/cora-app/releases/latest", target: "_blank" })),
       feedback),
-    panel({ icon: "key", title: "Mac collegati", hint: "Ogni Mac ha un accesso suo, valido 180 giorni.", actions: btn("Ricarica", { icon: "refresh", cls: "ghost", onclick: () => load() }) }, rows));
+    panel({ icon: "key", title: "Dispositivi collegati", hint: "Ogni dispositivo ha un accesso suo, valido 180 giorni.", actions: btn("Ricarica", { icon: "refresh", cls: "ghost", onclick: () => load() }) }, rows));
   const date = value => value && Number.isFinite(Date.parse(value)) ? new Intl.DateTimeFormat(LOCALE, { dateStyle: "medium" }).format(new Date(value)) : "—";
   async function load() {
     try {
@@ -4587,7 +5493,7 @@ function macAppPane() {
           h("div", { class: "stack-sm" }, h("b", {}, raw(device.name)), h("div", { class: "row" }, tag(expired ? "Scaduto" : "Collegato", expired ? "err" : "ok"), tag(device.platform)),
             h("small", {}, raw(tr("Collegato il {date}", { date: date(device.createdAt) }))),
             h("small", {}, device.lastUsedAt ? raw(tr("Ultimo accesso: {date}", { date: fmtTime(device.lastUsedAt, true) })) : tr("Mai usato"))), revoke);
-      }) : [h("p", { class: "muted" }, "Nessun Mac collegato. Premi «Apri nell’app» per collegare il primo.")]));
+      }) : [h("p", { class: "muted" }, "Nessun dispositivo collegato. Premi «Apri nell’app» per collegare il primo.")]));
     } catch (error) { rows.replaceChildren(h("p", { class: "err-text", role: "alert" }, raw(tr(error.message)))); }
   }
   root.readyApp = Promise.resolve().then(load);
@@ -5207,7 +6113,7 @@ async function embedTab(agent, isCurrent) {
 
 /* ---------- skills ---------- */
 const SKILL_RISK = { safe: "ok", low: "ok", medium: "warn", high: "err", critical: "err" };
-const SKILL_HARNESS_ALL = "Claude, Codex, Gemini, Grok, Kimi, Hermes, DeepSeek, Pi, Muse, Ollama";
+const SKILL_HARNESS_ALL = "Claude, Codex, Gemini, Grok, Kimi, Qwen, Mistral, Hermes, DeepSeek, Pi, Muse, Ollama";
 const SKILL_STATE = {
   server: { ok: ["Integra", "ok"], broken: ["Danneggiata", "err"] },
   desktop: { ok: ["Allineata", "ok"], changed: ["Diversa", "warn"], missing: ["Assente", "err"], off: ["Desktop spento", ""], error: ["Errore", "err"], disabled: ["Disattivata", ""], left: ["Ancora presente", "warn"] },
@@ -7688,6 +8594,10 @@ function renderBrain() {
   addButton.hidden = true;
   const live = h("div", { class: "brain-live" });
   live.hidden = true;
+  const context = contextBrowser(view === "contesto" ? slug : "");
+  const contextEntry = ["contesto", "Contesto degli agenti", "book", tr("istruzioni e file che tutti leggono"), [context.element]];
+  // The agents' context belongs to the space, not to the brain's database: it stays reachable when the brain is off or fails to load.
+  const contextOnly = (notice) => body.replaceChildren(notice, sectionWorkspace({ title: "Brain", base: "#/brain", current: view === "contesto" ? "contesto" : "", entries: [contextEntry], onSelect: () => context.open() }));
   let poll = null;
   let snapshot = null;
   let liveOpen = false;
@@ -7808,37 +8718,10 @@ function renderBrain() {
         drawAccount(value);
       }
     });
-    const backupsRow = setRow("Modelli di riserva", "Se il modello non risponde (scollegato, crediti finiti), il bibliotecario e il sonno degli agenti provano questi, in ordine. Valgono anche per le risposte di un agente il cui account non risponde.", null, { stack: true });
-    const backupsBox = h("div", { class: "brain-backups" });
-    backupsRow.append(h("div", { class: "set-control" }, backupsBox));
-    const drawBackups = () => {
-      const backups = (S.data.settings.brainBackups || []).map((entry) => ({ ...entry }));
-      const save = (next) => saveSettings({ brainBackups: next }, backupsRow).then(drawBackups);
-      const rows = backups.map((entry, index) => {
-        const picker = modelPicker(`brainBackup${index}`, entry.model, {});
-        const slot = h("div", { class: "brain-account" });
-        const drawSlot = (modelId) => {
-          const select = brainAccountSelect(modelId, entry, "Account della riserva");
-          slot.replaceChildren(...(select ? [select] : []));
-          select?.addEventListener("change", () => save(backups.map((item, at) => at === index ? { ...item, ...brainAccountChange(modelId, select.value, true) } : item)));
-        };
-        drawSlot(entry.model);
-        picker.addEventListener("change", () => {
-          const value = pickedOf(picker);
-          if (value && value !== entry.model) save(backups.map((item, at) => at === index ? { model: value, subscriptionId: "", credentialId: "" } : item));
-        });
-        return h("div", { class: "brain-backup" },
-          h("span", { class: "brain-backup-n", "aria-hidden": "true" }, String(index + 1)),
-          h("div", { class: "grow stack-sm" }, picker, slot),
-          btn("", { icon: "trash", cls: "ghost", title: tr("Togli questa riserva"), onclick: () => save(backups.filter((_, at) => at !== index)) }));
-      });
-      const add = backups.length < 3 ? btn("Aggiungi riserva", { icon: "plus", cls: backups.length ? "ghost" : "", onclick: () => {
-        const fallback = (S.data.models || []).find((item) => item.id !== (S.data.settings.brainModel || S.data.settings.defaultModel))?.id || S.data.settings.defaultModel;
-        if (fallback) save([...backups, { model: fallback, subscriptionId: "", credentialId: "" }]);
-      } }) : null;
-      backupsBox.replaceChildren(...rows, ...(rows.length ? [] : [h("p", { class: "muted" }, tr("Nessuna riserva: se il modello non risponde, il brain resta fermo."))]), ...(add ? [add] : []));
-    };
-    drawBackups();
+    const backupsRow = setRow("Modelli di riserva", "Se il modello non risponde (scollegato, crediti finiti), il bibliotecario e il sonno degli agenti provano questi, in ordine. Valgono anche per le risposte di un agente il cui account non risponde. Trascina la maniglia per cambiare l'ordine.", null, { stack: true });
+    backupsRow.append(h("div", { class: "set-control" }, modelBackups({ key: "brainBackups", name: "brainBackup", row: backupsRow, label: "Riserva del bibliotecario {number}",
+      empty: "Nessuna riserva: se il modello non risponde, il brain resta fermo.",
+      first: () => (S.data.models || []).find((item) => item.id !== (S.data.settings.brainModel || S.data.settings.defaultModel))?.id || S.data.settings.defaultModel })));
     const embed = h("input", { type: "text", class: "mono", value: settings.brainEmbedModel || "", autocomplete: "off", spellcheck: "false", "aria-label": tr("Modello per la ricerca") });
     const embedRow = setRow("Modello per la ricerca", "Un modello di embedding dell'Ollama di questa macchina, es. bge-m3. Vuoto: ricerca solo per parole.", embed);
     embed.addEventListener("change", () => saveSettings({ brainEmbedModel: embed.value.trim() }, embedRow));
@@ -7855,7 +8738,7 @@ function renderBrain() {
   };
   function draw() {
     if (!state.enabled) {
-      body.replaceChildren(panel({ icon: "bulb", title: "Il brain non è collegato" },
+      contextOnly(panel({ icon: "bulb", title: "Il brain non è collegato" },
         h("p", { class: "notice warn" }, icon("alert"), h("span", {}, "Questa Cora non ha ancora il suo database del brain: serve un Postgres con pgvector, in hush come CORA_BRAIN_DATABASE_URL."))));
       return;
     }
@@ -7876,12 +8759,14 @@ function renderBrain() {
       ["mappa", "Mappa", "graph", tr("Le pagine e i loro legami"), [h("div", { class: "brain-search" }, mapSearch, mapChips), mapBox]],
       ["diario", "Diario", "clock", tr("Cosa è cambiato, giorno per giorno"), [diary.element]],
       ...(configure ? [["bibliotecario", "Il bibliotecario", "sliders", state.running ? tr("al lavoro adesso") : failed ? tr("ultimo giro non riuscito") : lastRun ? tr("ultimo giro {when}", { when: fmtTime(lastRun.at, true) }) : tr("Modello, riserve e orari"), [settingsPanel(), ...(state.running ? [] : [brainLastRun(lastRun)].filter(Boolean))]]] : []),
+      contextEntry,
     ];
-    const current = ["elenco", "mappa", "diario", "bibliotecario"].includes(view) && entries.some(([id]) => id === view) ? view : "";
+    const current = ["elenco", "mappa", "diario", "bibliotecario", "contesto"].includes(view) && entries.some(([id]) => id === view) ? view : "";
     const workspace = sectionWorkspace({ title: "Brain", base: "#/brain", current, entries, onSelect: (id) => {
       if (id === "mappa") drawMap();
       else if (id === "diario") { if (!diary.loaded) diary.load(); if (diaryDay) history.replaceState(null, "", brainHref(`#/brain/diario/${diaryDay}`)); }
       else if (id === "elenco" && !listLoaded) pages();
+      else if (id === "contesto") context.open();
     } });
     body.replaceChildren(
       ...(scopeSelect ? [field("Brain aperto", scopeSelect)] : []),
@@ -7903,9 +8788,9 @@ function renderBrain() {
       if (!body.isConnected) return;
       listLoaded = false; map = null; mapBox.replaceChildren(skeleton("rows", 3));
       draw();
-    } catch (error) { body.replaceChildren(h("p", { class: "notice warn" }, icon("alert"), h("span", {}, raw(tr(error.message))))); }
+    } catch (error) { contextOnly(h("p", { class: "notice warn" }, icon("alert"), h("span", {}, raw(tr(error.message))))); }
   }
-  shell([pageHead("Brain", "Quello che sa l'azienda: clienti, progetti, persone, decisioni e procedure, con le fonti.", [reviewButton, runButton, addButton]), body], { title: "Brain" });
+  shell([pageHead("Brain", "Quello che sa il team: clienti, progetti, persone, decisioni e procedure, con le fonti.", [reviewButton, runButton, addButton]), body], { title: "Brain" });
   load();
 }
 
@@ -10143,9 +11028,10 @@ function renderSecrets() {
   reload();
 }
 
-function renderContext() {
+function contextBrowser(initial = "") {
   const body = h("div", { class: "context-browser" }, h("p", { class: "muted", role: "status" }, "Caricamento…"));
-  let selectedId = route()[1] || "owner";
+  let selectedId = initial || "owner";
+  const fileHref = (id) => brainHref(`#/brain/contesto/${id}`);
   let data;
   let editor = null;
   let errorText = "";
@@ -10156,7 +11042,7 @@ function renderContext() {
     if (editor) { toast("Salva o annulla le modifiche prima di cambiare file.", true); return; }
     selectedId = id;
     errorText = "";
-    history.replaceState(null, "", `#/contesto/${id}`);
+    history.replaceState(null, "", fileHref(id));
     draw();
   };
   const begin = (document = null) => {
@@ -10196,7 +11082,7 @@ function renderContext() {
       const result = await operation();
       editor = null;
       selectedId = result?.id || "owner";
-      history.replaceState(null, "", `#/contesto/${selectedId}`);
+      history.replaceState(null, "", fileHref(selectedId));
       await load();
       toast(message);
     } catch (error) {
@@ -10310,11 +11196,12 @@ function renderContext() {
   const newButton = btn("Nuovo file", { icon: "plus", cls: "primary", onclick: () => begin() });
   const upload = btn("Carica file", { icon: "upgrade", onclick: () => fileInput.click() });
   const refresh = btn("Aggiorna", { icon: "refresh", cls: "ghost", onclick: load });
-  shell([btn("Impostazioni", { icon: "back", href: "#/settings", cls: "ghost sm back-link art-back" }),
-    pageHead("Contesto", "Le istruzioni del server e i file che tutti gli agenti leggono.", [upload, newButton, refresh]),
-    h("small", { class: "context-upload-hint" }, "File .md e .txt · 30.000 caratteri per file · 60.000 caratteri attivi in totale"), fileInput, body], { title: "Contesto", back: "#/settings" });
   newButton.disabled = upload.disabled = true;
-  load();
+  let loaded = false;
+  const element = h("div", { class: "stack context-pane" },
+    h("div", { class: "context-head" }, h("p", { class: "muted" }, "Le istruzioni del server e i file che tutti gli agenti leggono."), h("div", { class: "context-actions" }, upload, newButton, refresh)),
+    h("small", { class: "context-upload-hint" }, "File .md e .txt · 30.000 caratteri per file · 60.000 caratteri attivi in totale"), fileInput, body);
+  return { element, open() { if (!loaded) { loaded = true; load(); } } };
 }
 
 /* ---------- settings ---------- */
@@ -10733,6 +11620,8 @@ const CONNECTION_KEYS = [
   ["ollama", "Ollama", "brand:ollama"],
   ["orcarouter", "OrcaRouter", "share"],
   ["deepseek", "DeepSeek", "brand:deepseek"],
+  ["martllm", "MartLLM", "grid"],
+  ["mistral", "Mistral", "brand:mistral"],
   ["typesafe", "TypeSafe", "brand:typesafe"],
   ["soniox", "Soniox", "brand:soniox"],
 ];
@@ -11521,6 +12410,118 @@ function sharedMeetSettings() {
   return pane;
 }
 
+function serverUpdatesPane() {
+  const pane = h("div", { class: "stack" }, skeleton("rows", 3));
+  const path = "/api/server-updates";
+  const modes = { manual: "Manuale", notify: "Avvisami", automatic: "Automatico" };
+  let data;
+  let timeout;
+  let busy = false;
+  let awaitingRestart = false;
+  let observed = "";
+  const notice = h("p", { class: "notice server-update-status", role: "status", hidden: true });
+
+  const message = (text, warn = false) => {
+    notice.hidden = !text;
+    notice.classList.toggle("warn", warn);
+    notice.replaceChildren(icon(warn ? "alert" : "clock"), h("span", {}, text));
+  };
+  const display = (next) => {
+    const changed = data && (next.current.build !== data.current.build || next.current.commit !== data.current.commit);
+    data = next;
+    if (awaitingRestart && changed) {
+      location.reload();
+      return;
+    }
+    const fingerprint = JSON.stringify([data, busy]);
+    if (observed === fingerprint) return;
+    observed = fingerprint;
+    draw();
+  };
+  const poll = async () => {
+    clearTimeout(timeout);
+    if (!pane.isConnected) return;
+    try {
+      display(await api(path));
+    } catch (error) {
+      if (!data?.pending && !awaitingRestart) {
+        message(raw(error.message), true);
+        if (!data) pane.replaceChildren(panel({ icon: "download", title: "Aggiornamenti" }, notice));
+      }
+    } finally {
+      if (pane.isConnected && !pane.closest("[hidden]")) timeout = setTimeout(poll, data?.pending || awaitingRestart ? 2000 : 15000);
+    }
+  };
+  const submit = async (method, body) => {
+    if (busy) return;
+    busy = true;
+    draw();
+    try {
+      display(await api(path, { method, body }));
+      if (body.action === "install") awaitingRestart = true;
+    } catch (error) {
+      busy = false;
+      draw();
+      message(raw(error.message), true);
+    } finally {
+      busy = false;
+      draw();
+      clearTimeout(timeout);
+      timeout = setTimeout(poll, 1800);
+    }
+  };
+  function draw() {
+    if (!data) return;
+    const { current, latest, enabled, mode, pending, result, checkFailed } = data;
+    const hint = {
+      manual: "Verifichi e installi quando vuoi.",
+      notify: "Cora ti avvisa qui. L’installazione parte quando premi Aggiorna ora.",
+      automatic: "Cora installa gli aggiornamenti tra le 03:00 e le 04:00 ({timezone}).",
+    };
+    const modeControl = !mode ? null : h("select", { "aria-label": tr("Modalità di aggiornamento"), disabled: busy || Boolean(pending), onchange: (event) => submit("PUT", { mode: event.target.value }) },
+      Object.entries(modes).map(([key, label]) => h("option", { value: key, selected: key === mode }, label)));
+    const check = btn("Verifica aggiornamenti", { cls: "sm ghost", disabled: !enabled || busy || Boolean(pending), onclick: () => submit("POST", { action: "check" }) });
+    const install = data.available && latest ? btn("Aggiorna ora", {
+      icon: "download", cls: "sm primary", disabled: !enabled || busy || Boolean(pending),
+      onclick: () => submit("POST", { action: "install", version: latest.version, commit: latest.commit }),
+    }) : null;
+    const outcome = result && {
+      installed: tr("Installata la versione {version}.", { version: result.version }),
+      "rolled-back": tr("La versione {version} non si è avviata. Ripristinata la {restored}.", { version: result.version, restored: result.restored }),
+      failed: tr("Installazione della versione {version} non riuscita.", { version: result.version }),
+      "release-changed": tr("La release è cambiata. Controlla la nuova versione prima di installarla."),
+    }[result.outcome];
+
+    if (pending === "install") message(tr("Aggiornamento in corso. Cora si riavvia durante l’installazione."));
+    else if (pending === "check") message(tr("Verifica degli aggiornamenti in corso…"));
+    else if (outcome) message(outcome, result.outcome !== "installed");
+    else if (checkFailed) message(tr("Cora non riesce a leggere le release. Riprova con Verifica aggiornamenti."), true);
+    else message("");
+    if (!pending) awaitingRestart = false;
+
+    const release = latest
+      ? h("div", { class: "stack" },
+        setRow(data.available ? "Aggiornamento disponibile" : "Ultima release", raw("v" + latest.version), install),
+        h("details", { class: "server-release-notes", open: Boolean(pane.querySelector(".server-release-notes")?.open) },
+          h("summary", {}, "Note di rilascio"),
+          h("div", { class: "md" }, markdown(latest.notes || "")),
+          h("a", { href: latest.url, target: "_blank", rel: "noopener noreferrer" }, "Apri la release su GitHub")))
+      : setRow(data.checkedAt && !checkFailed ? "Nessun aggiornamento disponibile" : "Verifica delle release", null, null);
+    pane.replaceChildren(
+      panel({ icon: "monitor", title: "Versione server" },
+        setRows(setRow("Versione in uso", null, h("strong", {}, raw("v" + current.version))),
+          setRow("Build del pannello", null, h("code", {}, raw(current.build))),
+          setRow("Commit", null, current.commit ? h("code", { title: current.commit }, raw(current.commit.slice(0, 12))) : h("span", {}, "Commit non registrato")))),
+      panel({ icon: "download", title: "Aggiornamenti", actions: enabled ? check : null },
+        setRows(mode ? setRow("Modalità di aggiornamento", tr(hint[mode], { timezone: data.timezone || "" }), modeControl) : null,
+          !enabled ? setRow("Aggiornamenti dal pannello", "L’installazione degli aggiornamenti si gestisce da questo host.", null) : null,
+          release),
+        notice));
+  }
+  pane.load = poll;
+  return pane;
+}
+
 function renderSettings() {
   if (route()[1] === "permessi") { location.hash = "#/agenti"; return; }
   const settings = S.data.settings;
@@ -11537,7 +12538,7 @@ function renderSettings() {
   const back = () => btn("Impostazioni", { icon: "back", cls: "sm ghost rail-back", onclick: () => show("") });
   const page = (id, ...content) => {
     const root = h("div", { class: "stack" }, back(), content);
-    const unchanged = ["regia", "modelli", "harness", "connettori", "google-meet", "mcp", "app", "email", "server", "spazio", "cifratura", "accesso", "ssh", "controlli", "preferenze", "aspetto", "pulizia", ...ACCOUNT_HARNESSES].includes(id);
+    const unchanged = ["regia", "modelli", "harness", "connettori", "google-meet", "mcp", "app", "email", "server", "spazio", "cifratura", "accesso", "ssh", "controlli", "preferenze", "aspetto", "pulizia", "aggiornamenti", ...ACCOUNT_HARNESSES].includes(id);
     const configured = ["discord", "telegram", "slack"].includes(id) ? transportInfo(id).state !== "missing-token" || S.data.agents.some((agent) => id === "discord" ? agent.bot?.user : id === "telegram" ? agent.telegramBot?.user : agent.slackBot?.user)
       : true;
     pages.set(id, unchanged ? root : settingsDisclosures(root, id, expanded, configured));
@@ -11699,7 +12700,7 @@ function renderSettings() {
           : provider === "pi" ? h("p", { class: "muted" }, "Pi entra nel tuo abbonamento Claude o ChatGPT. Con le chiavi DeepSeek e Ollama Cloud, e con l'abbonamento Kimi, Pi non ha bisogno di un account qui.")
           : h("div", { class: "set-section" }, h("span", { class: "label" }, "Su questo server"), residentSlots.get(provider)),
         h("div", { class: "set-section" }, h("span", { class: "label" }, managedOnly(provider) ? "Account" : "Altri account"),
-          h("p", { class: "muted" }, "Collegane quanti vuoi, dal browser: nel Cervello di ogni agente scegli quale usa."),
+          h("p", { class: "muted" }, KEY_ACCOUNTS[provider] ? "Collegane quanti vuoi, dal browser o con una chiave API: nel Cervello di ogni agente scegli quale usa." : "Collegane quanti vuoi, dal browser: nel Cervello di ogni agente scegli quale usa."),
           subscriptionAccounts(provider, { onChange: drawAccountStatus }))));
   }
   // doc runs on this machine or it does not: the page says which, and proves it on demand.
@@ -11737,7 +12738,7 @@ function renderSettings() {
       const result = await guard(api(`/api/providers/${provider}/key`, { method: "PUT", body: { key: value } }), "Chiave salvata");
       if (result) {
         if (provider === "deepseek") S.data.providers.deepseek = Boolean(S.data.providers.deepseekInstalled);
-        else if (provider !== "typesafe" && provider !== "soniox") S.data.providers[provider] = true;
+        else if (provider !== "typesafe" && provider !== "soniox" && provider !== "martllm" && provider !== "mistral") S.data.providers[provider] = true;
         S.data.keys = { ...S.data.keys, [provider]: true };
         S.data.keyHints = { ...S.data.keyHints, [provider]: result.keyHint || "" };
         hint.textContent = result.keyHint || "";
@@ -11756,6 +12757,8 @@ function renderSettings() {
     const about = provider === "typesafe" ? docStatus()
       : provider === "soniox" ? h("p", {}, "Gli agenti ascoltano i messaggi vocali e rispondono con una voce loro. La voce si sceglie in Impostazioni → Voce dell'agente.")
         : provider === "deepseek" ? h("p", {}, S.data.providers?.deepseekInstalled ? "La usa DeepSeek Harness, per gli agenti che scelgono quell'harness nel loro Cervello." : "La usa DeepSeek Harness, che su questa macchina non è ancora installato.")
+        : provider === "martllm" ? h("p", {}, "La usa Hermes per i modelli del marketplace MartLLM, per gli agenti che la scelgono nel loro Cervello. Ognuno può usare anche una chiave sua.")
+          : provider === "mistral" ? h("p", {}, "La usa Hermes per i modelli dell'API Mistral, quando un agente non sceglie una chiave sua. Mistral Vibe usa invece gli account Mistral in Impostazioni → Mistral.")
           : provider !== "ollama" ? h("p", {}, "La chiave vale per tutti gli agenti di questa istanza.")
             : h("div", { class: "stack-sm" },
               h("p", {}, "Serve solo per i modelli di Ollama Cloud. L'Ollama di questa macchina non ne ha bisogno."),
@@ -11877,39 +12880,10 @@ function renderSettings() {
         drawAccount(value);
       }
     });
-    const backupsRow = setRow("Modelli di riserva", "Se il decisore non risponde, prova queste riserve in ordine. Modelli e account sono indipendenti dal bibliotecario. Un agente il cui account non risponde prova prima le riserve del bibliotecario, poi queste.", null, { stack: true });
-    const backupsBox = h("div", { class: "brain-backups" });
-    backupsRow.append(h("div", { class: "set-control" }, backupsBox));
-    const drawBackups = () => {
-      const backups = (S.data.settings.decisionBackups || []).map((entry) => ({ ...entry }));
-      const save = (next) => saveSettings({ decisionBackups: next }, backupsRow).then(drawBackups);
-      const rows = backups.map((entry, index) => {
-        const picker = modelPicker(`decisionBackup${index}`, entry.model, {});
-        picker.querySelector("select").setAttribute("aria-label", tr("Riserva del decisore {number}", { number: index + 1 }));
-        picker.querySelector("input").setAttribute("aria-label", tr("ID della riserva {number}", { number: index + 1 }));
-        const slot = h("div", { class: "brain-account" });
-        const drawSlot = (modelId) => {
-          const select = brainAccountSelect(modelId, entry, "Account della riserva");
-          slot.replaceChildren(...(select ? [select] : []));
-          select?.addEventListener("change", () => save(backups.map((item, at) => at === index ? { ...item, ...brainAccountChange(modelId, select.value, true) } : item)));
-        };
-        drawSlot(entry.model);
-        picker.addEventListener("change", () => {
-          const value = pickedOf(picker);
-          if (value && value !== entry.model) save(backups.map((item, at) => at === index ? { model: value, subscriptionId: "", credentialId: "" } : item));
-        });
-        return h("div", { class: "brain-backup" },
-          h("span", { class: "brain-backup-n", "aria-hidden": "true" }, String(index + 1)),
-          h("div", { class: "grow stack-sm" }, picker, slot),
-          btn("", { icon: "trash", cls: "ghost", title: tr("Togli questa riserva"), onclick: () => save(backups.filter((_, at) => at !== index)) }));
-      });
-      const add = backups.length < 3 ? btn("Aggiungi riserva", { icon: "plus", cls: backups.length ? "ghost" : "", onclick: () => {
-        const fallback = (S.data.models || []).find((item) => item.usable !== false && item.id !== S.data.settings.decisionModel)?.id || "ollama/gpt-oss:20b";
-        if (fallback) save([...backups, { model: fallback, subscriptionId: "", credentialId: "" }]);
-      } }) : null;
-      backupsBox.replaceChildren(...rows, ...(rows.length ? [] : [h("p", { class: "muted" }, tr("Nessuna riserva: resta disponibile lo sgancio esplicito dell’agente."))]), ...(add ? [add] : []));
-    };
-    drawBackups();
+    const backupsRow = setRow("Modelli di riserva", "Se il decisore non risponde, prova queste riserve in ordine. Modelli e account sono indipendenti dal bibliotecario. Un agente il cui account non risponde prova prima le riserve del bibliotecario, poi queste. Trascina la maniglia per cambiare l'ordine.", null, { stack: true });
+    backupsRow.append(h("div", { class: "set-control" }, modelBackups({ key: "decisionBackups", name: "decisionBackup", row: backupsRow, label: "Riserva del decisore {number}",
+      empty: "Nessuna riserva: resta disponibile lo sgancio esplicito dell’agente.",
+      first: () => (S.data.models || []).find((item) => item.usable !== false && item.id !== S.data.settings.decisionModel)?.id || "ollama/gpt-oss:20b" })));
     return panel({ icon: "chip", title: "Decisore", hint: "Scelte brevi sulla conversazione, con una configurazione propria." }, setRows(modelRow, backupsRow));
   };
   page("regia", panel({ icon: "sliders", title: "Regia", hint: "I turni degli agenti e la continuità delle conversazioni." },
@@ -11964,18 +12938,19 @@ function renderSettings() {
   page("aspetto", appearancePane());
   const storage = S.data.currentUser?.role === "owner" ? storagePane() : null;
   if (storage) page("pulizia", storage);
+  const serverUpdates = S.data.currentUser?.role === "owner" ? serverUpdatesPane() : null;
+  if (serverUpdates) page("aggiornamenti", serverUpdates);
 
   /* ---------- the list ---------- */
   const doc = S.data.doc || {};
   const keyCount = settings.sshKeys.length;
   entries = [
-    { id: "contesto", group: "Contesto", label: "Contesto degli agenti", mark: "book", href: "#/contesto", state: () => [null, tr("istruzioni e file che tutti leggono")] },
     ...["discord", "telegram", "slack"].map((kind) => ({ id: kind, group: "Canali", label: TRANSPORTS[kind].label, mark: TRANSPORTS[kind].brand, state: () => channelState(kind) })),
     { id: "google-meet", group: "Canali", label: "Google Meet", mark: "mic", state: () => [null, tr("Account condiviso")] },
     { id: "email", group: "Canali", label: "E-mail", mark: "mail", state: () => [null, tr("Ricezione e regole")] },
     { id: "connettori", group: "Connettori", label: "Connettori", mark: "link", state: () => [null, tr("Google e account esterni")] },
     { id: "mcp", group: "Connettori", label: "Agenti esterni (MCP)", mark: "terminal", state: () => [null, tr("Configura Cora da un altro agente")] },
-    { id: "app", group: "Connettori", label: "App per macOS", mark: "monitor", state: () => [null, tr("Agenti e quote sul tuo Mac")] },
+    { id: "app", group: "Connettori", label: "App Cora", mark: "phone", state: () => [null, tr("Agenti e quote su Mac e iPhone")] },
     { id: "server", group: "Intelligenza", label: "Account del server", mark: "monitor", state: () => [null, settings.useResidentSubscriptions ? tr("in uso per chi non sceglie") : tr("non usati")] },
     ...providers.map((provider) => ({ id: provider, group: "Intelligenza", label: SUBSCRIPTION_NAMES[provider], mark: SUBSCRIPTION_ICONS[provider], state: () => providerState(provider) })),
     { id: "harness", group: "Intelligenza", label: "Harness", mark: "terminal", state: harnessState },
@@ -11994,6 +12969,8 @@ function renderSettings() {
     } }] : []),
     { id: "cifratura", group: "Generale", label: "Spazio cifrato", mark: "lock", state: () => [null, tr("Passkeys e cartelle cifrate")] },
     { id: "controlli", group: "Generale", label: "Controlli di doc", mark: "shield", state: () => [doc.installed ? "on" : "off", doc.installed ? tr("doc attivo") : tr("doc non installato")] },
+    ...(serverUpdates ? [{ id: "aggiornamenti", group: "Generale", label: "Aggiornamenti", mark: "download", state: () => S.data.access?.serverUpdateAvailable
+      ? ["warn", tr("Aggiornamento disponibile")] : [null, tr("Versione server e release")] }] : []),
     ...(storage ? [{ id: "pulizia", group: "Generale", label: "Pulizia e backup", mark: "layers", state: () => [null, tr("Conservazione e spazio disco")] }] : []),
     { id: "aspetto", group: "Generale", label: "Aspetto", mark: "palette", state: () => [null, tr(S.data.appearance?.theme === "custom" ? "Personalizzata" : THEMES.find(([id]) => id === (S.data.appearance?.theme || "cora"))?.[1] || "Cora")] },
     { id: "preferenze", group: "Generale", label: "Lingua e notifiche", mark: "globe", state: () => [null, LANGS[LANG]] },
@@ -12028,6 +13005,7 @@ function renderSettings() {
     drawNav();
     if (updateRoute) history.replaceState(null, "", current ? `#/settings/${current}` : "#/settings");
     if (current === "pulizia") storage.load();
+    if (current === "aggiornamenti") requestAnimationFrame(serverUpdates.load);
     if (current === "google-meet") sharedMeet.load();
     if (updateRoute && current === "connettori") pages.get(current).querySelector(".connectors-pane")?.openCatalog?.();
     if ((current || fallback()) === "discord") discordOwners?.loadPeople();
@@ -12037,7 +13015,8 @@ function renderSettings() {
   const legacy = { collegamenti: second && second !== "panoramica" ? second : "server", canali: S.data.transport, agenti: "regia" };
   drawResidents();
   const requested = legacy[first] || first;
-  const keyRoute = CONNECTION_KEYS.some(([provider]) => provider === requested);
+  // Mistral is both an account page and an API key: its own address opens the account.
+  const keyRoute = CONNECTION_KEYS.some(([provider]) => provider === requested) && !providers.includes(requested);
   const retiredRoute = requested === "github";
   show(keyRoute ? "chiavi-api" : retiredRoute ? "" : requested, { updateRoute: keyRoute || retiredRoute });
   shell([pageHead("Impostazioni", "Canali, account e preferenze della tua Cora."), root], { title: "Impostazioni", mode: "rail" });
@@ -13147,6 +14126,11 @@ async function render() {
     history.replaceState(null, "", "#/settings/domini");
     page = "settings";
   }
+  if (page === "contesto") {
+    const file = route()[1];
+    history.replaceState(null, "", `#/brain/contesto${file ? `/${file}` : ""}`);
+    page = "brain";
+  }
   // A preview space opens on its first agent's chat: the company came to talk to its agents.
   if (S.data.preview && page === "agenti" && !location.hash.replace(/^#\/?/, "") && S.data.agents[0]) {
     history.replaceState(null, "", `#/agent/${S.data.agents[0].id}/chat`);
@@ -13164,7 +14148,6 @@ async function render() {
   else if (page === "new") renderNew();
   else if (page === "importa") renderImport();
   else if (page === "archivio") renderRoutineArchive();
-  else if (page === "contesto") renderContext();
   else if (page === "brain") renderBrain();
   else if (page === "thread") await renderThreads();
   else if (page === "artefatti") renderArtifacts();
@@ -13190,13 +14173,13 @@ function bootSkeleton() {
   const title = BOOT_TITLES[section] || "Agenti";
   if (title === "Agenti") {
     const heading = pageHead("Agenti"); heading.classList.add("agents-page-head");
+    const toggles = () => [btn("Per agente", { icon: "users", cls: "agent-usage-toggle", disabled: true }), btn("", { icon: "swap", title: "Alterna consumi e quote", cls: "ghost usage-toggle", disabled: true })];
     return [[
       heading,
-      usageOverviewMode() === "quotas"
-        ? panel({ icon: "chart", title: "Quote e saldi", hint: "Aggiornamento ogni minuto.", cls: "subscription-usage", actions: btn("", { icon: "swap", title: "Alterna consumi e quote", cls: "ghost usage-toggle", disabled: true }) }, skeleton("quotas"))
-        : panel({ icon: "chart", title: "Consumi globali", actions: btn("", { icon: "swap", title: "Alterna consumi e quote", cls: "ghost usage-toggle", disabled: true }) }, skeleton("heat")),
+      h("div", { class: "usage-overview" }, usageOverviewMode() === "quotas"
+        ? panel({ icon: "chart", title: "Quote e saldi", hint: "Aggiornamento ogni minuto.", cls: "subscription-usage", actions: toggles() }, skeleton("quotas"))
+        : panel({ icon: "chart", title: "Consumi globali", actions: toggles() }, skeleton("heat"))),
       panel({ icon: "users", title: "Gli agenti", cls: "agent-roster", actions: btn("", { icon: "plus", title: "Nuovo agente", cls: "primary only-icon", disabled: true }) }, skeleton()),
-      panel({ icon: "chart", title: "Consumi per agente" }, skeleton("heat")),
     ], title];
   }
   if (section === "salotto" || section === "agent") return [[pageHead(title, skeletonLine("sk-caption")), skeleton("chat", 4)], title];

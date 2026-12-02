@@ -1,5 +1,5 @@
 import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from "node:crypto";
-import { HERMES_KEY_PROVIDERS } from "./hermes-keys.js";
+import { HERMES_KEY_LABELS, HERMES_KEY_PROVIDERS } from "./hermes-keys.js";
 import { ValidationError, newId } from "./store.js";
 
 /** API keys a person keeps for their own agents. The space key stays a separate choice. */
@@ -59,7 +59,7 @@ export class Credentials {
     const at = new Date().toISOString();
     const record = {
       id, provider,
-      label: String(label || (provider === "ollama" ? "Ollama Cloud" : "DeepSeek")).replace(/[\r\n]/g, " ").trim().slice(0, 80),
+      label: String(label || (provider === "ollama" ? "Ollama Cloud" : HERMES_KEY_LABELS[provider])).replace(/[\r\n]/g, " ").trim().slice(0, 80),
       last4: value.slice(-4),
       connectedBy: { id: String(connectedBy.id).slice(0, 64), name: String(connectedBy.name || "").replace(/[\r\n]/g, " ").trim().slice(0, 80) },
       status: "ready",

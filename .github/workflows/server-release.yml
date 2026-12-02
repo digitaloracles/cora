@@ -1,0 +1,62 @@
+name: Publish server release
+
+on:
+  push:
+    branches: [main]
+    paths: [package.json, package-lock.json]
+
+permissions:
+  contents: write
+
+concurrency:
+  group: cora-server-release-${{ github.sha }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'digitaloracles/cora'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '22'
+      - name: Build the release bundle
+        id: release
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          previous=$(git show "$BEFORE:package.json" | node -p 'JSON.parse(require("fs").readFileSync(0)).version')
+          mkdir -p "$RUNNER_TEMP/cora-release/tree"
+          git archive "$GITHUB_SHA" | tar -xf - -C "$RUNNER_TEMP/cora-release/tree"
+          tag=$(node scripts/server-release.mjs "$previous" "$GITHUB_SHA" "$RUNNER_TEMP/cora-release/tree" "$RUNNER_TEMP/cora-release")
+          if [ -z "$tag" ]; then exit 0; fi
+          tar -czf "$RUNNER_TEMP/cora-release/cora-server-$tag.tar.gz" -C "$RUNNER_TEMP/cora-release/tree" .
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+      - name: Publish the tagged release
+        if: steps.release.outputs.tag != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+        run: |
+          set -euo pipefail
+          asset="$RUNNER_TEMP/cora-release/cora-server-$RELEASE_TAG.tar.gz"
+          existing=$(git tag --list "$RELEASE_TAG")
+          if [ -n "$existing" ]; then
+            test "$(git rev-parse "$RELEASE_TAG^{commit}")" = "$GITHUB_SHA"
+          fi
+          if published=$(gh release view "$RELEASE_TAG" --json isDraft,assets); then
+            node -e '
+              const [json, asset] = process.argv.slice(1);
+              const release = JSON.parse(json);
+              if (release.isDraft || !release.assets.some((item) => item.name === asset)) {
+                throw new Error("An incomplete release already uses this tag");
+              }
+            ' "$published" "$(basename "$asset")"
+            exit 0
+          fi
+          gh release create "$RELEASE_TAG" "$asset" --target "$GITHUB_SHA" --title "$RELEASE_TAG" --notes-file "$RUNNER_TEMP/cora-release/notes.md"

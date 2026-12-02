@@ -388,7 +388,11 @@ test("every turn in the Reasoning list leads with the token box a goal has, and 
 
 test("the top bar ends with your account: a menu with who you are, your access and language, and Esci, which asks first", async () => {
   const calls = [];
-  const panel = panelHarness({ fetch: async (path, options) => { calls.push([options?.method || "GET", path]); return { ok: true, status: 200, json: async () => ({ ok: true }) }; } });
+  const panel = panelHarness({ fetch: async (path, options) => {
+    if (path.startsWith("/api/threads/recent")) return { ok: true, status: 200, json: async () => ({ threads: [] }) };
+    calls.push([options?.method || "GET", path]);
+    return { ok: true, status: 200, json: async () => ({ ok: true }) };
+  } });
   panel.run(`transportInfo = () => ({ icon: "radio", label: "Discord", where: "test", state: "ready" })`);
   panel.run(`S.data = { agents: [], currentUser: { id: "u1", name: "Ada Lovelace", email: "ada@team.example", role: "owner", avatar: "" } }`);
   panel.run(`S.cloud = { login: "https://usecora.test/go/team", logout: "https://usecora.test/logout" }`);
@@ -930,7 +934,7 @@ test("Artefatti, a web page: shown as the site, its source a switch away; a file
   const head = { id: "ac_000000000009", short: "0000000", folderId: "af_000000000001", message: "design", author: { kind: "agent", id: "ag_x", name: "Sarax" }, status: "published", createdAt: at, publishedAt: at, files: 2, bytes: 20, changes: { added: 2, modified: 0, deleted: 0 } };
   const data = {
     folder: { id: "af_000000000001", path: "progetti/design", title: "design", description: "", kind: "files", policy: "review", head: head.id, writers: ["*"], reviewers: [] },
-    canReview: true, canManage: true, shareHosting: true, shareSuffix: "--acme.usecora.space", shares: [], commits: [head], activity: {},
+    canReview: true, canManage: true, canPublish: true, shareHosting: true, shareSuffix: "--acme.usecora.space", shares: [], commits: [head], activity: {},
     tree: [{ path: "landing/index.html", sha: "a".repeat(64), size: 10 }, { path: "landing/style.css", sha: "b".repeat(64), size: 10 }],
   };
   const posted = [];

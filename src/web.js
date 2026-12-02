@@ -34,7 +34,7 @@ import { PreviewWindow } from "./preview.js";
 import { nextRuns } from "./scheduler.js";
 import { SHARED } from "./store.js";
 import { otelIds, otelStatus, otlpRequest } from "./otel.js";
-import { modelKeyBackend } from "./hermes-keys.js";
+import { HERMES_KEY_PROVIDERS, modelKeyBackend } from "./hermes-keys.js";
 import { BRAIN_KINDS } from "./company-brain.js";
 import { VOICE_LANGUAGES } from "./voice.js";
 import { FISH_CATALOG } from "./voice-calls.js";
@@ -72,6 +72,8 @@ const STATIC = {
   "/assets/brand-gemini.svg": ["brand-gemini.svg", "image/svg+xml"],
   "/assets/brand-antigravity.svg": ["brand-antigravity.svg", "image/svg+xml"],
   "/assets/brand-kimi.svg": ["brand-kimi.svg", "image/svg+xml"],
+  "/assets/brand-qwen.svg": ["brand-qwen.svg", "image/svg+xml"],
+  "/assets/brand-mistral.svg": ["brand-mistral.svg", "image/svg+xml"],
   "/assets/brand-pi.svg": ["brand-pi.svg", "image/svg+xml"],
   "/assets/brand-hermes.svg": ["brand-hermes.svg", "image/svg+xml"],
   "/assets/brand-deepseek.svg": ["brand-deepseek.svg", "image/svg+xml"],
@@ -88,6 +90,9 @@ const STATIC = {
   "/assets/apple-touch-icon.png": ["apple-touch-icon.png", "image/png"],
   "/sw.js": ["sw.js", "text/javascript; charset=utf-8"],
   "/assets/send.js": ["send.js", "text/javascript; charset=utf-8"],
+  "/_cora/icon.svg": ["favicon.svg", "image/svg+xml"],
+  "/_cora/fonts/unbounded-600.woff2": ["fonts/unbounded-600.woff2", "font/woff2"],
+  "/_cora/fonts/schibsted-grotesk.woff2": ["fonts/schibsted-grotesk.woff2", "font/woff2"],
   "/preview": ["preview.html", "text/html; charset=utf-8"],
   "/assets/preview.js": ["preview.js", "text/javascript; charset=utf-8"],
   "/assets/preview.css": ["preview.css", "text/css; charset=utf-8"],
@@ -243,7 +248,7 @@ async function readJson(req, limit = 256 * 1024) {
   }
 }
 
-export function createWeb({ storage, config, store, subscriptions, discord, telegram, slack = null, channels, boxes, llm, orchestrator, brain, bots, tgBots, skBots = null, activity, storeSecret, traces, push = null, voice = null, companyBrain = null, librarian = null, slackApps = null, syncMainSlackApp = null, artifacts = null, vault = null, credentials = null, github = null, mailDomains = null, email = null, googleConnector = null, keyConnectors = null, knowledge = null, agentTransfer = null, voiceCalls = null, harnessUpdates = null, skills = null, meet = null, appPages = null }) {
+export function createWeb({ storage, config, store, subscriptions, discord, telegram, slack = null, channels, boxes, llm, orchestrator, brain, bots, tgBots, skBots = null, activity, storeSecret, traces, push = null, voice = null, companyBrain = null, librarian = null, slackApps = null, syncMainSlackApp = null, artifacts = null, vault = null, credentials = null, github = null, mailDomains = null, email = null, googleConnector = null, keyConnectors = null, knowledge = null, agentTransfer = null, voiceCalls = null, harnessUpdates = null, serverUpdates = null, skills = null, meet = null, appPages = null }) {
   // Tries of a doc rule across the brains in use: they take a while, so the panel follows them.
   const ruleTests = new Map();
   const encrypted = encryptedSpaceFor(store, { llm, knowledge, artifacts, publicOrigin: config.publicHost ? `https://${config.publicHost}` : "" });
@@ -285,7 +290,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       const esc = (value) => String(value).replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
       res.writeHead(status, {
         "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY",
-        "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+        "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
       });
       res.end(`<!doctype html><html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">${status === 200 ? `<meta http-equiv="refresh" content="1;url=${esc(back)}">` : ""}<title>${esc(title)}</title><style>${SEND_STYLE}</style></head><body><main>${SEND_MARK}<h1>${esc(title)}</h1><p>${esc(text)}</p><a class="button" href="${esc(back)}">Torna a Cora</a></main></body></html>`);
     };
@@ -1173,8 +1178,10 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
         if (body.version !== undefined && body.version !== version) throw new HttpError(409, "I proprietari sono cambiati. Ricarica prima di salvare.");
         if (!Array.isArray(body.users) || body.users.length > 20 || !body.users.includes(primaryId) || body.users.some(id => !people.some(person => person.id === id))) throw new HttpError(400, "Scegli i proprietari dello spazio e mantieni il proprietario originale.");
         if (!Array.isArray(body.contacts) || body.contacts.length > 20 || body.contacts.some(id => !contacts.some(person => person.id === id))) throw new HttpError(400, "Scegli persone conosciute nei canali dell'agente.");
-        const selectedAccount = store.subscription(agent.subscriptionId || "");
-        if (selectedAccount?.connectedBy?.id && knowledge.proprietorIds(agent).includes(selectedAccount.connectedBy.id) && !body.users.includes(selectedAccount.connectedBy.id)) throw new HttpError(409, "L’agente usa l’account di questa persona. Cambia account prima di rimuoverla.");
+        for (const id of [agent.subscriptionId, ...(agent.fallbacks || []).map((entry) => entry.subscriptionId)].filter(Boolean)) {
+          const selectedAccount = store.subscription(id);
+          if (selectedAccount?.connectedBy?.id && knowledge.proprietorIds(agent).includes(selectedAccount.connectedBy.id) && !body.users.includes(selectedAccount.connectedBy.id)) throw new HttpError(409, "L’agente usa l’account di questa persona. Cambia account prima di rimuoverla.");
+        }
         const updated = store.updateAgent(agent.id, { brainOwnerId: primaryId, coOwnerIds: body.users.filter(id => id !== primaryId), ownerIds: body.contacts });
         broadcast({ type: "agent-owners" });
         return send(res, 200, { ...await publicAgent(updated), ownersVersion: JSON.stringify([primaryId, updated.coOwnerIds || [], store.agentOwnerChats(updated)]) });
@@ -1544,7 +1551,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
         build: assets.build(),
         version: VERSION,
         currentUser: user,
-        access: { hosted: Boolean(cloud), canManage: user.role === "owner" },
+        access: { hosted: Boolean(cloud), canManage: user.role === "owner", serverUpdateAvailable: user.role === "owner" && Boolean(serverUpdates?.available()) },
         transport: channels.active,
         transports: channels.enabled,
         discord: discord.status(),
@@ -1563,8 +1570,8 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
         harnessProgress: harnessUpdates?.progress || null,
         ollamaCloud: llm.cloudAccount || { signedIn: false, signinUrl: "" },
         // Which keys are stored, apart from whether the thing they unlock is reachable some other way.
-        keys: { ollama: Boolean(llm.ollamaKey), orcarouter: Boolean(llm.routers.orcarouter.key), typesafe: Boolean(brain.doc?.key), soniox: Boolean(voice?.enabled), deepseek: Boolean(llm.deepseek?.key) },
-        keyHints: user.role === "owner" ? Object.fromEntries(Object.entries({ ollama: llm.ollamaKey, orcarouter: llm.routers.orcarouter.key, typesafe: brain.doc?.key, soniox: voice?.key, deepseek: llm.deepseek?.key }).map(([provider, value]) => [provider, keyHint(value)])) : {},
+        keys: { ollama: Boolean(llm.ollamaKey), orcarouter: Boolean(llm.routers.orcarouter.key), typesafe: Boolean(brain.doc?.key), soniox: Boolean(voice?.enabled), deepseek: Boolean(llm.deepseek?.key), martllm: Boolean(llm.martllmKey), mistral: Boolean(llm.mistralKey) },
+        keyHints: user.role === "owner" ? Object.fromEntries(Object.entries({ ollama: llm.ollamaKey, orcarouter: llm.routers.orcarouter.key, typesafe: brain.doc?.key, soniox: voice?.key, deepseek: llm.deepseek?.key, martllm: llm.martllmKey, mistral: llm.mistralKey }).map(([provider, value]) => [provider, keyHint(value)])) : {},
         doc: { installed: Boolean(brain.doc?.installed), ...(brain.doc?.installed ? brain.doc.activity() : {}) },
         subscriptions: subscriptions.list().filter((entry) => !knowledge?.ownerMemory || entry.connectedBy?.id === user.id),
         credentials: credentials ? credentials.list(user) : [],
@@ -1574,6 +1581,24 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
         timezone: config.timezone,
         artifacts: artifacts ? { reviews: artifacts.reviewsFor(user).length, ...(user.role === "owner" ? { space: artifacts.space() } : {}) } : null,
       });
+    }
+    if (path === "/api/server-updates") {
+      if (user.role !== "owner") throw new HttpError(403, "Solo il proprietario gestisce gli aggiornamenti del server.");
+      if (!serverUpdates) throw new HttpError(404, "aggiornamenti del server non disponibili");
+      if (method === "GET") {
+        serverUpdates.recordResult(store, activity);
+        return send(res, 200, serverUpdates.view(assets.build()));
+      }
+      if (method === "PUT") {
+        serverUpdates.setMode((await readJson(req, 2048)).mode);
+        return send(res, 200, serverUpdates.view(assets.build()));
+      }
+      if (method === "POST") {
+        const body = await readJson(req, 2048);
+        if (!["check", "install"].includes(body.action)) throw new HttpError(400, "Azione non valida.");
+        serverUpdates.request(body.action, body);
+        return send(res, 202, serverUpdates.view(assets.build()));
+      }
     }
     if (path === "/api/harnesses/check" && method === "POST") {
       if (user.role !== "owner") throw new HttpError(403, "Solo il proprietario aggiorna gli harness.");
@@ -1604,7 +1629,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       if (store.subscriptions().length >= 50) throw new HttpError(409, "troppe subscription: rimuovi quelle inutilizzate");
       return send(res, 201, store.createSubscription({ provider: body.provider, label: body.label, service: typeof body.service === "string" ? body.service : "", connectedBy: { id: user.id, name: user.name || user.email } }));
     }
-    const subscriptionMatch = /^\/api\/subscriptions\/(sub_[a-f0-9]{12})(?:\/(login|code|cancel|check|usage))?$/.exec(path);
+    const subscriptionMatch = /^\/api\/subscriptions\/(sub_[a-f0-9]{12})(?:\/(login|code|key|cancel|check|usage))?$/.exec(path);
     if (subscriptionMatch) {
       const [, id, action] = subscriptionMatch;
       if (action === "usage" && method === "GET") {
@@ -1622,6 +1647,11 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
         const body = await readJson(req, 8192);
         return send(res, 202, subscriptions.submitCode(id, body.code));
       }
+      // An account that is an API key (Mistral) can be connected with the key itself.
+      if (action === "key" && method === "POST") {
+        const body = await readJson(req, 8192);
+        return send(res, 200, await subscriptions.submitKey(id, body.key, { id: user.id, name: user.name || user.email }));
+      }
       if (action === "cancel" && method === "POST") return send(res, 200, await subscriptions.cancel(id));
       if (action === "check" && method === "POST") return send(res, 200, await subscriptions.check(id));
     }
@@ -1630,7 +1660,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       if (user.role !== "owner" || !canReadQuota(subscriptions.usage.record(`provider_${providerUsageMatch[1]}`), user)) throw new HttpError(404, "collegamento non trovato");
       return send(res, 200, subscriptions.usage.get(`provider_${providerUsageMatch[1]}`));
     }
-    const providerKeyMatch = /^\/api\/providers\/(ollama|orcarouter|typesafe|soniox|deepseek)\/key$/.exec(path);
+    const providerKeyMatch = /^\/api\/providers\/(ollama|orcarouter|typesafe|soniox|deepseek|martllm|mistral)\/key$/.exec(path);
     if (providerKeyMatch && method === "PUT") {
       if (user.role !== "owner") throw new HttpError(403, "Solo il proprietario gestisce le chiavi dello spazio.");
       const body = await readJson(req, 4096);
@@ -1649,7 +1679,17 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
         await answer.body?.cancel().catch(() => {});
         if (!answer.ok) throw new HttpError(400, "DeepSeek non accetta questa chiave");
       }
-      try { await storeSecret({ ollama: "CORA_OLLAMA_API_KEY", orcarouter: "CORA_ORCAROUTER_API_KEY", typesafe: "CORA_TYPESAFE_API_KEY", soniox: "CORA_SONIOX_API_KEY", deepseek: "CORA_DEEPSEEK_API_KEY" }[provider], key); }
+      // And a MartLLM key, against its balance: the model list is public.
+      if (provider === "martllm") {
+        try { await llm.listHermesKeyModels("martllm", key); }
+        catch (error) { throw new HttpError(error.status || 400, error.message); }
+      }
+      // And a Mistral key, against the models it can run.
+      if (provider === "mistral") {
+        try { await llm.listHermesKeyModels("mistral", key); }
+        catch (error) { throw new HttpError(error.status || 400, error.message); }
+      }
+      try { await storeSecret({ ollama: "CORA_OLLAMA_API_KEY", orcarouter: "CORA_ORCAROUTER_API_KEY", typesafe: "CORA_TYPESAFE_API_KEY", soniox: "CORA_SONIOX_API_KEY", deepseek: "CORA_DEEPSEEK_API_KEY", martllm: "CORA_MARTLLM_API_KEY", mistral: "CORA_MISTRAL_API_KEY" }[provider], key); }
       catch { throw new HttpError(502, "impossibile salvare la chiave in modo sicuro"); }
       if (provider === "soniox") {
         voice.setKey(key);
@@ -1662,6 +1702,8 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       }
       if (provider === "ollama") llm.ollamaKey = key;
       else if (provider === "deepseek") llm.deepseek.key = key;
+      else if (provider === "martllm") llm.martllmKey = key;
+      else if (provider === "mistral") llm.mistralKey = key;
       else llm.routers.orcarouter.key = key;
       if (["ollama", "deepseek"].includes(provider)) subscriptions.usage.invalidate(`provider_${provider}`);
       llm.cache = { at: 0, models: [] };
@@ -1671,7 +1713,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
     if (path === "/api/credentials" && method === "POST") {
       if (!credentials) throw new HttpError(409, "impossibile conservare la chiave");
       const body = await readJson(req, 8192);
-      const provider = body.provider === "deepseek" ? "deepseek" : body.provider === "ollama" ? "ollama" : "";
+      const provider = HERMES_KEY_PROVIDERS.includes(body.provider) ? body.provider : "";
       if (!provider) throw new HttpError(400, "provider non valido");
       const secret = String(body.secret || "");
       let models;
@@ -1696,9 +1738,9 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
     }
     const hermesModelsMatch = /^\/api\/hermes\/models$/.exec(path);
     if (hermesModelsMatch && method === "GET") {
-      const backend = url.searchParams.get("backend") === "deepseek" ? "deepseek" : url.searchParams.get("backend") === "ollama" ? "ollama" : "";
+      const backend = HERMES_KEY_PROVIDERS.includes(url.searchParams.get("backend")) ? url.searchParams.get("backend") : "";
       if (!backend) throw new HttpError(400, "provider non valido");
-      const apiKey = backend === "ollama" ? llm.ollamaKey : llm.deepseek?.key;
+      const apiKey = llm.spaceKey(backend);
       if (!apiKey) throw new HttpError(409, "manca la chiave dello space");
       try { return send(res, 200, { models: await llm.listHermesKeyModels(backend, apiKey) }); }
       catch (error) { throw new HttpError(error.status || 400, error.message); }
@@ -2029,6 +2071,16 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
     }
 
 
+    // A fallback, like the agent's own model, may only run on an account or key the person connected.
+    const checkFallbackAccounts = (previous, body) => {
+      if (!Array.isArray(body.fallbacks)) return;
+      const kept = new Set((previous?.fallbacks || []).flatMap((entry) => [entry.subscriptionId, entry.credentialId]).filter(Boolean));
+      for (const entry of body.fallbacks) {
+        const subscriptionId = String(entry?.subscriptionId || ""), credentialId = String(entry?.credentialId || "");
+        if (knowledge?.ownerMemory && subscriptionId && !kept.has(subscriptionId) && store.subscription(subscriptionId)?.connectedBy?.id !== user.id) throw new HttpError(403, "Subscription privata.");
+        if (credentialId && !kept.has(credentialId) && store.credential(credentialId)?.connectedBy?.id !== user.id) throw new HttpError(403, "Chiave privata.");
+      }
+    };
     const checkCredentialChoice = (previous, body) => {
       const model = body.model !== undefined ? body.model : previous?.model || "";
       const credentialId = body.credentialId !== undefined ? String(body.credentialId || "") : previous?.credentialId || "";
@@ -2038,7 +2090,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       }
       const backend = modelKeyBackend(model);
       if (backend && !credentialId) {
-        const ready = backend === "ollama" ? Boolean(llm.ollamaKey) : Boolean(llm.deepseek?.key);
+        const ready = Boolean(llm.spaceKey(backend));
         if (!ready) throw new HttpError(400, "scegli una tua chiave oppure configura quella dello space");
       }
     };
@@ -2110,6 +2162,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       body.brainOwnerId = user.id;
       if (knowledge?.ownerMemory && body.subscriptionId && store.subscription(body.subscriptionId)?.connectedBy?.id !== user.id) throw new HttpError(403, "Subscription privata.");
       checkCredentialChoice(null, body);
+      checkFallbackAccounts(null, body);
       const agent = store.createAgent(body);
       bots?.sync();
       tgBots?.sync();
@@ -2135,6 +2188,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
         if (body.core !== undefined) checkAgentMemory(agent.id, user);
         if (knowledge?.ownerMemory && body.subscriptionId && body.subscriptionId !== agent.subscriptionId && store.subscription(body.subscriptionId)?.connectedBy?.id !== user.id) throw new HttpError(403, "Subscription privata.");
         checkCredentialChoice(agent, body);
+        checkFallbackAccounts(agent, body);
         if (agent.brainSource === "external") delete body.core;
         const updated = store.updateAgent(agent.id, body);
         bots?.envName(agent);
@@ -3130,6 +3184,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
     const shared = shares.match(req);
     if (shared) {
       try {
+        if (serverUpdates?.probation()) return send(res, 503, "Verifica dell’aggiornamento in corso.", { "Retry-After": "5" });
         return await shares.handle(req, res, shared);
       } catch (error) {
         activity({ type: "error", text: `link ${shared.label}: ${error.message}` });
@@ -3139,6 +3194,9 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       }
     }
     try {
+      if (serverUpdates?.probation() && url.pathname !== "/healthz") {
+        return send(res, 503, { error: "Verifica dell’aggiornamento in corso." }, { "Retry-After": "5" });
+      }
       const embedPath = /^\/embed\/([A-Za-z0-9_-]{24})(?:\/(state|messages|visitor|widget\.js))?$/.exec(url.pathname);
       if (embedPath) return await embedRoute(req, res, url, embedPath[1], embedPath[2] || "");
       const mailEvent = /^\/mail\/events\/(ag_[a-z0-9]+)\/([a-f0-9]{24})$/.exec(url.pathname);
@@ -3174,7 +3232,10 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
         if (origin && originHost(origin) !== req.headers.host) throw new HttpError(403, "cross-origin request");
       }
       if (foreignRequest(req, url.pathname)) throw new HttpError(403, "cross-site request");
-      if (url.pathname === "/healthz") return send(res, 200, "ok");
+      if (url.pathname === "/healthz") {
+        const { version, commit } = serverUpdates?.current || { version: VERSION };
+        return send(res, 200, "ok", { "X-Cora-Release-Version": version, ...(commit ? { "X-Cora-Release-Commit": commit } : {}) });
+      }
       moveLegacyCookie(req, res);
       if (url.pathname === "/auth/cloud" || url.pathname === "/auth/link") return signInFrom(req, res, url);
       if (url.pathname === "/auth/preview" && req.method === "GET" && previewWindow.enabled) return previewSignIn(req, res, url);
@@ -3212,7 +3273,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
           if (!forMeet) store.setValue("googleConnectorNotice", message);
         } catch { status = 400; message = forMeet ? "Collegamento Google Meet non riuscito. Riprova dalle impostazioni." : "Collegamento Google non riuscito o scaduto. Riprova da Connettori."; if (!forMeet) store.setValue("googleConnectorNotice", message); }
         const body = `<!doctype html><html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${status === 200 ? `<meta http-equiv="refresh" content="1;url=${back}">` : ""}<title>Google · Cora</title><style>${SEND_STYLE}</style></head><body><main>${SEND_MARK}<h1>Google</h1><p>${message}</p><a class="button" href="${back}">${forMeet ? "Torna a Google Meet" : "Torna a Connettori"}</a></main></body></html>`;
-        return send(res, status, body, { "Content-Type": "text/html; charset=utf-8", "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'", "Set-Cookie": `${name}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${config.insecureCookies ? "" : "; Secure"}` });
+        return send(res, status, body, { "Content-Type": "text/html; charset=utf-8", "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; font-src 'self'; base-uri 'none'; frame-ancestors 'none'", "Set-Cookie": `${name}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${config.insecureCookies ? "" : "; Secure"}` });
       }
       const oauthBack = url.pathname === "/connectors/microsoft/callback" ? [url.pathname, "outlook"] : /^\/connectors\/oauth\/([a-z][a-z0-9-]{1,40})\/callback$/.exec(url.pathname);
       if (oauthBack && keyConnectors && KEY_SERVICES[oauthBack[1]] && req.method === "GET") {
@@ -3224,7 +3285,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
         const escape = (text) => String(text).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
         const back = `/#/settings/connettori/${service}`;
         const body = `<!doctype html><html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${status === 200 ? `<meta http-equiv="refresh" content="1;url=${back}">` : ""}<title>${escape(title)} · Cora</title><style>${SEND_STYLE}</style></head><body><main>${SEND_MARK}<h1>${escape(title)}</h1><p>${escape(message)}</p><a class="button" href="${back}">Torna a Connettori</a></main></body></html>`;
-        return send(res, status, body, { "Content-Type": "text/html; charset=utf-8", "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'", "Set-Cookie": `${name}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${config.insecureCookies ? "" : "; Secure"}` });
+        return send(res, status, body, { "Content-Type": "text/html; charset=utf-8", "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; font-src 'self'; base-uri 'none'; frame-ancestors 'none'", "Set-Cookie": `${name}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${config.insecureCookies ? "" : "; Secure"}` });
       }
       if (url.pathname.startsWith("/github/") && github && (req.method === "GET" || req.method === "HEAD")) return await githubReturn(res, url);
       if (url.pathname.startsWith("/api/")) return await api(req, res, url);
@@ -3257,6 +3318,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       socket.end(`HTTP/1.1 ${status} ${text}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
     };
     try {
+      if (serverUpdates?.probation()) return reject(503, "Service Unavailable");
       if (shares.match(req)) return reject(404, "Not Found");
       if (!authed(req)) return reject(401, "Unauthorized");
       const origin = req.headers.origin;

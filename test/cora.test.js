@@ -17,6 +17,7 @@ import { startCora } from "../src/main.js";
 import { passKeys, signPass } from "../src/pass.js";
 import { Discord, LISTENING_INTENTS } from "../src/discord.js";
 import { loginLinkToken } from "../src/web.js";
+import { readJsonFile, updatePaths, writeJsonFile } from "../src/server-update-state.js";
 import { SHARED, Store } from "../src/store.js";
 import { encodePng, pngSize } from "../src/png.js";
 import { panelHarness } from "./panel.js";
@@ -3112,7 +3113,7 @@ describe("panel auth", () => {
     }
   });
 
-  test("opens Agents with skeletons, global usage above the roster and individual usage below", async () => {
+  test("opens Agents with skeletons, global usage above the roster and individual usage on request", async () => {
     const first = app.store.createAgent({ name: "Memoria", model: "ollama/test-model", enabled: false, tools: false });
     const second = app.store.createAgent({ name: "Pannello", model: "ollama/test-model", enabled: false, tools: false });
     for (const [agent, tokens] of [[first, 150], [second, 250]]) {
@@ -3133,17 +3134,29 @@ describe("panel auth", () => {
       assert.ok(panel.app.querySelectorAll(".loading-skeleton").length, "startup reserves space before the state arrives");
       assert.equal(panel.app.querySelector(".sk-quotas"), null, "startup reserves only the selected usage view");
       await boot;
-      assert.deepEqual(panel.app.querySelectorAll("h2").map((node) => node.textContent), ["Global usage", "Quotas and balances", "The agents", "Usage by agent"]);
+      assert.deepEqual(panel.app.querySelectorAll("h2").map((node) => node.textContent), ["Global usage", "Quotas and balances", "Usage by agent", "The agents"]);
       assert.equal(paths.filter((path) => path === "/api/usage").length, 1, "both panels share one request");
       assert.ok(panel.app.querySelector(".agent-roster").querySelector(".panel-actions").querySelector("a"), "creation belongs in the roster header");
       assert.doesNotMatch(panel.app.querySelector(".page-head").textContent, /on air|Nuovo agente|New agent/);
       assert.ok(!paths.some((path) => path.includes("/rooms/")), "opening the app never opens the lounge");
-      assert.equal(panel.app.querySelectorAll(".loading-skeleton").length, 3, "one chart skeleton globally and one per agent");
+      assert.equal(panel.app.querySelectorAll(".loading-skeleton").filter((node) => node.className.includes("sk-heat")).length, 3, "one chart skeleton globally and one per agent");
       usageReady.resolve();
       await waitFor(() => panel.app.querySelectorAll(".heat-block").length === 3);
       assert.equal(panel.app.querySelectorAll(".loading-skeleton").length, 0);
       assert.deepEqual(panel.app.querySelectorAll(".heat-total").map((node) => node.textContent), ["400 tokens", "150 tokens", "250 tokens"]);
       assert.equal(panel.app.querySelectorAll(".heat-head")[1].querySelector("b").textContent, "Memoria", "agent names are never translated");
+      const byAgent = panel.app.querySelector(".agent-usage"), openers = () => panel.app.querySelectorAll(".agent-usage-toggle");
+      assert.equal(byAgent.hidden, true, "individual usage waits for the button");
+      assert.equal(openers().length, 2, "the button sits in both views of the top panel");
+      assert.deepEqual(openers().map((button) => [button.textContent, button.getAttribute("aria-expanded"), button.getAttribute("aria-controls")]), [["By agent", "false", "agent-usage"], ["By agent", "false", "agent-usage"]]);
+      openers()[0].click();
+      assert.equal(byAgent.hidden, false);
+      assert.deepEqual(openers().map((button) => [button.getAttribute("aria-expanded"), button.getAttribute("title")]), [["true", "Hide usage by agent"], ["true", "Hide usage by agent"]]);
+      await panel.run("renderAgents()");
+      assert.equal(panel.app.querySelector(".agent-usage").hidden, false, "a live redraw keeps it open");
+      openers()[1].click();
+      assert.equal(panel.app.querySelector(".agent-usage").hidden, true);
+      assert.equal(openers()[0].getAttribute("aria-expanded"), "false");
       await panel.navigate("#/salotto");
       await waitFor(() => panel.app.querySelector(".chat-input"));
       assert.ok(paths.includes("/api/rooms/web/messages"), "the dedicated lounge still opens its history");
@@ -5086,6 +5099,61 @@ describe("talking with the agents", () => {
     await waitFor(() => discord.state.webhookPosts.some((item) => item.username === "Olga" && item.channelId === keyed), { what: "Olga working in the REF-93 thread" });
     await quiet();
     assert.ok(!discord.state.webhookPosts.some((item) => item.channelId === VOICE_THREAD && /REF-73|REF-93|domini/.test(item.content)), "nothing of the other jobs is written in the NOT-43 thread");
+  });
+
+  test("called into a call from a thread: its jobs stay there unless a key is said aloud, and the call is read there without being posted", async () => {
+    const FISCAL = "1599000000000000751";
+    const NOT43 = "1599000000000000741";
+    discord.dispatch("THREAD_CREATE", { id: NOT43, guild_id: GUILD, parent_id: CHANNEL, type: 11, name: "NOT-43 voce dal vivo" });
+    discord.dispatch("THREAD_CREATE", { id: FISCAL, guild_id: GUILD, parent_id: CHANNEL, type: 11, name: "Ricerca posizione fiscale sicura dal 2027" });
+    await sleep(150);
+    const prompts = [];
+    replies.set("Olga", (body) => { prompts.push(lastUserText(body)); return { content: "Ci lavoro." }; });
+    // The voice model wrote a key of its own into the task: the job stays where Olga was called from.
+    const stays = await app.orchestrator.fromCall({ agent: olga, channelId: FISCAL, fromOrigin: true, speakerId: OWNER, speakerName: "Sam", said: "Olga, confronta Srls e concordato", task: "NOT-101 Confrontare Srls e concordato per Sam", callName: "Cora voice" });
+    assert.equal(stays, FISCAL, "a key the person never said does not move the job");
+    await waitFor(() => discord.state.webhookPosts.some((item) => item.username === "Olga" && item.channelId === FISCAL), { what: "Olga working in the fiscal thread" });
+    await quiet();
+    assert.ok(!app.orchestrator.channels.list().some((place) => /NOT-101/.test(place.name || "")), "no NOT-101 thread is opened");
+    // Off the thread's words and without a key, it still stays: no thread of its own.
+    const offTopic = await app.orchestrator.fromCall({ agent: olga, channelId: FISCAL, fromOrigin: true, speakerId: OWNER, speakerName: "Sam", said: "Olga, guarda i domini", task: "Verificare i domini .it per musicfun", callName: "Cora voice" });
+    assert.equal(offTopic, FISCAL);
+    await waitFor(() => discord.state.webhookPosts.filter((item) => item.username === "Olga" && item.channelId === FISCAL).length >= 2, { what: "Olga working on the second job" });
+    await quiet();
+    // A key the person said aloud, as speech recognition writes it, sends it to that issue's thread.
+    const spoken = await app.orchestrator.fromCall({ agent: olga, channelId: FISCAL, fromOrigin: true, speakerId: OWNER, speakerName: "Sam", said: "Olga, questo mettilo su not 43", task: "Aggiungere il caso alla voce dal vivo", callName: "Cora voice" });
+    assert.equal(spoken, NOT43, "the issue named aloud");
+    await waitFor(() => discord.state.webhookPosts.some((item) => item.username === "Olga" && item.channelId === NOT43 && item.content === "Ci lavoro."), { what: "Olga in the NOT-43 thread" });
+    await quiet();
+
+    // The call's lines are read in the fiscal thread and never posted there; they survive a reload of its history.
+    const before = discord.state.webhookPosts.filter((item) => item.channelId === FISCAL).length;
+    const at = Date.now() - 5000;
+    await app.orchestrator.mirrorCall([FISCAL], [
+      { at, name: "Sam", userId: OWNER, agentId: null, text: "Olga, quanto era il limite del forfettario?" },
+      { at: at + 1000, name: "Olga", userId: null, agentId: olga.id, text: "Nel thread c'è scritto 85 mila." },
+    ], { callId: "v1:42", callName: "Cora voice", transcriptId: "web-t-000000000042", startedAt: at - 60000 });
+    assert.equal(discord.state.webhookPosts.filter((item) => item.channelId === FISCAL).length, before, "nothing of the call is posted on Discord");
+    const state = app.orchestrator.state(FISCAL);
+    state.loaded = false;
+    state.loading = null;
+    state.history = [];
+    state.seen = new Set();
+    await app.orchestrator.ensureHistory(state);
+    assert.deepEqual(state.history.filter((item) => item.call).map((item) => [item.authorName, item.content, item.passive]), [
+      ["Sam", "[in chiamata «Cora voice»] Olga, quanto era il limite del forfettario?", true],
+      ["Olga", "[in chiamata «Cora voice»] Nel thread c'è scritto 85 mila.", true],
+    ], "kept from the archive after a reload");
+    discord.say({ content: "@Olga, riprendi da quello che ci siamo detti in chiamata", channel: FISCAL });
+    await waitFor(() => prompts.some((text) => /riprendi da quello che ci siamo detti/.test(text)), { what: "Olga's written turn" });
+    await quiet();
+    const turn = prompts.findLast((text) => /riprendi da quello che ci siamo detti/.test(text));
+    assert.match(turn, /\[contesto passivo\]: \[in chiamata «Cora voice»\] Olga, quanto era il limite del forfettario\?/);
+    assert.match(turn, /\[contesto passivo\]: \[in chiamata «Cora voice»\] Nel thread c'è scritto 85 mila\./);
+    await app.orchestrator.mirrorCall([FISCAL], [], { callId: "v1:42", callName: "Cora voice", transcriptId: "web-t-000000000042", startedAt: at - 60000, ended: true, endedAt: at + 60000 });
+    const closing = await waitFor(() => discord.state.webhookPosts.find((item) => item.channelId === FISCAL && /^🎙️ Fine della chiamata «Cora voice», 2 min\./.test(item.content)), { what: "the end of the call in the thread" });
+    assert.equal(closing.username, "Cora");
+    await quiet();
   });
 
   test("a thread named after an issue keeps its topic: another thread's work is stopped and sent there, a question about it passes", async () => {
@@ -7114,6 +7182,20 @@ describe("talking with the agents", () => {
     assert.match(trace.error, /Billing or credits exhausted/);
   });
 
+  test("when the Hermes runtime prints only its bootstrap, the reported failure is the provider's reason", async (t) => {
+    await call("/api/state");
+    assert.equal((await call(`/api/agents/${olga.id}`, { method: "PUT", body: { model: "hermes/test-model" } })).status, 200);
+    t.after(() => call(`/api/agents/${olga.id}`, { method: "PUT", body: { model: "ollama/test-model" } }));
+    cli.set({ reply: "Mai detto.", hermesBroken: "HTTP 429: you have reached your monthly usage limit" });
+    discord.say({ content: "@Olga, come va?" });
+    await waitFor(() => posts("Olga").some((text) => text.includes("non riesco a rispondere")), { what: "Olga reporting the failure" });
+    await quiet();
+    assert.ok(!posts("Olga").some((text) => /Installing Python dependencies/i.test(text)), "the bootstrap is never posted as the agent's own words");
+    const trace = (await call(`/api/agents/${olga.id}/traces`)).data.find((item) => item.status === "error");
+    assert.match(trace.error, /429/);
+    assert.doesNotMatch(trace.error, /runtime failed to start/);
+  });
+
   test("when Hermes answers that the model gave it no content, the agent fails openly instead of saying that banner", async (t) => {
     await call("/api/state");
     assert.equal((await call(`/api/agents/${olga.id}`, { method: "PUT", body: { model: "hermes/test-model" } })).status, 200);
@@ -8112,7 +8194,10 @@ describe("what runs the models", () => {
     // Choosing one and saving sends only the brain's half of the agent.
     here.click();
     sections[1].click();
-    panel.app.querySelector("form").elements.effort.value = "high";
+    // test-model does not reason: the levels follow the model just picked, and there are none to choose.
+    const effort = panel.app.querySelector("form").elements.effort;
+    assert.equal(effort.disabled, true);
+    assert.match(panel.app.querySelector(".effort-note").textContent, /has no levels to choose/);
     sections[2].click();
     panel.app.querySelector("form").elements.tools.checked = true;
     sections[0].click();
@@ -8120,7 +8205,7 @@ describe("what runs the models", () => {
     const saveForm = panel.app.querySelector("form");
     saveForm.dispatch("submit");
     await waitFor(() => app.store.agent(agent.id).model === "ollama/test-model");
-    assert.equal(app.store.agent(agent.id).effort, "high");
+    assert.equal(app.store.agent(agent.id).effort, "", "a model without levels keeps none");
     assert.equal(app.store.agent(agent.id).tools, true);
     assert.equal(app.store.agent(agent.id).name, "Cervellone", "the profile is a different tab and a different save");
     await waitFor(() => panel.app.querySelector("form") !== saveForm);
@@ -11573,4 +11658,45 @@ test("harness panel update runs in the background, restarts, verifies and releas
   assert.equal(deepseek.state, "current");
   assert.equal(deepseek.previous, "0.2.1");
   assert.equal(deepseek.verifiedVersion, "0.2.2");
+});
+
+test("server update settings are owner-only and the selected mode persists on notseb", async (t) => {
+  const updateHome = tempHome();
+  const paths = updatePaths(updateHome);
+  mkdirSync(join(updateHome, "server-updates"));
+  const f = await knowledgeWorld({ home: updateHome, cloudSpace: "notseb" });
+  t.after(f.close);
+  const api = "/api/server-updates";
+  const installation = { root: "/unused/cora", port: 4370, timezone: "Europe/Rome" };
+  const latest = { version: "0.99.0", commit: "a".repeat(40), url: "https://github.com/digitaloracles/cora/releases/tag/v0.99.0", notes: "Future release" };
+  assert.equal((await f.request(f.alice, api)).status, 403);
+  assert.equal((await f.request(f.alice, api, { method: "POST", body: { action: "check" } })).status, 403);
+  assert.equal((await f.request(f.alice, api, { method: "PUT", body: { mode: "automatic" } })).status, 403);
+  assert.equal((await f.request(f.admin, api)).data.enabled, false);
+  writeJsonFile(paths.installation, installation);
+  assert.equal((await f.request(f.admin, api)).data.mode, "notify");
+  writeJsonFile(paths.installation, { ...installation, lockedMode: "notify" });
+  writeJsonFile(paths.policy, { mode: "automatic" });
+  writeJsonFile(paths.status, { latest });
+  const result = await f.request(f.admin, api);
+  assert.equal(result.status, 200);
+  assert.equal(result.data.mode, "notify");
+  assert.equal(result.data.available, true);
+  assert.deepEqual(result.data.latest, latest);
+  assert.equal(result.data.current.build, (await f.request(f.admin, "/api/state")).data.build);
+  assert.equal(result.data.current.version, (await fetch(f.base + "/healthz")).headers.get("x-cora-release-version"));
+  assert.equal((await f.request(f.admin, api, { method: "PUT", body: { mode: "invalid" } })).status, 400);
+  assert.equal(readJsonFile(paths.installation).lockedMode, "notify");
+  for (const mode of ["manual", "automatic", "notify"]) {
+    const updated = await f.request(f.admin, api, { method: "PUT", body: { mode } });
+    assert.equal(updated.status, 200);
+    assert.equal(updated.data.mode, mode);
+    assert.equal((await f.request(f.admin, api)).data.mode, mode);
+    assert.deepEqual(readJsonFile(paths.policy), { mode });
+  }
+  assert.deepEqual(readJsonFile(paths.installation), installation);
+  assert.equal((await f.request(f.admin, api, { method: "POST", body: { action: "install", version: latest.version, commit: "b".repeat(40) } })).status, 409);
+  assert.equal((await f.request(f.admin, api, { method: "POST", body: { action: "install", ...latest } })).status, 202);
+  assert.equal(readJsonFile(paths.request).commit, latest.commit);
+  assert.equal((await f.request(f.admin, api, { method: "POST", body: { action: "check" } })).status, 409);
 });

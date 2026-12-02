@@ -16,7 +16,7 @@ import { asksToStop } from "./brain.js";
 import { VOICE_MESSAGE, obfuscated } from "./discord.js";
 import { AUDIO_LIMIT_BYTES, VOICE_LANGUAGES, speechParts } from "./voice.js";
 import { imageMime } from "./images.js";
-import { issueKeys, sharesTopic, topicPlace } from "./thread-topics.js";
+import { issueKeys, sharesTopic, spokenKeys, topicPlace } from "./thread-topics.js";
 import { L, withPromptLanguage } from "./prompt-lang.js";
 
 const HUMAN_DEBOUNCE_MS = 1200;
@@ -35,7 +35,9 @@ const SLACK_SUBTYPES = new Set(["bot_message", "file_share", "me_message", "thre
 
 const isAudio = (type) => String(type || "").startsWith("audio/");
 const slackAudio = (file) => isAudio(file.mimetype) || file.subtype === "slack_audio" || file.media_display_type === "audio";
-const slackFileLabel = (file) => String(file.mimetype || "").startsWith("image/") ? "[immagine]" : slackAudio(file) ? "[messaggio vocale]" : `[allegato: ${file.name || "file"}]`;
+const slackClip = (file) => file.subtype === "slack_audio";
+const slackAudioLabel = (file) => slackClip(file) ? "[messaggio vocale]" : `[file audio: ${file.name || "audio"}]`;
+const slackFileLabel = (file) => String(file.mimetype || "").startsWith("image/") ? "[immagine]" : slackAudio(file) ? slackAudioLabel(file) : `[allegato: ${file.name || "file"}]`;
 const slackShares = (event) => (event.attachments || []).filter((item) => item?.is_share || item?.is_msg_unfurl);
 
 function normalize(text) {
@@ -535,10 +537,13 @@ export class Orchestrator {
             items.push(item);
           }
           if (blank) this.log({ type: "warning", channelId: state.id, text: `cronologia: Discord ha dato ${blank} messaggi senza testo, le parole vengono dall'archivio` });
+          // What was said in a voice call is never posted on Discord: the archive keeps it as the thread's context.
+          const listed = new Set(items.map((item) => item.id));
+          const calls = [...archived.values()].filter((item) => item.call?.id && !listed.has(item.id));
           const existing = state.history;
           state.history = [];
           state.seen = new Set();
-          for (const item of [...items, ...existing]) this.push(state, item);
+          for (const item of [...items, ...calls, ...existing]) this.push(state, item);
           state.history.sort((a, b) => a.at - b.at);
         })
         .catch((error) => this.log({ type: "error", channelId: state.id, text: `history: ${error.message}` }))
@@ -677,8 +682,10 @@ export class Orchestrator {
    * A voice message, heard: Fish writes down what was said (Soniox only where Fish is not
    * connected) and the agents read those words where the attachment was. The message is
    * marked as spoken, and a spoken message gets a spoken answer. With neither it stays an attachment.
+   * An audio file someone uploaded (a recording, a song) is not a voice message: it stays an
+   * attachment the agents can download, its words are added beside it, and the answer is written.
    */
-  async hear(state, item, { placeholder, filename, size = 0, read }) {
+  async hear(state, item, { placeholder, filename, size = 0, read, file = false }) {
     if (item.kind !== "owner" && item.kind !== "human") return;
     const ears = this.callVoice?.speaks ? this.callVoice : this.voice?.enabled ? this.voice : null;
     if (!ears) return;
@@ -690,23 +697,32 @@ export class Orchestrator {
       const heard = await ears.transcribe(audio, { filename, languages: this.languagesFor(state), reference: item.id });
       item.spokenIn = heard.language;
       const words = heard.text.length > TRANSCRIPT_LIMIT ? `${heard.text.slice(0, TRANSCRIPT_LIMIT)}…` : heard.text;
-      line = words ? `[messaggio vocale: «${words}»]` : "[messaggio vocale senza parole]";
+      if (file) line = words ? `[trascrizione del file audio: «${words}»]` : "[file audio senza parole]";
+      else line = words ? `[messaggio vocale: «${words}»]` : "[messaggio vocale senza parole]";
     } catch (error) {
-      this.log({ type: "error", channelId: state.id, text: `vocale: ${error.message}` });
-      line = `[messaggio vocale che non sono riuscito ad ascoltare: ${error.message.slice(0, 160)}]`;
+      this.log({ type: "error", channelId: state.id, text: `${file ? "file audio" : "vocale"}: ${error.message}` });
+      line = file
+        ? `[file audio che non sono riuscito a trascrivere: ${error.message.slice(0, 160)}]`
+        : `[messaggio vocale che non sono riuscito ad ascoltare: ${error.message.slice(0, 160)}]`;
+    }
+    if (file) {
+      delete item.spokenIn;
+      item.content = item.content.includes(placeholder) ? item.content.replace(placeholder, () => `${placeholder} ${line}`) : `${item.content} ${placeholder} ${line}`.trim();
+      return;
     }
     item.voice = true;
     item.content = item.content.includes(placeholder) ? item.content.replace(placeholder, () => line) : `${item.content} ${line}`.trim();
     item.replyMode = await this.brain.voiceReplyMode(item.content);
   }
 
-  /** A Discord voice message (or any audio file) in a message. */
+  /** A Discord voice message, or an audio file uploaded to a message. */
   async hearDiscord(state, item, raw) {
     const attachments = raw.attachments || [];
-    const audio = (raw.flags & VOICE_MESSAGE) ? attachments[0] : attachments.find((attachment) => isAudio(attachment.content_type));
+    const spoken = Boolean(raw.flags & VOICE_MESSAGE);
+    const audio = spoken ? attachments[0] : attachments.find((attachment) => isAudio(attachment.content_type));
     if (!audio?.url) return;
     await this.hear(state, item, {
-      placeholder: `[allegato: ${audio.filename} ${audio.url}]`, filename: audio.filename, size: audio.size,
+      placeholder: `[allegato: ${audio.filename} ${audio.url}]`, filename: audio.filename, size: audio.size, file: !spoken,
       read: async () => {
         const response = await fetch(audio.url, { signal: AbortSignal.timeout(30000) });
         return response.ok ? Buffer.from(await response.arrayBuffer()) : null;
@@ -972,7 +988,8 @@ export class Orchestrator {
     if (text) parts.push(text);
     if (message.photo) parts.push("[foto]");
     if (message.document) parts.push(`[allegato: ${message.document.file_name || "file"}]`);
-    if (message.voice || message.audio) parts.push("[messaggio vocale]");
+    if (message.voice) parts.push("[messaggio vocale]");
+    if (message.audio) parts.push(`[file audio: ${message.audio.file_name || "audio"}]`);
     if (message.video || message.video_note) parts.push("[video]");
     if (message.sticker) parts.push(`[sticker ${message.sticker.emoji || ""}]`.replace(" ]", "]"));
     if (message.location) parts.push(`[posizione: ${message.location.latitude}, ${message.location.longitude}]`);
@@ -1043,7 +1060,8 @@ export class Orchestrator {
     const audio = message.voice || message.audio;
     if (audio?.file_id) {
       await this.hear(state, item, {
-        placeholder: "[messaggio vocale]", filename: message.voice ? "voice.ogg" : audio.file_name || "audio.mp3", size: audio.file_size,
+        placeholder: message.voice ? "[messaggio vocale]" : `[file audio: ${audio.file_name || "audio"}]`,
+        filename: message.voice ? "voice.ogg" : audio.file_name || "audio.mp3", size: audio.file_size, file: !message.voice,
         read: () => client.download(audio.file_id, AUDIO_LIMIT_BYTES),
       });
     }
@@ -1252,7 +1270,7 @@ export class Orchestrator {
   async hearSlack(state, item, event, client) {
     const audio = (event.files || []).find(slackAudio);
     if (!audio) return;
-    await this.hear(state, item, { placeholder: "[messaggio vocale]", filename: audio.name || "audio.webm", size: audio.size, read: () => client.download(audio, AUDIO_LIMIT_BYTES) });
+    await this.hear(state, item, { placeholder: slackAudioLabel(audio), filename: audio.name || "audio.webm", size: audio.size, file: !slackClip(audio), read: () => client.download(audio, AUDIO_LIMIT_BYTES) });
   }
 
   /**
@@ -1564,18 +1582,21 @@ export class Orchestrator {
    * work belongs, while the call goes on. The thread of the issue it names, when the agent works there,
    * otherwise the conversation the agent was called into the call from. Returns where it went.
    */
-  async fromCall({ agent, from = null, channelId, callChannelId = "", speakerId, speakerName, said = "", task, callName = "" }) {
+  async fromCall({ agent, from = null, channelId, fromOrigin = false, callChannelId = "", speakerId, speakerName, said = "", task, callName = "" }) {
     if (!agent?.id || !task || !speakerId) throw new Error("nothing to hand over");
     const listens = (id) => this.agentsFor(id).some((candidate) => candidate.id === agent.id);
     // Where the agent was called from, else the voice channel's own chat when the agent works there.
     let target = [channelId, callChannelId].find((id) => id && transportOf(id) === "discord" && listens(id)) || "";
     if (!target) throw new Error(`${agent.name} does not work in the conversation of this call`);
     const words = `${task} ${said}`;
-    const keys = issueKeys(words);
     const map = this.brain.threadMap ? this.brain.threadMap(agent, target) : { topic: [], others: new Map() };
+    // Called from a thread, the job stays there: only an issue key the person said aloud sends it elsewhere,
+    // never one the voice model wrote into the task by itself (Seb, 1/12).
+    const called = Boolean(fromOrigin && target === channelId);
+    const keys = called ? spokenKeys(said, map) : issueKeys(words);
     // A thread keeps only its own topic: its issue, or without a key a word of its title. A channel keeps a job no thread claims.
     // An exact issue key goes to that issue's thread anywhere; a guess from words stays inside the same channel.
-    const belongs = keys.length ? keys.some((key) => map.topic.includes(key)) : !map.current || sharesTopic(words, map.current.name);
+    const belongs = keys.length ? keys.some((key) => map.topic.includes(key)) : called || !map.current || sharesTopic(words, map.current.name);
     if (!belongs || !map.current) {
       const here = this.channelMeta(target);
       const thread = keys.flatMap((key) => (map.owners || map.others).get(key) || []).find((candidate) => listens(candidate.id))
@@ -1681,6 +1702,46 @@ export class Orchestrator {
       else chunks.push(line.slice(0, 1900));
     }
     for (const chunk of chunks) await this.discord.post(channelId, { username: "Cora", content: chunk });
+  }
+
+  /**
+   * A call's lines in the threads its agents were called from, kept as passive context and never posted:
+   * the agent that works there in writing reads them. When the call ends, one line there says so, with the transcript's link.
+   */
+  async mirrorCall(channelIds, lines, { ended = false, callId = "", callName = "", transcriptId = "", startedAt = 0, endedAt = 0 } = {}) {
+    if (!callId) return;
+    const call = { id: callId, name: String(callName || "") };
+    const en = this.store.settings.language === "en";
+    const label = call.name || (en ? "voice" : "vocale");
+    for (const channelId of new Set(channelIds.filter(Boolean))) {
+      const state = this.state(channelId);
+      for (const line of lines) {
+        const text = String(line.text || "").replace(/\s+/g, " ").trim();
+        if (!text) continue;
+        const item = {
+          id: `vcall_${randomBytes(8).toString("hex")}`, at: Number(line.at) || Date.now(), authorId: line.agentId ? null : line.userId || null,
+          authorName: line.name, kind: line.agentId ? "agent" : this.isOwner(line.userId) ? "owner" : "human", agentId: line.agentId || null,
+          content: `[${en ? "on the call" : "in chiamata"} «${label}»] ${text}`, passive: true, call,
+        };
+        try {
+          this.store.appendArchive(channelId, item);
+        } catch (error) {
+          this.log({ type: "error", channelId, text: `voice: call line not archived (${error.message})` });
+          continue;
+        }
+        this.push(state, item);
+        if (isWebRoom(channelId)) this.emit({ type: "web-message", room: channelId, item });
+      }
+      if (state.loaded) state.history.sort((a, b) => a.at - b.at);
+      if (!ended) continue;
+      const minutes = startedAt ? Math.max(1, Math.round(((endedAt || Date.now()) - startedAt) / 60000)) : 0;
+      const link = transcriptId ? this.panelLink(channelId, `chat/${transcriptId}`) : "";
+      const closing = en
+        ? `🎙️ The call «${label}» is over${minutes ? `, ${minutes} min` : ""}. What was said is in this thread's context for its agents.${link ? ` Transcript: ${link}` : ""}`
+        : `🎙️ Fine della chiamata «${label}»${minutes ? `, ${minutes} min` : ""}. Quello che vi siete detti è nel contesto di questo thread per i suoi agenti.${link ? ` Trascrizione: ${link}` : ""}`;
+      await this.notice(channelId, closing)
+        .catch((error) => this.log({ type: "error", channelId, text: `voice: end of call not noted (${error.message})` }));
+    }
   }
 
   async notice(channelId, text) {

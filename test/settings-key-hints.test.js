@@ -7,7 +7,7 @@ test("settings key hints expose only a masked suffix to the owner and follow suc
   t.after(() => f.close());
   const owner = await f.request(f.admin, "/api/state");
   assert.equal(owner.status, 200);
-  assert.deepEqual(owner.data.keyHints, { ollama: "•••• ABCD", orcarouter: "•••• EFGH", soniox: "•••• IJKL", typesafe: "••••", deepseek: "" });
+  assert.deepEqual(owner.data.keyHints, { ollama: "•••• ABCD", orcarouter: "•••• EFGH", soniox: "•••• IJKL", typesafe: "••••", deepseek: "", martllm: "", mistral: "" });
   assert.doesNotMatch(JSON.stringify(owner.data), /synthetic-ollama|synthetic-router|synthetic-voice|tiny/);
   assert.deepEqual((await f.request(f.alice, "/api/state")).data.keyHints, {});
   assert.equal((await f.request(f.alice, "/api/providers/ollama/key", { method: "PUT", body: { key: "synthetic-denied-ZZZZ" } })).status, 403);

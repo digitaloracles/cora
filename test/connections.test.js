@@ -26,6 +26,8 @@ async function fixture(t, { storeSecret, harnesses = ["claude", "codex"] } = {})
     // Grok and Muse are not installed unless a test asks for them.
     grokBin: harnesses.includes("grok") ? identity.grok : "/missing/grok", museBin: harnesses.includes("muse") ? identity.muse : "/missing/muse",
     geminiBin: harnesses.includes("gemini") ? identity.gemini : "/missing/agy",
+    // A Vibe installed on this machine is not the fixture's: its real ~/.vibe account never leaks in.
+    mistralBin: "/missing/vibe",
     grokHome: join(home, "grok-home"),
     docker: fakeDocker().path, startBoxes: false, schedulerTickMs: 3600000, ownerInstructions: "/missing/instructions", sshAuthorizedKeys: "/missing/keys", storeSecret,
   });
@@ -284,16 +286,16 @@ test("an account says whose it is, and a member's new agent starts on the accoun
       return { ...before, keys, after: open(), active: items().filter((item) => item.className.includes("active")).map((item) => item.attributes["data-page"]) };
     })()`);
   })();
-  assert.deepEqual(connections.groups, ["Context", "Channels", "Connectors", "Intelligence", "Agents", "People", "General"], "the agents' context opens Settings");
-  assert.deepEqual(connections.ids.slice(0, 11), ["contesto", "discord", "telegram", "slack", "email", "connettori", "mcp", "app", "server", "claude", "codex"]);
+  assert.deepEqual(connections.groups, ["Channels", "Connectors", "Intelligence", "Agents", "People", "General"], "the agents' context lives in the Brain, not in Settings");
+  assert.deepEqual(connections.ids.slice(0, 10), ["discord", "telegram", "slack", "google-meet", "email", "connettori", "mcp", "app", "server", "claude"]);
   const firstKey = connections.ids.indexOf("chiavi-api");
   assert.ok(firstKey > connections.ids.indexOf("codex"));
   assert.equal(connections.ids.filter((id) => ["ollama", "orcarouter", "deepseek", "typesafe", "soniox"].includes(id)).length, 0);
-  assert.deepEqual(connections.ids.slice(firstKey + 1), ["regia", "modelli", "domini", "accesso", "ssh", "spazio", "cifratura", "controlli", "aspetto", "preferenze"], "agent permissions and GitHub apps live inside each agent; Domains stay with the agents, Spazio and Aspetto with general settings");
+  assert.deepEqual(connections.ids.slice(firstKey + 1), ["regia", "modelli", "domini", "accesso", "ssh", "spazio", "cifratura", "controlli", "aggiornamenti", "pulizia", "aspetto", "preferenze"], "agent permissions and GitHub apps live inside each agent; Domains stay with the agents, Spazio and Aspetto with general settings");
   assert.match(connections.codex, /ChatGPT \/ Codex2 accounts/, "the server's account and Sara's, both ready");
   assert.deepEqual([connections.open, connections.className], [["codex"], "rail open"]);
   assert.deepEqual([connections.after, connections.active], [["chiavi-api"], ["chiavi-api"]]);
-  assert.deepEqual(connections.keys, ["Ollama", "OrcaRouter", "DeepSeek", "TypeSafe", "Soniox"]);
+  assert.deepEqual(connections.keys, ["Ollama", "OrcaRouter", "DeepSeek", "MartLLM", "Mistral", "TypeSafe", "Soniox"]);
 
   // A harness's page lists every account it has, and "Add account" connects one more.
   const accounts = await (async () => {
@@ -403,6 +405,15 @@ test("Gemini connects through Google's manual authorization and keeps each subsc
   const { app, home, identity, request } = await fixture(t, { harnesses: ["claude", "codex", "gemini"] });
   assert.equal(app.store.residentSubscription("gemini"), null, "the machine's shared keyring is never borrowed");
   assert.equal((await request("/api/state")).data.providers.gemini, true);
+  // Before any account, the models Antigravity ships with, as Claude and Codex offer theirs: an agent's chip picks one at once.
+  const shipped = (await app.llm.listModels({ fresh: true })).filter((model) => model.provider === "gemini");
+  assert.deepEqual(shipped.map(({ id, label, efforts, defaultEffort, vision }) => ({ id, label, efforts, defaultEffort, vision })), [
+    { id: "gemini/gemini-4-neon", label: "Gemini 4 Neon", efforts: ["low", "medium", "high", "xhigh"], defaultEffort: "high", vision: true },
+    { id: "gemini/gemini-4-carbon", label: "Gemini 4 Carbon", efforts: ["low", "medium", "high"], defaultEffort: "high", vision: true },
+    { id: "gemini/gemini-4-hydrogen", label: "Gemini 4 Hydrogen", efforts: ["low", "medium", "high", "xhigh"], defaultEffort: "high", vision: true },
+    { id: "gemini/claude-opus-5-5", label: "Claude Opus 5.5", efforts: ["low", "medium", "high"], defaultEffort: "high", vision: true },
+    { id: "gemini/claude-sonnet-5-5", label: "Claude Sonnet 5.5", efforts: ["low", "medium", "high"], defaultEffort: "high", vision: true },
+  ]);
   const accounts = [];
   for (const label of ["Personal Gemini", "Other Gemini"]) {
     const created = await request("/api/subscriptions", { method: "POST", body: { provider: "gemini", label } });

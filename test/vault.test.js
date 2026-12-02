@@ -124,8 +124,21 @@ test("request and send pages: only their own page posts, a send opens its set nu
   assert.match(made.data.url, /^https:\/\/acme\.usecora\.test\/send\/r\//);
   const page = await fetch(`${base}${path}`, { headers: { "accept-language": "it" } });
   assert.equal(page.status, 200);
-  assert.match(await page.text(), /Owner ti chiede <b>ACME_FTP<\/b> \(FTP di Acme\)/);
+  const asked = await page.text();
+  assert.match(asked, /Owner ti chiede <b>ACME_FTP<\/b> \(FTP di Acme\)/);
+  assert.match(asked, /--bg:#fbfaf6/, "the page wears the panel's Cora theme");
+  assert.match(asked, /<link rel="icon" href="\/_cora\/icon\.svg"/);
   assert.match(page.headers.get("content-security-policy"), /default-src 'none'/);
+  assert.match(page.headers.get("content-security-policy"), /font-src 'self'; img-src 'self'/);
+  for (const [file, type] of [["/_cora/fonts/unbounded-600.woff2", "font/woff2"], ["/_cora/fonts/schibsted-grotesk.woff2", "font/woff2"], ["/_cora/icon.svg", "image/svg+xml"]]) {
+    const served = await fetch(`${base}${file}`);
+    assert.equal(served.status, 200, `${file} is there for the page, without signing in`);
+    assert.equal(served.headers.get("content-type"), type);
+  }
+  const back = await fetch(`${base}/connectors/oauth/linear/callback?state=fixture&code=fixture`);
+  assert.equal(back.status, 400, "a connector sign-in that went wrong comes back on a page of its own");
+  assert.match(await back.text(), /--bg:#fbfaf6/, "in the same Cora theme");
+  assert.match(back.headers.get("content-security-policy"), /font-src 'self'/, "whose fonts its policy lets in");
   const post = (headers, value = "ftp-fixture-value") => fetch(`${base}${path}`, { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded", ...headers }, body: new URLSearchParams({ value }).toString(), redirect: "manual" });
   assert.equal((await post({})).status, 403, "a post that says nothing about where it comes from is refused");
   assert.equal((await post({ Origin: "https://evil.test" })).status, 403);

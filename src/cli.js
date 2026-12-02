@@ -9,11 +9,13 @@ import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { connectorForTool } from "./connectors/index.js";
 import { geminiSettings } from "./gemini-profile.js";
+import { mistralCheckKey, mistralKey } from "./mistral-auth.js";
+import { removeTree } from "./remove-tree.js";
 import { codexCredentialStore } from "./harnesses.js";
 import { deepSeekUsage, emptyMeter, mergeMeter } from "./usage.js";
 
 export const MCP_SCRIPT = fileURLToPath(new URL("./mcp-server.js", import.meta.url));
-const SECRET_ENV = ["DISCORD_BOT_TOKEN", "TELEGRAM_BOT_TOKEN", "SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "OLLAMA_API_KEY", "ORCAROUTER_API_KEY", "TYPESAFE_API_KEY", "SONIOX_API_KEY", "FISH_AUDIO_API_KEY", "DEEPSEEK_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "CORA_ADMIN_PASSWORD", "CORA_SESSION_KEY", "CORA_VAULT_KEY", "CORA_MAIL_REGISTRATION_TOKEN", "VAPID_KEY", "BRAIN_DATABASE_URL", "CORA_BRAIN_DATABASE_URL", "CORO_BRAIN_DATABASE_URL"];
+const SECRET_ENV = ["DISCORD_BOT_TOKEN", "TELEGRAM_BOT_TOKEN", "SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "OLLAMA_API_KEY", "ORCAROUTER_API_KEY", "TYPESAFE_API_KEY", "SONIOX_API_KEY", "FISH_AUDIO_API_KEY", "DEEPSEEK_API_KEY", "MARTLLM_API_KEY", "MISTRAL_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "CORA_ADMIN_PASSWORD", "CORA_SESSION_KEY", "CORA_VAULT_KEY", "CORA_MAIL_REGISTRATION_TOKEN", "VAPID_KEY", "BRAIN_DATABASE_URL", "CORA_BRAIN_DATABASE_URL", "CORO_BRAIN_DATABASE_URL"];
 const CODEX_CORA_INSTRUCTIONS = [
   "You are running inside Cora. Codex's read-only sandbox protects the local CLI host; its native shell, filesystem editing and browser tools are disabled.",
   "The mcp__cora tools are provided by Cora separately. When available, mcp__cora.shell executes on the agent's own Linux desktop, where files can be written and authorized remote connectors can be called. The local host sandbox does not make those connectors read-only.",
@@ -131,7 +133,8 @@ function textSteps(onStep) {
 /** Antigravity drops the largest MCP tools past about 63 KB of schemas: stay under it. */
 const GEMINI_TOOLS_BUDGET = 60000;
 
-const GEMINI_THOUGHT_LEVELS = { low: "low", medium: "medium", high: "high", xhigh: "high", max: "high" };
+// Antigravity's thought_level values; which of them a model has, its catalog says (Cora clamps before the run).
+const GEMINI_THOUGHT_LEVELS = new Set(["low", "medium", "high", "xhigh"]);
 
 /**
  * Antigravity over ACP: the only mode that streams its thoughts. Each run gets its own
@@ -185,9 +188,8 @@ export async function runGemini({ bin, model, system, prompt, mcp, toolNames, wo
       });
       request(io, "session/set_model", { sessionId, modelId: model }, (error) => {
         if (error) return fail(io, error);
-        const level = GEMINI_THOUGHT_LEVELS[effort];
-        if (!level) return ask();
-        request(io, "session/set_config_option", { sessionId, configId: "thought_level", value: level }, () => ask());
+        if (!GEMINI_THOUGHT_LEVELS.has(effort)) return ask();
+        request(io, "session/set_config_option", { sessionId, configId: "thought_level", value: effort }, () => ask());
       });
     });
   });
@@ -247,6 +249,360 @@ export async function runGemini({ bin, model, system, prompt, mcp, toolNames, wo
   } finally { rmSync(directory, { recursive: true, force: true }); }
 }
 
+/** Qwen Code's own tools, every one off: an agent works with Cora's tools only. */
+const QWEN_BUILTIN_TOOLS = [
+  "exec", "edit", "write_file", "read_file", "zoom_image", "grep_search", "glob", "run_shell_command", "todo_write",
+  "save_memory", "manage_memory", "search_memory", "agent", "skill", "exit_plan_mode", "enter_plan_mode", "web_fetch",
+  "web_search", "image_gen", "list_directory", "lsp", "ask_user_question", "cron_create", "cron_list", "cron_delete",
+  "autofix_pr", "loop_wakeup", "create_sub_session", "list_agents", "task_stop", "task_create", "task_update", "task_list",
+  "team_create", "team_delete", "team_plan_approval", "request_shutdown", "send_message", "monitor", "notebook_edit",
+  "tool_call", "tool_search", "read_mcp_resource", "advisor", "enter_worktree", "exit_worktree", "workflow", "artifact",
+  "record_artifact", "record_source", "report_findings", "get_goal", "update_goal", "propose_goal", "display_image",
+  "omni_downsample_image", "omni_downscale_video", "omni_downsample_audio", "omni_extract_keyframes", "omni_extract_audio",
+  "omni_clip_video", "omni_convert_image", "omni_transcribe_audio", "omni_clip_image", "omni_clip_audio", "omni_caption_image",
+  "omni_caption_audio", "omni_ocr_image", "omni_understand_video_segments", "omni_recall_media_memory",
+];
+
+/** The levels a Qwen Code session takes in its reasoning_effort option; Cora's "off" is its "none". */
+const QWEN_EFFORTS = new Set(["none", "low", "medium", "high", "xhigh", "max"]);
+
+/**
+ * The settings of one Qwen Code run, given as the system settings, which win over the
+ * account's: Cora's MCP server with every tool declared up front (no tool search), the CLI's
+ * own tools, memory, skills and telemetry off.
+ */
+export function qwenSettings({ mcp = null, toolNames = [] } = {}) {
+  const tools = Boolean(mcp && toolNames.length);
+  return {
+    general: { enableAutoUpdate: false, chatRecording: false },
+    privacy: { usageStatisticsEnabled: false },
+    telemetry: { enabled: false },
+    memory: { enableAutoSkill: false },
+    tools: { disabled: QWEN_BUILTIN_TOOLS, toolSearch: { enabled: false } },
+    mcpServers: tools ? {
+      cora: { command: process.execPath, args: [MCP_SCRIPT], env: { CORA_BRIDGE_URL: mcp.url, CORA_BRIDGE_TOKEN: mcp.token }, includeTools: toolNames, trust: true, alwaysLoadTools: true },
+    } : {},
+    mcp: { allowed: ["cora"] },
+  };
+}
+
+/** Qwen's API refuses a request that declares more than 128 tools, with only "Internal error" to show for it. */
+export const QWEN_MAX_TOOLS = 128;
+
+/**
+ * The tools a Qwen turn declares: all of them when they fit, otherwise Cora's own first and then
+ * the connectors' in their order, up to the cap; `left` are the ones that did not fit.
+ */
+export function qwenTools(toolNames = [], max = QWEN_MAX_TOOLS) {
+  const names = [...new Set(toolNames)];
+  if (names.length <= max) return { names, left: [] };
+  const core = names.filter((name) => !connectorForTool(name));
+  const keep = new Set([...core.slice(0, max), ...names.filter((name) => connectorForTool(name)).slice(0, Math.max(0, max - core.length))]);
+  return { names: names.filter((name) => keep.has(name)), left: names.filter((name) => !keep.has(name)) };
+}
+
+/** A session's option values, flat: the model ids and the reasoning levels it offers. */
+const optionValues = (option) => (option?.options || []).flatMap((choice) => ("value" in choice ? [choice.value] : (choice.options || []).map((nested) => nested.value)));
+
+/** The session's value for a model id: Qwen Code names each one with its route, `qwen4-max(qwen-subscription)`. */
+export function qwenModelValue(option, model) {
+  const values = optionValues(option);
+  return values.find((value) => value === model) || values.find((value) => String(value).replace(/\([^()]*\)$/, "") === model) || "";
+}
+
+/**
+ * The plan and the reset Qwen Code reports when a turn is refused because the subscription's
+ * credits are used up (HTTP 402 insufficient_quota, passed on in the ACP error's data).
+ */
+export function qwenQuotaOf(value) {
+  if (!value || typeof value !== "object" || value.type !== "subscription_quota") return null;
+  const resetAt = Number.isInteger(value.resetAt) && value.resetAt > 0 && value.resetAt < 8.64e12 ? value.resetAt : null;
+  return { memberType: typeof value.memberType === "string" ? value.memberType.slice(0, 40) : "", resetsAt: resetAt ? new Date(resetAt * 1000).toISOString() : null };
+}
+
+/**
+ * Qwen Code over ACP, the way its IDEs drive it: the session says which models and which
+ * reasoning levels it has, and the turn streams its thoughts. Each run has a folder of its
+ * own with Cora's system prompt (QWEN_SYSTEM_MD) and settings; the account's home stays the
+ * login's, and an empty HOME keeps the owner's ~/.agents and ~/.qwen out.
+ */
+export async function runQwen({ bin, model, system, prompt, mcp, toolNames, workDir, timeoutMs, onStep, effort = "", authEnv, residentAuth = false, signal }) {
+  if (!authEnv || (!authEnv.QWEN_HOME && !residentAuth)) throw new Error("subscription da collegare");
+  const directory = join(workDir, `qwen-${randomBytes(6).toString("hex")}`);
+  const home = join(directory, "home");
+  mkdirSync(home, { recursive: true, mode: 0o700 });
+  const systemFile = join(directory, "system.md");
+  const settingsFile = join(directory, "settings.json");
+  const tools = qwenTools(mcp ? toolNames : []);
+  const missing = tools.left.length ? `\n\n## Strumenti non disponibili in questo turno\nQwen accetta al massimo ${QWEN_MAX_TOOLS} strumenti per richiesta: in questo turno non hai ${tools.left.join(", ")}. Se ti servono, dillo a chi te lo chiede.` : "";
+  writeFileSync(systemFile, `${system}${missing}`, { mode: 0o600 });
+  writeFileSync(settingsFile, JSON.stringify(qwenSettings({ mcp, toolNames: tools.names })), { mode: 0o600 });
+  const env = {
+    HOME: home, ...(authEnv.QWEN_HOME ? {} : { QWEN_HOME: join(homedir(), ".qwen") }),
+    QWEN_SYSTEM_MD: systemFile, QWEN_CODE_SYSTEM_SETTINGS_PATH: settingsFile,
+  };
+  const level = effort === "off" ? "none" : effort;
+  const texts = textSteps(onStep);
+  const pending = new Map();
+  let nextId = 0;
+  let fragment = "";
+  let thought = "";
+  let result = null;
+  let failure = "";
+  let quota = null;
+  const flushThought = () => {
+    if (thought.trim()) onStep?.({ type: "thinking", text: thought.trim() });
+    thought = "";
+  };
+  const request = (io, method, params, then) => {
+    nextId += 1;
+    pending.set(nextId, then);
+    io.write({ jsonrpc: "2.0", id: nextId, method, params });
+  };
+  const fail = (io, error) => {
+    // A failed request reaches ACP as "Internal error", with the API's own words in data.details.
+    const details = typeof error?.data?.details === "string" ? error.data.details.trim() : "";
+    failure = [String(error?.message || error || ""), details && !String(error?.message || "").includes(details) ? details : ""].filter(Boolean).join(": ");
+    quota = qwenQuotaOf(error?.data?.subscriptionQuota) || quota;
+    io.close();
+  };
+  const start = (io) => request(io, "initialize", { protocolVersion: 1, clientCapabilities: {} }, (error) => {
+    if (error) return fail(io, error);
+    request(io, "session/new", { cwd: directory, mcpServers: [] }, (error, session) => {
+      if (error) return fail(io, error);
+      const sessionId = session.sessionId;
+      const ask = () => request(io, "session/prompt", { sessionId, prompt: [{ type: "text", text: prompt }] }, (error, done) => {
+        if (error) return fail(io, error);
+        result = done || {};
+        io.close();
+      });
+      const reason = (options) => {
+        const option = (options || []).find((item) => item.id === "reasoning_effort");
+        if (!QWEN_EFFORTS.has(level) || !optionValues(option).includes(level)) return ask();
+        request(io, "session/set_config_option", { sessionId, configId: "reasoning_effort", value: level }, (error) => (error ? fail(io, error) : ask()));
+      };
+      const modelOption = (session.configOptions || []).find((item) => item.id === "model");
+      const value = qwenModelValue(modelOption, model);
+      if (!value) return fail(io, new Error(`model ${model} is not offered by this account`));
+      if (value === modelOption.currentValue) return reason(session.configOptions);
+      request(io, "session/set_config_option", { sessionId, configId: "model", value }, (error, changed) => (error ? fail(io, error) : reason(changed?.configOptions)));
+    });
+  });
+  const onLine = (line, io) => {
+    const message = JSON.parse(line);
+    if (message.method === "session/update") {
+      const update = message.params?.update || {};
+      const chunk = String(update.content?.text || "");
+      if (update.sessionUpdate === "agent_thought_chunk") thought += chunk;
+      else if (update.sessionUpdate === "agent_message_chunk") {
+        flushThought();
+        fragment += chunk;
+      } else if (update.sessionUpdate === "tool_call") {
+        flushThought();
+        if (fragment) { texts.text(fragment); fragment = ""; }
+        texts.flush();
+      }
+      return;
+    }
+    if (message.method === "session/request_permission") {
+      // Only Cora's own tools are ever let through.
+      const call = message.params?.toolCall || {};
+      const ours = /^mcp__cora__/.test(String(call._meta?.toolName || call.rawInput?.name || "")) || /\(cora MCP Server\)/.test(String(call.title || ""));
+      const options = message.params?.options || [];
+      const option = options.find((item) => String(item.kind).startsWith(ours ? "allow_once" : "reject")) || options.find((item) => String(item.kind).startsWith(ours ? "allow" : "reject"));
+      io.write({ jsonrpc: "2.0", id: message.id, result: { outcome: option ? { outcome: "selected", optionId: option.optionId } : { outcome: "cancelled" } } });
+      return;
+    }
+    if (message.method && message.id !== undefined) {
+      io.write({ jsonrpc: "2.0", id: message.id, error: { code: -32601, message: "not supported by Cora" } });
+      return;
+    }
+    const then = pending.get(message.id);
+    if (!then) return;
+    pending.delete(message.id);
+    then(message.error || null, message.result);
+  };
+  try {
+    const cli = nodeCli(bin);
+    const out = await run(cli.command, [...cli.args, "--acp"], { cwd: directory, timeoutMs, onLine, env, authEnv, signal, interactive: start });
+    signal?.throwIfAborted();
+    if (out.timedOut) throw cliFailure(`qwen: no answer within ${Math.round(timeoutMs / 1000)}s`, out);
+    flushThought();
+    const answer = fragment.trim();
+    if (!result || failure || !["end_turn", "max_tokens"].includes(result.stopReason)) {
+      if (/authentication required|use \/auth|not signed in|invalid qwen subscription credentials/i.test(`${failure} ${out.stderr}`)) throw new Error("qwen: not signed in, collega la subscription");
+      if (quota) throw Object.assign(new Error(`qwen: ${String(failure || "subscription credits used up").slice(0, 240)}`), { code: "QWEN_QUOTA_EXHAUSTED", quota });
+      throw cliFailure(`qwen: ${String(failure || out.stderr.trim().split("\n").filter(Boolean).pop() || "Qwen Code non ha completato la richiesta").slice(0, 240)}`, out);
+    }
+    texts.finish(answer);
+    const usage = result.usage || result._meta?.usage || {};
+    return { text: answer, usage: {
+      in: (Number(usage.inputTokens) || 0) + (Number(usage.cachedReadTokens) || 0),
+      out: Number(usage.outputTokens) || 0,
+    } };
+  } finally { rmSync(directory, { recursive: true, force: true }); }
+}
+
+/** The levels Mistral Vibe's --thinking takes; which of them a model has, its catalog says (Cora clamps before the run). */
+const MISTRAL_THINKING = new Set(["off", "low", "medium", "high", "xhigh", "max"]);
+// Vibe retries a refused request for five minutes: a plan that ran out reaches Cora's next model sooner.
+const MISTRAL_RETRY_SECONDS = 30;
+
+const MISTRAL_CORA_INSTRUCTIONS = [
+  "## Cora's tools in Mistral Vibe",
+  "Cora's tools are the `mcp_cora` group: call them in `run_typescript` as `tools.mcp_cora.<tool>(args)`, reading a tool's details with `search_tool_functions` first when you are unsure of its arguments. Vibe's own file, shell and skill tools are switched off in this turn: use Cora's.",
+].join("\n");
+
+/**
+ * The settings of one Mistral Vibe run ($VIBE_HOME/config.toml). Only Cora's tools are let
+ * through (`enabled_tools`): under the auto-approve policy a tool that is not let through is
+ * refused, so Vibe's own file, shell, process and skill tools never run, and its TypeScript
+ * sandbox has no file system, process or network of its own. Cora's MCP server runs over stdio:
+ * Vibe 3.2 sometimes hangs closing an HTTP MCP session at startup. Updates, telemetry,
+ * connectors, subagents, project context and the commit signature are off.
+ */
+export function mistralConfig({ mcp = null, toolNames = [], timeoutMs = 600000 } = {}) {
+  const tools = Boolean(mcp && toolNames.length);
+  const lines = [
+    "include_project_context = false",
+    "include_commit_signature = false",
+    "enable_update_checks = false",
+    "enable_auto_update = false",
+    "enable_telemetry = false",
+    "enable_notifications = false",
+    "enable_connectors = false",
+    "enable_subagents = false",
+    "enable_background_processes = false",
+    // Vibe looks for its own skills too: Cora's skills reach the agent as Cora's tools.
+    'disabled_skills = ["*"]',
+    `enable_mcp = ${tools}`,
+    'outside_workdir = "deny"',
+    'enabled_tools = ["cora_*"]',
+    `api_retry_max_elapsed_time = ${MISTRAL_RETRY_SECONDS}`,
+    "",
+    "[session_logging]",
+    "generate_titles = false",
+    "",
+    "[experiments]",
+    "enable = false",
+  ];
+  if (tools) {
+    lines.push(
+      "",
+      "[[mcp_servers]]",
+      'name = "cora"',
+      'transport = "stdio"',
+      `command = ${tomlString(process.execPath)}`,
+      `args = [${tomlString(MCP_SCRIPT)}]`,
+      "startup_timeout_sec = 60",
+      `tool_timeout_sec = ${Math.max(60, Math.ceil(timeoutMs / 1000))}`,
+      "",
+      "[mcp_servers.env]",
+      `CORA_BRIDGE_URL = ${tomlString(mcp.url)}`,
+      `CORA_BRIDGE_TOKEN = ${tomlString(mcp.token)}`,
+    );
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+/**
+ * Why a Vibe run stopped, from the report it writes on every exit (`export.json`): its outcome,
+ * the error's code and words, and the tokens it used.
+ */
+export function mistralReport(directory) {
+  try {
+    const report = JSON.parse(readFileSync(join(directory, "export.json"), "utf8"));
+    return report && typeof report === "object" ? report : null;
+  } catch { return null; }
+}
+
+/** The words of a failed Vibe run, in a form Cora's chain reads: a refused key is an account to sign in again. */
+export function mistralFailure(report, out) {
+  const code = String(report?.error?.code || "");
+  const message = String(report?.error?.message || "").trim() || out.stderr.trim().split("\n").filter((line) => line && !/^Settings in your config/.test(line)).pop() || `exit ${out.code}`;
+  if (code === "invalid_api_key" || code === "model_unauthorized") return `mistral: not signed in, collega la subscription (${message.slice(0, 200)})`;
+  if (code === "usage_limit") return `mistral: usage limit reached (${message.slice(0, 200)})`;
+  return `mistral: ${message.slice(0, 240)}`;
+}
+
+/**
+ * One agent turn on Mistral Vibe, one-shot in headless mode (`vibe --prompt-file … --output
+ * streaming`). Each turn has a Vibe home of its own, gone when the turn ends: its config.toml,
+ * Cora's system prompt in place of Vibe's use-case instructions, and the account's key linked
+ * from the account's home (`.env`, where Vibe keeps it). An empty HOME keeps the owner's ~/.vibe,
+ * ~/.agents and skills out. The stream gives Vibe's history entries as each one completes:
+ * reasoning, tool effects and messages; the report it leaves in --output-dir gives the usage and,
+ * on a failure, why.
+ */
+export async function runMistral({ bin, model, system, prompt, mcp, toolNames, workDir, timeoutMs, onStep, effort = "", authEnv, residentAuth = false, signal }) {
+  if (!authEnv || (!authEnv.VIBE_HOME && !residentAuth)) throw new Error("subscription da collegare");
+  const account = authEnv.VIBE_HOME || join(homedir(), ".vibe");
+  if (!mistralKey(account)) throw new Error("mistral: not signed in, collega la subscription");
+  const directory = join(workDir, `mistral-${randomBytes(6).toString("hex")}`);
+  const home = join(directory, "home");
+  const vibeHome = join(directory, "vibe");
+  const cwd = join(directory, "work");
+  const outDir = join(directory, "out");
+  for (const folder of [home, vibeHome, cwd, outDir]) mkdirSync(folder, { recursive: true, mode: 0o700 });
+  symlinkSync(join(account, ".env"), join(vibeHome, ".env"));
+  writeFileSync(join(vibeHome, "config.toml"), mistralConfig({ mcp, toolNames, timeoutMs }), { mode: 0o600 });
+  const tools = Boolean(mcp && toolNames.length);
+  writeFileSync(join(directory, "system.md"), tools ? `${system}\n\n${MISTRAL_CORA_INSTRUCTIONS}` : system, { mode: 0o600 });
+  writeFileSync(join(directory, "prompt.md"), prompt, { mode: 0o600 });
+  const args = [
+    "--prompt-file", join(directory, "prompt.md"), "--output", "streaming",
+    "--system-prompt-file", join(directory, "system.md"), "--model", model,
+    "--auto-approve", "--output-dir", outDir,
+    ...(MISTRAL_THINKING.has(effort) ? ["--thinking", effort] : []),
+  ];
+  const env = {
+    HOME: home, VIBE_HOME: vibeHome,
+    PYTHON_KEYRING_BACKEND: "keyring.backends.null.Keyring",
+    VIBE_ENABLE_TELEMETRY: "false", VIBE_ENABLE_UPDATE_CHECKS: "false", VIBE_ENABLE_AUTO_UPDATE: "false",
+  };
+  const texts = textSteps(onStep);
+  let answer = null;
+  const onLine = (line) => {
+    const entry = JSON.parse(line);
+    if (!entry || typeof entry !== "object" || (entry.outcome && entry.outcome.type !== "committed")) return;
+    if (entry.type === "reasoning") {
+      const text = String(entry.text || "").trim();
+      if (text) onStep?.({ type: "thinking", text });
+    } else if (entry.type === "effect") {
+      // What it wrote before reaching for a tool was its reasoning, not the answer.
+      if (answer !== null) { texts.text(answer); answer = null; }
+      texts.flush();
+    } else if (entry.type === "message" && entry.role === "assistant") {
+      const text = (Array.isArray(entry.content) ? entry.content : []).filter((part) => part?.type === "text").map((part) => String(part.text || "")).join("");
+      if (!text.trim()) return;
+      if (answer !== null) texts.text(answer);
+      answer = text;
+    }
+  };
+  try {
+    const out = await run(bin, args, { cwd, timeoutMs, onLine, env, authEnv, signal });
+    signal?.throwIfAborted();
+    if (out.timedOut) throw cliFailure(`mistral: no answer within ${Math.round(timeoutMs / 1000)}s`, out);
+    const report = mistralReport(outDir);
+    if (out.code !== 0 || (report && report.outcome !== "finished")) {
+      let words = mistralFailure(report, out);
+      // A refused key shows as "Unknown model": without the account's catalog Vibe knows only its built-in models.
+      if (report?.outcome === "usage_error" && /unknown model/i.test(words)) {
+        const refused = await mistralCheckKey(mistralKey(account)).then(() => false, (error) => error.code === "MISTRAL_AUTH");
+        if (refused) words = "mistral: not signed in, collega la subscription (Mistral non accetta la chiave dell'account)";
+      }
+      throw cliFailure(words, out);
+    }
+    if (answer === null) throw cliFailure("mistral: returned no content", out);
+    texts.finish(answer);
+    const usage = report?.usage || {};
+    return { text: answer.trim(), usage: { in: Number(usage.input_tokens) || 0, out: Number(usage.output_tokens) || 0 } };
+  } finally {
+    // The account's key is a link: removing the run's home leaves the account's file in place.
+    removeTree(directory);
+  }
+}
+
 /** One agent turn on Claude Code with the owner's subscription; cora's tools arrive over MCP. */
 export async function runClaude({ bin, model, system, prompt, mcp, toolNames, workDir, timeoutMs, onStep, effort = "", goal = "", authEnv, residentAuth = false, signal }) {
   if (!authEnv || (!authEnv.CLAUDE_CONFIG_DIR && !residentAuth)) throw new Error("subscription da collegare");
@@ -304,7 +660,11 @@ function messageStream(onStep) {
     },
     answer(name, out) {
       if (!data) throw cliFailure(`${name}: ${(out.stderr || out.stdout).trim().slice(-240) || `exit ${out.code}`}`, out);
-      if (data.is_error) throw new Error(`${name}: ${String(data.result || data.subtype || "error").slice(0, 240)}`);
+      if (data.is_error) {
+        // The CLI says why in `errors`; subtype alone ("error_during_execution") hides it.
+        const why = Array.isArray(data.errors) ? data.errors.join(" ").trim() : "";
+        throw new Error(`${name}: ${String(why || data.result || data.subtype || "error").slice(0, 240)}`);
+      }
       texts.finish(data.result);
       const used = data.usage || {};
       return {
@@ -428,7 +788,10 @@ function hermesSteps({ home, input, since, onStep }) {
  * call Cora's tools with that first turn's token. So `home` holds the configuration and each turn
  * runs on a copy of it of its own, whose gateway (and lock root) ends with the turn.
  */
-export async function runHermes({ bin, model, system, prompt, mcp, toolNames, workDir, timeoutMs, home, baseUrl, apiKey = "", vision = false, onStep, beforeTool, signal }) {
+// Hermes' --reasoning levels; its "none" is Pi's and dsh's "off".
+const HERMES_EFFORTS = new Set(["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]);
+
+export async function runHermes({ bin, model, system, prompt, mcp, toolNames, workDir, timeoutMs, home, baseUrl, apiKey = "", vision = false, effort = "", onStep, beforeTool, signal }) {
   mkdirSync(workDir, { recursive: true, mode: 0o700 });
   mkdirSync(home, { recursive: true, mode: 0o700 });
   const configFile = join(home, "config.yaml");
@@ -454,9 +817,11 @@ export async function runHermes({ bin, model, system, prompt, mcp, toolNames, wo
   const usageFile = join(workDir, `hermes-usage-${randomBytes(6).toString("hex")}.json`);
   // In one-shot mode an MCP server's toolset is named after the server, and -t is the complete list.
   let streamed = Buffer.byteLength(input, "utf8") >= 64 * 1024;
+  const level = effort === "off" ? "none" : effort;
+  const reasoning = HERMES_EFFORTS.has(level) ? ["--reasoning", level] : [];
   const args = () => streamed
-    ? ["chat", "--query-file", "-", "--quiet", "--oneshot", "-m", model, "--provider", "cora-endpoint", "--ignore-rules", "-t", tools ? "cora" : "clarify"]
-    : ["-z", input, "-m", model, "--provider", "cora-endpoint", "--ignore-rules", "-t", tools ? "cora" : "clarify", "--usage-file", usageFile];
+    ? ["chat", "--query-file", "-", "--quiet", "--oneshot", "-m", model, "--provider", "cora-endpoint", ...reasoning, "--ignore-rules", "-t", tools ? "cora" : "clarify"]
+    : ["-z", input, "-m", model, "--provider", "cora-endpoint", ...reasoning, "--ignore-rules", "-t", tools ? "cora" : "clarify", "--usage-file", usageFile];
   const env = { HERMES_HOME: turnHome, HERMES_GATEWAY_LOCK_DIR: join(turnHome, "gateway-locks"), CORA_MODEL_VISION: vision ? "1" : "0", ...(apiKey ? { CORA_ENDPOINT_KEY: apiKey } : {}), ...(tools ? { CORA_BRIDGE_URL: mcp.url, CORA_BRIDGE_TOKEN: mcp.token } : {}) };
   const steps = hermesSteps({ home: turnHome, input, since: Date.now() / 1000 - 5, onStep });
   const poll = onStep ? setInterval(() => steps.read(), 1000) : null;
@@ -489,8 +854,12 @@ export async function runHermes({ bin, model, system, prompt, mcp, toolNames, wo
     let report = {};
     try { report = JSON.parse(readFileSync(usageFile, "utf8")); } catch {}
     // A provider's refusal (no credits, a bad key) comes back as the answer with exit 0:
-    // the report says the run failed, and that text is never said in the agent's name.
-    if (report.failed === true) throw new Error(`hermes: ${text.slice(-240) || `${model} failed`}`);
+    // the report carries the real reason, and it is never said in the agent's name.
+    if (report.failed === true) throw new Error(`hermes: ${String(report.failure || text || `${model} failed`).slice(-240)}`);
+    // The runtime's own bootstrap (its Python environment) is not the model's answer.
+    if (/^ermes runtime|Installing Python dependencies/i.test(text)) {
+      throw new Error("hermes: runtime failed to start (its Python environment did not come up)");
+    }
     // Hermes exits 0 and prints a banner when the model gave it nothing: that is a
     // failed turn, never something to say in the agent's name.
     if (!text || NO_REPLY.test(text)) throw new Error(`hermes: ${model} returned no content`);
@@ -545,8 +914,8 @@ export const DSH_OFF = [
   "agent-instructions", "tool-goal", "mcp-resources", "session-title-llm",
   "session-persistence-jsonl", "session-projection-cache", "session-checkpoint-policy",
 ];
-// Cora's effort levels on DeepSeek's: "" leaves DeepSeek's default (high).
-const DSH_EFFORTS = { low: "low", medium: "high", high: "max" };
+// DeepSeek's own levels, as dsh's catalog names them: "" leaves dsh's default.
+const DSH_EFFORTS = new Set(["off", "low", "high", "max"]);
 
 /**
  * The overlay one dsh run boots with, on top of its headless profile. The system
@@ -559,7 +928,7 @@ export function dshPatch({ model, effort = "", mcp = false, workDir }) {
     "  config:",
     "    provider: deepseek-official",
     `    model: ${JSON.stringify(model)}`,
-    ...(DSH_EFFORTS[effort] ? [`    reasoningEffort: ${DSH_EFFORTS[effort]}`] : []),
+    ...(DSH_EFFORTS.has(effort) ? [`    reasoningEffort: ${effort}`] : []),
     "- id: system-prompt",
     "  config:",
     "    personaPrefix: You are an agent of Cora, running on the {{model}} model through DeepSeek Harness.",
@@ -943,6 +1312,22 @@ export function kimiFirstStepTools(runHome) {
   return first ? Number(first[1]) : null;
 }
 
+/**
+ * The failure Kimi Code wrote in its own session log. Its last stderr line is only
+ * "See log: /…", which hides the reason (a 429, a quota, a dead model) from Cora's chain.
+ */
+export function kimiLastFailure(runHome) {
+  const sessions = join(runHome, "sessions");
+  let text = "";
+  try {
+    for (const workspace of readdirSync(sessions)) for (const session of readdirSync(join(sessions, workspace))) {
+      try { text += readFileSync(join(sessions, workspace, session, "logs", "kimi-code.log"), "utf8"); } catch {}
+    }
+  } catch { return ""; }
+  const line = text.split("\n").filter((item) => /\bllm request failed\b|\bERROR\b/.test(item)).pop() || "";
+  return line.replace(/^\S+\s+/, "").trim();
+}
+
 // Kimi Code 2.6 sometimes starts a turn before it has attached a user-level MCP server's
 // tools (its session baseline is frozen without them): such a turn ran with no tool at all,
 // so it is started again, in a new home, before its answer counts.
@@ -955,18 +1340,20 @@ const KIMI_TOOL_ATTEMPTS = 3;
  * token is the account's for every later turn and parallel turns refresh under the same lock.
  * An empty HOME keeps the owner's ~/.agents (instructions, skills, agents) out.
  */
-export async function runKimi({ bin, model, system, prompt, mcp, toolNames, workDir, timeoutMs, onStep, authEnv, residentAuth = false, signal }) {
+const KIMI_EFFORTS = new Set(["low", "medium", "high", "max"]);
+
+export async function runKimi({ bin, model, system, prompt, mcp, toolNames, workDir, timeoutMs, onStep, effort = "", authEnv, residentAuth = false, signal }) {
   if (!authEnv || (!authEnv.KIMI_CODE_HOME && !residentAuth)) throw new Error("subscription da collegare");
   const tools = Boolean(mcp && toolNames.length);
   for (let attempt = 1; ; attempt += 1) {
-    const result = await kimiAttempt({ bin, model, system, prompt, mcp, tools, workDir, timeoutMs, onStep, authEnv, signal });
+    const result = await kimiAttempt({ bin, model, system, prompt, mcp, tools, workDir, timeoutMs, onStep, effort, authEnv, signal });
     if (!tools || result.toolCount !== 0) return { text: result.text, usage: { in: 0, out: 0 } };
     if (attempt >= KIMI_TOOL_ATTEMPTS) throw new Error("kimi: Cora's tools did not load in Kimi Code");
     onStep?.({ type: "note", text: "Kimi Code è partito senza gli strumenti di Cora: riparto il turno." });
   }
 }
 
-async function kimiAttempt({ bin, model, system, prompt, mcp, tools, workDir, timeoutMs, onStep, authEnv, signal }) {
+async function kimiAttempt({ bin, model, system, prompt, mcp, tools, workDir, timeoutMs, onStep, effort = "", authEnv, signal }) {
   const account = authEnv.KIMI_CODE_HOME || join(homedir(), ".kimi-code");
   const id = randomBytes(6).toString("hex");
   const runHome = join(workDir, `kimi-${id}`);
@@ -986,6 +1373,8 @@ async function kimiAttempt({ bin, model, system, prompt, mcp, tools, workDir, ti
     HOME: empty, KIMI_CODE_HOME: runHome, KIMI_DISABLE_TELEMETRY: "1", KIMI_CODE_NO_AUTO_UPDATE: "1",
     KIMI_CODE_WATCH: "0", KIMI_CODE_BUILTIN_PRODUCT_SKILLS: "0", KIMI_CODE_GLOBAL_SEARCH: "0",
     CORA_BRIDGE_URL: tools ? mcp.url : "", CORA_BRIDGE_TOKEN: tools ? mcp.token : "",
+    // Kimi Code reads the level from its environment; which ones a model has, /models says.
+    ...(KIMI_EFFORTS.has(effort) ? { KIMI_MODEL_THINKING_EFFORT: effort } : {}),
   };
   // Steps wait until the attempt is known to have had its tools: a toolless attempt's words are dropped.
   const held = [];
@@ -1016,7 +1405,8 @@ async function kimiAttempt({ bin, model, system, prompt, mcp, tools, workDir, ti
     if (toolCount === 0 && !out.timedOut) return { text: "", toolCount };
     if (out.timedOut) throw cliFailure(`kimi: no answer within ${Math.round(timeoutMs / 1000)}s`, out);
     if (out.code !== 0 || failure) {
-      const reason = failure || out.stderr.trim().split("\n").filter(Boolean).pop() || `exit ${out.code}`;
+      const reported = failure || out.stderr.trim().split("\n").filter(Boolean).pop() || `exit ${out.code}`;
+      const reason = kimiLastFailure(runHome) || reported;
       throw cliFailure(`kimi: ${reason.slice(0, 240)}`, out);
     }
     if (answer === null) throw cliFailure("kimi: returned no content", out);
@@ -1032,7 +1422,7 @@ async function kimiAttempt({ bin, model, system, prompt, mcp, tools, workDir, ti
 }
 
 /** Pi's thinking levels for Cora's efforts. */
-const PI_THINKING = { low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: "max" };
+const PI_THINKING = { off: "off", none: "off", minimal: "minimal", low: "low", medium: "medium", high: "high", xhigh: "xhigh", max: "max" };
 
 /**
  * Pi's agent dir for one run: Cora's MCP server with its tools declared to the model, no

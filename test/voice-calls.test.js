@@ -91,7 +91,7 @@ class FakeTts extends EventEmitter {
   abort() { this.aborted = true; }
 }
 
-function setup({ replies = {}, agentChain = 6, dispatch = null, listenGapMs, now, context = null, transcript = null } = {}) {
+function setup({ replies = {}, agentChain = 6, dispatch = null, listenGapMs, now, context = null, transcript = null, origin = null } = {}) {
   const people = [{ userId: SEB, name: "Seb", bot: false }];
   const members = () => [...people, ...[...calls.calls.values()].flatMap((call) => [...call.members.values()].map((member) => ({ userId: member.userId, name: member.agent.name, bot: true })))];
   const clients = { [radix.id]: fakeClient("bot-radix", members), [ada.id]: fakeClient("bot-ada", members) };
@@ -111,7 +111,7 @@ function setup({ replies = {}, agentChain = 6, dispatch = null, listenGapMs, now
   const calls = new VoiceCalls({
     store: { settings: { defaultModel: "ollama/fast" }, agents: () => [radix, ada] }, bots: { client: (id) => clients[id] || null }, llm, fish, agentChain, dispatch,
     log: (entry) => log.push(entry), makeLink: (options) => { const link = new FakeLink(options); links.push(link); return link; },
-    listenGapMs, now, context, transcript,
+    listenGapMs, now, context, transcript, origin,
   });
   return { calls, fish, llm, asked, links, log, people, clients };
 }
@@ -800,4 +800,68 @@ test("voice calls: a voice Fish makes quieter is raised to the others' loudness,
   const out = Buffer.concat([louder(pcm.subarray(0, 3)), louder(pcm.subarray(3))]);
   assert.equal(out.length, 6);
   assert.deepEqual([out.readInt16LE(0), out.readInt16LE(2), out.readInt16LE(4)], [Math.round(1000 * quiet.gain), -32768, 32767]);
+});
+
+test("voice calls: called from a thread, the agent hears that thread, says only numbers written there, keeps jobs there and writes the call back there", async (t) => {
+  const loads = [];
+  const origin = async (agent, channelId, options) => {
+    loads.push({ agent: agent.id, channelId, ...options });
+    return "«Ricerca posizione fiscale sicura dal 2027»:\n[11:52] Seb ★: Srls dal 1° gennaio o ditta + concordato?\n[11:53] Tu (Radix): Nel 2027 il forfettario non è possibile: gli incassi 2026 arrivano a 93,5k.";
+  };
+  const mirrored = [];
+  const transcript = {
+    open: async () => "web-t-vocale",
+    write: async () => {},
+    mirror: async (channelIds, lines, options) => { mirrored.push({ channelIds, lines, options }); },
+  };
+  const jobs = [];
+  const { calls, fish, links, asked } = setup({ origin, transcript, dispatch: async (work) => { jobs.push(work); return work.channelId; }, replies: { Radix: "Nel thread ho scritto che nel 2027 non si può. Lo verifico e te lo scrivo.\nLAVORO: NOT-101 Confrontare Srls e concordato per Seb" } });
+  t.after(() => calls.stop());
+  await calls.join(radix, { channelId: VOICE, origin: "fiscale" });
+  const call = calls.calls.get(VOICE);
+  await until(() => loads.length === 1, "the origin thread loaded on joining");
+  assert.deepEqual(loads[0], { agent: "ag_radix", channelId: "fiscale", callId: `${VOICE}:${call.startedAt}` }, "the thread it was called from, without the lines of this call");
+  links[0].emit("audio", SEB, speech16(8000));
+  await until(() => fish.stts.length === 1, "Seb's stream");
+  fish.stts[0].emit("committed", { text: "Radix, quindi conviene il forfettario?", user_turn: true });
+  await until(() => asked.length === 1, "Radix answering");
+  const system = asked[0].system;
+  assert.match(system, /## Il thread da cui ti hanno chiamato\n[^\n]*vale il thread:\n«Ricerca posizione fiscale sicura dal 2027»:\n[\s\S]*Tu \(Radix\): Nel 2027 il forfettario non è possibile: gli incassi 2026 arrivano a 93,5k\./, "its own written answers are in the call");
+  assert.ok(system.indexOf("## Il thread da cui ti hanno chiamato") < system.indexOf("## Ora"), "the thread comes before the call's rules");
+  assert.match(system, /A voce dai numeri, cifre, importi, date e fatti solo se sono scritti nel thread da cui ti hanno chiamato o in quello che sai qui, con le stesse parole: non stimarli, non calcolarli e non ricordarli a memoria\. Se non li trovi scritti, di' «lo verifico e te lo scrivo» e aggiungi la riga «LAVORO:» con la domanda\./);
+  assert.match(system, /Il lavoro resta nel thread da cui ti hanno chiamato: metti la sigla di una issue \(es\. NOT-43, REF-73\) solo se la persona l'ha detta a voce/);
+  assert.doesNotMatch(system, /sempre con la sigla della issue/);
+  await until(() => jobs.length === 1, "the job handed over");
+  assert.equal(jobs[0].channelId, "fiscale", "the job goes to the thread it was called from");
+  assert.equal(jobs[0].fromOrigin, true, "Cora is told it came from that thread, so a key the model wrote does not move it");
+  assert.equal(jobs[0].said, "Radix, quindi conviene il forfettario?");
+  await calls.leave(radix);
+  await until(() => mirrored.some((entry) => entry.options.ended), "the call's end in the origin thread");
+  assert.ok(mirrored.every((entry) => entry.channelIds.length === 1 && entry.channelIds[0] === "fiscale"));
+  assert.deepEqual(mirrored.flatMap((entry) => entry.lines).map((line) => [line.name, line.text]), [
+    ["Seb", "Radix, quindi conviene il forfettario?"],
+    ["Radix", "Nel thread ho scritto che nel 2027 non si può. Lo verifico e te lo scrivo."],
+  ], "the lines said, never the LAVORO line");
+  const end = mirrored.find((entry) => entry.options.ended).options;
+  assert.equal(end.transcriptId, "web-t-vocale", "the end links the panel transcript");
+  assert.equal(end.callId, `${VOICE}:${call.startedAt}`);
+  assert.equal(end.callName, "General");
+  assert.equal(mirrored.filter((entry) => entry.options.ended).length, 1, "ended once");
+});
+
+test("voice calls: joined without a thread, the prompt has no origin and jobs still carry their issue key", async (t) => {
+  const mirrored = [];
+  const { calls, fish, links, asked } = setup({ origin: async () => "ORIGINE-SENZA-THREAD", transcript: { open: async () => "web-t-vocale", write: async () => {}, mirror: async (...args) => mirrored.push(args) }, dispatch: async () => "x", replies: { Radix: "Ci sono." } });
+  t.after(() => calls.stop());
+  await calls.join(radix, { channelId: VOICE });
+  links[0].emit("audio", SEB, speech16(8000));
+  await until(() => fish.stts.length === 1, "Seb's stream");
+  fish.stts[0].emit("committed", { text: "Radix, ci sei?", user_turn: true });
+  await until(() => asked.length === 1, "Radix answering");
+  assert.doesNotMatch(asked[0].system, /## Il thread da cui ti hanno chiamato|ORIGINE-SENZA-THREAD/);
+  assert.match(asked[0].system, /Metti la sigla della issue a cui si riferisce, se ne ha una/);
+  assert.match(asked[0].system, /A voce dai numeri, cifre, importi, date e fatti solo se sono scritti in quello che sai qui/);
+  await calls.leave(radix);
+  await wait(30);
+  assert.deepEqual(mirrored, [], "no origin, nothing written back");
 });
