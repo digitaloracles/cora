@@ -343,3 +343,35 @@ test("a cloud model the local Ollama proxies is Ollama Cloud's, and DeepSeek Har
   assert.ok(short && short.usable !== false && !short.reason, "Hermes's 64K floor is not dsh's");
   assert.deepEqual([byId.get("deepseek/martllm/vendor/sold-out")?.usable, byId.get("deepseek/martllm/vendor/sold-out")?.reason], [false, "MartLLM non lo offre in questo momento"]);
 });
+
+test("on Mistral, Hermes's 64K floor stays Hermes's own: DeepSeek Harness offers a model under it", async (t) => {
+  const mistral = await keyedApi(["sk-mistral-SPACE"], [
+    { id: "deepseek-v4-1-flash-1017", name: "deepseek-v4-1-flash-1017", capabilities: { completion_chat: true, function_calling: true }, max_context_length: 1048576 },
+    { id: "mistral-saba-latest", name: "mistral-saba-2502", aliases: ["mistral-saba-2502"], capabilities: { completion_chat: true, function_calling: true }, max_context_length: 32768 },
+  ]);
+  const ollama = http.createServer((req, res) => {
+    const path = new URL(req.url, "http://x").pathname;
+    const body = path === "/api/version" ? { version: "0.40.19" } : path === "/api/tags" || path === "/api/ps" ? { models: [] } : null;
+    res.writeHead(body ? 200 : 404, { "Content-Type": "application/json" });
+    res.end(JSON.stringify(body || {}));
+  });
+  await new Promise((resolve) => ollama.listen(0, "127.0.0.1", resolve));
+  t.after(() => Promise.all([mistral.close(), new Promise((resolve) => ollama.close(resolve))]));
+  const ollamaUrl = `http://127.0.0.1:${ollama.address().port}`;
+  const bins = mkdtempSync(join(tmpdir(), "cora-dsh-"));
+  for (const bin of ["dsh", "hermes"]) writeFileSync(join(bins, bin), "");
+  const llm = new LLM({ ollamaUrl, ollamaKey: "", deepseekBin: join(bins, "dsh"), deepseekKey: "", hermesBin: join(bins, "hermes"), hermesBaseUrl: `${ollamaUrl}/v1`,
+    mistralKey: "sk-mistral-SPACE", martllmKey: "", hermesEnds: { mistral: mistral.end },
+    claudeBin: "/missing/claude", codexBin: "/missing/codex", piBin: "/missing/pi", cliWorkDir: bins, bridge: null });
+  const models = await llm.listModels({ fresh: true });
+  const byId = new Map(models.map((model) => [model.id, model]));
+
+  const short = byId.get("deepseek/mistral/mistral-saba-latest");
+  assert.ok(short && short.usable !== false && !short.reason, "a Mistral model under 64K is offered to DeepSeek Harness");
+  assert.equal(short.context, 32768);
+  assert.equal(models.filter((model) => dshPlace(model.id) === "mistral")[0].id, "deepseek/mistral/deepseek-v4-1-flash-1017", "DeepSeek's own first");
+  assert.ok(byId.has("hermes/mistral/deepseek-v4-1-flash-1017"));
+  assert.ok(!byId.has("hermes/mistral/mistral-saba-latest"), "Hermes still turns it away");
+  assert.deepEqual((await llm.listHermesKeyModels("mistral", "sk-mistral-SPACE")).map((model) => model.name), ["deepseek-v4-1-flash-1017"],
+    "a key's list for Hermes keeps the floor");
+});

@@ -670,10 +670,11 @@ export class LLM {
   }
 
   /**
-   * Models a person's key, or the space key, can actually run on Ollama Cloud, DeepSeek or MartLLM.
+   * Models a person's key, or the space key, can actually run on Ollama Cloud, DeepSeek, MartLLM or Mistral;
+   * on Mistral, with at least `minContext` tokens, Hermes's floor unless asked otherwise.
    * A refused key throws; the value itself never comes back.
    */
-  async listHermesKeyModels(backend, apiKey) {
+  async listHermesKeyModels(backend, apiKey, { minContext = HERMES_MIN_CONTEXT } = {}) {
     const end = this.hermesEnds[backend];
     if (!end || !apiKey) throw Object.assign(new Error("chiave API mancante"), { status: 400 });
     const name = HERMES_KEY_LABELS[backend] || backend;
@@ -703,7 +704,7 @@ export class LLM {
     const data = await response.json().catch(() => ({}));
     if (backend === "martllm") return martllmChatModels(data);
     // Mistral lists every model with its capabilities: the chat models that call tools, one row each.
-    if (backend === "mistral") return mistralKeyModels(data, { minContext: HERMES_MIN_CONTEXT }).map(({ name, label, vision, context }) => ({ name, label, vision, ...(context ? { context } : {}) }));
+    if (backend === "mistral") return mistralKeyModels(data, { minContext }).map(({ name, label, vision, context }) => ({ name, label, vision, ...(context ? { context } : {}) }));
     if (backend === "deepseek") {
       const ids = (data.data || []).map((model) => model.id).filter(Boolean);
       const names = ids.length ? ids : DEEPSEEK_MODELS.map((model) => model.name);
@@ -867,7 +868,7 @@ export class LLM {
     // MartLLM and Mistral answer once for Hermes and DeepSeek Harness alike.
     const once = (fn) => { let asked = null; return () => (asked ||= fn()); };
     const martllmListed = once(() => (this.martllmKey ? this.listHermesKeyModels("martllm", this.martllmKey).catch(() => []) : Promise.resolve([])));
-    const mistralListed = once(() => (this.mistralKey ? this.listHermesKeyModels("mistral", this.mistralKey).catch(() => MISTRAL_CATALOG) : Promise.resolve(MISTRAL_CATALOG)));
+    const mistralListed = once(() => (this.mistralKey ? this.listHermesKeyModels("mistral", this.mistralKey, { minContext: 0 }).catch(() => MISTRAL_CATALOG) : Promise.resolve(MISTRAL_CATALOG)));
     // Hermes drives any OpenAI-compatible endpoint, so every cloud model Cora can reach is
     // one Hermes can run too. Ollama Cloud answers through the local Ollama under its cloud
     // name; a router answers at its own address, which the id carries as a first segment.
@@ -910,7 +911,7 @@ export class LLM {
       // Mistral's models with tools: the ones the space key lists, else Mistral's own families.
       for (const model of await mistralListed()) {
         const id = `hermes/mistral/${model.name}`;
-        if (seen.has(id)) continue;
+        if (seen.has(id) || (model.context && model.context < HERMES_MIN_CONTEXT)) continue;
         seen.add(id);
         models.push({ id, provider: "hermes", label: model.label, via: "Mistral", backend: "mistral", local: false, tools: true, vision: Boolean(model.vision), thinking: false });
       }
@@ -939,7 +940,7 @@ export class LLM {
         const name = splitModel(model.id).name;
         if (!/^argo-/i.test(name)) add("ollama", { name: name.replace(/[:-]cloud$/i, ""), tools: model.tools, vision: model.vision });
       }
-      // Hermes's 64K floor is Hermes's own: dsh turns away only what MartLLM does not offer now.
+      // Hermes's 64K floor is Hermes's own, on MartLLM and on Mistral: dsh turns away only what MartLLM does not offer now.
       for (const model of await martllmListed()) add("martllm", { ...model, reason: model.available === false ? MARTLLM_UNAVAILABLE : "" });
       for (const model of await mistralListed()) add("mistral", model);
       for (const model of models.filter((item) => item.provider === "orcarouter")) add("orcarouter", { name: splitModel(model.id).name, label: model.label, tools: model.tools, vision: model.vision });
