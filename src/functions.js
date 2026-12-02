@@ -49,7 +49,7 @@ const OUTPUT_LINES = 300;
 const BACKUPS_KEPT = 10;
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
 // Variables of the container itself, and those the docker command line reads for its own connection.
-const RESERVED = /^(PORT|HOME|PATH|HOSTNAME|(DOCKER|BUILDX|BUILDKIT|COMPOSE)_.*|(HTTPS?|NO|ALL|FTP)_PROXY)$/i;
+const RESERVED = /^(PORT|HOME|PATH|HOSTNAME|CORA_API|(DOCKER|BUILDX|BUILDKIT|COMPOSE)_.*|(HTTPS?|NO|ALL|FTP)_PROXY)$/i;
 const IMAGE = /^[a-z0-9][a-z0-9._/-]*(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(@sha256:[a-f0-9]{64})?$/;
 const HOP = new Set(["connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade", "host"]);
 const CORA_COOKIES = new Set(["__Host-cora_share", "cora_share", "__Host-cora_raw", "cora_raw"]);

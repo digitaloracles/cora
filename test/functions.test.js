@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { test } from "node:test";
-import { FUNCTION_ROUTES, HELPER_DOCKERFILE, HELPER_IMAGE, artifactListed, mask, parseFunctionSpec, routeMatches, tarStream } from "../src/functions.js";
+import { FUNCTION_ROUTES, HELPER_DOCKERFILE, HELPER_IMAGE, artifactListed, mask, parseFunctionSpec, routeMatches, tarStream, validEnvName } from "../src/functions.js";
 import { startCora } from "../src/main.js";
 import { executeTool } from "../src/tools.js";
 import { passKeys, signPass } from "../src/pass.js";
@@ -25,6 +25,9 @@ test("function.json: only the image and the command, both required; anything els
   // Who creates the function decides what it reaches: a folder, a level or every folder.
   assert.deepEqual(parseFunctionSpec(JSON.stringify({ image: "node:22-alpine", command: "x", artifacts: ["Progetti/Report/", "/archivio/*", "*", "archivio/*"] })).spec.artifacts, ["progetti/report", "archivio/*", "*"]);
   assert.equal(artifactListed(["progetti/report"], "progetti/report"), true);
+  assert.equal(validEnvName("API_KEY"), true);
+  assert.equal(validEnvName("CORA_API"), false, "a secret cannot take the place of the door to the artifacts");
+  assert.equal(validEnvName("PORT"), false);
   assert.equal(artifactListed(["progetti/report"], "progetti/report-2"), false);
   assert.equal(artifactListed(["archivio/*"], "archivio/2025"), true);
   assert.equal(artifactListed(["archivio/*"], "archivio/2025/q1"), true);
