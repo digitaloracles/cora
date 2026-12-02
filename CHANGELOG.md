@@ -2,6 +2,20 @@
 
 Release entries are copied into GitHub Releases. See the [public changelog](https://usecora.space/docs/changelog).
 
+## 0.6.1
+
+All changes since 0.6.0: [v0.6.0...v0.6.1](https://github.com/digitaloracles/cora/compare/v0.6.0...v0.6.1).
+
+### Fixed
+
+- **Update mode.** Space owners can switch between Manual, Notify and Automatic from Settings → Updates, including on spaces previously pinned to Notify. Those spaces keep Notify until their owner chooses another mode.
+- Qwen Code and Antigravity can pick a built-in model before an account connects.
+
+### Improved
+
+- **Model chain.** Reorder models with the grip, on a touch screen or with the keyboard. The model chain uses the same pick lists and account connection options as the rest of the panel.
+- **Backup models.** Reorder the librarian's and the decider's backup models without removing and adding them again.
+
 ## 0.6.0
 
 All changes since 0.5.0: [v0.5.0...v0.6.0](https://github.com/digitaloracles/cora/compare/v0.5.0...v0.6.0).

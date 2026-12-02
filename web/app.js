@@ -12472,16 +12472,14 @@ function serverUpdatesPane() {
   };
   function draw() {
     if (!data) return;
-    const { current, latest, enabled, mode, lockedMode, pending, result, checkFailed } = data;
+    const { current, latest, enabled, mode, pending, result, checkFailed } = data;
     const hint = {
       manual: "Verifichi e installi quando vuoi.",
       notify: "Cora ti avvisa qui. L’installazione parte quando premi Aggiorna ora.",
       automatic: "Cora installa gli aggiornamenti tra le 03:00 e le 04:00 ({timezone}).",
     };
-    const modeControl = !mode ? null : lockedMode
-      ? h("strong", {}, modes[mode])
-      : h("select", { "aria-label": tr("Modalità di aggiornamento"), disabled: busy || Boolean(pending), onchange: (event) => submit("PUT", { mode: event.target.value }) },
-        Object.entries(modes).map(([key, label]) => h("option", { value: key, selected: key === mode }, label)));
+    const modeControl = !mode ? null : h("select", { "aria-label": tr("Modalità di aggiornamento"), disabled: busy || Boolean(pending), onchange: (event) => submit("PUT", { mode: event.target.value }) },
+      Object.entries(modes).map(([key, label]) => h("option", { value: key, selected: key === mode }, label)));
     const check = btn("Verifica aggiornamenti", { cls: "sm ghost", disabled: !enabled || busy || Boolean(pending), onclick: () => submit("POST", { action: "check" }) });
     const install = data.available && latest ? btn("Aggiorna ora", {
       icon: "download", cls: "sm primary", disabled: !enabled || busy || Boolean(pending),

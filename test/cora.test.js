@@ -11660,7 +11660,7 @@ test("harness panel update runs in the background, restarts, verifies and releas
   assert.equal(deepseek.verifiedVersion, "0.2.2");
 });
 
-test("server update settings are owner-only and notseb's notification policy cannot be overridden", async (t) => {
+test("server update settings are owner-only and the selected mode persists on notseb", async (t) => {
   const updateHome = tempHome();
   const paths = updatePaths(updateHome);
   mkdirSync(join(updateHome, "server-updates"));
@@ -11671,20 +11671,30 @@ test("server update settings are owner-only and notseb's notification policy can
   const latest = { version: "0.99.0", commit: "a".repeat(40), url: "https://github.com/digitaloracles/cora/releases/tag/v0.99.0", notes: "Future release" };
   assert.equal((await f.request(f.alice, api)).status, 403);
   assert.equal((await f.request(f.alice, api, { method: "POST", body: { action: "check" } })).status, 403);
-  writeJsonFile(paths.installation, installation);
+  assert.equal((await f.request(f.alice, api, { method: "PUT", body: { mode: "automatic" } })).status, 403);
   assert.equal((await f.request(f.admin, api)).data.enabled, false);
+  writeJsonFile(paths.installation, installation);
+  assert.equal((await f.request(f.admin, api)).data.mode, "notify");
   writeJsonFile(paths.installation, { ...installation, lockedMode: "notify" });
   writeJsonFile(paths.policy, { mode: "automatic" });
   writeJsonFile(paths.status, { latest });
   const result = await f.request(f.admin, api);
   assert.equal(result.status, 200);
   assert.equal(result.data.mode, "notify");
-  assert.equal(result.data.lockedMode, true);
   assert.equal(result.data.available, true);
   assert.deepEqual(result.data.latest, latest);
   assert.equal(result.data.current.build, (await f.request(f.admin, "/api/state")).data.build);
   assert.equal(result.data.current.version, (await fetch(f.base + "/healthz")).headers.get("x-cora-release-version"));
-  assert.equal((await f.request(f.admin, api, { method: "PUT", body: { mode: "automatic" } })).status, 409);
+  assert.equal((await f.request(f.admin, api, { method: "PUT", body: { mode: "invalid" } })).status, 400);
+  assert.equal(readJsonFile(paths.installation).lockedMode, "notify");
+  for (const mode of ["manual", "automatic", "notify"]) {
+    const updated = await f.request(f.admin, api, { method: "PUT", body: { mode } });
+    assert.equal(updated.status, 200);
+    assert.equal(updated.data.mode, mode);
+    assert.equal((await f.request(f.admin, api)).data.mode, mode);
+    assert.deepEqual(readJsonFile(paths.policy), { mode });
+  }
+  assert.deepEqual(readJsonFile(paths.installation), installation);
   assert.equal((await f.request(f.admin, api, { method: "POST", body: { action: "install", version: latest.version, commit: "b".repeat(40) } })).status, 409);
   assert.equal((await f.request(f.admin, api, { method: "POST", body: { action: "install", ...latest } })).status, 202);
   assert.equal(readJsonFile(paths.request).commit, latest.commit);

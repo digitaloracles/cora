@@ -13,16 +13,13 @@ class UpdateError extends Error {
 }
 
 export class ServerUpdates {
-  constructor({ home, cloudSpace, root = codeRoot }) {
+  constructor({ home, root = codeRoot }) {
     this.paths = updatePaths(home);
     this.current = readVersion(root);
-    this.spaceLocksUpdates = cloudSpace?.toLowerCase() === "notseb";
   }
 
   installation() {
-    const installation = readJsonFile(this.paths.installation);
-    if (this.spaceLocksUpdates && installation?.lockedMode !== "notify") return null;
-    return installation;
+    return readJsonFile(this.paths.installation);
   }
 
   probation() {
@@ -40,12 +37,11 @@ export class ServerUpdates {
     const installation = this.installation();
     const status = readJsonFile(this.paths.status);
     const latest = status?.latest;
-    const mode = installation ? updatePolicy(this.paths, installation) : this.spaceLocksUpdates ? "notify" : null;
+    const mode = installation ? updatePolicy(this.paths, installation) : null;
     return {
       current: { ...this.current, build },
       enabled: Boolean(installation),
       mode,
-      lockedMode: this.spaceLocksUpdates || Boolean(installation?.lockedMode),
       timezone: installation?.timezone || null,
       available: Boolean(latest && newerVersion(latest.version, this.current.version)),
       latest: latest ? { version: latest.version, commit: latest.commit, notes: latest.notes, url: latest.url } : null,
@@ -66,8 +62,12 @@ export class ServerUpdates {
   setMode(mode) {
     const installation = this.requireReady();
     if (!UPDATE_MODES.includes(mode)) throw new UpdateError(400, "Modalità di aggiornamento non valida.");
-    if (installation.lockedMode && mode !== installation.lockedMode) throw new UpdateError(409, "Questo spazio usa la modalità Avvisami.");
     writeJsonFile(this.paths.policy, { mode });
+    // The existing updater reads this file on each tick, including after an in-panel upgrade.
+    if (Object.hasOwn(installation, "lockedMode")) {
+      delete installation.lockedMode;
+      writeJsonFile(this.paths.installation, installation);
+    }
   }
 
   request(action, body) {

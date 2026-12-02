@@ -41,7 +41,7 @@ An update, whether from the panel or by hand, always:
 4. checks the version and commit from `/healthz` before enabling traffic;
 5. rolls back to the previous release, with the backup, if the check fails, and records the outcome in the activity log.
 
-To bootstrap an existing self-managed space, deploy a tagged bundle with the usual host script and set up its separate updater. See [Updating](deploy/ON-PREM.md#updating) for host settings and the notification lock for notseb.
+To bootstrap an existing self-managed space, deploy a tagged bundle with the usual host script and set up its separate updater. See [Updating](deploy/ON-PREM.md#updating) for host settings.
 
 ## Rolling back
 

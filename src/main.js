@@ -53,7 +53,7 @@ import { ServerUpdates } from "./server-updates.js";
 
 export function startCora(overrides = {}) {
   const cfg = { ...config, ...overrides };
-  const serverUpdates = new ServerUpdates({ home: cfg.home, cloudSpace: cfg.cloudSpace });
+  const serverUpdates = new ServerUpdates({ home: cfg.home });
   const store = new Store(cfg.home);
   if (cfg.useResidentSubscriptions !== undefined) store.updateSettings({ useResidentSubscriptions: cfg.useResidentSubscriptions });
   let web = null;
