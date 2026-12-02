@@ -96,6 +96,7 @@ class Element {
   }
   get elements() { return Object.fromEntries(this.fields.map((field) => [field.attributes.name, field])); }
   scrollIntoView() {}
+  getBoundingClientRect() { return { left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0 }; }
   focus() { let root = this; while (root.parent) root = root.parent; root.activeElement = this; }
   contains(node) {
     for (let at = node; at; at = at.parent) if (at === this) return true;

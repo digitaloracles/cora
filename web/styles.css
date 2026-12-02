@@ -1787,6 +1787,14 @@ details.raw summary .ico { width: 15px; height: 15px; }
 .context-group::after { content: ""; display: block; height: 1px; margin-top: 8px; background: var(--line); }
 .context-draft { display: flex; gap: 10px; align-items: center; padding: 14px 10px; color: var(--amber); font-size: 13px; }
 .context-upload-hint { color: var(--muted); font-size: 11px; line-height: 1.6; }
+/* In the Brain the context is one of the rail's sections: its intro and actions open the pane, and the source rail stacks above the document so the page keeps two columns. */
+.context-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px 20px; }
+.context-head p { flex: 1 1 260px; margin: 0; font-size: 13px; line-height: 1.7; }
+.context-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.context-pane .context-browser { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+.context-pane .context-files { position: static; flex-direction: row; overflow-x: auto; scrollbar-width: thin; }
+.context-pane .context-file { width: 230px; min-width: 230px; }
+.context-pane .context-group { display: none; }
 .context-editor { display: flex; flex-direction: column; gap: 18px; padding: 0 24px 24px; }
 .context-editor-text { min-height: 340px; resize: vertical; font: 400 13px/1.8 var(--mono); tab-size: 2; }
 .context-count { margin-top: -12px; color: var(--muted); font-size: 11px; text-align: right; }

@@ -980,11 +980,11 @@ function shell(content, { title = "Cora", back = "", mode = "" } = {}) {
     ["agenti", "Agenti", "users", ["agenti", "agent", "new", "importa"].includes(section)],
     // The salotto opens from the Banco: it is one of the desk's rooms, not a section of its own.
     ["banco", "Banco", "grid", section === "banco" || section === "salotto"],
-    ["brain", "Brain", "bulb", section === "brain"],
+    // Contesto lives in the Brain: what every agent reads sits next to what the team knows.
+    ["brain", "Brain", "bulb", section === "brain" || section === "contesto"],
     ["thread", "Thread", "hash", section === "thread" || section === "chat"],
     ["artefatti", "Artefatti", "archive", section === "artefatti", S.data?.artifacts?.reviews || 0],
-    // Contesto opens from Impostazioni: what the agents read is a setting of the space, not a place of its own.
-    ["settings", "Impostazioni", "sliders", section === "settings" || section === "contesto" || section === "domini"],
+    ["settings", "Impostazioni", "sliders", section === "settings" || section === "domini"],
   ];
   const info = S.data ? transportInfo() : { icon: "radio", label: "Cora", where: tr("Caricamento…") };
   app.replaceChildren(h("div", { class: `app${mode ? ` mode-${mode}` : ""}` },
@@ -8197,6 +8197,10 @@ function renderBrain() {
   addButton.hidden = true;
   const live = h("div", { class: "brain-live" });
   live.hidden = true;
+  const context = contextBrowser(view === "contesto" ? slug : "");
+  const contextEntry = ["contesto", "Contesto degli agenti", "book", tr("istruzioni e file che tutti leggono"), [context.element]];
+  // The agents' context belongs to the space, not to the brain's database: it stays reachable when the brain is off or fails to load.
+  const contextOnly = (notice) => body.replaceChildren(notice, sectionWorkspace({ title: "Brain", base: "#/brain", current: view === "contesto" ? "contesto" : "", entries: [contextEntry], onSelect: () => context.open() }));
   let poll = null;
   let snapshot = null;
   let liveOpen = false;
@@ -8364,7 +8368,7 @@ function renderBrain() {
   };
   function draw() {
     if (!state.enabled) {
-      body.replaceChildren(panel({ icon: "bulb", title: "Il brain non è collegato" },
+      contextOnly(panel({ icon: "bulb", title: "Il brain non è collegato" },
         h("p", { class: "notice warn" }, icon("alert"), h("span", {}, "Questa Cora non ha ancora il suo database del brain: serve un Postgres con pgvector, in hush come CORA_BRAIN_DATABASE_URL."))));
       return;
     }
@@ -8385,12 +8389,14 @@ function renderBrain() {
       ["mappa", "Mappa", "graph", tr("Le pagine e i loro legami"), [h("div", { class: "brain-search" }, mapSearch, mapChips), mapBox]],
       ["diario", "Diario", "clock", tr("Cosa è cambiato, giorno per giorno"), [diary.element]],
       ...(configure ? [["bibliotecario", "Il bibliotecario", "sliders", state.running ? tr("al lavoro adesso") : failed ? tr("ultimo giro non riuscito") : lastRun ? tr("ultimo giro {when}", { when: fmtTime(lastRun.at, true) }) : tr("Modello, riserve e orari"), [settingsPanel(), ...(state.running ? [] : [brainLastRun(lastRun)].filter(Boolean))]]] : []),
+      contextEntry,
     ];
-    const current = ["elenco", "mappa", "diario", "bibliotecario"].includes(view) && entries.some(([id]) => id === view) ? view : "";
+    const current = ["elenco", "mappa", "diario", "bibliotecario", "contesto"].includes(view) && entries.some(([id]) => id === view) ? view : "";
     const workspace = sectionWorkspace({ title: "Brain", base: "#/brain", current, entries, onSelect: (id) => {
       if (id === "mappa") drawMap();
       else if (id === "diario") { if (!diary.loaded) diary.load(); if (diaryDay) history.replaceState(null, "", brainHref(`#/brain/diario/${diaryDay}`)); }
       else if (id === "elenco" && !listLoaded) pages();
+      else if (id === "contesto") context.open();
     } });
     body.replaceChildren(
       ...(scopeSelect ? [field("Brain aperto", scopeSelect)] : []),
@@ -8412,9 +8418,9 @@ function renderBrain() {
       if (!body.isConnected) return;
       listLoaded = false; map = null; mapBox.replaceChildren(skeleton("rows", 3));
       draw();
-    } catch (error) { body.replaceChildren(h("p", { class: "notice warn" }, icon("alert"), h("span", {}, raw(tr(error.message))))); }
+    } catch (error) { contextOnly(h("p", { class: "notice warn" }, icon("alert"), h("span", {}, raw(tr(error.message))))); }
   }
-  shell([pageHead("Brain", "Quello che sa l'azienda: clienti, progetti, persone, decisioni e procedure, con le fonti.", [reviewButton, runButton, addButton]), body], { title: "Brain" });
+  shell([pageHead("Brain", "Quello che sa il team: clienti, progetti, persone, decisioni e procedure, con le fonti.", [reviewButton, runButton, addButton]), body], { title: "Brain" });
   load();
 }
 
@@ -10652,9 +10658,10 @@ function renderSecrets() {
   reload();
 }
 
-function renderContext() {
+function contextBrowser(initial = "") {
   const body = h("div", { class: "context-browser" }, h("p", { class: "muted", role: "status" }, "Caricamento…"));
-  let selectedId = route()[1] || "owner";
+  let selectedId = initial || "owner";
+  const fileHref = (id) => brainHref(`#/brain/contesto/${id}`);
   let data;
   let editor = null;
   let errorText = "";
@@ -10665,7 +10672,7 @@ function renderContext() {
     if (editor) { toast("Salva o annulla le modifiche prima di cambiare file.", true); return; }
     selectedId = id;
     errorText = "";
-    history.replaceState(null, "", `#/contesto/${id}`);
+    history.replaceState(null, "", fileHref(id));
     draw();
   };
   const begin = (document = null) => {
@@ -10705,7 +10712,7 @@ function renderContext() {
       const result = await operation();
       editor = null;
       selectedId = result?.id || "owner";
-      history.replaceState(null, "", `#/contesto/${selectedId}`);
+      history.replaceState(null, "", fileHref(selectedId));
       await load();
       toast(message);
     } catch (error) {
@@ -10819,11 +10826,12 @@ function renderContext() {
   const newButton = btn("Nuovo file", { icon: "plus", cls: "primary", onclick: () => begin() });
   const upload = btn("Carica file", { icon: "upgrade", onclick: () => fileInput.click() });
   const refresh = btn("Aggiorna", { icon: "refresh", cls: "ghost", onclick: load });
-  shell([btn("Impostazioni", { icon: "back", href: "#/settings", cls: "ghost sm back-link art-back" }),
-    pageHead("Contesto", "Le istruzioni del server e i file che tutti gli agenti leggono.", [upload, newButton, refresh]),
-    h("small", { class: "context-upload-hint" }, "File .md e .txt · 30.000 caratteri per file · 60.000 caratteri attivi in totale"), fileInput, body], { title: "Contesto", back: "#/settings" });
   newButton.disabled = upload.disabled = true;
-  load();
+  let loaded = false;
+  const element = h("div", { class: "stack context-pane" },
+    h("div", { class: "context-head" }, h("p", { class: "muted" }, "Le istruzioni del server e i file che tutti gli agenti leggono."), h("div", { class: "context-actions" }, upload, newButton, refresh)),
+    h("small", { class: "context-upload-hint" }, "File .md e .txt · 30.000 caratteri per file · 60.000 caratteri attivi in totale"), fileInput, body);
+  return { element, open() { if (!loaded) { loaded = true; load(); } } };
 }
 
 /* ---------- settings ---------- */
@@ -12482,7 +12490,6 @@ function renderSettings() {
   const doc = S.data.doc || {};
   const keyCount = settings.sshKeys.length;
   entries = [
-    { id: "contesto", group: "Contesto", label: "Contesto degli agenti", mark: "book", href: "#/contesto", state: () => [null, tr("istruzioni e file che tutti leggono")] },
     ...["discord", "telegram", "slack"].map((kind) => ({ id: kind, group: "Canali", label: TRANSPORTS[kind].label, mark: TRANSPORTS[kind].brand, state: () => channelState(kind) })),
     { id: "google-meet", group: "Canali", label: "Google Meet", mark: "mic", state: () => [null, tr("Account condiviso")] },
     { id: "email", group: "Canali", label: "E-mail", mark: "mail", state: () => [null, tr("Ricezione e regole")] },
@@ -13661,6 +13668,11 @@ async function render() {
     history.replaceState(null, "", "#/settings/domini");
     page = "settings";
   }
+  if (page === "contesto") {
+    const file = route()[1];
+    history.replaceState(null, "", `#/brain/contesto${file ? `/${file}` : ""}`);
+    page = "brain";
+  }
   // A preview space opens on its first agent's chat: the company came to talk to its agents.
   if (S.data.preview && page === "agenti" && !location.hash.replace(/^#\/?/, "") && S.data.agents[0]) {
     history.replaceState(null, "", `#/agent/${S.data.agents[0].id}/chat`);
@@ -13678,7 +13690,6 @@ async function render() {
   else if (page === "new") renderNew();
   else if (page === "importa") renderImport();
   else if (page === "archivio") renderRoutineArchive();
-  else if (page === "contesto") renderContext();
   else if (page === "brain") renderBrain();
   else if (page === "thread") await renderThreads();
   else if (page === "artefatti") renderArtifacts();
