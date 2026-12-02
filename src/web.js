@@ -2794,8 +2794,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
         if (!artifacts.canReview(folder, user)) throw new HttpError(403, "la funzione la vedono il proprietario e i revisori della cartella");
         if (match[2] === "function" && method === "GET") return send(res, 200, await functions.status(folder));
         if (match[2] === "function/restart" && method === "POST") {
-          await functions.stop(folder.id);
-          functions.failures.delete(folder.id);
+          await functions.restart(folder.id).catch(() => {});
           return send(res, 200, await functions.status(folder));
         }
         if (match[2] === "function/secrets" && method === "PUT") {

@@ -1,32 +1,46 @@
 import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
-import { appendFileSync, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { request } from "node:http";
+import { appendFileSync, chmodSync, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createServer, request } from "node:http";
 import { join } from "node:path";
 import { Readable } from "node:stream";
+import { pipeline } from "node:stream/promises";
 import { createGzip } from "node:zlib";
+import { cleanTreePath, validFolderPath } from "./artifacts.js";
 import { runProcess, sealedFirewall } from "./box.js";
+import { encryptedFolder } from "./encrypted-space.js";
 
 /**
  * Functions: a site folder in Artifacts whose published version has a function.json runs
  * that program for its API routes, in a Docker container of its own on a sealed network.
  * function.json says only the image and the command, the first and the last line of the
- * container; everything in between is Cora's. The container starts on the first request
- * and goes away when nobody calls it. See docs/functions.md.
+ * container; everything in between is Cora's. A version is on air from when it is published:
+ * it starts beside the one before, which answers until the new one does; a function nobody
+ * calls is frozen and thaws on its next request; Docker keeps it running while Cora restarts.
+ * See docs/functions.md.
  */
 export const FUNCTION_FILE = "function.json";
-export const FUNCTION_PORT = 8080;
+// Two ports per function, one per slot: a new version starts on the free one, beside the one on air.
+export const FUNCTION_PORTS = Object.freeze([8080, 8081]);
+export const FUNCTION_PORT = FUNCTION_PORTS[0];
 export const FUNCTIONS_NETWORK = "cora-functions";
-export const FUNCTION_NETWORK_POLICY = "function-sealed-v1";
+export const FUNCTION_NETWORK_POLICY = "function-sealed-v2";
 export const FUNCTION_LIMITS = Object.freeze({ memory: 512, cpus: 1, timeout: 60, pids: 256 });
 export const FUNCTION_ROUTES = Object.freeze(["/api/*"]);
 // Cora's own image for what is not the agent's program: the network guard, the copy of the files, the copies of /data.
-export const HELPER_DOCKERFILE = "FROM alpine:3.22\nRUN apk add --no-cache iptables ip6tables tar\n";
+export const HELPER_DOCKERFILE = "FROM alpine:3.22\nRUN apk add --no-cache iptables ip6tables tar socat\n";
 export const HELPER_IMAGE = `cora-fn-helper:${createHash("sha256").update(HELPER_DOCKERFILE).digest("hex").slice(0, 12)}`;
 export const BODY_LIMIT = 10 * 1024 * 1024;
 export const SPEC_BYTES = 64 * 1024;
-const SPEC_KEYS = new Set(["image", "command"]);
-const IDLE_MS = 10 * 60000;
+const SPEC_KEYS = new Set(["image", "command", "artifacts"]);
+// Where the program reaches Cora for the artifacts: a port on its own loopback, relayed by the guard to a socket of Cora's.
+export const FUNCTION_API_PORT = 4400;
+const API_SOCKET = "s.sock";
+const ARTIFACTS_LISTED = 20;
+const WRITE_LIMIT = 25 * 1024 * 1024;
+// A function nobody called for this long is frozen; Cora looks at its containers this often.
+const IDLE_MS = 5 * 60000;
+const CHECK_MS = 30000;
 const START_MS = 30000;
 const PULL_MS = 10 * 60000;
 const RETRY_MS = 10000;
@@ -61,7 +75,7 @@ export function parseFunctionSpec(text) {
   try { raw = JSON.parse(String(text ?? "")); } catch (error) { return { error: `function.json is not valid JSON: ${error.message}` }; }
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { error: "function.json must be an object with image and command" };
   const extra = Object.keys(raw).filter((key) => !SPEC_KEYS.has(key));
-  if (extra.length) return { error: `function.json takes only image and command, Cora sets everything else: remove ${extra.join(", ")}` };
+  if (extra.length) return { error: `function.json takes only image, command and artifacts, Cora sets everything else: remove ${extra.join(", ")}` };
   const image = typeof raw.image === "string" ? raw.image.trim() : raw.image;
   if (image === undefined || image === null || image === "") return { error: "function.json needs image, the Docker image the program runs in, for example \"node:22-alpine\"" };
   if (typeof image !== "string" || image.length > 255 || !IMAGE.test(image)) return { error: "image must be a Docker image such as node:22-alpine or python:3.13-alpine" };
@@ -78,7 +92,18 @@ export function parseFunctionSpec(text) {
     if (raw.command.length > 64 || raw.command.some((word) => typeof word !== "string" || word.length > 2000 || word.includes("\0")) || !raw.command[0].trim()) return wrong;
     command = [...raw.command];
   } else return wrong;
-  return { spec: { image, command } };
+  if (raw.artifacts === undefined || raw.artifacts === null) return { spec: { image, command } };
+  const listed = Array.isArray(raw.artifacts) ? raw.artifacts.map((entry) => (typeof entry === "string" ? entry.trim().replace(/^\/+/, "").toLowerCase() : null)) : null;
+  if (!listed || listed.length > ARTIFACTS_LISTED || listed.some((entry) => entry === null || !(entry === "*" || validFolderPath(entry.replace(/\/\*$/, "").replace(/\/+$/, ""))))) {
+    return { error: `artifacts is a list of up to ${ARTIFACTS_LISTED} folders the program may read, and write where they publish at once: a folder ("progetti/report"), a level ("progetti/*") or every folder ("*")` };
+  }
+  const artifacts = [...new Set(listed.map((entry) => (entry.endsWith("/*") || entry === "*" ? entry : entry.replace(/\/+$/, ""))))];
+  return { spec: { image, command, artifacts } };
+}
+
+/** Whether a folder is among those a function.json lists: itself, a level with "/*", or every folder with "*". */
+export function artifactListed(entries, path) {
+  return (entries || []).some((entry) => entry === "*" || entry === path || (entry.endsWith("/*") && path.startsWith(entry.slice(0, -1))));
 }
 
 /** Whether a path goes to the function: "/api/*" takes /api and everything under it, a route without a star only itself. */
@@ -181,6 +206,28 @@ function pipeDocker(docker, args, { input = null, output = null, timeoutMs = 5 *
   });
 }
 
+/** The Docker Engine's local socket, when the docker command is the plain one and talks to it. */
+function engineSocket(docker, env = process.env) {
+  if (docker !== "docker" || (env.DOCKER_CONTEXT && env.DOCKER_CONTEXT !== "default")) return null;
+  const host = env.DOCKER_HOST || "";
+  if (host && !host.startsWith("unix://")) return null;
+  const path = host ? host.slice("unix://".length) : "/var/run/docker.sock";
+  return existsSync(path) ? path : null;
+}
+
+/** One POST to the Docker Engine on its socket: its status code, or 0 when it did not answer. */
+function engineCall(socketPath, path) {
+  return new Promise((resolve) => {
+    const req = request({ socketPath, path, method: "POST", timeout: 10000, headers: { "content-length": "0" } }, (res) => {
+      res.resume();
+      res.on("end", () => resolve(res.statusCode || 0));
+    });
+    req.on("timeout", () => req.destroy());
+    req.on("error", () => resolve(0));
+    req.end();
+  });
+}
+
 /** Whether something answers HTTP on the port: Docker's proxy accepts a connection even when nothing listens behind it. */
 function probe(host, port) {
   return new Promise((resolve) => {
@@ -226,6 +273,8 @@ function responseHeaders(incoming) {
 export class Functions {
   constructor({ docker, helperImage = HELPER_IMAGE, home, store, artifacts, vault = null, log = () => {}, host = "127.0.0.1", idleMs = IDLE_MS, startMs = START_MS }) {
     Object.assign(this, { docker, helperImage, store, artifacts, vault, log, host, idleMs, startMs });
+    // Freezing and thawing sit on a request's path: through the Engine's socket they take milliseconds, not a docker command.
+    this.engine = engineSocket(docker);
     this.helperReady = null;
     // What this run of Cora already knows is there: the guards (and their ports), images, volumes, the network.
     this.guards = new Map();
@@ -233,16 +282,25 @@ export class Functions {
     this.apps = new Set();
     this.datas = new Set();
     this.networkReady = false;
+    // Each function's door to the artifacts: a socket of its own, so the caller is known without a token.
+    this.apis = new Map();
+    // For a version the function wrote itself, the version whose code it runs.
+    this.codeOf = new Map();
     this.dir = join(home, "functions");
     this.live = new Map();
     this.locks = new Map();
     this.failures = new Map();
     this.requestLogs = new Map();
     this.specs = new Map();
+    // Starts under way, containers of versions leaving the air, and the containers Cora knows are there.
+    this.starting = new Map();
+    this.retiring = new Map();
+    this.containers = new Set();
+    this.adopting = null;
     this.timer = null;
   }
 
-  name(id) { return `cora-fn-${id}`; }
+  name(id, slot = 0) { return `cora-fn-${id}-${slot ? "b" : "a"}`; }
   guard(id) { return `cora-fn-net-${id}`; }
   dataVolume(id) { return `cora-fn-data-${id}`; }
   appVolume(id, key) { return `cora-fn-app-${id}-${key.slice(0, 12)}`; }
@@ -320,6 +378,31 @@ export class Functions {
     return { env, masks, missing, fingerprint: hash(...parts) };
   }
 
+  /**
+   * The version a function runs: the published one, or, when the function itself wrote the latest
+   * versions into its own folder, the last one before them. Its own writes do not restart it.
+   */
+  codeCommit(folder, head) {
+    const own = (commit) => commit?.author?.kind === "function" && commit.author.id === folder.id;
+    if (!own(head)) return head;
+    const walked = [];
+    let commit = head;
+    while (own(commit) && walked.length < 100000) {
+      const known = this.codeOf.get(commit.id);
+      if (known) {
+        commit = this.store.artifactCommit(known) || commit;
+        break;
+      }
+      walked.push(commit.id);
+      const parent = commit.parent ? this.store.artifactCommit(commit.parent) : null;
+      if (!parent) break;
+      commit = parent;
+    }
+    if (this.codeOf.size > 5000) this.codeOf.clear();
+    for (const id of walked) this.codeOf.set(id, commit.id);
+    return commit;
+  }
+
   keys(commit, spec, fingerprint) {
     const appKey = hash("app", commit.tree);
     const runKey = hash("run", appKey, spec.image, JSON.stringify(spec.command), fingerprint);
@@ -328,68 +411,215 @@ export class Functions {
 
   /* ---------- the container ---------- */
 
-  /** The running container for this version of the folder: started, or built and started, when it is not. */
-  async ensure(folder, commit, spec) {
+  /**
+   * The container that answers for a folder's published version. One on air answers at once, thawed
+   * first if it was frozen; while a newer version starts beside it, the one on air keeps answering,
+   * unless `exact` asks for the published version itself, as an agent trying what it just pushed.
+   * Only a function with nothing on air waits for its start.
+   */
+  async ensure(folder, head, spec, { exact = false } = {}) {
     const id = folder.id;
+    const commit = this.codeCommit(folder, head);
     const secrets = this.secretsFor(folder);
     const keys = this.keys(commit, spec, secrets.fingerprint);
-    const ready = this.live.get(id);
-    if (ready?.runKey === keys.runKey && ready.port) return ready;
-    return this.withLock(id, async () => {
-      const again = this.live.get(id);
-      if (again?.runKey === keys.runKey && again.port) return again;
+    const live = this.live.get(id);
+    if (live && (live.runKey === keys.runKey || !exact)) {
+      if (live.runKey !== keys.runKey && this.failures.get(id)?.runKey !== keys.runKey) this.upgrade(folder, commit, spec, keys, secrets).catch(() => {});
+      if (await this.awake(id, live)) return live;
+    }
+    return this.upgrade(folder, commit, spec, keys, secrets);
+  }
+
+  /** A frozen function runs again before its request goes in. False when its container is gone. */
+  async awake(id, live) {
+    live.lastUsed = Date.now();
+    for (let tries = 0; live.busy || live.paused; tries += 1) {
+      if (!live.busy) {
+        if (tries > 2) break;
+        live.busy = this.freeze(live.name, "unpause")
+          .then((result) => { if (result.code === 0 || /not paused/i.test(String(result.stderr))) live.paused = false; })
+          .finally(() => { live.busy = null; });
+      }
+      await live.busy;
+    }
+    if (!live.paused) {
+      live.lastUsed = Date.now();
+      return true;
+    }
+    this.revive(id, live);
+    return false;
+  }
+
+  /** `docker pause` or `docker unpause`: on the Engine's socket when there is one, else with the docker command. */
+  async freeze(name, action) {
+    if (this.engine) {
+      const status = await engineCall(this.engine, `/containers/${encodeURIComponent(name)}/${action}`);
+      if (status === 204) return { code: 0, stderr: "" };
+      if (status === 409) return { code: 1, stderr: action === "unpause" ? "not paused" : "already paused or not running" };
+    }
+    const result = await this.run([action, name], { timeoutMs: 20000 });
+    return { code: result.code, stderr: String(result.stderr || "") };
+  }
+
+  /** A function nobody called for a while is frozen: it keeps its memory and uses no processor until its next request. */
+  async doze(live, now = Date.now()) {
+    if (live.busy || live.paused || live.inflight > 0 || now - live.lastUsed < this.idleMs) return;
+    live.busy = this.freeze(live.name, "pause")
+      .then((result) => { if (result.code === 0) live.paused = true; })
+      .finally(() => { live.busy = null; });
+    await live.busy;
+  }
+
+  /** Runs `work` while the container is frozen, so that what it copies does not change meanwhile; then it runs again. */
+  async frozen(live, work) {
+    while (live.busy) await live.busy;
+    const was = live.paused;
+    let release = () => {};
+    live.busy = new Promise((resolve) => { release = resolve; });
+    try {
+      if (!was && (await this.freeze(live.name, "pause")).code === 0) live.paused = true;
+      return await work();
+    } finally {
+      if (!was && live.paused && (await this.freeze(live.name, "unpause")).code === 0) live.paused = false;
+      live.busy = null;
+      release();
+    }
+  }
+
+  /**
+   * Puts a version on air. It starts beside the one answering now, in the guard's other slot, and
+   * takes the requests once it answers on its port; the one before finishes its requests and goes.
+   * A version that does not start leaves the one before on air. One start per version at a time.
+   */
+  upgrade(folder, commit, spec, keys, secrets) {
+    const id = folder.id;
+    const pending = this.starting.get(id);
+    if (pending?.runKey === keys.runKey) return pending.promise;
+    const promise = this.withLock(id, async () => {
+      if (this.adopting) await this.adopting.catch(() => {});
+      const current = this.live.get(id);
+      if (current?.runKey === keys.runKey) return current;
       const failed = this.failures.get(id);
       if (failed?.runKey === keys.runKey && Date.now() - failed.at < RETRY_MS) throw new FunctionError(failed.message, failed.status);
-      if (again) await this.removeFunction(id);
-      this.live.delete(id);
+      const slot = current ? 1 - current.slot : this.freeSlot(id);
       try {
-        const port = await this.start(folder, commit, spec, keys, secrets);
-        const entry = { runKey: keys.runKey, appKey: keys.appKey, commitId: commit.id, port, startedAt: Date.now(), lastUsed: Date.now(), inflight: 0, masks: secrets.masks };
+        const entry = await this.start(folder, commit, spec, keys, secrets, { slot, old: current });
+        const before = this.live.get(id);
         this.live.set(id, entry);
         this.failures.delete(id);
-        this.log({ type: "artifact", text: `funzione di ${folder.path} avviata (${commit.id.slice(3, 10)})` });
+        this.log({ type: "artifact", text: `funzione di ${folder.path} in onda (${commit.id.slice(3, 10)})` });
         this.arm();
+        if (before && before !== entry) this.retire(id, before);
         return entry;
       } catch (error) {
         const message = mask(error.message, secrets.masks);
         const status = error instanceof FunctionError ? error.status : 502;
         this.failures.set(id, { runKey: keys.runKey, at: Date.now(), message, status });
         this.log({ type: "warning", text: `funzione di ${folder.path}: ${message.split("\n")[0].slice(0, 200)}` });
-        await this.removeFunction(id).catch(() => {});
+        const name = this.name(id, slot);
+        if (this.containers.has(name)) await this.removeContainer(id, name).catch(() => {});
         throw new FunctionError(message, status);
       }
     });
+    this.starting.set(id, { runKey: keys.runKey, promise });
+    promise.catch(() => {}).finally(() => { if (this.starting.get(id)?.promise === promise) this.starting.delete(id); });
+    return promise;
   }
 
-  async start(folder, commit, spec, keys, secrets) {
+  /** The slot for a start with nothing on air: one without a container, else the first. */
+  freeSlot(id) {
+    return this.containers.has(this.name(id, 0)) && !this.containers.has(this.name(id, 1)) ? 1 : 0;
+  }
+
+  async start(folder, commit, spec, keys, secrets, { slot = 0, old = null } = {}) {
     const id = folder.id;
     if (secrets.missing.length) throw new FunctionError(`the secrets ${secrets.missing.join(", ")} are bound to this function but are not in the vault`, 503);
     await this.helper();
     await this.pull(spec.image);
-    await this.removeFunction(id);
-    const port = await this.ensureGuard(id);
+    const ports = await this.ensureGuard(id);
     const fresh = await this.ensureData(id);
     const volume = await this.ensureApp(id, commit, keys.appKey);
     const state = this.state(id);
-    if (state.served && state.served !== keys.appKey && !fresh) await this.backupData(id, commit);
+    // A copy of /data before another version goes on air, taken while the one on air is frozen.
+    if (state.served && state.served !== keys.appKey && !fresh) {
+      if (old && this.live.get(id) === old) await this.frozen(old, () => this.backupData(id, commit));
+      else await this.backupData(id, commit);
+    }
+    const name = this.name(id, slot);
+    await this.retiring.get(name);
+    if (this.containers.has(name)) await this.removeContainer(id, name);
+    const api = this.apis.has(id);
     // The first line is the agent's image, the last its command: every line in between is Cora's.
     const [entrypoint, ...args] = typeof spec.command === "string" ? ["/bin/sh", "-c", spec.command] : spec.command;
-    await this.must(["run", "-d", "--name", this.name(id), "--restart", "no", "--network", `container:${this.guard(id)}`,
+    this.containers.add(name);
+    await this.must(["run", "-d", "--name", name, "--restart", "no", "--network", `container:${this.guard(id)}`,
       "--user", "1000:1000", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--read-only",
       "--tmpfs", "/tmp:rw,nosuid,nodev,size=64m", "--memory", `${FUNCTION_LIMITS.memory}m`, "--memory-swap", `${FUNCTION_LIMITS.memory}m`,
       "--cpus", String(FUNCTION_LIMITS.cpus), "--pids-limit", String(FUNCTION_LIMITS.pids),
       "-v", `${volume}:/app:ro`, "-v", `${this.dataVolume(id)}:/data`, "-w", "/app",
-      "-e", `PORT=${FUNCTION_PORT}`, "-e", "HOME=/tmp", ...Object.keys(secrets.env).flatMap((name) => ["-e", name]),
+      "-e", `PORT=${FUNCTION_PORTS[slot]}`, "-e", "HOME=/tmp", ...(api ? ["-e", `CORA_API=http://127.0.0.1:${FUNCTION_API_PORT}`] : []), ...Object.keys(secrets.env).flatMap((key) => ["-e", key]),
       "--label", `cora.function=${id}`, "--label", `cora.functionVersion=${keys.runKey}`,
       "--entrypoint", entrypoint, spec.image, ...args], "the function did not start", { env: secrets.env });
-    await this.waitReady(id, port);
+    await this.waitReady(name, ports[slot]);
     if (state.served !== keys.appKey) {
       state.previous = state.served || "";
       state.served = keys.appKey;
       this.saveState(id, state);
-      await this.pruneApps(id, [keys.appKey, state.previous]).catch(() => {});
+      this.pruneApps(id, [keys.appKey, state.previous]).catch(() => {});
     }
-    return port;
+    return { runKey: keys.runKey, appKey: keys.appKey, commitId: commit.id, name, slot, port: ports[slot], startedAt: Date.now(), lastUsed: Date.now(), inflight: 0, masks: secrets.masks, paused: false, busy: null };
+  }
+
+  /** The folder's published version on air: started when it is not, stopped when the folder no longer has a function. */
+  async goLive(folderId) {
+    const folder = this.store.artifactFolder(folderId);
+    const head = folder?.head && !folder.sealedAgentId && !encryptedFolder(this.store, folderId) ? this.store.artifactCommit(folder.head) : null;
+    const parsed = head ? await this.specFor(this.artifacts.readTree(head.tree)) : null;
+    if (!parsed?.spec) {
+      if (this.live.has(folderId) || [0, 1].some((slot) => this.containers.has(this.name(folderId, slot)))) await this.stop(folderId);
+      return null;
+    }
+    const commit = this.codeCommit(folder, head);
+    const secrets = this.secretsFor(folder);
+    return this.upgrade(folder, commit, parsed.spec, this.keys(commit, parsed.spec, secrets.fingerprint), secrets);
+  }
+
+  /** The container of a version no longer on air: it finishes its requests, then goes, its output kept. */
+  retire(id, old, { now = false } = {}) {
+    if (this.retiring.has(old.name)) return this.retiring.get(old.name);
+    const done = (async () => {
+      const deadline = Date.now() + (FUNCTION_LIMITS.timeout + 5) * 1000;
+      while (!now && old.inflight > 0 && Date.now() < deadline) await sleep(100);
+      while (old.busy) await old.busy;
+      if (old.paused) await this.freeze(old.name, "unpause");
+      await this.removeContainer(id, old.name);
+    })().catch(() => {}).finally(() => { if (this.retiring.get(old.name) === done) this.retiring.delete(old.name); });
+    this.retiring.set(old.name, done);
+    return done;
+  }
+
+  /** A function whose container went away (a crash, out of memory): it starts again at once. */
+  revive(id, dead) {
+    if (this.live.get(id) === dead) this.live.delete(id);
+    this.retire(id, dead, { now: true });
+    this.goLive(id).catch((error) => this.log({ type: "warning", text: `funzione ${id}: ${error.message}` }));
+  }
+
+  /**
+   * After a request that got no answer: whether the container is still there. One that stopped
+   * (a crash, out of memory) starts again at once; "oom" when memory ran out.
+   */
+  async gone(id, live) {
+    for (let look = 0; look < 2; look += 1) {
+      const state = await this.run(["inspect", "-f", "{{.State.Running}} {{.State.ExitCode}} {{.State.OOMKilled}}", live.name], { timeoutMs: 10000 }).catch(() => null);
+      const [running, , oom] = String(state?.stdout || "").trim().split(" ");
+      if (!state || state.code !== 0 || running !== "true") {
+        if (this.live.get(id) === live) this.revive(id, live);
+        return oom === "true" ? "oom" : "stopped";
+      }
+      await sleep(150);
+    }
+    return "";
   }
 
   /** Cora's helper image, built on this host the first time a function needs it: Alpine with iptables and tar. */
@@ -410,24 +640,6 @@ export class Functions {
     if (await this.imageReady(image)) return;
     const pulled = await this.run(["pull", image], { timeoutMs: PULL_MS });
     if (pulled.code !== 0) throw new FunctionError(`could not pull the image ${image}: ${lastLines(pulled.stderr, 3) || `exit ${pulled.code}`}`, 502);
-  }
-
-  /**
-   * A version just published: Cora's helper, its image and its files in their volume are made ready
-   * now, so that its first request only starts the container.
-   */
-  async warm(folderId) {
-    const folder = this.store.artifactFolder(folderId);
-    const commit = folder?.head ? this.store.artifactCommit(folder.head) : null;
-    if (!commit || folder.sealedAgentId) return;
-    const parsed = await this.specFor(this.artifacts.readTree(commit.tree));
-    if (!parsed?.spec) return;
-    await this.helper();
-    await this.pull(parsed.spec.image);
-    await this.withLock(folderId, async () => {
-      if (this.store.artifactFolder(folderId)?.head !== commit.id) return;
-      await this.ensureApp(folderId, commit, this.keys(commit, parsed.spec, "").appKey);
-    });
   }
 
   async imageReady(image) {
@@ -455,34 +667,48 @@ export class Functions {
   }
 
   /**
-   * The network namespace the function lives in: internet out, nothing private, in only on its port.
-   * It outlives the function's container, so that a function starts again without it: the port on
-   * 127.0.0.1 it published, as long as it runs.
+   * The network namespace the function lives in: internet out, nothing private, in only on its two
+   * ports, one per slot, so that a new version starts beside the one on air. It outlives the
+   * function's containers: restarts, crashes and new versions reuse it.
    */
   async ensureGuard(id) {
     const known = this.guards.get(id);
     if (known) {
       const running = await this.run(["inspect", "-f", "{{.State.Running}}", this.guard(id)], { timeoutMs: 10000 });
-      if (running.code === 0 && running.stdout.toString("utf8").trim() === "true") return known.port;
+      if (running.code === 0 && running.stdout.toString("utf8").trim() === "true") return known.ports;
       this.guards.delete(id);
     }
     await this.ensureNetwork();
     await this.run(["rm", "-f", this.guard(id)], { timeoutMs: 60000 });
+    const api = await this.ensureApi(id);
+    // The guard relays the program's own loopback port to Cora's socket for this folder: no network, no token.
+    const relay = api ? `(while :; do socat TCP-LISTEN:${FUNCTION_API_PORT},bind=127.0.0.1,reuseaddr,fork UNIX-CONNECT:/cora-api/${API_SOCKET}; sleep 1; done) &` : "";
     try {
       await this.must(["run", "-d", "--name", this.guard(id), "--restart", "no", "--network", FUNCTIONS_NETWORK,
         "--dns", "1.1.1.1", "--dns", "9.9.9.9", "--cap-drop", "ALL", "--cap-add", "NET_ADMIN", "--security-opt", "no-new-privileges",
-        "--read-only", "--tmpfs", "/run:rw,noexec,nosuid,size=1m", "--memory", "16m", "--cpus", "0.1", "--pids-limit", "8",
-        "-p", `127.0.0.1::${FUNCTION_PORT}`, "--label", `cora.function=${id}`, "--label", `cora.networkPolicy=${FUNCTION_NETWORK_POLICY}`,
-        "--entrypoint", "/bin/sh", this.helperImage, "-c", sealedFirewall([FUNCTION_PORT], { announce: true })], "the function's network did not start");
+        "--read-only", "--tmpfs", "/run:rw,noexec,nosuid,size=1m", "--memory", "32m", "--cpus", "0.5", "--pids-limit", "64",
+        ...(api ? ["-v", `${api}:/cora-api:ro`] : []),
+        ...FUNCTION_PORTS.flatMap((port) => ["-p", `127.0.0.1::${port}`]), "--label", `cora.function=${id}`, "--label", `cora.networkPolicy=${FUNCTION_NETWORK_POLICY}`,
+        "--entrypoint", "/bin/sh", this.helperImage, "-c", sealedFirewall(FUNCTION_PORTS, { announce: true, run: relay })], "the function's network did not start");
       await this.waitFirewall(id);
-      const port = await this.port(id);
-      this.guards.set(id, { port });
-      return port;
+      const ports = await this.guardPorts(id);
+      this.guards.set(id, { ports });
+      return ports;
     } catch (error) {
       this.networkReady = false;
       await this.run(["rm", "-f", this.guard(id)], { timeoutMs: 60000 });
       throw error;
     }
+  }
+
+  /** The ports on 127.0.0.1 the guard published, one per slot. */
+  async guardPorts(id) {
+    const out = await this.must(["inspect", "-f", "{{json .NetworkSettings.Ports}}", this.guard(id)], "the function's ports are not published");
+    let bound = null;
+    try { bound = JSON.parse(out); } catch {}
+    const ports = FUNCTION_PORTS.map((port) => Number((bound?.[`${port}/tcp`] || []).find((item) => item.HostIp === "127.0.0.1")?.HostPort || 0));
+    if (ports.some((port) => !port)) throw new FunctionError("the function's ports are not published");
+    return ports;
   }
 
   /** The guard says on its output when its rules are in: nothing else writes there, and the program does not exist yet. */
@@ -501,6 +727,121 @@ export class Functions {
       await sleep(50);
     }
     throw new FunctionError("the function's firewall is unavailable: it did not start in time", 503);
+  }
+
+  /** The socket Cora listens on for one function, in a directory only its guard mounts. */
+  async ensureApi(id) {
+    if (this.apis.has(id)) return this.apis.get(id).dir;
+    const dir = join(this.folderDir(id), "api");
+    const socket = join(dir, API_SOCKET);
+    if (Buffer.byteLength(socket) > 100) {
+      this.log({ type: "warning", text: `funzione ${id}: il percorso del socket per gli artefatti è troppo lungo (${socket})` });
+      return null;
+    }
+    mkdirSync(dir, { recursive: true, mode: 0o711 });
+    chmodSync(dir, 0o711);
+    rmSync(socket, { force: true });
+    const server = createServer((req, res) => {
+      this.api(id, req, res).catch((error) => {
+        if (!res.headersSent) res.writeHead(500, { "content-type": "application/json; charset=utf-8" });
+        res.end(JSON.stringify({ error: error.message }));
+      });
+    });
+    try {
+      await new Promise((resolve, reject) => {
+        server.once("error", reject);
+        server.listen(socket, resolve);
+      });
+      chmodSync(socket, 0o666);
+    } catch (error) {
+      this.log({ type: "warning", text: `funzione ${id}: niente accesso agli artefatti (${error.message})` });
+      server.close();
+      return null;
+    }
+    this.apis.set(id, { server, dir });
+    return dir;
+  }
+
+  closeApi(id) {
+    const api = this.apis.get(id);
+    if (!api) return;
+    this.apis.delete(id);
+    api.server.close();
+    api.server.closeAllConnections?.();
+    rmSync(join(api.dir, API_SOCKET), { force: true });
+  }
+
+  /** What a function may do with one folder: it acts as the one who uploaded its code (Artifacts.functionAccess). */
+  artifactAccess(path, author) {
+    return { path, ...this.artifacts.functionAccess(this.store.artifactFolderByPath(path), author) };
+  }
+
+  /** The folders a function reaches: its own, and those its function.json lists, by name, by level or all. */
+  artifactFolders(self, spec, author) {
+    const entries = spec?.artifacts || [];
+    const paths = new Set([self.path]);
+    for (const folder of this.store.artifactFolders()) if (artifactListed(entries, folder.path)) paths.add(folder.path);
+    return [...paths].map((path) => ({ ...this.artifactAccess(path, author), self: path === self.path }));
+  }
+
+  /**
+   * A request from a function's program to its socket: the folders it reaches, their files at the
+   * published version, and writes that publish at once where the folder allows it.
+   */
+  async api(id, req, res) {
+    const send = (status, body) => {
+      res.writeHead(status, { "content-type": "application/json; charset=utf-8" });
+      res.end(JSON.stringify(body));
+    };
+    const url = new URL(req.url || "/", "http://cora");
+    try {
+      const self = this.store.artifactFolder(id);
+      const head = self?.head ? this.store.artifactCommit(self.head) : null;
+      const parsed = head ? await this.specFor(this.artifacts.readTree(head.tree)) : null;
+      if (!parsed?.spec) throw new FunctionError("this function is not on air", 409);
+      // The function acts as the one who uploaded the code it runs.
+      const author = this.codeCommit(self, head)?.author;
+      if (url.pathname === "/folders" && req.method === "GET") return send(200, { self: self.path, folders: this.artifactFolders(self, parsed.spec, author) });
+      const path = String(url.searchParams.get("folder") || self.path).trim().replace(/^\/+|\/+$/g, "").toLowerCase();
+      if (path !== self.path && !artifactListed(parsed.spec.artifacts, path)) throw new FunctionError(`${path} is not among the artifacts of this function: list it in function.json`, 403);
+      const access = this.artifactAccess(path, author);
+      if (!access.read) throw new FunctionError(`${path}: ${access.why}`, access.why.startsWith("there is no") ? 404 : 403);
+      const folder = this.store.artifactFolderByPath(path);
+      const commit = folder.head ? this.store.artifactCommit(folder.head) : null;
+      const tree = commit ? this.artifacts.readTree(commit.tree) : new Map();
+      if (url.pathname === "/files" && req.method === "GET") {
+        return send(200, { folder: path, version: commit?.id || "", write: access.write, files: [...tree].sort(([a], [b]) => (a < b ? -1 : 1)).map(([name, file]) => ({ path: name, size: file.size })) });
+      }
+      if (url.pathname !== "/file") throw new FunctionError("use /folders, /files?folder=… or /file?folder=…&path=…", 404);
+      let name;
+      try { name = cleanTreePath(String(url.searchParams.get("path") || "").replace(/^\/+/, "")); } catch (error) { throw new FunctionError(error.message, 400); }
+      if (req.method === "GET" || req.method === "HEAD") {
+        const file = tree.get(name);
+        if (!file) throw new FunctionError(`${name} is not in ${path}`, 404);
+        res.writeHead(200, { "content-type": "application/octet-stream", "content-length": String(file.size), "x-cora-version": commit.id });
+        if (req.method === "HEAD") return res.end();
+        return pipeline(this.artifacts.stream(file.sha, null, file.storage), res);
+      }
+      if (req.method !== "PUT" && req.method !== "DELETE") throw new FunctionError("the methods are GET, HEAD, PUT and DELETE", 405);
+      if (!access.write) throw new FunctionError(`${path}: ${access.why}`, 403);
+      let data = null;
+      if (req.method === "PUT") {
+        const chunks = [];
+        let size = 0;
+        for await (const chunk of req) {
+          size += chunk.length;
+          if (size > WRITE_LIMIT) throw new FunctionError(`a file written by a function is at most ${WRITE_LIMIT / 1024 / 1024} MB`, 413);
+          chunks.push(chunk);
+        }
+        data = Buffer.concat(chunks);
+      }
+      const by = { kind: "function", id: self.id, name: `funzione di ${self.path}` };
+      const result = await this.artifacts.functionWrite(folder.id, { by, path: name, data });
+      return send(result.unchanged ? 200 : 201, result);
+    } catch (error) {
+      if (res.headersSent) return res.destroy();
+      send(error.status || 500, { error: error.message });
+    }
   }
 
   /**
@@ -581,68 +922,77 @@ export class Functions {
     }
   }
 
-  async port(id) {
-    const out = await this.must(["port", this.guard(id), `${FUNCTION_PORT}/tcp`], "the function's port is not published");
-    const port = Number(/127\.0\.0\.1:(\d+)/.exec(out)?.[1] || /:(\d+)\s*$/m.exec(out)?.[1]);
-    if (!port) throw new FunctionError("the function's port is not published");
-    return port;
-  }
-
-  async waitReady(id, port) {
-    const deadline = Date.now() + this.startMs;
-    let checked = 0;
+  /** Until the program answers on its port; a container that stops meanwhile says why. */
+  async waitReady(name, port) {
+    const started = Date.now();
+    const deadline = started + this.startMs;
+    let checked = started;
     while (Date.now() < deadline) {
       if (await probe(this.host, port)) return;
       if (Date.now() - checked > 1000) {
         checked = Date.now();
-        const state = await this.run(["inspect", "-f", "{{.State.Running}} {{.State.ExitCode}} {{.State.OOMKilled}}", this.name(id)], { timeoutMs: 10000 });
+        const state = await this.run(["inspect", "-f", "{{.State.Running}} {{.State.ExitCode}} {{.State.OOMKilled}}", name], { timeoutMs: 10000 });
         const [running, code, oom] = state.stdout.toString("utf8").trim().split(" ");
         if (state.code !== 0 || running !== "true") {
-          const output = await this.liveOutput(id, 8);
+          const output = await this.liveOutput(name, 8);
           throw new FunctionError(oom === "true" ? "the function ran out of memory while starting" : `the function stopped while starting (exit ${code || "?"})${output ? `:\n${output}` : ""}`);
         }
       }
-      await sleep(50);
+      // Most programs listen within a fraction of a second: look often at first.
+      await sleep(Date.now() - started < 2000 ? 10 : 50);
     }
     throw new FunctionError(`the function did not answer on $PORT within ${Math.round(this.startMs / 1000)} seconds`, 504);
   }
 
-  /** Stops a function's container, keeping what it printed. Its guard stays, ready for the next start. */
-  async removeFunction(id) {
-    const live = await this.liveOutput(id, OUTPUT_LINES).catch(() => "");
-    if (live) {
+  /** Removes one of a function's containers, keeping what it printed. The guard stays, ready for the next start. */
+  async removeContainer(id, name) {
+    const printed = await this.liveOutput(name, OUTPUT_LINES).catch(() => "");
+    if (printed) {
       const file = join(this.folderDir(id), "output.log");
-      appendFileSync(file, `${live}\n`, { mode: 0o600 });
+      appendFileSync(file, `${printed}\n`, { mode: 0o600 });
       const lines = readFileSync(file, "utf8").split("\n");
       if (lines.length > OUTPUT_LINES * 3) writeFileSync(file, lines.slice(-OUTPUT_LINES * 2).join("\n"), { mode: 0o600 });
     }
-    await this.run(["rm", "-f", "-v", this.name(id)], { timeoutMs: 60000 });
+    await this.run(["rm", "-f", "-v", name], { timeoutMs: 60000 });
+    this.containers.delete(name);
   }
 
+  /** Takes a function off the air: its containers go, its guard stays. */
   async stop(id) {
     return this.withLock(id, async () => {
+      const live = this.live.get(id);
       this.live.delete(id);
-      await this.removeFunction(id);
+      if (live) await this.retire(id, live, { now: true });
+      for (const slot of [0, 1]) {
+        const name = this.name(id, slot);
+        await this.retiring.get(name);
+        if (this.containers.has(name)) await this.removeContainer(id, name);
+      }
     });
   }
 
-  /** A new version went on air: the next request starts it. */
-  published(folderId) {
+  /** The panel's Restart: the published version starts again from scratch. */
+  async restart(id) {
+    this.failures.delete(id);
+    await this.stop(id);
+    return this.goLive(id);
+  }
+
+  /** A new version went on air: it starts now, beside the one before, which answers until the new one does. */
+  published(folderId, commitId = "") {
+    // A version the function wrote into its own folder: it keeps running the code it has.
+    const commit = commitId ? this.store.artifactCommit(commitId) : null;
+    if (commit?.author?.kind === "function" && commit.author.id === folderId) return Promise.resolve();
     this.failures.delete(folderId);
-    const warm = () => this.warm(folderId).catch((error) => this.log({ type: "warning", text: `funzione ${folderId}: ${error.message}` }));
-    if (!this.live.has(folderId)) {
-      warm();
-      return Promise.resolve();
-    }
-    return this.stop(folderId).catch((error) => this.log({ type: "warning", text: `funzione ${folderId}: ${error.message}` })).then(() => { warm(); });
+    return this.goLive(folderId).catch((error) => this.log({ type: "warning", text: `funzione ${folderId}: ${error.message}` }));
   }
 
   /** A deleted folder leaves no container and no versions; its /data and its copies stay, as a backup. */
   async deleted(folderId) {
+    await this.stop(folderId).catch(() => {});
     await this.withLock(folderId, async () => {
-      this.live.delete(folderId);
-      await this.removeFunction(folderId);
       this.guards.delete(folderId);
+      this.closeApi(folderId);
       await this.run(["rm", "-f", this.guard(folderId)], { timeoutMs: 60000 });
       await this.pruneApps(folderId, []);
     }).catch(() => {});
@@ -650,33 +1000,112 @@ export class Functions {
 
   arm() {
     if (this.timer) return;
-    this.timer = setInterval(() => this.reap().catch(() => {}), 60000);
+    this.timer = setInterval(() => this.reap().catch(() => {}), CHECK_MS);
     this.timer.unref?.();
   }
 
+  /** Every half minute: a container that went away starts again, and a function nobody called for a while is frozen. */
   async reap(now = Date.now()) {
-    for (const [id, entry] of [...this.live]) {
-      if (entry.inflight > 0 || now - entry.lastUsed < this.idleMs) continue;
-      await this.withLock(id, async () => {
-        const current = this.live.get(id);
-        if (current !== entry || entry.inflight > 0 || Date.now() - entry.lastUsed < this.idleMs) return;
-        this.live.delete(id);
-        await this.removeFunction(id);
-      });
+    const entries = [...this.live];
+    if (!entries.length) {
+      if (this.timer) clearInterval(this.timer);
+      this.timer = null;
+      return;
     }
-    if (!this.live.size && this.timer) { clearInterval(this.timer); this.timer = null; }
+    const rows = await this.listContainers();
+    if (!rows) return;
+    const states = new Map(rows.map((row) => [row.name, row.state]));
+    for (const [id, live] of entries) {
+      if (this.live.get(id) !== live || live.busy) continue;
+      const state = states.get(live.name);
+      if (state !== "running" && state !== "paused") {
+        this.revive(id, live);
+        continue;
+      }
+      if (state === "paused") live.paused = true;
+      await this.doze(live, now);
+    }
   }
 
-  /** Containers left by a previous run of Cora, guards included: they start again on the next request. */
-  async cleanup() {
+  /** Cora's function containers on this Docker: name, state, folder, version and network policy. Null when Docker does not answer. */
+  async listContainers() {
+    const listed = await this.run(["ps", "-a", "--filter", "label=cora.function", "--format", '{{.Names}}\t{{.State}}\t{{.Label "cora.function"}}\t{{.Label "cora.functionVersion"}}\t{{.Label "cora.networkPolicy"}}'], { timeoutMs: 20000 });
+    if (listed.code !== 0) return null;
+    return listed.stdout.toString("utf8").split("\n").filter((line) => line.trim()).map((line) => {
+      const [name = "", state = "", id = "", version = "", policy = ""] = line.split("\t").map((part) => part.trim());
+      return { name, state, id, version, policy };
+    }).filter((row) => row.name.startsWith("cora-fn-") && row.id);
+  }
+
+  /**
+   * Cora starts: the functions Docker kept running while Cora was away are taken back as they are,
+   * when they still run the published version, so that nobody waits for them. Everything else of
+   * theirs goes, and each published function not on air starts, one after the other.
+   */
+  async boot() {
+    // Starts asked for meanwhile wait for this: a container to take back is not started a second time.
+    this.adopting = this.adopt();
+    let wanted;
+    try {
+      wanted = await this.adopting;
+    } finally {
+      this.adopting = null;
+    }
+    if (wanted.size) this.log({ type: "artifact", text: `funzioni: ${this.live.size} riprese come erano, ${wanted.size - this.live.size} da avviare` });
+    for (const [id, want] of wanted) {
+      if (!this.live.has(id)) await this.upgrade(want.folder, want.commit, want.spec, want.keys, want.secrets).catch(() => {});
+    }
+    return this.live.size;
+  }
+
+  /** The containers Docker kept: those still running the published version are on air again. The published functions, by folder. */
+  async adopt() {
     this.guards.clear();
-    const listed = await this.run(["ps", "-aq", "--filter", "label=cora.function"], { timeoutMs: 20000 });
-    const ids = listed.code === 0 ? listed.stdout.toString("utf8").split("\n").map((line) => line.trim()).filter(Boolean) : [];
-    if (ids.length) await this.run(["rm", "-f", "-v", ...ids], { timeoutMs: 60000 });
-    return ids.length;
+    const wanted = new Map();
+    for (const folder of this.store.artifactFolders()) {
+      const head = folder.head && !folder.sealedAgentId && !encryptedFolder(this.store, folder.id) ? this.store.artifactCommit(folder.head) : null;
+      const parsed = head ? await this.specFor(this.artifacts.readTree(head.tree)).catch(() => null) : null;
+      if (!parsed?.spec) continue;
+      const commit = this.codeCommit(folder, head);
+      const secrets = this.secretsFor(folder);
+      wanted.set(folder.id, { folder, commit, spec: parsed.spec, secrets, keys: this.keys(commit, parsed.spec, secrets.fingerprint) });
+    }
+    const rows = await this.listContainers();
+    if (!rows) return wanted;
+    const guards = new Set(rows.filter((row) => row.name === this.guard(row.id) && row.state === "running" && row.policy === FUNCTION_NETWORK_POLICY && wanted.has(row.id)).map((row) => row.id));
+    const remove = [];
+    const adopted = new Map();
+    for (const row of rows) {
+      if (row.name === this.guard(row.id)) {
+        if (!guards.has(row.id)) remove.push(row.name);
+        continue;
+      }
+      const want = wanted.get(row.id);
+      const slot = [0, 1].find((index) => row.name === this.name(row.id, index));
+      if (want && slot !== undefined && guards.has(row.id) && !adopted.has(row.id) && row.version === want.keys.runKey && (row.state === "running" || row.state === "paused")) {
+        adopted.set(row.id, { name: row.name, slot, paused: row.state === "paused", want });
+      } else remove.push(row.name);
+    }
+    for (const [id, { name, slot, paused, want }] of adopted) {
+      try {
+        const ports = await this.guardPorts(id);
+        this.guards.set(id, { ports });
+        await this.ensureApi(id);
+        this.containers.add(name);
+        this.live.set(id, { runKey: want.keys.runKey, appKey: want.keys.appKey, commitId: want.commit.id, name, slot, port: ports[slot], startedAt: Date.now(), lastUsed: Date.now(), inflight: 0, masks: want.secrets.masks, paused, busy: null });
+      } catch {
+        this.guards.delete(id);
+        remove.push(name, this.guard(id));
+      }
+    }
+    if (remove.length) await this.run(["rm", "-f", "-v", ...remove], { timeoutMs: 120000 });
+    if (this.live.size) this.arm();
+    return wanted;
   }
 
+  /** Cora stops: its functions keep running, and the next Cora takes them back. */
   close() {
+    for (const id of [...this.apis.keys()]) this.closeApi(id);
     if (this.timer) clearInterval(this.timer);
     this.timer = null;
   }
@@ -758,11 +1187,9 @@ export class Functions {
       clearTimeout(timer);
       finish();
       if (timedOut) return fail(504, `the function did not answer within ${FUNCTION_LIMITS.timeout} seconds`);
-      // The container may be gone (out of memory, a crash): the next request starts it again.
-      if (this.live.get(id) === live) this.live.delete(id);
-      const state = await this.run(["inspect", "-f", "{{.State.Running}} {{.State.OOMKilled}}", this.name(id)], { timeoutMs: 10000 }).catch(() => null);
-      const oom = state?.stdout?.toString("utf8").trim().endsWith("true");
-      fail(502, oom ? `the function ran out of memory (${FUNCTION_LIMITS.memory} MB)` : `the function did not answer: ${error.message}`);
+      // The container may be gone (out of memory, a crash): it starts again at once.
+      const gone = await this.gone(id, live);
+      fail(502, gone === "oom" ? `the function ran out of memory (${FUNCTION_LIMITS.memory} MB)` : `the function did not answer: ${error.message}`);
     });
     let size = 0;
     req.on("data", (chunk) => {
@@ -785,7 +1212,7 @@ export class Functions {
     const entry = { at: started, method, path: String(path).slice(0, 300), status: 0, ms: 0, who: `agent:${agent}` };
     let live;
     try {
-      live = await this.ensure(folder, commit, spec);
+      live = await this.ensure(folder, commit, spec, { exact: true });
     } catch (error) {
       Object.assign(entry, { status: error.status || 502, error: error.message.split("\n")[0].slice(0, 300), ms: Date.now() - started });
       this.addRequest(id, entry);
@@ -814,7 +1241,7 @@ export class Functions {
       this.addRequest(id, entry);
       return { status: result.status, headers: { "content-type": result.headers["content-type"] || "" }, body: mask(result.body, live.masks), truncated: result.truncated };
     } catch (error) {
-      if (this.live.get(id) === live && !(error.status === 504 || error.status === 413)) this.live.delete(id);
+      if (!(error.status === 504 || error.status === 413)) await this.gone(id, live);
       Object.assign(entry, { status: error.status || 502, error: mask(error.message, live.masks).slice(0, 300), ms: Date.now() - started });
       this.addRequest(id, entry);
       throw error instanceof FunctionError ? new FunctionError(mask(error.message, live.masks), error.status) : new FunctionError(mask(error.message, live.masks));
@@ -826,8 +1253,9 @@ export class Functions {
 
   /* ---------- what the panel and the agents see ---------- */
 
-  async liveOutput(id, lines = OUTPUT_LINES) {
-    const result = await this.run(["logs", "--tail", String(lines), "--timestamps", this.name(id)], { timeoutMs: 20000, maxBytes: 1024 * 1024 });
+  async liveOutput(name, lines = OUTPUT_LINES) {
+    if (!name) return "";
+    const result = await this.run(["logs", "--tail", String(lines), "--timestamps", name], { timeoutMs: 20000, maxBytes: 1024 * 1024 });
     if (result.code !== 0) return "";
     const all = `${result.stdout.toString("utf8")}\n${result.stderr}`.split("\n").filter(Boolean);
     return all.sort().slice(-lines).join("\n");
@@ -837,7 +1265,7 @@ export class Functions {
     const id = folder.id;
     let saved = "";
     try { saved = readFileSync(join(this.folderDir(id), "output.log"), "utf8"); } catch {}
-    const live = await this.liveOutput(id, lines).catch(() => "");
+    const live = await this.liveOutput(this.live.get(id)?.name, lines).catch(() => "");
     const masks = [...this.secretsFor(folder).masks, ...(this.live.get(id)?.masks || [])];
     return mask(`${saved}\n${live}`.split("\n").filter(Boolean).slice(-lines).join("\n"), masks);
   }
@@ -850,16 +1278,21 @@ export class Functions {
     const live = this.live.get(id);
     const failure = this.failures.get(id);
     const secrets = this.secretsFor(folder);
+    const code = commit ? this.codeCommit(folder, commit) : null;
     return {
       enabled: true,
       error: parsed.error || failure?.message || "",
-      state: parsed.error ? "error" : live ? (live.commitId === folder.head ? "running" : "stale") : failure ? "error" : "stopped",
+      state: parsed.error ? "error" : live ? (live.commitId === code?.id ? "running" : "stale") : this.starting.has(id) ? "starting" : failure ? "error" : "stopped",
+      frozen: Boolean(live?.paused),
+      starting: this.starting.has(id),
       version: live?.commitId || "",
       startedAt: live?.startedAt || 0,
       lastUsed: live?.lastUsed || 0,
       spec: parsed.spec ? { ...parsed.spec } : null,
       limits: FUNCTION_LIMITS,
       routes: FUNCTION_ROUTES,
+      artifacts: parsed.spec ? this.artifactFolders(folder, parsed.spec, code?.author) : [],
+      author: code?.author?.name || "",
       secrets: Array.isArray(folder.functionSecrets) ? folder.functionSecrets : [],
       missingSecrets: secrets.missing,
       requests: this.requestsOf(id).slice().reverse(),

@@ -1,12 +1,12 @@
 import assert from "node:assert/strict";
 import http from "node:http";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { test } from "node:test";
-import { FUNCTION_ROUTES, HELPER_DOCKERFILE, HELPER_IMAGE, mask, parseFunctionSpec, routeMatches, tarStream } from "../src/functions.js";
+import { FUNCTION_ROUTES, HELPER_DOCKERFILE, HELPER_IMAGE, artifactListed, mask, parseFunctionSpec, routeMatches, tarStream } from "../src/functions.js";
 import { startCora } from "../src/main.js";
 import { executeTool } from "../src/tools.js";
 import { passKeys, signPass } from "../src/pass.js";
@@ -22,6 +22,16 @@ test("function.json: only the image and the command, both required; anything els
   assert.deepEqual(parseFunctionSpec(JSON.stringify({ image: "node:22-alpine", command: ["node", "server.js"] })).spec, { image: "node:22-alpine", command: ["node", "server.js"] });
   assert.deepEqual(parseFunctionSpec(JSON.stringify({ image: " python:3.13-alpine ", command: " python app.py " })).spec, { image: "python:3.13-alpine", command: "python app.py" });
   assert.equal(parseFunctionSpec(JSON.stringify({ image: "ghcr.io/acme/api:1.2@sha256:" + "a".repeat(64), command: ["./api"] })).error, undefined);
+  // Who creates the function decides what it reaches: a folder, a level or every folder.
+  assert.deepEqual(parseFunctionSpec(JSON.stringify({ image: "node:22-alpine", command: "x", artifacts: ["Progetti/Report/", "/archivio/*", "*", "archivio/*"] })).spec.artifacts, ["progetti/report", "archivio/*", "*"]);
+  assert.equal(artifactListed(["progetti/report"], "progetti/report"), true);
+  assert.equal(artifactListed(["progetti/report"], "progetti/report-2"), false);
+  assert.equal(artifactListed(["archivio/*"], "archivio/2025"), true);
+  assert.equal(artifactListed(["archivio/*"], "archivio/2025/q1"), true);
+  assert.equal(artifactListed(["archivio/*"], "archivio"), false);
+  assert.equal(artifactListed(["archivio/*"], "archivio-vecchio/x"), false);
+  assert.equal(artifactListed(["*"], "qualsiasi/cartella"), true);
+  assert.equal(artifactListed(undefined, "progetti/report"), false);
   for (const [raw, error] of [
     ["{", /not valid JSON/],
     ["[]", /must be an object/],
@@ -38,7 +48,10 @@ test("function.json: only the image and the command, both required; anything els
     [{ image: "--privileged", command: "x" }, /Docker image/],
     [{ image: "Ubuntu", command: "x" }, /Docker image/],
     [{ image: 3, command: "x" }, /Docker image/],
-    [{ image: "node:22-alpine", command: "x", build: "npm ci" }, /takes only image and command.*remove build$/],
+    [{ image: "node:22-alpine", command: "x", build: "npm ci" }, /takes only image, command and artifacts.*remove build$/],
+    [{ image: "node:22-alpine", command: "x", artifacts: "progetti/report" }, /artifacts is a list/],
+    [{ image: "node:22-alpine", command: "x", artifacts: ["../etc"] }, /artifacts is a list/],
+    [{ image: "node:22-alpine", command: "x", artifacts: [3] }, /artifacts is a list/],
     [{ image: "node:22-alpine", command: "x", env: {}, memory: 1024, routes: ["/x"] }, /remove env, memory, routes$/],
   ]) assert.match(parseFunctionSpec(typeof raw === "string" ? raw : JSON.stringify(raw)).error, error, JSON.stringify(raw));
 });
@@ -109,17 +122,57 @@ http.createServer((req, res) => {
 }).listen(Number(process.env.PORT), "127.0.0.1");
 `;
 
-async function fixture(t) {
-  const docker = fakeFunctionDocker();
-  t.after(docker.close);
-  const app = startCora({ home: tempHome(), host: "127.0.0.1", port: 0, insecureCookies: true,
-    adminPassword: "fixture-password", sessionKey: "fixture-session-functions", useResidentSubscriptions: false,
-    cloudUrl: "https://usecora.test", cloudKey: keys.publicKey, cloudSpace: "acme",
-    discordToken: "", telegramToken: "", ollamaKey: "", orcaKey: "", claudeBin: "/missing/claude", codexBin: "/missing/codex", hermesBin: "/missing/hermes",
-    botTokenFor: () => "", docker: docker.path, startBoxes: false, schedulerTickMs: 3600000, ownerInstructions: "/missing/instructions", sshAuthorizedKeys: "/missing/keys",
-  });
+/** Whether a docker command is about one of the folder's function containers (slot a or b). */
+const isFunction = (args, folderId) => args.some((arg) => typeof arg === "string" && new RegExp(`^cora-fn-${folderId}-[ab]$`).test(arg));
+
+/** The folder's function containers the fake Docker still has. */
+function liveContainers(docker, folderId) {
+  return readdirSync(join(docker.dir, "state")).filter((file) => new RegExp(`^cora-fn-${folderId}-[ab]\\.pid$`).test(file));
+}
+
+/** Asks /api/v until the version answers, keeping every answer seen on the way. */
+async function until(port, headers, version, host = HOST) {
+  const seen = [];
+  const deadline = Date.now() + 20000;
+  while (Date.now() < deadline) {
+    const answer = await hit(port, host, "/api/v", { headers });
+    seen.push(answer);
+    if (answer.json?.version === version) return { seen, last: answer };
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  throw new Error(`version ${version} never answered: ${JSON.stringify(seen.slice(-3).map((answer) => answer.body))}`);
+}
+
+/** Until no start is under way and no old container is leaving. */
+async function settled(app, folderId) {
+  const deadline = Date.now() + 20000;
+  while (Date.now() < deadline && (app.functions.starting.has(folderId) || app.functions.retiring.size)) await new Promise((resolve) => setTimeout(resolve, 20));
+}
+
+const coraConfig = (home, docker) => ({ home, host: "127.0.0.1", port: 0, insecureCookies: true,
+  adminPassword: "fixture-password", sessionKey: "fixture-session-functions", useResidentSubscriptions: false,
+  cloudUrl: "https://usecora.test", cloudKey: keys.publicKey, cloudSpace: "acme",
+  discordToken: "", telegramToken: "", ollamaKey: "", orcaKey: "", claudeBin: "/missing/claude", codexBin: "/missing/codex", hermesBin: "/missing/hermes",
+  botTokenFor: () => "", docker: docker.path, startBoxes: false, schedulerTickMs: 3600000, ownerInstructions: "/missing/instructions", sshAuthorizedKeys: "/missing/keys",
+});
+
+async function waitFor(check, what = "the condition") {
+  const deadline = Date.now() + 20000;
+  while (Date.now() < deadline) {
+    if (await check()) return;
+    await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  throw new Error(`${what} did not happen in time`);
+}
+
+async function fixture(t, { home = tempHome(), docker = null, keep = false } = {}) {
+  if (!docker) {
+    docker = fakeFunctionDocker();
+    t.after(docker.close);
+  }
+  const app = startCora(coraConfig(home, docker));
   await app.ready;
-  t.after(() => app.stop());
+  if (!keep) t.after(() => app.stop());
   const port = app.server.address().port;
   const base = `http://127.0.0.1:${port}`;
   const entered = await fetch(`${base}/auth/cloud?${new URLSearchParams({ pass: signPass(keys.privateKey, { aud: "acme.usecora.test", ...OWNER }) })}`, { redirect: "manual" });
@@ -140,7 +193,7 @@ async function fixture(t) {
     await app.artifacts.review(pushed.commit.id, { decision: "approve", user: owner });
     return pushed;
   };
-  return { app, port, call, agent, owner, put, publish, docker };
+  return { app, port, call, agent, owner, put, publish, docker, home };
 }
 
 test("a static site with a function.json becomes dynamic on its own link, under the link's access", async (t) => {
@@ -221,41 +274,50 @@ test("a static site with a function.json becomes dynamic on its own link, under 
   const second = await app.artifacts.push({ agent: app.store.agents().find((item) => item.name === "Nico"), folder: "progetti/demo", path: "/home/agent/work/site", message: "versione 2", requester: { kind: "owner", id: "1", name: "Owner" } });
   assert.equal((await hit(port, HOST, "/api/v", { headers: door })).json.version, "1", "a proposed commit changes nothing");
   await app.artifacts.review(second.commit.id, { decision: "approve", user: owner });
-  const two = await hit(port, HOST, "/api/v", { headers: door });
-  assert.equal(two.json.version, "2");
-  assert.equal(two.json.count, 3, "/data survives versions");
+  // The new version starts beside the one on air, which answers every request until the new one does.
+  const switched = await until(port, door, "2");
+  assert.ok(switched.seen.every((answer) => answer.status === 200 && ["1", "2"].includes(answer.json.version)), JSON.stringify(switched.seen.map((answer) => answer.status)));
+  assert.equal(switched.last.json.count, 3, "/data survives versions");
   assert.equal(app.functions.backups(folderId).length, 1);
   await app.artifacts.restore(folderId, first.commit.id, owner);
-  assert.equal((await hit(port, HOST, "/api/v", { headers: door })).json.version, "1");
+  assert.equal((await until(port, door, "1")).last.json.version, "1");
+  await settled(app, folderId);
+  assert.equal(liveContainers(docker, folderId).length, 1, "the version before goes once the new one answers");
 
-  // A function that stops goes back up on the next request; one that is idle goes away.
+  // A function that stops starts again at once; one nobody calls is frozen, and thaws on its next request.
   const crashed = await hit(port, HOST, "/api/crash", { headers: door });
   assert.equal(crashed.status, 502);
   assert.equal((await hit(port, HOST, "/api/again", { headers: door })).status, 200);
   app.functions.idleMs = 0;
   await app.functions.reap();
-  assert.equal(app.functions.live.size, 0);
+  const frozen = app.functions.live.get(folderId);
+  assert.equal(frozen.paused, true, "frozen, not stopped");
+  assert.equal((await call(`/api/artifacts/folders/${folderId}/function`)).data.frozen, true);
+  app.functions.idleMs = 60000;
   assert.equal((await hit(port, HOST, "/api/back", { headers: docker && door })).status, 200);
+  assert.equal(app.functions.live.get(folderId), frozen, "the same container answers once thawed");
+  assert.equal(frozen.paused, false);
+  assert.ok(docker.calls().some((args) => args[0] === "pause") && docker.calls().some((args) => args[0] === "unpause"));
 
   // The container is the agent's image and command, and everything in between is Cora's.
-  const run = docker.calls().filter((args) => args[0] === "run" && args.includes(`cora-fn-${folderId}`)).at(-1);
+  const run = docker.calls().filter((args) => args[0] === "run" && isFunction(args, folderId)).at(-1);
   const line = run.join(" ");
   assert.match(line, new RegExp(`--network container:cora-fn-net-${folderId}`));
   for (const flag of ["--user 1000:1000", "--cap-drop ALL", "--security-opt no-new-privileges", "--read-only", "--pids-limit 256", "--memory 512m", "--memory-swap 512m", "--cpus 1", ":/app:ro"]) assert.ok(line.includes(flag), flag);
   assert.ok(line.endsWith("--entrypoint node node:22-alpine server.js"), line);
   assert.ok(run.includes("API_KEY") && !line.includes("sekret-value-123456"), "a secret goes by name, never on the command line");
-  assert.ok(docker.calls().some((args) => args.join(" ") === `rm -f -v cora-fn-${folderId}`), "the image's own volumes go with the container");
-  // The guard outlives the function's container: restarts, crashes, idle stops and new versions reuse it.
+  assert.ok(docker.calls().some((args) => new RegExp(`^rm -f -v cora-fn-${folderId}-[ab]$`).test(args.join(" "))), "the image's own volumes go with the container");
+  // The guard outlives the function's containers: restarts, crashes and new versions reuse it.
   assert.equal(docker.calls().filter((args) => args[0] === "run" && args.includes(`cora-fn-net-${folderId}`)).length, 1);
-  assert.ok(docker.calls().filter((args) => args[0] === "run" && args.includes(`cora-fn-${folderId}`)).length >= 5);
+  assert.ok(docker.calls().filter((args) => args[0] === "run" && isFunction(args, folderId)).length >= 5);
   // Cora's helper image, built once, runs the guard and the copies: never the desktop image.
   assert.equal(docker.calls().filter((args) => args[0] === "build").length, 1);
   assert.equal(readFileSync(join(docker.dir, "state", "helper.Dockerfile"), "utf8"), HELPER_DOCKERFILE);
-  for (const args of docker.calls().filter((args) => args[0] === "run" && !args.includes(`cora-fn-${folderId}`) && args.some((arg) => String(arg).includes(folderId)))) assert.ok(args.includes(HELPER_IMAGE), args.join(" "));
+  for (const args of docker.calls().filter((args) => args[0] === "run" && !isFunction(args, folderId) && args.some((arg) => String(arg).includes(folderId)))) assert.ok(args.includes(HELPER_IMAGE), args.join(" "));
   const guard = docker.calls().find((args) => args[0] === "run" && args.includes(`cora-fn-net-${folderId}`)).join(" ");
-  assert.match(guard, /-p 127\.0\.0\.1::8080/);
-  assert.match(guard, /touch \/run\/cora-network-ready\necho cora-network-ready\nexec sleep infinity/);
-  assert.match(guard, /--dports 8080 -j ACCEPT/);
+  assert.match(guard, /-p 127\.0\.0\.1::8080 -p 127\.0\.0\.1::8081/);
+  assert.match(guard, /touch \/run\/cora-network-ready\n\(while :; do socat [^\n]+ & *\necho cora-network-ready\nexec sleep infinity/);
+  assert.match(guard, /--dports 8080,8081 -j ACCEPT/);
   assert.match(guard, /-A OUTPUT -d 169\.254\.0\.0\/16 -j REJECT/);
   assert.match(guard, /-A OUTPUT -d 10\.0\.0\.0\/8 -j REJECT/);
 });
@@ -343,4 +405,141 @@ test("a level's link runs each folder's function under that folder's path", asyn
   assert.equal(answer.json.version, "L");
   assert.equal((await hit(port, host, "/demo/index.html")).status, 200);
   assert.equal((await hit(port, host, "/api/items", { method: "POST" })).status, 405, "outside a folder's path there is no function");
+});
+
+test("a published function is on air before any request, and Cora starting again takes it back as Docker kept it", async (t) => {
+  const docker = fakeFunctionDocker();
+  t.after(docker.close);
+  const home = tempHome();
+  const first = await fixture(t, { home, docker, keep: true });
+  first.put("site/index.html", "<h1>Demo</h1>");
+  first.put("site/server.js", SERVER);
+  first.put("site/function.json", JSON.stringify({ image: "node:22-alpine", command: ["node", "server.js"] }));
+  first.put("site/version.txt", "A");
+  const { folder } = await first.publish("sito", { title: "Demo", description: "Prova", kind: "site" });
+  const made = await first.call(`/api/artifacts/folders/${folder.id}/shares`, { method: "POST", body: { label: "demo", access: { mode: "password", password: "fixture-door-1" } } });
+  assert.equal(made.status, 201, JSON.stringify(made.data));
+  await waitFor(() => first.app.functions.live.has(folder.id), "the start at publication");
+  const runs = () => docker.calls().filter((args) => args[0] === "run" && isFunction(args, folder.id)).length;
+  assert.equal(runs(), 1, "started once, when it was published");
+  const door = { "x-cora-password": "fixture-door-1" };
+  assert.equal((await hit(first.port, HOST, "/api/v", { headers: door })).json.version, "A");
+  await first.app.stop();
+  assert.equal(liveContainers(docker, folder.id).length, 1, "while Cora is away the function keeps running");
+
+  const second = startCora(coraConfig(home, docker));
+  await second.ready;
+  t.after(() => second.stop());
+  await waitFor(() => second.functions.live.has(folder.id), "taking it back");
+  const port = second.server.address().port;
+  const again = await hit(port, HOST, "/api/v", { headers: door });
+  assert.equal(again.status, 200, again.body);
+  assert.equal(again.json.version, "A");
+  assert.equal(runs(), 1, "taken back as it was: no new container");
+  assert.ok(second.functions.apis.has(folder.id), "its door to the artifacts is open again");
+  assert.equal((await second.functions.status(second.store.artifactFolder(folder.id))).state, "running");
+});
+
+/** One request to a function's door to the artifacts, as its program makes it through the guard. */
+function door(app, folderId, method, path, body) {
+  return new Promise((resolve, reject) => {
+    const request = http.request({ socketPath: join(app.functions.apis.get(folderId).dir, "s.sock"), path, method }, (response) => {
+      const chunks = [];
+      response.on("data", (chunk) => chunks.push(chunk));
+      response.on("end", () => {
+        const text = Buffer.concat(chunks).toString("utf8");
+        let json = null;
+        try { json = JSON.parse(text); } catch {}
+        resolve({ status: response.statusCode, body: text, json });
+      });
+    });
+    request.on("error", reject);
+    request.end(body);
+  });
+}
+
+test("a function reads and writes the artifacts its function.json names, with the rights of who uploaded it and no token", async (t) => {
+  const { app, put, publish, agent, owner, docker } = await fixture(t);
+  const other = app.store.createAgent({ name: "Ada", model: "ollama/test-model", tools: true });
+  const folderWith = async (path, files, { policy = "review", writers = ["*"] } = {}) => {
+    for (const [name, text] of Object.entries(files)) put(`${path}/${name}`, text);
+    const pushed = await app.artifacts.push({ agent, folder: path, path: `/home/agent/work/${path}`, message: "dati", requester: { kind: "owner", id: "1", name: "Owner" }, create: { title: path, description: "dati di prova", kind: "files" } });
+    await app.artifacts.review(pushed.commit.id, { decision: "approve", user: owner });
+    app.store.writeArtifactFolder({ ...app.store.artifactFolderByPath(path), policy, writers: writers.map((name) => (name === "*" ? "*" : app.store.agents().find((item) => item.name === name).id)) });
+    return app.store.artifactFolderByPath(path);
+  };
+  await folderWith("progetti/report", { "dati.csv": "a,b\n1,2\n" }, { policy: "direct" });
+  await folderWith("progetti/bozze", { "nota.txt": "bozza" });
+  await folderWith("archivio/2025", { "anno.txt": "2025" }, { policy: "direct" });
+  await folderWith("archivio/riservato", { "ada.txt": "solo Ada" }, { policy: "direct", writers: ["Ada"] });
+  await folderWith("altro/fuori", { "x.txt": "fuori" }, { policy: "direct" });
+  void other;
+
+  put("site/index.html", "<h1>Demo</h1>");
+  put("site/server.js", SERVER);
+  put("site/function.json", JSON.stringify({ image: "node:22-alpine", command: ["node", "server.js"], artifacts: ["progetti/report", "progetti/bozze", "archivio/*"] }));
+  const { folder } = await publish("sito", { title: "Demo", description: "Prova", kind: "site" });
+  await waitFor(() => app.functions.live.has(folder.id), "the start at publication");
+  const live = app.functions.live.get(folder.id);
+  const run = docker.calls().filter((args) => args[0] === "run" && isFunction(args, folder.id)).at(-1);
+  assert.ok(run.includes("CORA_API=http://127.0.0.1:4400"), "the program finds Cora on its own loopback");
+  assert.ok(!run.join(" ").match(/TOKEN/i), "no token to manage");
+  const guard = docker.calls().find((args) => args[0] === "run" && args.includes(`cora-fn-net-${folder.id}`)).join(" ");
+  assert.match(guard, /socat TCP-LISTEN:4400,bind=127\.0\.0\.1,reuseaddr,fork UNIX-CONNECT:\/cora-api\/s\.sock/);
+  assert.match(guard, /:\/cora-api:ro/);
+
+  // What it reaches, and what it may do there: Nico uploaded it, so it has Nico's rights.
+  const listed = await door(app, folder.id, "GET", "/folders");
+  assert.equal(listed.status, 200, listed.body);
+  const reach = Object.fromEntries(listed.json.folders.map((item) => [item.path, item]));
+  assert.deepEqual(Object.keys(reach).sort(), ["archivio/2025", "archivio/riservato", "progetti/bozze", "progetti/demo", "progetti/report"]);
+  assert.equal(reach["progetti/report"].write, true);
+  assert.equal(reach["progetti/bozze"].write, false);
+  assert.match(reach["progetti/bozze"].why, /does not publish at once/);
+  assert.equal(reach["archivio/riservato"].read, true);
+  assert.equal(reach["archivio/riservato"].write, false);
+  assert.match(reach["archivio/riservato"].why, /Nico may not write here/);
+  assert.equal(reach["progetti/demo"].self, true);
+
+  // Reading: the published version of a listed folder, and its own.
+  const files = await door(app, folder.id, "GET", "/files?folder=progetti/report");
+  assert.deepEqual(files.json.files.map((file) => file.path), ["dati.csv"]);
+  assert.equal((await door(app, folder.id, "GET", "/file?folder=progetti/report&path=dati.csv")).body, "a,b\n1,2\n");
+  assert.equal((await door(app, folder.id, "GET", "/file?path=index.html")).body, "<h1>Demo</h1>");
+  assert.equal((await door(app, folder.id, "GET", "/file?folder=archivio/2025&path=anno.txt")).body, "2025");
+  const outside = await door(app, folder.id, "GET", "/files?folder=altro/fuori");
+  assert.equal(outside.status, 403);
+  assert.match(outside.json.error, /not among the artifacts of this function/);
+
+  // Writing: published at once, by the function, where Nico may write and the folder publishes at once.
+  const wrote = await door(app, folder.id, "PUT", "/file?folder=progetti/report&path=uscita/oggi.txt", "fatto");
+  assert.equal(wrote.status, 201, wrote.body);
+  const report = app.store.artifactFolderByPath("progetti/report");
+  const commit = app.store.artifactCommit(report.head);
+  assert.equal(commit.status, "published");
+  assert.deepEqual(commit.author, { kind: "function", id: folder.id, name: "funzione di progetti/demo" });
+  assert.equal((await door(app, folder.id, "GET", "/file?folder=progetti/report&path=uscita/oggi.txt")).body, "fatto");
+  assert.equal((await door(app, folder.id, "PUT", "/file?folder=progetti/report&path=uscita/oggi.txt", "fatto")).json.unchanged, true);
+  for (const [path, reason] of [["progetti/bozze", /does not publish at once/], ["archivio/riservato", /Nico may not write here/]]) {
+    const refused = await door(app, folder.id, "PUT", `/file?folder=${path}&path=x.txt`, "x");
+    assert.equal(refused.status, 403, path);
+    assert.match(refused.json.error, reason);
+  }
+  const secret = await door(app, folder.id, "PUT", "/file?folder=progetti/report&path=chiave.pem", "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW\n-----END OPENSSH PRIVATE KEY-----\n");
+  assert.equal(secret.status, 422, secret.body);
+  const removed = await door(app, folder.id, "DELETE", "/file?folder=progetti/report&path=uscita/oggi.txt");
+  assert.equal(removed.status, 201, removed.body);
+  assert.equal((await door(app, folder.id, "GET", "/file?folder=progetti/report&path=uscita/oggi.txt")).status, 404);
+
+  // Its own folder, once it publishes at once: the function writes there and keeps running, never its function.json.
+  assert.equal((await door(app, folder.id, "PUT", "/file?path=stato.json", "{}")).status, 403, "its own folder still waits for reviews");
+  app.store.writeArtifactFolder({ ...app.store.artifactFolder(folder.id), policy: "direct" });
+  const own = await door(app, folder.id, "PUT", "/file?path=stato.json", "{\"n\":1}");
+  assert.equal(own.status, 201, own.body);
+  assert.equal(app.store.artifactFolder(folder.id).head, own.json.version);
+  assert.equal((await door(app, folder.id, "PUT", "/file?path=function.json", "{}")).status, 403);
+  await new Promise((resolve) => setTimeout(resolve, 300));
+  assert.equal(app.functions.live.get(folder.id), live, "its own writes do not restart it");
+  assert.equal(docker.calls().filter((args) => args[0] === "run" && isFunction(args, folder.id)).length, 1);
+  assert.equal((await app.functions.status(app.store.artifactFolder(folder.id))).state, "running");
 });

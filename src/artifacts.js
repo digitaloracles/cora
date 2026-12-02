@@ -343,6 +343,35 @@ export class Artifacts {
     return Boolean(agent?.enabled !== false && (folder.writers || ["*"]).some((id) => id === "*" || id === agent.id));
   }
 
+  /**
+   * What a folder's function may do with a folder: it acts as the one who uploaded the code it runs.
+   * It reads the published version where that agent or person may read, and writes, published at
+   * once, where they may write and the folder publishes without review.
+   */
+  functionAccess(folder, author) {
+    if (!folder) return { read: false, write: false, why: "there is no such folder", reason: "missing" };
+    if (folder.sealedAgentId || encryptedFolder(this.store, folder.id)) return { read: false, write: false, why: "this folder is not available to functions", reason: "closed" };
+    let read = false;
+    let write = false;
+    if (author?.kind === "agent") {
+      const agent = this.store.agent(author.id);
+      if (agent && agent.enabled !== false) {
+        write = this.canWrite(folder, agent);
+        const sealed = Boolean(this.knowledge?.isSealed(agent));
+        read = write || (!sealed && (!this.knowledge?.ownerMemory || this.canReadMember(folder, this.store.panelUser(this.knowledge.ownerId(agent)))));
+      }
+    } else if (author?.kind === "user") {
+      const user = this.store.panelUser(author.id);
+      read = this.canReadMember(folder, user);
+      write = this.canUpload(folder, user);
+    }
+    const who = author?.name || "who uploaded the function";
+    if (!read) return { read: false, write: false, why: `${who} may not read this folder, so neither may the function`, reason: "author" };
+    if (!write) return { read: true, write: false, why: `${who} may not write here: the function only reads it`, reason: "author-write" };
+    if (this.publishingPolicy(folder) !== "direct") return { read: true, write: false, why: "the folder does not publish at once: the function only reads it", reason: "review" };
+    return { read: true, write: true, why: "", reason: "" };
+  }
+
   folderOwner(folder) {
     return folder.ownerId || (folder.createdBy?.kind === "user" ? folder.createdBy.id : this.store.agent(folder.createdBy?.id)?.brainOwnerId) || "";
   }
@@ -1046,6 +1075,54 @@ export class Artifacts {
   reviewerNames(folder) {
     const names = (folder.reviewers || []).map((id) => this.store.panelUser(id)?.name).filter(Boolean);
     return ["the owner", ...names].join(", ");
+  }
+
+  /**
+   * A file a folder's function writes or deletes: a commit published at once, as an agent's push
+   * into a folder that publishes without review. Only such folders take it.
+   */
+  async functionWrite(folderId, { by, path, data = null }) {
+    const folder = this.store.artifactFolder(folderId);
+    if (!folder) throw new ArtifactError("folder not found", 404);
+    this.assertPlaintextAllowed(folder.id);
+    const refused = (current) => new ArtifactError(`${current.path} does not publish at once: a function writes only into folders that publish without review`, 403);
+    if (this.publishingPolicy(folder) !== "direct") throw refused(folder);
+    const target = cleanTreePath(path);
+    if (by.id === folder.id && target === FUNCTION_FILE) throw new ArtifactError("a function cannot change its own function.json", 403);
+    let file = null;
+    if (data) {
+      if (data.length > LIMITS.fileBytes) throw new ArtifactError(`${target} is larger than ${LIMITS.fileBytes / 1024 / 1024} MB`, 413);
+      this.roomFor(data.length);
+      file = { sha: this.putBytes(data), size: data.length };
+    }
+    return this.withLock(folder.id, async () => {
+      const current = this.store.artifactFolder(folder.id);
+      if (!current) throw new ArtifactError("folder not found", 404);
+      if (this.publishingPolicy(current) !== "direct") throw refused(current);
+      const base = current.head || "";
+      const start = this.treeOf(base);
+      const tree = new Map(start);
+      if (file) tree.set(target, file);
+      else if (!tree.delete(target)) throw new ArtifactError(`${target} is not in ${current.path}`, 404);
+      const delta = treeDelta(start, tree);
+      if (!delta.added.length && !delta.modified.length && !delta.deleted.length) return { unchanged: true, folder: current.path, path: target, version: base };
+      const paths = [...delta.added, ...delta.modified];
+      if (this.scanSecrets(tree, paths).length) throw new ArtifactError(`${target} contains what looks like a token or a private key: secrets go in the vault, not in a folder`, 422);
+      const invalid = this.checkFunction(tree, paths);
+      if (invalid) throw new ArtifactError(`function.json is not valid: ${invalid}`, 422);
+      const now = Date.now();
+      const treeSha = this.writeTree(tree);
+      const commit = {
+        id: `ac_${sha256(`${current.id}\0${treeSha}\0${base}\0${now}\0${randomBytes(8).toString("hex")}`).slice(0, 12)}`,
+        folderId: current.id, parent: base, base, tree: treeSha, to: "", mirror: false,
+        message: `${file ? "Scritto" : "Eliminato"} ${target}`.slice(0, 300), author: by, requestedBy: null, channelId: "", traceId: "",
+        status: "proposed", changes: { added: brief(delta.added), modified: brief(delta.modified), deleted: brief(delta.deleted) },
+        files: tree.size, bytes: [...tree.values()].reduce((sum, entry) => sum + entry.size, 0), sent: file?.size || 0, skipped: 0, createdAt: now,
+      };
+      this.store.writeArtifactCommit(commit);
+      this.publishLocked(current, commit, { by });
+      return { published: true, folder: current.path, path: target, version: commit.id };
+    });
   }
 
   /**

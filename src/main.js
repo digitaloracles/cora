@@ -278,9 +278,10 @@ export function startCora(overrides = {}) {
   vault.knowledge = knowledge;
   // Functions: a site folder with a function.json runs its program in a sealed container of its own, on its links.
   const functions = new Functions({ docker: cfg.docker, home: cfg.home, store, artifacts, vault, log: activity });
-  artifacts.onPublished = (folderId) => functions.published(folderId);
+  artifacts.onPublished = (folderId, commitId) => functions.published(folderId, commitId);
   artifacts.onDeleted = (folderId) => functions.deleted(folderId);
-  functions.cleanup().catch((error) => activity({ type: "warning", text: `funzioni: ${error.message}` }));
+  // Functions Docker kept running while Cora was away are taken back; the other published ones start.
+  functions.boot().catch((error) => activity({ type: "warning", text: `funzioni: ${error.message}` }));
   brain.functions = functions;
   googleConnector.knowledge = knowledge;
   googleConnector.log = activity;

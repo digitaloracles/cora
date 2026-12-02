@@ -1499,8 +1499,11 @@ const envOf = () => {
 };
 const alive = (name) => {
   const file = join(state, name + ".pid");
-  if (!existsSync(file)) return false;
-  try { process.kill(Number(readFileSync(file, "utf8")), 0); return true; } catch { return false; }
+  if (!existsSync(file) || existsSync(join(state, name + ".exit"))) return false;
+  const pid = Number(readFileSync(file, "utf8"));
+  try { process.kill(pid, 0); } catch { return false; }
+  // A program that ended but nobody reaped yet is not running either, as Docker would say.
+  try { return !/^\d+ \(.*\) Z/.test(readFileSync("/proc/" + pid + "/stat", "utf8")); } catch { return true; }
 };
 const [command, sub] = args;
 if (command === "image" && sub === "inspect") process.exit(existsSync(join(state, "helper.Dockerfile")) ? 0 : 1);
@@ -1518,11 +1521,34 @@ if (command === "volume") {
   if (sub === "rm") { rmSync(join(volumes, name), { recursive: true, force: true }); process.exit(0); }
   if (sub === "ls") { const id = flag("--filter").split("=").at(-1); for (const volume of readdirSync(volumes)) if (volume.includes(id)) console.log(volume); process.exit(0); }
 }
-if (command === "ps") { for (const name of readdirSync(state).filter((file) => file.endsWith(".pid") || file.endsWith(".guard"))) console.log(name.replace(/\\.(pid|guard)$/, "")); process.exit(0); }
-if (command === "port") { console.log("127.0.0.1:" + readFileSync(join(state, sub + ".port"), "utf8")); process.exit(0); }
+const paused = (name) => existsSync(join(state, name + ".paused"));
+if (command === "ps") {
+  for (const file of readdirSync(state).filter((item) => item.endsWith(".labels"))) {
+    const name = file.slice(0, -".labels".length);
+    const labels = JSON.parse(readFileSync(join(state, file), "utf8"));
+    const status = name.startsWith("cora-fn-net-") ? (existsSync(join(state, name + ".guard")) ? "running" : "exited") : alive(name) ? (paused(name) ? "paused" : "running") : "exited";
+    console.log([name, status, labels["cora.function"] || "", labels["cora.functionVersion"] || "", labels["cora.networkPolicy"] || ""].join("\t"));
+  }
+  process.exit(0);
+}
+if (command === "pause" || command === "unpause") {
+  const name = args.at(-1);
+  if (!alive(name)) { console.error("Error response from daemon: container " + name + " is not running"); process.exit(1); }
+  if (command === "unpause" && !paused(name)) { console.error("Error response from daemon: Container " + name + " is not paused"); process.exit(1); }
+  if (command === "pause" && paused(name)) { console.error("Error response from daemon: container " + name + " is already paused"); process.exit(1); }
+  process.kill(-Number(readFileSync(join(state, name + ".pid"), "utf8")), command === "pause" ? "SIGSTOP" : "SIGCONT");
+  if (command === "pause") writeFileSync(join(state, name + ".paused"), "1"); else rmSync(join(state, name + ".paused"), { force: true });
+  process.exit(0);
+}
 if (command === "exec") process.exit(0);
 if (command === "inspect") {
   const name = args.at(-1);
+  if (String(flag("-f") || "").includes("NetworkSettings.Ports")) {
+    if (!existsSync(join(state, name + ".ports"))) process.exit(1);
+    const ports = JSON.parse(readFileSync(join(state, name + ".ports"), "utf8"));
+    console.log(JSON.stringify(Object.fromEntries(Object.entries(ports).map(([inside, outside]) => [inside + "/tcp", [{ HostIp: "127.0.0.1", HostPort: String(outside) }]]))));
+    process.exit(0);
+  }
   if (name.startsWith("cora-fn-net-")) { console.log(existsSync(join(state, name + ".guard")) ? "true" : "false"); process.exit(existsSync(join(state, name + ".guard")) ? 0 : 1); }
   const exit = existsSync(join(state, name + ".exit")) ? readFileSync(join(state, name + ".exit"), "utf8").trim() : "1";
   console.log(alive(name) ? "true 0 false" : "false " + exit + " false");
@@ -1538,16 +1564,21 @@ if (command === "rm") {
   for (const name of args.slice(1).filter((arg) => !arg.startsWith("-"))) {
     const file = join(state, name + ".pid");
     if (existsSync(file)) { try { process.kill(-Number(readFileSync(file, "utf8")), "SIGKILL"); } catch {} }
-    for (const end of [".pid", ".guard", ".port", ".out", ".exit"]) rmSync(join(state, name + end), { force: true });
+    for (const end of [".pid", ".guard", ".ports", ".out", ".exit", ".labels", ".paused", ".image"]) rmSync(join(state, name + end), { force: true });
   }
   process.exit(0);
 }
 if (command === "run") {
   const name = flag("--name") || "";
   const script = args.at(-1);
+  if (name) writeFileSync(join(state, name + ".labels"), JSON.stringify(Object.fromEntries(all("--label").map((item) => [item.slice(0, item.indexOf("=")), item.slice(item.indexOf("=") + 1)]))));
   if (name.startsWith("cora-fn-net-")) {
-    const port = await new Promise((resolve) => { const server = createServer().listen(0, "127.0.0.1", () => { const { port } = server.address(); server.close(() => resolve(port)); }); });
-    writeFileSync(join(state, name + ".port"), String(port));
+    // Each port the guard publishes gets a free port of the host, as Docker does for 127.0.0.1::port.
+    const ports = {};
+    for (const spec of all("-p")) {
+      ports[spec.split(":").at(-1)] = await new Promise((resolve) => { const server = createServer().listen(0, "127.0.0.1", () => { const { port } = server.address(); server.close(() => resolve(port)); }); });
+    }
+    writeFileSync(join(state, name + ".ports"), JSON.stringify(ports));
     writeFileSync(join(state, name + ".guard"), "1");
     // The guard's script says on its output when its rules are in.
     if (script.includes("echo cora-network-ready")) writeFileSync(join(state, name + ".out"), "cora-network-ready\\n");
@@ -1569,14 +1600,17 @@ if (command === "run") {
     process.exit(result.status ?? 1);
   }
   if (name.startsWith("cora-fn-")) {
-    const id = name.slice("cora-fn-".length);
+    const guard = String(flag("--network") || "").replace(/^container:/, "");
+    if (!existsSync(join(state, guard + ".guard"))) { console.error("Error response from daemon: cannot join network namespace of a non running container: " + guard); process.exit(125); }
     const out = openSync(join(state, name + ".out"), "a");
     // After --entrypoint come the image and the command's words: /bin/sh -c "line", or the words themselves.
     const at = args.indexOf("--entrypoint");
     const words = [args[at + 1], ...args.slice(at + 3)];
     const line = words[0] === "/bin/sh" && words[1] === "-c" ? words[2] : words.map((word) => JSON.stringify(word)).join(" ");
     writeFileSync(join(state, name + ".image"), args[at + 2]);
-    const env = { ...envOf(), PORT: readFileSync(join(state, "cora-fn-net-" + id + ".port"), "utf8"), CORA_TEST_DATA: mounts["/data"], CORA_FAKE_CMD: line, CORA_FAKE_EXIT: join(state, name + ".exit") };
+    const inside = envOf();
+    // The program listens on the host port Docker would map to its $PORT inside the guard's namespace.
+    const env = { ...inside, PORT: String(JSON.parse(readFileSync(join(state, guard + ".ports"), "utf8"))[inside.PORT]), CORA_TEST_DATA: mounts["/data"], CORA_FAKE_CMD: line, CORA_FAKE_EXIT: join(state, name + ".exit") };
     const child = spawn("sh", ["-c", 'eval "$CORA_FAKE_CMD"; echo $? > "$CORA_FAKE_EXIT"'], { cwd: mounts["/app"], env, detached: true, stdio: ["ignore", out, out] });
     writeFileSync(join(state, name + ".pid"), String(child.pid));
     child.unref();
