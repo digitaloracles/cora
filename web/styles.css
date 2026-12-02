@@ -3558,7 +3558,7 @@ img.ico.brand-logo { object-fit: contain; stroke: none; -webkit-user-drag: none;
 .search-select-value { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .search-select-button > .ico { flex: none; width: 16px; height: 16px; color: var(--faint); transform: rotate(90deg); transition: transform .15s; }
 .search-select.open .search-select-button > .ico { transform: rotate(-90deg); }
-.search-select-pop { position: absolute; z-index: 40; left: 0; right: 0; top: calc(100% + 6px); display: grid; gap: 6px; padding: 8px; background: var(--panel); border: 1px solid var(--line-strong); border-radius: var(--r-md); box-shadow: 0 12px 32px var(--shade), 0 1px 0 var(--hi) inset; }
+.search-select-pop { position: absolute; z-index: 40; left: 0; right: 0; top: calc(100% + 6px); display: grid; gap: 6px; padding: 8px; background: var(--panel); border: 1px solid var(--line-strong); border-radius: var(--r-md); box-shadow: 0 12px 32px var(--shade), 0 1px 0 var(--hi) inset; scroll-margin: 12px; }
 .search-select-pop[hidden] { display: none; }
 .search-select-pop .search-select-input { height: 38px; font-size: 14px; }
 .search-select-list { max-height: 280px; overflow-y: auto; overscroll-behavior: contain; display: grid; gap: 1px; }
