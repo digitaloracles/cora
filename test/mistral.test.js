@@ -248,6 +248,12 @@ test("a Mistral account connects with a key or the browser sign-in, shows its pl
     return { status: response.status, data: await response.json() };
   };
   assert.equal((await request("/api/state")).data.providers.mistral, true);
+  // Before any account, the two models Vibe ships with, as Claude and Codex offer theirs: an agent's chip picks one at once.
+  const shipped = (await app.llm.listModels({ fresh: true })).filter((model) => model.provider === "mistral");
+  assert.deepEqual(shipped.map(({ id, label, vision, efforts, defaultEffort }) => ({ id, label, vision, efforts, defaultEffort })), [
+    { id: "mistral/mistral-large-4-0", label: "Mistral Large 4", vision: true, efforts: ["low", "medium", "high"], defaultEffort: "high" },
+    { id: "mistral/mistral-medium-latest", label: "Mistral Medium 3.5", vision: true, efforts: ["off", "high"], defaultEffort: "high" },
+  ]);
 
   // With a key: Mistral checks it first; a refused one is never kept.
   const created = await request("/api/subscriptions", { method: "POST", body: { provider: "mistral", label: "Mistral" } });
