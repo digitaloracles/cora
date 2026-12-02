@@ -1872,6 +1872,10 @@ const PI_PLACES = {
   chatgpt: ["ChatGPT", "I modelli del tuo abbonamento ChatGPT, con un account Pi collegato a ChatGPT.", "chip"],
 };
 
+/** A place wears its maker's logo, as the harness chips do; a place with no logo keeps its own icon. */
+const PLACE_LOGOS = { ollama: "ollama", deepseek: "deepseek", mistral: "mistral", kimi: "kimi", claude: "claude", chatgpt: "openai" };
+const placeMark = (book, key) => (PLACE_LOGOS[key] ? `brand:${PLACE_LOGOS[key]}` : book[key][2]);
+
 function brainPanel(agent) {
   const fallback = S.data.settings.defaultModel || "";
   let harness = harnessOf(agent.model || fallback);
@@ -2663,7 +2667,8 @@ function effortSelect(agent, modelOf = () => agent.model || S.data.settings.defa
 /**
  * A list to pick from with its search always on top, in place of a native select (which stays,
  * hidden, as the value and its change event). Groups keep their names; the keyboard moves through
- * what the search leaves, Enter picks, Escape closes.
+ * what the search leaves, Enter picks, Escape closes. An option with data-icon wears that mark
+ * (an icon, or brand:<logo>) in its row and in the closed field.
  */
 let searchSelectCount = 0;
 function searchSelect(select, { placeholder = "Cerca" } = {}) {
@@ -2681,8 +2686,17 @@ function searchSelect(select, { placeholder = "Cerca" } = {}) {
   wrap.prepend(select);
   let items = [];
   let active = -1;
+  const mark = (option) => {
+    const name = option?.getAttribute("data-icon");
+    return name ? h("span", { class: "search-select-mark", "aria-hidden": "true" }, icon(name)) : null;
+  };
+  let face = null;
   const sync = () => {
-    value.textContent = select.selectedOptions[0]?.textContent || "";
+    const chosen = select.selectedOptions[0];
+    value.textContent = chosen?.textContent || "";
+    face?.remove();
+    face = mark(chosen);
+    if (face) button.prepend(face);
     button.disabled = select.disabled;
   };
   const highlight = () => items.forEach((entry, index) => {
@@ -2723,7 +2737,7 @@ function searchSelect(select, { placeholder = "Cerca" } = {}) {
       if (group) list.append(h("div", { class: "search-select-group", role: "presentation" }, raw(group)));
       for (const option of shown) {
         const node = h("div", { id: `${id}-${items.length}`, role: "option", class: `search-select-option${option.selected ? " on" : ""}`, "aria-selected": String(option.selected), "aria-disabled": option.disabled ? "true" : null,
-          onpointerdown: (event) => event.preventDefault(), onclick: () => choose(option) }, h("span", {}, raw(option.textContent)), option.selected ? icon("check") : null);
+          onpointerdown: (event) => event.preventDefault(), onclick: () => choose(option) }, mark(option), h("span", {}, raw(option.textContent)), option.selected ? icon("check") : null);
         items.push({ node, option });
         list.append(node);
       }
@@ -2933,7 +2947,7 @@ function modelChain(agent) {
     const place = places.includes(entry.place) ? entry.place : places.includes(placeOf(entry.model)) ? placeOf(entry.model) : places[0] || "";
     // Where it runs is picked from a list, like the model and the account.
     const placeList = places.length > 1 ? h("select", { "aria-label": tr(first ? "Dove gira il modello principale" : "Dove gira la riserva {number}", { number: index }) },
-      ...places.map((each) => h("option", { value: each, selected: place === each }, tr(placeBook[each][0])))) : null;
+      ...places.map((each) => h("option", { value: each, selected: place === each, "data-icon": placeMark(placeBook, each) }, tr(placeBook[each][0])))) : null;
     placeList?.addEventListener("change", () => {
       const each = placeList.value;
       if (each === place) return;

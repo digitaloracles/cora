@@ -158,6 +158,34 @@ test("where a model runs is a pick list like the model and the account, never a 
   assert.equal(chain.primary().model, "hermes/deepseek/deepseek-flash", "the place brings its first model");
 });
 
+test("each place in «Dove gira» wears its maker's logo, or its own icon where there is none, and the closed list shows the chosen one", () => {
+  const { panel, list } = brain(HERMES, { id: "ag_1", name: "Seb", model: "hermes/ollama/gpt-oss:120b" });
+  const icons = panel.run("ICONS");
+  const mark = (node) => {
+    const tile = node.querySelector(".search-select-mark");
+    if (!tile) return null;
+    const logo = tile.querySelector("img");
+    if (logo) return /brand-(\w+)\.svg$/.exec(logo.getAttribute("src"))[1];
+    return Object.keys(icons).find((name) => icons[name] === tile.querySelector("svg").innerHTML);
+  };
+  const place = list("Dove gira il modello principale");
+  assert.deepEqual(place.rows().map((row) => [text(row), mark(row)]),
+    [["Su questa macchina", "chip"], ["Ollama Cloud", "ollama"], ["DeepSeek", "deepseek"], ["MartLLM", "grid"], ["Mistral", "mistral"]]);
+  assert.equal(mark(place.wrap.querySelector(".search-select-button")), "ollama", "the closed list shows the place chosen");
+  const search = place.wrap.querySelector(".search-select-input");
+  search.value = "deep";
+  search.dispatch("input");
+  assert.deepEqual(place.rows().map((row) => [text(row), mark(row)]), [["DeepSeek", "deepseek"]], "the search keeps the marks");
+  place.rows()[0].click();
+  assert.equal(mark(list("Dove gira il modello principale").wrap.querySelector(".search-select-button")), "deepseek");
+  assert.ok(list("Modello principale").rows().every((row) => mark(row) === null), "the models keep their plain rows");
+
+  const pi = brain({ providers: { pi: true }, models: [{ id: "pi/deepseek/deepseek-flash", provider: "pi", label: "DeepSeek Flash", tools: true }], subscriptions: [], keys: {}, settings: { defaultModel: "pi/deepseek/deepseek-flash" } },
+    { id: "ag_2", name: "Pi", model: "pi/deepseek/deepseek-flash" });
+  assert.deepEqual(pi.list("Dove gira il modello principale").rows().map((row) => [text(row), mark(row)]),
+    [["DeepSeek", "deepseek"], ["Ollama Cloud", "ollama"], ["Claude", "claude"], ["ChatGPT", "openai"]]);
+});
+
 test("a model on a key ends its Account list with «Aggiungi la tua chiave», and the key added there is picked", async () => {
   const { chain, api, list, join } = brain(HERMES, { id: "ag_1", name: "Seb", model: "hermes/ollama/gpt-oss:120b" });
   const account = list("Account del modello principale");

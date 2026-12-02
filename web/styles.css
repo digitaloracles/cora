@@ -3602,6 +3602,10 @@ img.ico.brand-logo { object-fit: contain; stroke: none; -webkit-user-drag: none;
 .search-select-button:focus-visible, .search-select.open .search-select-button { outline: none; border-color: var(--amber); box-shadow: 0 0 0 3px var(--amber-glow); }
 .search-select-button:disabled { opacity: .45; cursor: not-allowed; }
 .search-select-value { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.search-select-button:has(> .search-select-mark) { padding-left: 10px; }
+.search-select-mark { display: grid; place-items: center; flex: none; width: 24px; height: 24px; border-radius: 50%; background: #ffffff; color: #0f1a3d; box-shadow: inset 0 0 0 1px rgb(15 26 61 / 0.1), 0 1px 3px rgb(15 26 61 / 0.16); }
+.search-select-mark > .ico { width: 14px; height: 14px; }
+:root[data-mode="dark"] .search-select-mark { background: var(--panel-2); color: var(--text); box-shadow: inset 0 0 0 1px var(--line-strong); }
 .search-select-button > .ico { flex: none; width: 16px; height: 16px; color: var(--faint); transform: rotate(90deg); transition: transform .15s; }
 .search-select.open .search-select-button > .ico { transform: rotate(-90deg); }
 .search-select-pop { position: absolute; z-index: 40; left: 0; right: 0; top: calc(100% + 6px); display: grid; gap: 6px; padding: 8px; background: var(--panel); border: 1px solid var(--line-strong); border-radius: var(--r-md); box-shadow: 0 12px 32px var(--shade), 0 1px 0 var(--hi) inset; scroll-margin: 12px; }
@@ -3610,7 +3614,7 @@ img.ico.brand-logo { object-fit: contain; stroke: none; -webkit-user-drag: none;
 .search-select-list { max-height: 280px; overflow-y: auto; overscroll-behavior: contain; display: grid; gap: 1px; }
 .search-select-group { padding: 8px 8px 4px; color: var(--muted); font: 600 11.5px/1.2 var(--body); }
 .search-select-option { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 6px 8px; border-radius: var(--r-sm); font-size: 14px; line-height: 1.3; cursor: pointer; overflow-wrap: anywhere; }
-.search-select-option > span { flex: 1; min-width: 0; }
+.search-select-option > span:not(.search-select-mark) { flex: 1; min-width: 0; }
 .search-select-option > .ico { flex: none; width: 15px; height: 15px; color: var(--amber); }
 .search-select-option.active { background: var(--amber-wash); }
 .search-select-option.on { font-weight: 600; }
