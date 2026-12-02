@@ -1469,6 +1469,7 @@ export function fakeFunctionDocker() {
   const dir = mkdtempSync(join(tmpdir(), "cora-fn-docker-"));
   const path = join(dir, "docker");
   writeFileSync(path, `#!${process.execPath}
+import { createHash } from "node:crypto";
 import { spawn, spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
@@ -1476,7 +1477,8 @@ import { join } from "node:path";
 const DIR = ${JSON.stringify(dir)};
 const args = process.argv.slice(2);
 appendFileSync(join(DIR, "calls.log"), JSON.stringify(args) + "\\n");
-const ours = args.some((arg) => String(arg).includes("cora-fn")) || args.includes("label=cora.function") || args.includes("cora-functions");
+const pinned = args[0] === "image" && String(args[2] || "").includes("@sha256:");
+const ours = args[0] === "pull" || pinned || args.some((arg) => String(arg).includes("cora-fn")) || args.includes("label=cora.function") || args.includes("cora-functions");
 if (!ours) {
   const result = spawnSync(${JSON.stringify(shared.path)}, args, { stdio: "inherit" });
   process.exit(result.status ?? 1);
@@ -1506,7 +1508,24 @@ const alive = (name) => {
   try { return !/^\d+ \(.*\) Z/.test(readFileSync("/proc/" + pid + "/stat", "utf8")); } catch { return true; }
 };
 const [command, sub] = args;
-if (command === "image" && sub === "inspect") process.exit(existsSync(join(state, "helper.Dockerfile")) ? 0 : 1);
+// A registry: an image named private needs a login, which a pull without credentials does not have;
+// the digest of any other is the hash of its name, unless it is asked by digest.
+if (command === "pull") {
+  const image = args.at(-1);
+  const config = process.env.DOCKER_CONFIG || "";
+  appendFileSync(join(DIR, "pulls.log"), JSON.stringify({ image, config, content: config && existsSync(join(config, "config.json")) ? readFileSync(join(config, "config.json"), "utf8") : null }) + "\\n");
+  if (image.includes("private")) { console.error("Error response from daemon: pull access denied for " + image.split(":")[0] + ", repository does not exist or may require 'docker login'"); process.exit(1); }
+  const digest = /@(sha256:[a-f0-9]{64})$/.exec(image)?.[1] || "sha256:" + createHash("sha256").update(image).digest("hex");
+  console.log(image.split(/[:@]/)[0] + ": Pulling from fixture");
+  if (!image.includes("nodigest")) console.log("Digest: " + digest);
+  console.log("Status: Image is up to date for " + image);
+  appendFileSync(join(state, "pulled"), digest + "\\n");
+  process.exit(0);
+}
+if (command === "image" && sub === "inspect") {
+  if (pinned) process.exit(existsSync(join(state, "pulled")) && readFileSync(join(state, "pulled"), "utf8").includes(args[2].split("@")[1]) ? 0 : 1);
+  process.exit(existsSync(join(state, "helper.Dockerfile")) ? 0 : 1);
+}
 if (command === "build") {
   const chunks = [];
   for await (const chunk of process.stdin) chunks.push(chunk);
@@ -1622,10 +1641,11 @@ process.exit(0);
 `);
   chmodSync(path, 0o755);
   const calls = () => readFileSync(join(dir, "calls.log"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+  const pulls = () => (existsSync(join(dir, "pulls.log")) ? readFileSync(join(dir, "pulls.log"), "utf8").trim().split("\n").map((line) => JSON.parse(line)) : []);
   const close = () => {
     const state = join(dir, "state");
     if (existsSync(state)) for (const file of readdirSync(state).filter((name) => name.endsWith(".pid"))) { try { process.kill(-Number(readFileSync(join(state, file), "utf8")), "SIGKILL"); } catch {} }
     rmSync(dir, { recursive: true, force: true });
   };
-  return { path, dir, shared, calls, close };
+  return { path, dir, shared, calls, pulls, close };
 }

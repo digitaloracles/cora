@@ -51,6 +51,18 @@ const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
 // Variables of the container itself, and those the docker command line reads for its own connection.
 const RESERVED = /^(PORT|HOME|PATH|HOSTNAME|CORA_API|(DOCKER|BUILDX|BUILDKIT|COMPOSE)_.*|(HTTPS?|NO|ALL|FTP)_PROXY)$/i;
 const IMAGE = /^[a-z0-9][a-z0-9._/-]*(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(@sha256:[a-f0-9]{64})?$/;
+// An image comes from a public registry, pulled without the host's credentials and run by its digest there:
+// never one built or kept only on this host, nor a private one the host could log in to.
+const REGISTRIES = new Set(["docker.io", "index.docker.io", "ghcr.io", "quay.io", "gcr.io", "mirror.gcr.io", "us.gcr.io", "eu.gcr.io", "asia.gcr.io", "public.ecr.aws", "mcr.microsoft.com", "registry.gitlab.com", "registry.k8s.io", "cgr.dev"]);
+const ARTIFACT_REGISTRY = /^[a-z0-9]+(-[a-z0-9]+)*-docker\.pkg\.dev$/;
+// A tag is asked to its registry again after this long; a digest never changes.
+const PIN_MS = 60 * 60000;
+// Docker keeps a container's output in rotated files of this size, never more: a program that prints
+// without end does not fill the host's disk. The copies stream files on their output: Docker keeps none of it.
+export const FUNCTION_LOGS = Object.freeze(["--log-driver", "local", "--log-opt", "max-size=5m", "--log-opt", "max-file=2"]);
+const NO_LOGS = ["--log-driver", "none"];
+// The docker command of an installed Docker, which talks to the Engine's local socket.
+const PLAIN_DOCKER = /^(?:docker|\/(?:usr\/(?:local\/)?|opt\/homebrew\/|snap\/)?bin\/docker)$/;
 const HOP = new Set(["connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade", "host"]);
 const CORA_COOKIES = new Set(["__Host-cora_share", "cora_share", "__Host-cora_raw", "cora_raw"]);
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -79,6 +91,8 @@ export function parseFunctionSpec(text) {
   const image = typeof raw.image === "string" ? raw.image.trim() : raw.image;
   if (image === undefined || image === null || image === "") return { error: "function.json needs image, the Docker image the program runs in, for example \"node:22-alpine\"" };
   if (typeof image !== "string" || image.length > 255 || !IMAGE.test(image)) return { error: "image must be a Docker image such as node:22-alpine or python:3.13-alpine" };
+  const registry = imageRegistry(image);
+  if (!REGISTRIES.has(registry) && !ARTIFACT_REGISTRY.test(registry)) return { error: `image must be a public image of Docker Hub, ghcr.io, quay.io, gcr.io, mcr.microsoft.com, public.ecr.aws or registry.gitlab.com: Cora does not pull from ${registry}` };
   const needed = { error: "function.json needs command, what starts the program, for example [\"node\", \"server.js\"]" };
   const wrong = { error: "command must be a command line, or a list of words such as [\"node\", \"server.js\"]" };
   let command;
@@ -99,6 +113,17 @@ export function parseFunctionSpec(text) {
   }
   const artifacts = [...new Set(listed.map((entry) => (entry.endsWith("/*") || entry === "*" ? entry : entry.replace(/\/+$/, ""))))];
   return { spec: { image, command, artifacts } };
+}
+
+/** The registry an image comes from: Docker Hub, unless its first part names a host. */
+export function imageRegistry(image) {
+  const first = String(image).split("/")[0];
+  return String(image).includes("/") && (first.includes(".") || first.includes(":") || first === "localhost") ? first : "docker.io";
+}
+
+/** The image without its tag and digest: what its digest is pinned to. */
+export function imageRepository(image) {
+  return String(image).replace(/@sha256:[a-f0-9]{64}$/, "").replace(/:[^/]+$/, "");
 }
 
 /** Whether a folder is among those a function.json lists: itself, a level with "/*", or every folder with "*". */
@@ -206,9 +231,9 @@ function pipeDocker(docker, args, { input = null, output = null, timeoutMs = 5 *
   });
 }
 
-/** The Docker Engine's local socket, when the docker command is the plain one and talks to it. */
-function engineSocket(docker, env = process.env) {
-  if (docker !== "docker" || (env.DOCKER_CONTEXT && env.DOCKER_CONTEXT !== "default")) return null;
+/** The Docker Engine's local socket, when the docker command is an installed Docker's and talks to it. */
+export function engineSocket(docker, env = process.env) {
+  if (!PLAIN_DOCKER.test(String(docker)) || (env.DOCKER_CONTEXT && env.DOCKER_CONTEXT !== "default")) return null;
   const host = env.DOCKER_HOST || "";
   if (host && !host.startsWith("unix://")) return null;
   const path = host ? host.slice("unix://".length) : "/var/run/docker.sock";
@@ -279,6 +304,8 @@ export class Functions {
     // What this run of Cora already knows is there: the guards (and their ports), images, volumes, the network.
     this.guards = new Map();
     this.images = new Set();
+    // The agents' images, pinned to the digest their registry gave: { ref, at } by the name function.json says.
+    this.pins = new Map();
     this.apps = new Set();
     this.datas = new Set();
     this.networkReady = false;
@@ -286,6 +313,8 @@ export class Functions {
     this.apis = new Map();
     // For a version the function wrote itself, the version whose code it runs.
     this.codeOf = new Map();
+    // Who each function acts as, by the commit it was asked about: one walk of the history per version.
+    this.authors = new Map();
     this.dir = join(home, "functions");
     this.live = new Map();
     this.locks = new Map();
@@ -401,6 +430,32 @@ export class Functions {
     if (this.codeOf.size > 5000) this.codeOf.clear();
     for (const id of walked) this.codeOf.set(id, commit.id);
     return commit;
+  }
+
+  /**
+   * Who a function acts as: the author of the version that last wrote its function.json, never whoever
+   * published the latest commit. Restoring an older version, or a page uploaded above the code, does not
+   * hand the function the rights of the person doing it; a commit that changes function.json does.
+   */
+  codeAuthor(folder, head) {
+    if (!head) return null;
+    if (this.authors.has(head.id)) return this.authors.get(head.id);
+    let commit = this.codeCommit(folder, head);
+    const asked = this.specSha(commit);
+    for (let steps = 0; commit?.parent && steps < 100000; steps += 1) {
+      const parent = this.store.artifactCommit(commit.parent);
+      if (!parent || this.specSha(parent) !== asked) break;
+      commit = parent;
+    }
+    const author = commit?.author || null;
+    if (this.authors.size > 5000) this.authors.clear();
+    this.authors.set(head.id, author);
+    return author;
+  }
+
+  /** The function.json a commit carries: the sha of what makes a function the function it is. */
+  specSha(commit) {
+    return commit ? this.artifacts.readTree(commit.tree).get(FUNCTION_FILE)?.sha || "" : "";
   }
 
   keys(commit, spec, fingerprint) {
@@ -535,7 +590,7 @@ export class Functions {
     const id = folder.id;
     if (secrets.missing.length) throw new FunctionError(`the secrets ${secrets.missing.join(", ")} are bound to this function but are not in the vault`, 503);
     await this.helper();
-    await this.pull(spec.image);
+    const image = await this.pull(spec.image);
     const ports = await this.ensureGuard(id);
     const fresh = await this.ensureData(id);
     const volume = await this.ensureApp(id, commit, keys.appKey);
@@ -558,8 +613,8 @@ export class Functions {
       "--cpus", String(FUNCTION_LIMITS.cpus), "--pids-limit", String(FUNCTION_LIMITS.pids),
       "-v", `${volume}:/app:ro`, "-v", `${this.dataVolume(id)}:/data`, "-w", "/app",
       "-e", `PORT=${FUNCTION_PORTS[slot]}`, "-e", "HOME=/tmp", ...(api ? ["-e", `CORA_API=http://127.0.0.1:${FUNCTION_API_PORT}`] : []), ...Object.keys(secrets.env).flatMap((key) => ["-e", key]),
-      "--label", `cora.function=${id}`, "--label", `cora.functionVersion=${keys.runKey}`,
-      "--entrypoint", entrypoint, spec.image, ...args], "the function did not start", { env: secrets.env });
+      "--label", `cora.function=${id}`, "--label", `cora.functionVersion=${keys.runKey}`, ...FUNCTION_LOGS, "--pull", "never",
+      "--entrypoint", entrypoint, image, ...args], "the function did not start", { env: secrets.env });
     await this.waitReady(name, ports[slot]);
     if (state.served !== keys.appKey) {
       state.previous = state.served || "";
@@ -635,11 +690,30 @@ export class Functions {
     return this.helperReady;
   }
 
-  /** The image function.json names, downloaded once. */
+  /**
+   * The image function.json names, pulled from its public registry without the host's credentials and
+   * pinned to the digest it has there: the container runs that digest, never an image only this host has.
+   * A tag is asked again after an hour; until then a start finds it on the host.
+   */
   async pull(image) {
-    if (await this.imageReady(image)) return;
-    const pulled = await this.run(["pull", image], { timeoutMs: PULL_MS });
-    if (pulled.code !== 0) throw new FunctionError(`could not pull the image ${image}: ${lastLines(pulled.stderr, 3) || `exit ${pulled.code}`}`, 502);
+    const known = this.pins.get(image);
+    if (known && Date.now() - known.at < PIN_MS && (await this.run(["image", "inspect", known.ref, "--format", "{{.Id}}"], { timeoutMs: 20000 })).code === 0) return known.ref;
+    const pulled = await this.run(["pull", image], { timeoutMs: PULL_MS, env: { DOCKER_CONFIG: this.anonymousConfig() } });
+    if (pulled.code !== 0) throw new FunctionError(`could not pull the image ${image} from its public registry: ${lastLines(pulled.stderr, 3) || `exit ${pulled.code}`}`, 502);
+    const digest = /^Digest: (sha256:[a-f0-9]{64})\s*$/m.exec(pulled.stdout.toString("utf8"))?.[1];
+    const asked = /@(sha256:[a-f0-9]{64})$/.exec(image)?.[1];
+    if (!digest || (asked && digest !== asked)) throw new FunctionError(`could not pin the image ${image} to its digest`, 502);
+    const ref = `${imageRepository(image)}@${digest}`;
+    this.pins.set(image, { ref, at: Date.now() });
+    return ref;
+  }
+
+  /** A docker configuration with no credentials, no helpers and no context, written again before each pull. */
+  anonymousConfig() {
+    const dir = join(this.dir, "docker-anonymous");
+    mkdirSync(dir, { recursive: true, mode: 0o700 });
+    writeFileSync(join(dir, "config.json"), "{}\n", { mode: 0o600 });
+    return dir;
   }
 
   async imageReady(image) {
@@ -689,7 +763,7 @@ export class Functions {
         "--read-only", "--tmpfs", "/run:rw,noexec,nosuid,size=1m", "--memory", "32m", "--cpus", "0.5", "--pids-limit", "64",
         ...(api ? ["-v", `${api}:/cora-api:ro`] : []),
         ...FUNCTION_PORTS.flatMap((port) => ["-p", `127.0.0.1::${port}`]), "--label", `cora.function=${id}`, "--label", `cora.networkPolicy=${FUNCTION_NETWORK_POLICY}`,
-        "--entrypoint", "/bin/sh", this.helperImage, "-c", sealedFirewall(FUNCTION_PORTS, { announce: true, run: relay })], "the function's network did not start");
+        ...FUNCTION_LOGS, "--entrypoint", "/bin/sh", this.helperImage, "-c", sealedFirewall(FUNCTION_PORTS, { announce: true, run: relay })], "the function's network did not start");
       await this.waitFirewall(id);
       const ports = await this.guardPorts(id);
       this.guards.set(id, { ports });
@@ -799,8 +873,8 @@ export class Functions {
       const head = self?.head ? this.store.artifactCommit(self.head) : null;
       const parsed = head ? await this.specFor(this.artifacts.readTree(head.tree)) : null;
       if (!parsed?.spec) throw new FunctionError("this function is not on air", 409);
-      // The function acts as the one who uploaded the code it runs.
-      const author = this.codeCommit(self, head)?.author;
+      // The function acts as the one who wrote the function.json of the version it runs.
+      const author = this.codeAuthor(self, head);
       if (url.pathname === "/folders" && req.method === "GET") return send(200, { self: self.path, folders: this.artifactFolders(self, parsed.spec, author) });
       const path = String(url.searchParams.get("folder") || self.path).trim().replace(/^\/+|\/+$/g, "").toLowerCase();
       if (path !== self.path && !artifactListed(parsed.spec.artifacts, path)) throw new FunctionError(`${path} is not among the artifacts of this function: list it in function.json`, 403);
@@ -857,7 +931,7 @@ export class Functions {
     }
     await this.must(["volume", "create", "--label", `cora.function=${id}`, "--label", "cora.functionData=1", volume], "could not create /data");
     await this.must(["run", "--rm", "--network", "none", "--user", "0:0", "--cap-drop", "ALL", "--cap-add", "CHOWN", "--security-opt", "no-new-privileges",
-      "-v", `${volume}:/data`, "--entrypoint", "/bin/sh", this.helperImage, "-c", "chmod 700 /data && chown 1000:1000 /data"], "could not prepare /data");
+      ...NO_LOGS, "-v", `${volume}:/data`, "--entrypoint", "/bin/sh", this.helperImage, "-c", "chmod 700 /data && chown 1000:1000 /data"], "could not prepare /data");
     this.datas.add(volume);
     return true;
   }
@@ -884,7 +958,7 @@ export class Functions {
     const tree = this.artifacts.readTree(commit.tree);
     const copied = await pipeDocker(this.docker, ["run", "-i", "--rm", "--network", "none", "--user", "0:0", "--cap-drop", "ALL",
       "--cap-add", "CHOWN", "--cap-add", "FOWNER", "--cap-add", "DAC_OVERRIDE", "--security-opt", "no-new-privileges",
-      "-v", `${volume}:/app`, "--entrypoint", "/bin/sh", this.helperImage, "-c", "tar -x -f - -C /app --no-same-owner && chown -R 1000:1000 /app"],
+      ...NO_LOGS, "-v", `${volume}:/app`, "--entrypoint", "/bin/sh", this.helperImage, "-c", "tar -x -f - -C /app --no-same-owner && chown -R 1000:1000 /app"],
     { input: tarStream(tree, (file) => this.artifacts.stream(file.sha, null, file.storage)) });
     if (copied.code !== 0) throw new FunctionError(`could not copy the folder's files: ${lastLines(copied.stderr, 3)}`);
   }
@@ -896,7 +970,7 @@ export class Functions {
     const name = `${new Date().toISOString().replace(/[:.]/g, "-")}-${commit.id.slice(3, 10)}.tar.gz`;
     const file = createWriteStream(join(dir, name), { mode: 0o600 });
     const saved = await pipeDocker(this.docker, ["run", "--rm", "--network", "none", "--user", "1000:1000", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-      "-v", `${this.dataVolume(id)}:/data:ro`, "--entrypoint", "/bin/sh", this.helperImage, "-c", "tar -c -f - -C /data ."], { output: { transform: createGzip(), file } });
+      ...NO_LOGS, "-v", `${this.dataVolume(id)}:/data:ro`, "--entrypoint", "/bin/sh", this.helperImage, "-c", "tar -c -f - -C /data ."], { output: { transform: createGzip(), file } });
     if (saved.code !== 0) {
       rmSync(join(dir, name), { force: true });
       throw new FunctionError(`could not save /data before the new version: ${lastLines(saved.stderr, 3)}`);
@@ -1279,6 +1353,7 @@ export class Functions {
     const failure = this.failures.get(id);
     const secrets = this.secretsFor(folder);
     const code = commit ? this.codeCommit(folder, commit) : null;
+    const author = commit ? this.codeAuthor(folder, commit) : null;
     return {
       enabled: true,
       error: parsed.error || failure?.message || "",
@@ -1291,8 +1366,8 @@ export class Functions {
       spec: parsed.spec ? { ...parsed.spec } : null,
       limits: FUNCTION_LIMITS,
       routes: FUNCTION_ROUTES,
-      artifacts: parsed.spec ? this.artifactFolders(folder, parsed.spec, code?.author) : [],
-      author: code?.author?.name || "",
+      artifacts: parsed.spec ? this.artifactFolders(folder, parsed.spec, author) : [],
+      author: author?.name || "",
       secrets: Array.isArray(folder.functionSecrets) ? folder.functionSecrets : [],
       missingSecrets: secrets.missing,
       requests: this.requestsOf(id).slice().reverse(),

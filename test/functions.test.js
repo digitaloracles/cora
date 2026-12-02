@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import http from "node:http";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -6,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { test } from "node:test";
-import { FUNCTION_ROUTES, HELPER_DOCKERFILE, HELPER_IMAGE, artifactListed, mask, parseFunctionSpec, routeMatches, tarStream, validEnvName } from "../src/functions.js";
+import { FUNCTION_LOGS, FUNCTION_ROUTES, HELPER_DOCKERFILE, HELPER_IMAGE, artifactListed, engineSocket, imageRegistry, imageRepository, mask, parseFunctionSpec, routeMatches, tarStream, validEnvName } from "../src/functions.js";
 import { startCora } from "../src/main.js";
 import { executeTool } from "../src/tools.js";
 import { passKeys, signPass } from "../src/pass.js";
@@ -22,6 +23,14 @@ test("function.json: only the image and the command, both required; anything els
   assert.deepEqual(parseFunctionSpec(JSON.stringify({ image: "node:22-alpine", command: ["node", "server.js"] })).spec, { image: "node:22-alpine", command: ["node", "server.js"] });
   assert.deepEqual(parseFunctionSpec(JSON.stringify({ image: " python:3.13-alpine ", command: " python app.py " })).spec, { image: "python:3.13-alpine", command: "python app.py" });
   assert.equal(parseFunctionSpec(JSON.stringify({ image: "ghcr.io/acme/api:1.2@sha256:" + "a".repeat(64), command: ["./api"] })).error, undefined);
+  // Public registries only: what the host built or keeps for itself, and hosts of its networks, are not images.
+  for (const image of ["docker.io/library/node:22", "quay.io/acme/api", "europe-west1-docker.pkg.dev/acme/repo/api:3", "mcr.microsoft.com/dotnet/aspnet:9.0"]) assert.equal(parseFunctionSpec(JSON.stringify({ image, command: "x" })).error, undefined, image);
+  assert.equal(imageRegistry("node:22-alpine"), "docker.io");
+  assert.equal(imageRegistry("acme/api:1"), "docker.io");
+  assert.equal(imageRegistry("ghcr.io/acme/api"), "ghcr.io");
+  assert.equal(imageRepository("node:22-alpine"), "node");
+  assert.equal(imageRepository("ghcr.io/acme/api:1.2@sha256:" + "a".repeat(64)), "ghcr.io/acme/api");
+  assert.equal(imageRepository("ghcr.io/acme/api"), "ghcr.io/acme/api");
   // Who creates the function decides what it reaches: a folder, a level or every folder.
   assert.deepEqual(parseFunctionSpec(JSON.stringify({ image: "node:22-alpine", command: "x", artifacts: ["Progetti/Report/", "/archivio/*", "*", "archivio/*"] })).spec.artifacts, ["progetti/report", "archivio/*", "*"]);
   assert.equal(artifactListed(["progetti/report"], "progetti/report"), true);
@@ -51,12 +60,31 @@ test("function.json: only the image and the command, both required; anything els
     [{ image: "--privileged", command: "x" }, /Docker image/],
     [{ image: "Ubuntu", command: "x" }, /Docker image/],
     [{ image: 3, command: "x" }, /Docker image/],
+    [{ image: "localhost/app:1", command: "x" }, /public image of Docker Hub.*does not pull from localhost$/],
+    [{ image: "127.0.0.1/app", command: "x" }, /does not pull from 127\.0\.0\.1$/],
+    [{ image: "169.254.169.254/latest/meta-data", command: "x" }, /does not pull from 169\.254\.169\.254$/],
+    [{ image: "registry.internal.acme.test/team/app:2", command: "x" }, /does not pull from registry\.internal\.acme\.test$/],
+    [{ image: "localhost:5000/app", command: "x" }, /Docker image/],
     [{ image: "node:22-alpine", command: "x", build: "npm ci" }, /takes only image, command and artifacts.*remove build$/],
     [{ image: "node:22-alpine", command: "x", artifacts: "progetti/report" }, /artifacts is a list/],
     [{ image: "node:22-alpine", command: "x", artifacts: ["../etc"] }, /artifacts is a list/],
     [{ image: "node:22-alpine", command: "x", artifacts: [3] }, /artifacts is a list/],
     [{ image: "node:22-alpine", command: "x", env: {}, memory: 1024, routes: ["/x"] }, /remove env, memory, routes$/],
   ]) assert.match(parseFunctionSpec(typeof raw === "string" ? raw : JSON.stringify(raw)).error, error, JSON.stringify(raw));
+});
+
+test("the Engine's socket serves the docker command of an installed Docker, not another program called docker", () => {
+  const dir = mkdtempSync(join(tmpdir(), "cora-engine-"));
+  const socket = join(dir, "docker.sock");
+  writeFileSync(socket, "");
+  const env = { DOCKER_HOST: `unix://${socket}` };
+  for (const docker of ["docker", "/usr/bin/docker", "/usr/local/bin/docker", "/bin/docker", "/opt/homebrew/bin/docker"]) assert.equal(engineSocket(docker, env), socket, docker);
+  assert.equal(engineSocket(join(dir, "docker"), env), null, "a test's docker is not the Engine's");
+  assert.equal(engineSocket("/usr/bin/podman", env), null);
+  assert.equal(engineSocket("/usr/bin/docker", { DOCKER_HOST: "tcp://10.0.0.2:2375" }), null);
+  assert.equal(engineSocket("/usr/bin/docker", { ...env, DOCKER_CONTEXT: "remote" }), null);
+  assert.equal(engineSocket("/usr/bin/docker", { DOCKER_HOST: `unix://${join(dir, "missing.sock")}` }), null);
+  rmSync(dir, { recursive: true, force: true });
 });
 
 test("routes: a star takes the path and everything under it, a route without one only itself", () => {
@@ -306,8 +334,13 @@ test("a static site with a function.json becomes dynamic on its own link, under 
   const run = docker.calls().filter((args) => args[0] === "run" && isFunction(args, folderId)).at(-1);
   const line = run.join(" ");
   assert.match(line, new RegExp(`--network container:cora-fn-net-${folderId}`));
-  for (const flag of ["--user 1000:1000", "--cap-drop ALL", "--security-opt no-new-privileges", "--read-only", "--pids-limit 256", "--memory 512m", "--memory-swap 512m", "--cpus 1", ":/app:ro"]) assert.ok(line.includes(flag), flag);
-  assert.ok(line.endsWith("--entrypoint node node:22-alpine server.js"), line);
+  for (const flag of ["--user 1000:1000", "--cap-drop ALL", "--security-opt no-new-privileges", "--read-only", "--pids-limit 256", "--memory 512m", "--memory-swap 512m", "--cpus 1", ":/app:ro", "--log-driver local --log-opt max-size=5m --log-opt max-file=2", "--pull never"]) assert.ok(line.includes(flag), flag);
+  // The image is the registry's, by the digest its anonymous pull gave: once for every start of the hour.
+  const digest = "sha256:" + createHash("sha256").update("node:22-alpine").digest("hex");
+  assert.ok(line.endsWith(`--entrypoint node node@${digest} server.js`), line);
+  const pulls = docker.pulls().filter((pull) => pull.image === "node:22-alpine");
+  assert.equal(pulls.length, 1, JSON.stringify(docker.pulls()));
+  assert.ok(pulls[0].config.endsWith(join("functions", "docker-anonymous")) && pulls[0].content === "{}\n", "pulled without the host's credentials");
   assert.ok(run.includes("API_KEY") && !line.includes("sekret-value-123456"), "a secret goes by name, never on the command line");
   assert.ok(docker.calls().some((args) => new RegExp(`^rm -f -v cora-fn-${folderId}-[ab]$`).test(args.join(" "))), "the image's own volumes go with the container");
   // The guard outlives the function's containers: restarts, crashes and new versions reuse it.
@@ -316,7 +349,12 @@ test("a static site with a function.json becomes dynamic on its own link, under 
   // Cora's helper image, built once, runs the guard and the copies: never the desktop image.
   assert.equal(docker.calls().filter((args) => args[0] === "build").length, 1);
   assert.equal(readFileSync(join(docker.dir, "state", "helper.Dockerfile"), "utf8"), HELPER_DOCKERFILE);
-  for (const args of docker.calls().filter((args) => args[0] === "run" && !isFunction(args, folderId) && args.some((arg) => String(arg).includes(folderId)))) assert.ok(args.includes(HELPER_IMAGE), args.join(" "));
+  for (const args of docker.calls().filter((args) => args[0] === "run" && !isFunction(args, folderId) && args.some((arg) => String(arg).includes(folderId)))) {
+    assert.ok(args.includes(HELPER_IMAGE), args.join(" "));
+    // The guard's output is kept within limits; the copies stream files, and Docker keeps none of it.
+    const logs = args.includes(`cora-fn-net-${folderId}`) ? FUNCTION_LOGS.join(" ") : "--log-driver none";
+    assert.ok(args.join(" ").includes(logs), args.join(" "));
+  }
   const guard = docker.calls().find((args) => args[0] === "run" && args.includes(`cora-fn-net-${folderId}`)).join(" ");
   assert.match(guard, /-p 127\.0\.0\.1::8080 -p 127\.0\.0\.1::8081/);
   assert.match(guard, /touch \/run\/cora-network-ready\n\(while :; do socat [^\n]+ & *\necho cora-network-ready\nexec sleep infinity/);
@@ -443,6 +481,27 @@ test("a published function is on air before any request, and Cora starting again
   assert.equal((await second.functions.status(second.store.artifactFolder(folder.id))).state, "running");
 });
 
+test("an image the registry gives only with a login never runs, nor one it gives without a digest", async (t) => {
+  const { app, put, publish, docker } = await fixture(t);
+  put("site/index.html", "<h1>Demo</h1>");
+  put("site/server.js", SERVER);
+  put("site/function.json", JSON.stringify({ image: "ghcr.io/acme/private-api:1", command: ["node", "server.js"] }));
+  const { folder } = await publish("sito", { title: "Demo", description: "Prova", kind: "site" });
+  const status = () => app.functions.status(app.store.artifactFolder(folder.id));
+  await waitFor(async () => (await status()).state === "error", "the refusal of the private image");
+  assert.match((await status()).error, /^could not pull the image ghcr\.io\/acme\/private-api:1 from its public registry: Error response from daemon: pull access denied/);
+  assert.deepEqual(docker.pulls().map((pull) => [pull.image, pull.content]), [["ghcr.io/acme/private-api:1", "{}\n"]], "asked once, without credentials");
+  put("site/function.json", JSON.stringify({ image: "acme/nodigest:1", command: ["node", "server.js"] }));
+  await publish("senza digest");
+  await waitFor(async () => /acme\/nodigest/.test((await status()).error), "the refusal of the image without a digest");
+  assert.equal((await status()).error, "could not pin the image acme/nodigest:1 to its digest");
+  assert.equal(docker.calls().filter((args) => args[0] === "run" && isFunction(args, folder.id)).length, 0, "no container for either");
+  put("site/function.json", JSON.stringify({ image: "node:22-alpine", command: ["node", "server.js"] }));
+  await publish("pubblica");
+  await waitFor(() => app.functions.live.has(folder.id), "the public image on air");
+  assert.equal((await status()).state, "running");
+});
+
 /** One request to a function's door to the artifacts, as its program makes it through the guard. */
 function door(app, folderId, method, path, body) {
   return new Promise((resolve, reject) => {
@@ -545,4 +604,60 @@ test("a function reads and writes the artifacts its function.json names, with th
   assert.equal(app.functions.live.get(folder.id), live, "its own writes do not restart it");
   assert.equal(docker.calls().filter((args) => args[0] === "run" && isFunction(args, folder.id)).length, 1);
   assert.equal((await app.functions.status(app.store.artifactFolder(folder.id))).state, "running");
+});
+
+test("a page written above the code, or a version restored, never hands the function another's rights", async (t) => {
+  const { app, put, publish, agent, owner, docker } = await fixture(t);
+  const ada = app.store.createAgent({ name: "Ada", model: "ollama/test-model", tools: true });
+  const folderWith = async (path, files, { policy = "review", writers = ["*"] } = {}) => {
+    for (const [name, text] of Object.entries(files)) put(`${path}/${name}`, text);
+    const pushed = await app.artifacts.push({ agent, folder: path, path: `/home/agent/work/${path}`, message: "dati", requester: { kind: "owner", id: "1", name: "Owner" }, create: { title: path, description: "dati di prova", kind: "files" } });
+    await app.artifacts.review(pushed.commit.id, { decision: "approve", user: owner });
+    app.store.writeArtifactFolder({ ...app.store.artifactFolderByPath(path), policy, writers: writers.map((name) => (name === "*" ? "*" : app.store.agents().find((item) => item.name === name).id)) });
+  };
+  await folderWith("progetti/report", { "dati.csv": "a,b\n1,2\n" }, { policy: "direct" });
+  await folderWith("archivio/riservato", { "ada.txt": "solo Ada" }, { policy: "direct", writers: ["Ada"] });
+  await folderWith("altro/fuori", { "x.txt": "fuori" }, { policy: "direct" });
+
+  const site = { "index.html": "<h1>Demo</h1>", "pagina.html": "<p>pagina</p>", "server.js": SERVER, "function.json": JSON.stringify({ image: "node:22-alpine", command: ["node", "server.js"], artifacts: ["progetti/report", "archivio/*"] }) };
+  for (const [name, text] of Object.entries(site)) put(`site/${name}`, text);
+  const first = await publish("sito con funzione", { title: "Demo", description: "Prova", kind: "site" });
+  const folder = () => app.store.artifactFolder(first.folder.id);
+  await waitFor(() => app.functions.live.has(first.folder.id), "the start at publication");
+
+  // Nico wrote the function, so it acts as Nico: archivio/riservato is someone else's to write.
+  const reach = async () => Object.fromEntries((await door(app, first.folder.id, "GET", "/folders")).json.folders.map((item) => [item.path, item]));
+  const written = (await reach())["archivio/riservato"];
+  assert.equal(written.write, false);
+  assert.match(written.why, /Nico may not write here/);
+  assert.equal((await app.functions.status(folder())).author, "Nico");
+  assert.equal((await door(app, first.folder.id, "GET", "/files?folder=altro/fuori")).status, 403, "a folder the list does not name");
+
+  // The owner removes a page above the code: the code did not change, so neither does who the function is.
+  const before = app.functions.live.get(first.folder.id)?.commitId;
+  const removed = await app.artifacts.removeFiles(first.folder.id, { user: owner, base: folder().head, paths: ["pagina.html"] });
+  assert.equal(folder().head, removed.commit.id, JSON.stringify(removed));
+  await waitFor(() => app.functions.live.get(first.folder.id)?.commitId !== before, "the function to run the new version");
+  const afterPage = (await reach())["archivio/riservato"];
+  assert.equal(afterPage.write, false, "a page the owner wrote does not carry the owner's rights");
+  assert.match(afterPage.why, /Nico may not write here/);
+
+  // Restoring the version the owner wants back is a commit of theirs with the code of the first: still Nico.
+  await app.artifacts.restore(first.folder.id, first.commit.id, owner);
+  await waitFor(async () => (await app.functions.status(folder())).state === "running", "the restored version on air");
+  const afterRestore = (await reach())["archivio/riservato"];
+  assert.equal(afterRestore.write, false, "a restore by the owner does not carry the owner's rights");
+  assert.match(afterRestore.why, /Nico may not write here/);
+
+  // A new function.json is Ada's: the function becomes Ada's too, with what Ada may write.
+  const dir = join(docker.shared.desktop(ada.id), "work", "site");
+  mkdirSync(dir, { recursive: true });
+  for (const [name, text] of Object.entries({ ...site, "function.json": JSON.stringify({ image: "node:22-alpine", command: ["node", "server.js"], artifacts: ["progetti/report", "archivio/*", "*"] }) })) writeFileSync(join(dir, name), text);
+  const pushed = await app.artifacts.push({ agent: ada, folder: "progetti/demo", path: "/home/agent/work/site", message: "nuove regole" });
+  await app.artifacts.review(pushed.commit.id, { decision: "approve", user: owner });
+  await waitFor(async () => (await app.functions.status(folder())).state === "running" && (await app.functions.status(folder())).author === "Ada", "Ada's function on air");
+  const afterTakeover = (await reach());
+  assert.equal(afterTakeover["archivio/riservato"].write, true, "a new function.json takes the function over");
+  const all = await door(app, first.folder.id, "GET", "/files?folder=altro/fuori");
+  assert.equal(all.status, 200, all.body);
 });
