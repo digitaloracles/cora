@@ -292,13 +292,17 @@ The discovered Gemini and Claude families advertise vision; GPT-OSS does not. Vi
 
 ## Testing before a merge or deploy
 
-The full suite (`npm test`) takes about twenty minutes, almost all of it in `test/cora.test.js`, whose groups run one after another. Do not run it for every change.
+Two owner's rules (2/12/2026) come before everything else here:
 
-- **Default:** `npm run test:affected` (`scripts/test-affected.mjs`). It reads the files changed against `origin/main` (committed, staged, unstaged and untracked; `--base <ref>` for another base), runs the test files of each touched area plus `test/units.test.js`, and only the matching top-level groups of `test/cora.test.js` through `--test-name-pattern`. `--dry-run` prints what it would run.
-- **Only the part you changed (owner's rule, 11/11/2026):** test the behavior you touched, never the whole suite by default: the test files of that area (e.g. `test/thread-sessions.test.js` for the Thread page and sessions) plus the browser journey for a UI change. This holds also when the change touches a shared core file (`store.js`, `orchestrator.js`, …): pick the test files that cover the changed functions instead of letting `test:affected` fall back to everything. Run `npm test` or `test:affected --full` only when the owner asks for it.
+- **Only on your own computer.** Tests run on the agent's own Cora desktop. Never on the Mac Pro, never on a machine that serves a Cora space (notseb, a customer's host), not even in a deploy worktree there: a release package is built and tested on your own computer, and the host only receives the files. A run that hangs is stopped; no test process outlives your turn.
+- **Never the whole suite.** Nobody runs every test file: not for a change, a gate, a release or a comparison with main. A gate runs the tests that cover the PR's changes, on the PR and on its base with the same files. `npm test` is `scripts/test-affected.mjs`, and the script stops rather than fall back to everything.
+
+- **Default:** `npm test` (same as `npm run test:affected`, `scripts/test-affected.mjs`). It reads the files changed against `origin/main` (committed, staged, unstaged and untracked; `--base <ref>` for another base), runs the test files of each touched area plus `test/units.test.js`, and only some top-level groups of `test/cora.test.js` through `--test-name-pattern`: the groups mapped to the touched areas and the groups whose own lines changed. `--dry-run` prints what it would run.
+- **When it stops** (exit 2: a shared core file such as `store.js` or `orchestrator.js` changed, a file has no mapping, or `test/cora.test.js` changed outside its groups), it prints what it found so far: add the test files and `cora.test.js` groups that cover the changed functions and run them yourself with `node --test` and `--test-name-pattern`. There is no `--full`.
+- **Only the part you changed (owner's rule, 11/11/2026):** test the behavior you touched: the test files of that area (e.g. `test/thread-sessions.test.js` for the Thread page and sessions) plus the browser journey for a UI change.
 - **A new source or test file** must be added to the `AREAS` table in `scripts/test-affected.mjs` in the same change, with its test files and the `cora.test.js` group names that cover it. A new top-level group in `cora.test.js` is added to the areas it covers.
 - Docs, `deploy/`, Markdown and static images run only `test/units.test.js`.
-- A changed test file always runs whole.
+- A changed test file runs whole, except `test/cora.test.js`: only its changed groups run.
 
 ## Deployment
 
