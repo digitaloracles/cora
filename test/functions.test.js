@@ -528,7 +528,7 @@ test("a function reads and writes the artifacts its function.json names, with th
     assert.equal(refused.status, 403, path);
     assert.match(refused.json.error, reason);
   }
-  const secret = await door(app, folder.id, "PUT", "/file?folder=progetti/report&path=chiave.pem", "-----BEGIN OPENSSH PRIVATE KEY-----\nb3BlbnNzaC1rZXktdjEAAAAABG5vbmUAAAAEbm9uZQAAAAAAAAABAAAAMwAAAAtzc2gtZW\n-----END OPENSSH PRIVATE KEY-----\n");
+  const secret = await door(app, folder.id, "PUT", "/file?folder=progetti/report&path=chiave.pem", "-----BEGIN OPENSSH PRIVATE KEY-----\nnot a real key, only its first line matters\n-----END OPENSSH PRIVATE KEY-----\n");
   assert.equal(secret.status, 422, secret.body);
   const removed = await door(app, folder.id, "DELETE", "/file?folder=progetti/report&path=uscita/oggi.txt");
   assert.equal(removed.status, 201, removed.body);
