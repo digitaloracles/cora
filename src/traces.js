@@ -129,7 +129,7 @@ class Trace {
   }
 
   full() {
-    return { ...this.summary(), output: this.output, system: this.system, prompt: this.prompt, steps: this.steps };
+    return { ...this.summary(), output: this.output, system: this.system, prompt: this.prompt, steps: this.steps, requestOrigin: this.requestOrigin || null };
   }
 }
 

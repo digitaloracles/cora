@@ -22,9 +22,9 @@ export class OpenChoices {
   open() { return this.all().filter((record) => record.status === "open"); }
   get(id) { return this.all().find((record) => record.id === id) || null; }
 
-  add({ agentId, channelId, question, choices, ref = {} }) {
+  add({ agentId, channelId, question, choices, ref = {}, personId = "" }) {
     const record = { id: `ch_${randomBytes(6).toString("hex")}`, agentId, channelId, question: String(question || "").slice(0, 1500), choices: [...choices],
-      askedAt: new Date(this.now()).toISOString(), status: "open", ref };
+      askedAt: new Date(this.now()).toISOString(), status: "open", ref, ...(personId ? { personId: String(personId) } : {}) };
     // A new question from the same agent in the same thread takes the place of the one still open there.
     const records = this.all().map((item) => item.status === "open" && item.agentId === agentId && item.channelId === channelId ? { ...item, status: "superseded", answeredAt: record.askedAt } : item);
     this.store.setValue(KEY, [...records, record].slice(-MAX));

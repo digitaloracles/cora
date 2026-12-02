@@ -807,7 +807,7 @@ function scheduleRefresh() {
   S.refreshTimer = setTimeout(async () => {
     await guard(loadState());
     S.taskRefresh?.();
-    if (route()[0] === "banco" && document.querySelector(".agent-grid")) renderDashboard();
+    if (route()[0] === "banco") S.bancoRefresh?.();
   }, 900);
 }
 
@@ -1203,9 +1203,7 @@ function banners() {
     out.push(h("a", { class: "banner", href: "#/settings" }, icon("info"), h("span", {}, h("b", {}, "Nessuna chat Telegram accesa. "), "Aggiungi il bot a un gruppo e accendi la chat nelle impostazioni.")));
   }
   if (!S.data.boxImage.ready) out.push(h("div", { class: "banner" }, icon("monitor"), h("span", {}, h("b", {}, "Immagine desktop mancante. "), tr("Va costruita {image} su questa macchina.", { image: S.data.boxImage.name }))));
-  const missing = CONNECTIONS.filter(([key]) => !S.data.providers?.[key]).map(([, label]) => tr(label));
-  if (missing.length) out.push(h("div", { class: "banner" }, icon("chip"), h("span", {}, h("b", {}, "Provider non disponibili: "), `${missing.join(", ")}.`)));
-  return out.length ? h("div", { class: "banners" }, out) : null;
+  return h("div", { class: "banners", hidden: !out.length }, out);
 }
 
 function statCard({ icon: name, value, label, sub, href }) {
@@ -1230,16 +1228,28 @@ function platformBadges(agent) {
   });
 }
 
-function agentCard(agent, index) {
+const LOST_SIGNAL = "lost";
+
+function lostSignal(monitor) {
+  monitor.setAttribute("data-lost", "");
+  monitor.replaceChildren(h("span", { class: "dark" }, icon("monitor"), "Segnale assente"));
+}
+
+/**
+ * `shot` is what the card already shows (the picture's address, or LOST_SIGNAL), so drawing it
+ * again fetches nothing and the screen never blinks.
+ */
+function agentCard(agent, index, { shot = "", delay = `${index * 50}ms` } = {}) {
   const running = agent.box?.running;
   const monitor = h("a", { class: "monitor", href: `#/agent/${agent.id}/desktop`, "aria-label": tr("Desktop di {name}", { name: agent.name }) });
-  if (running) {
-    const img = h("img", { alt: "", src: `/api/agents/${agent.id}/box/screenshot?t=${Date.now()}` });
-    img.addEventListener("error", () => monitor.replaceChildren(h("span", { class: "dark" }, icon("monitor"), "Segnale assente")));
+  if (running && shot === LOST_SIGNAL) lostSignal(monitor);
+  else if (running) {
+    const img = h("img", { alt: "", src: shot || `/api/agents/${agent.id}/box/screenshot?t=${Date.now()}` });
+    img.addEventListener("error", () => lostSignal(monitor));
     monitor.append(img);
   } else monitor.append(h("span", { class: "dark" }, icon("monitor"), agent.tools ? "Desktop spento" : "Senza computer"));
   const routines = S.data.routines.filter((routine) => routine.agentId === agent.id && routine.enabled).length;
-  return h("article", { class: `agent-card${agent.enabled ? "" : " off"}`, vars: { "--ring": agent.color || "#f2a93b", "--delay": `${index * 50}ms` } },
+  return h("article", { class: `agent-card${agent.enabled ? "" : " off"}`, "data-key": agent.id, vars: { "--ring": agent.color || "#f2a93b", "--delay": delay } },
     monitor,
     h("a", { class: "agent-ident", href: `#/agent/${agent.id}/impostazioni` },
       avatar(agent),
@@ -1291,7 +1301,7 @@ function traceRow(trace, { withAgent = false } = {}) {
     ? avatar(agent, "sm")
     : h("span", { class: "goal-total" }, h("b", {}, total ? shortTokens(total) : "—"), h("small", {}, "token"));
   const spent = total ? `${tr("{in} in · {out} out", { in: shortTokens(trace.tokensIn || 0), out: shortTokens(trace.tokensOut || 0) })} · ` : "";
-  return h("a", { class: "row-link", href: `#/agent/${trace.agentId}/ragionamento/${trace.id}` },
+  return h("a", { class: "row-link", href: `#/agent/${trace.agentId}/ragionamento/${trace.id}`, "data-key": trace.id },
     lead,
     h("span", { class: "grow" },
       h("span", { class: "row-meta" }, withAgent && agent ? h("b", {}, raw(agent.name)) : null, tag(TRACE_KIND[trace.kind] || trace.kind), tag(label, cls), raw(`${spent}${traceWhere(trace)} · ${fmtTime(trace.startedAt, true)} · ${duration(trace)}`)),
@@ -1301,39 +1311,132 @@ function traceRow(trace, { withAgent = false } = {}) {
     icon("next", "chev"));
 }
 
-async function renderDashboard() {
+const BANCO_TABS = [
+  ["panoramica", "Panoramica", "grid"],
+  ["attivita", "Attività", "pulse"],
+  ["ragionamenti", "Ultimi ragionamenti", "bulb"],
+];
+
+/**
+ * Children that did not change stay the same nodes: only the ones whose content differs are
+ * swapped, matched by `data-key`. A redraw then moves nothing the reader is looking at.
+ */
+function patchChildren(container, nodes) {
+  const current = [...container.children];
+  const byKey = new Map(current.map((node) => [node.dataset.key, node]));
+  const next = nodes.map((node) => {
+    const previous = byKey.get(node.dataset.key);
+    return previous?.isEqualNode(node) ? previous : node;
+  });
+  if (next.length === current.length && next.every((node, index) => node.dataset.key === current[index].dataset.key)) {
+    next.forEach((node, index) => { if (node !== current[index]) current[index].replaceWith(node); });
+  } else container.replaceChildren(...next);
+}
+
+/** Puts `next` in place of `node` only when it reads differently. */
+function patchNode(node, next) {
+  if (!node.isEqualNode(next)) node.replaceWith(next);
+  return node.isConnected ? node : next;
+}
+
+function bancoStats() {
   const agents = S.data.agents;
-  const info = transportInfo();
   const desktops = agents.filter((agent) => agent.box?.running).length;
   const active = S.data.routines.filter((routine) => routine.enabled);
   const next = active.filter((routine) => routine.nextRunAt).sort((a, b) => Date.parse(a.nextRunAt) - Date.parse(b.nextRunAt))[0];
-  const recentSlot = h("div", {}, skeleton());
-  const who = info.user ? (info.kind === "telegram" ? `@${info.user.username}` : info.user.username) : "";
+  return h("div", { class: "stats banco-stats" },
+    statCard({ icon: "radio", value: `${agents.filter((agent) => agent.enabled).length}/${agents.length}`, label: "agenti in onda", href: "#/agenti" }),
+    statCard({ icon: "monitor", value: desktops, label: "desktop accesi" }),
+    statCard({ icon: "clock", value: active.length, label: "attività programmate", sub: next ? tr("prossima {time} · {name}", { time: fmtTime(next.nextRunAt), name: agents.find((agent) => agent.id === next.agentId)?.name || "" }) : "" }));
+}
+
+function bancoAgents(previous) {
+  const agents = S.data.agents;
+  if (!agents.length) return empty("users", "Ancora nessun agente.", btn("Crea il primo", { icon: "plus", href: "#/new", cls: "primary" }));
+  const cards = [...(previous?.querySelectorAll(".agent-card") || [])];
+  const shots = new Map(cards.map((card) => {
+    const monitor = card.querySelector(".monitor");
+    return [card.dataset.key, monitor?.querySelector("img")?.getAttribute("src") || (monitor?.hasAttribute("data-lost") ? LOST_SIGNAL : "")];
+  }));
+  // A card keeps the entrance delay it was drawn with, so a new order only moves it.
+  const delays = new Map(cards.map((card) => [card.dataset.key, card.style.getPropertyValue("--delay")]));
+  return h("div", { class: "agent-grid" }, agents.map((agent, index) => agentCard(agent, index, { shot: shots.get(agent.id), ...(previous && { delay: delays.get(agent.id) || "0ms" }) })));
+}
+
+/**
+ * A fresh desktop picture replaces the old one only once it has loaded: no empty frame in between.
+ * A desktop that lost its signal is asked again, and its picture comes back the same way.
+ */
+function refreshDesktopShots() {
+  for (const card of document.querySelectorAll(".agent-card")) {
+    const monitor = card.querySelector(".monitor"), img = monitor?.querySelector("img");
+    if (!img && !monitor?.hasAttribute("data-lost")) continue;
+    const fresh = h("img", { alt: "", src: `/api/agents/${card.dataset.key}/box/screenshot?t=${Date.now()}` });
+    fresh.addEventListener("load", () => {
+      if (!monitor.isConnected) return;
+      monitor.removeAttribute("data-lost");
+      if (img?.isConnected) img.replaceWith(fresh); else monitor.replaceChildren(fresh);
+    }, { once: true });
+  }
+}
+
+async function renderDashboard() {
+  let current = BANCO_TABS.some(([key]) => key === route()[1]) ? route()[1] : "panoramica";
+  let stats = bancoStats(), roster = bancoAgents(), notices = banners() || h("div", { class: "banners", hidden: true });
+  // The owner sees what is left on the disk right under the figures, with the manual cleanup.
   const disk = S.data.currentUser?.role === "owner" && !S.data.preview ? storagePane("banco") : null;
-  shell([
-    pageHead(h("span", {}, "Co", h("em", {}, "ra")), platformsOn().length > 1 ? tr("Vive su {transports}.", { transports: platformsOn().map((kind) => TRANSPORTS[kind].label).join(", ") }) : tr("Vive su {transport}: {where}.", { transport: info.label, where: tr(info.where) }), [btn("Archivio", { icon: "book", href: "#/archivio" }), btn("Salotto", { icon: "chat", href: "#/salotto" }), btn("Nuovo agente", { icon: "plus", href: "#/new", cls: "primary" })]),
-    banners(),
+  const agentsBody = h("div", { class: "banco-roster" }, roster);
+  const traces = h("div", { class: "banco-traces" }, skeleton());
+  const panes = new Map([
+    ["panoramica", [notices, stats, disk,
+      panel({ icon: "users", title: "Agenti", hint: "Ognuno con il suo cervello, la sua memoria e il suo computer.", actions: btn("", { icon: "plus", href: "#/new", title: "Nuovo agente" }) }, agentsBody)]],
+    ["attivita", [panel({ icon: "pulse", title: "Attività", hint: "Tutto quello che succede, in diretta.", cls: "teletype" }, feed())]],
+    ["ragionamenti", [panel({ icon: "bulb", title: "Ultimi ragionamenti", hint: "Cosa hanno pensato e fatto, turno per turno." }, traces)]],
+  ].map(([key, content]) => [key, h("section", { class: "stack banco-pane", role: "tabpanel", id: `banco-${key}`, "aria-labelledby": `banco-tab-${key}` }, content)]));
+  const tabs = new Map(BANCO_TABS.map(([key, label, name]) => [key, h("a", {
+    href: key === "panoramica" ? "#/banco" : `#/banco/${key}`, id: `banco-tab-${key}`, role: "tab", "aria-controls": `banco-${key}`,
+    onclick: (event) => { event.preventDefault(); show(key); },
+  }, icon(name), h("span", {}, label))]));
+  const root = h("div", { class: "stack banco" },
+    h("nav", { class: "tabs banco-tabs", role: "tablist", "aria-label": "Sezioni del Banco" }, [...tabs.values()]),
     requestsStrip(),
-    h("div", { class: "stats" },
-      statCard({ icon: info.icon, value: info.label, label: STATE_LABEL[info.state] || info.state, sub: who ? tr("come {who}", { who }) : "", href: "#/settings" }),
-      statCard({ icon: "radio", value: `${agents.filter((agent) => agent.enabled).length}/${agents.length}`, label: "agenti in onda", href: "#/agenti" }),
-      statCard({ icon: "monitor", value: desktops, label: "desktop accesi" }),
-      statCard({ icon: "clock", value: active.length, label: "attività programmate", sub: next ? tr("prossima {time} · {name}", { time: fmtTime(next.nextRunAt), name: agents.find((agent) => agent.id === next.agentId)?.name || "" }) : "" })),
-    disk,
-    panel({ icon: "users", title: "Agenti", hint: "Ognuno con il suo cervello, la sua memoria e il suo computer.", actions: btn("", { icon: "plus", href: "#/new", title: "Nuovo agente", cls: "sm" }) },
-      agents.length ? h("div", { class: "agent-grid" }, agents.map(agentCard)) : empty("users", "Ancora nessun agente.", btn("Crea il primo", { icon: "plus", href: "#/new", cls: "primary" }))),
-    h("div", { class: "split" },
-      panel({ icon: "pulse", title: "Telescrivente", hint: "Tutto quello che succede, in diretta.", cls: "teletype" }, feed()),
-      panel({ icon: "bulb", title: "Ultimi ragionamenti", hint: "Cosa hanno pensato e fatto, turno per turno." },
-        recentSlot)),
-  ], { title: "Banco" });
+    [...panes.values()]);
+  let tracesLoaded = false;
+  const loadTraces = async () => {
+    const recent = await guard(api("/api/traces?limit=20"));
+    if (!traces.isConnected || !recent) return;
+    const body = recent.length ? h("div", { class: "rows" }, recent.map((trace) => traceRow(trace, { withAgent: true }))) : empty("bulb", "Nessun turno ancora.");
+    const rows = traces.querySelector(".rows");
+    if (tracesLoaded && rows && body.className === "rows") patchChildren(rows, [...body.children]);
+    else traces.replaceChildren(body);
+    tracesLoaded = true;
+  };
+  function show(key) {
+    current = key;
+    for (const [id, pane] of panes) pane.hidden = id !== key;
+    for (const [id, tab] of tabs) { tab.className = id === key ? "active" : ""; tab.setAttribute("aria-selected", String(id === key)); }
+    history.replaceState(null, "", key === "panoramica" ? "#/banco" : `#/banco/${key}`);
+    if (key === "ragionamenti") void loadTraces();
+  }
+  shell([root], { title: "Banco" });
+  show(current);
   if (disk) void disk.load();
-  S.timers.push(setInterval(() => {
-    for (const img of document.querySelectorAll(".agent-card .monitor img")) img.src = img.src.replace(/t=\d+/, `t=${Date.now()}`);
-  }, 20000));
-  S.timers.push(setInterval(() => scheduleRefresh(), 30000));
-  const recent = (await guard(api("/api/traces?limit=8"))) || [];
-  if (recentSlot.isConnected) recentSlot.replaceChildren(recent.length ? h("div", { class: "rows" }, recent.map((trace) => traceRow(trace, { withAgent: true }))) : empty("bulb", "Nessun turno ancora."));
+  // Live state reaches the page in place: the open tab, the scroll and every unchanged node stay put.
+  S.bancoRefresh = () => {
+    if (!root.isConnected) return false;
+    stats = patchNode(stats, bancoStats());
+    notices = patchNode(notices, banners() || h("div", { class: "banners", hidden: true }));
+    const nextRoster = bancoAgents(roster);
+    if (roster.classList.contains("agent-grid") && nextRoster.classList.contains("agent-grid")) {
+      // The cards came in once with the page; a card that changes later does not rise again.
+      roster.classList.add("settled");
+      patchChildren(roster, [...nextRoster.children]);
+    } else roster = patchNode(roster, nextRoster);
+    if (current === "ragionamenti") void loadTraces();
+    return true;
+  };
+  S.timers.push(setInterval(() => { if (!document.hidden) refreshDesktopShots(); }, 20000));
+  S.timers.push(setInterval(() => { if (!document.hidden) scheduleRefresh(); }, 30000));
 }
 
 /* ---------- token heatmap ---------- */
@@ -14212,6 +14315,10 @@ function bootSkeleton() {
       panel({ icon: "users", title: "Gli agenti", cls: "agent-roster", actions: btn("", { icon: "plus", title: "Nuovo agente", cls: "primary only-icon", disabled: true }) }, skeleton()),
     ], title];
   }
+  if (section === "banco") {
+    const open = BANCO_TABS.some(([key]) => key === route()[1]) ? route()[1] : "panoramica";
+    return [[h("nav", { class: "tabs banco-tabs", "aria-hidden": "true" }, BANCO_TABS.map(([key, label, name]) => h("a", { class: key === open ? "active" : "" }, icon(name), h("span", {}, label)))), panel({}, skeleton("rows", 4))], title];
+  }
   if (section === "salotto" || section === "agent") return [[pageHead(title, skeletonLine("sk-caption")), skeleton("chat", 4)], title];
   return [[pageHead(title, skeletonLine("sk-caption")), panel({}, skeleton("rows", 4)), panel({}, skeleton("rows", 3))], title];
 }
@@ -14257,6 +14364,7 @@ document.addEventListener("visibilitychange", async () => {
   if (document.activeElement?.matches("input, textarea, select") || document.querySelector(".chat-input")?.value) return;
   // Back to a page left open across an update (a phone's home-screen app resumes, it does not reload): load the new build.
   if (S.staleBuild) { location.reload(); return; }
+  if (route()[0] === "banco" && S.bancoRefresh?.()) return;
   render();
 });
 

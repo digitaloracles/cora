@@ -458,15 +458,15 @@ export class Orchestrator {
     if (who.strip) content = content.slice(who.strip);
     // People or bots named with a real Discord mention who are not agents (e.g. "@GROG ci sei?").
     const others = (raw.mentions || []).filter((user) => !this.bots?.agentIdForUser(user.id)).map((user) => user.global_name || user.username);
-    const space = raw.guild_id || this.channelMeta(raw.channel_id).guildId;
-    // Who an agent can tag here: the people, and the other bots with an account of their own (another agent
-    // like GROG), never a webhook, Cora or its agents.
+    // Who an agent can tag in this channel: the people, and the other bots with an account of their own (another
+    // agent like GROG), never a webhook, Cora or its agents.
+    const where = String(raw.channel_id || "");
     const ownBot = (id) => !id || id === this.discord.user?.id || Boolean(this.bots?.agentIdForUser(id));
     if (who.kind === "owner" || who.kind === "human" || (who.kind === "bot" && !raw.webhook_id && !ownBot(raw.author?.id))) {
-      this.learnPerson(space, raw.author?.id, [who.authorName, raw.author?.global_name, raw.author?.username]);
+      this.learnPerson(where, raw.author?.id, [who.authorName, raw.author?.global_name, raw.author?.username]);
     }
     for (const user of raw.mentions || []) {
-      if (!ownBot(user.id)) this.learnPerson(space, user.id, [user.member?.nick, user.global_name, user.username]);
+      if (!ownBot(user.id)) this.learnPerson(where, user.id, [user.member?.nick, user.global_name, user.username]);
     }
     return {
       id: raw.id,
@@ -819,14 +819,15 @@ export class Orchestrator {
     // A "no" to the inactivity question lets go of whoever it was asked for, or of those it tags.
     const declined = decision === null && !exits.length && state.focus?.remindedAt && idleDecline(item.content) ? recipientsForExit.filter((agent) => previous.includes(agent.id)).map((agent) => agent.id) : [];
     const leaving = exits.length ? exits : declined;
-    // The answer to an agent's question comes from whoever it asked: the owner, or the person the agent belongs to.
-    // After a restart the question still open in this thread says who is waiting.
+    // The answer to an agent's question comes from whoever it asked: the owner, the person the agent belongs to,
+    // or the person whose request it was. After a restart the question still open in this thread says who is waiting.
     if (!state.request) {
       const open = this.choices.open().findLast((record) => record.channelId === state.id);
-      if (open) state.request = { agentId: open.agentId, at: Date.parse(open.askedAt) };
+      if (open) state.request = { agentId: open.agentId, at: Date.parse(open.askedAt), ...(open.personId ? { personId: open.personId } : {}) };
     }
     const askedBy = state.request ? this.store.agent(state.request.agentId) : null;
-    const asked = state.request && !item.others?.length && (item.kind === "owner" || this.ownsAgent(item, askedBy, state)) ? state.request : null;
+    const askedThem = Boolean(state.request?.personId && item.authorId && String(item.authorId) === state.request.personId && (item.kind === "owner" || item.kind === "human"));
+    const asked = state.request && !item.others?.length && (item.kind === "owner" || this.ownsAgent(item, askedBy, state) || askedThem) ? state.request : null;
     if (asked) {
       state.request = null;
       if (!item.choiceFor) this.closeChoice((record) => record.agentId === asked.agentId && record.channelId === state.id, { answer: item.content, by: item.authorName, via: "text" });
@@ -1208,12 +1209,12 @@ export class Orchestrator {
   }
 
   /** Slack writes ids where people read names: mentions, channels and links come back as words. */
-  async slackWords(raw, client) {
+  async slackWords(raw, client, where = "") {
     let text = String(raw || "");
     for (const [match, userId] of [...text.matchAll(/<@([UW][A-Z0-9]+)(?:\|[^>]*)?>/g)]) {
       const agentId = this.skBots?.agentIdForUser(userId);
       const name = agentId ? this.store.agent(agentId)?.name : await client.userName(userId);
-      if (name && !agentId) this.learnPerson("slack", userId, [name]);
+      if (name && !agentId && where) this.learnPerson(where, userId, [name]);
       if (name) text = text.split(match).join(`@${name}`);
     }
     return text
@@ -1230,11 +1231,12 @@ export class Orchestrator {
    */
   async slackText(event, client) {
     const parts = [];
-    const text = await this.slackWords(event.text, client);
+    const where = event.channel ? `sl:${event.channel}` : "";
+    const text = await this.slackWords(event.text, client, where);
     if (text) parts.push(text);
     for (const file of event.files || []) parts.push(slackFileLabel(file));
     for (const shared of slackShares(event)) {
-      const words = await this.slackWords(shared.text, client) || (shared.files?.length ? "" : String(shared.fallback || "").trim());
+      const words = await this.slackWords(shared.text, client, where) || (shared.files?.length ? "" : String(shared.fallback || "").trim());
       const body = [words, ...(shared.files || []).map(slackFileLabel)].filter(Boolean).join(" ");
       const author = shared.author_name || shared.author_subname || "";
       parts.push(`[messaggio inoltrato${author ? ` di ${author}` : ""}: ${body || "senza testo"}]`);
@@ -2388,26 +2390,20 @@ export class Orchestrator {
     return { id: thread.id, name: thread.name, kind: "discord", guildId: parent.guildId, thread: true, parentId };
   }
 
-  /** The names a chat person was heard by since Cora started (a Discord nickname, a username), on every server of that platform. */
+  /** The names a chat person was heard by since Cora started (a Discord nickname, a username), in every conversation of that platform. */
   personNames(transport, id) {
-    const spaces = transport === "slack" ? ["slack"] : transport === "discord" ? [...this.knownPeople.keys()].filter((space) => space !== "slack") : [];
-    return [...new Set(spaces.flatMap((space) => [...(this.knownPeople.get(space)?.get(id) || [])]))];
+    const places = transport === "slack" || transport === "discord" ? [...this.knownPeople.keys()].filter((where) => where.startsWith("sl:") === (transport === "slack")) : [];
+    return [...new Set(places.flatMap((where) => [...(this.knownPeople.get(where)?.get(id) || [])]))];
   }
 
-  learnPerson(space, id, names) {
-    if (!space || !id) return;
-    if (!this.knownPeople.has(space)) this.knownPeople.set(space, new Map());
-    const people = this.knownPeople.get(space);
+  learnPerson(where, id, names) {
+    if (!where || !id) return;
+    if (!this.knownPeople.has(where)) this.knownPeople.set(where, new Map());
+    const people = this.knownPeople.get(where);
     if (!people.has(id)) people.set(id, new Set());
     for (const name of names) if (String(name || "").trim()) people.get(id).add(String(name).trim());
   }
 
-  /**
-   * Who a message in this channel can tag, name → id: the people who wrote in
-   * this server's channels (in the whole workspace on Slack) or were tagged
-   * there. Agents are tagged through their own bots instead, and a name two
-   * people share tags nobody.
-   */
   /**
    * The channel as an agent's turn sees it, with whom it can tag there: one name per person,
    * written as Cora turns it into a real mention, the owner first.
@@ -2423,14 +2419,28 @@ export class Orchestrator {
     return { ...channel, people };
   }
 
+  /**
+   * The people of this conversation, [id, name]: who wrote in it or was tagged in it; for a thread also in its
+   * channel, for a channel also in its threads. Never the rest of the server or of the workspace.
+   */
+  presentPeople(state) {
+    const slack = slackIds(state.id);
+    const parentId = slack ? "" : this.channelMeta(state.id)?.parentId;
+    const threads = slack || parentId ? [] : (this.channels?.list?.() || []).filter((channel) => channel.thread && channel.parentId === state.id).map((channel) => channel.id);
+    const keys = slack ? [`sl:${slack.channelId}`] : [...new Set([state.id, parentId, ...threads].filter(Boolean).map(String))];
+    const found = this.store.people(keys, slack ? `sl:${slack.channelId}:` : "").map((row) => [String(row.id), row.name]);
+    for (const key of keys) for (const [id, names] of this.knownPeople.get(key) || []) for (const name of names) found.push([String(id), name]);
+    return found;
+  }
+
+  /**
+   * Who a message in this channel can tag, name → id: the people of this conversation (presentPeople), never
+   * someone who only wrote elsewhere on the server. Agents are tagged through their own bots instead, and a name
+   * two people share tags nobody.
+   */
   peopleFor(state) {
-    const slack = transportOf(state.id) === "slack";
-    const meta = this.channelMeta(state.id);
-    const space = slack ? "slack" : meta.guildId;
-    if (!space) return new Map();
-    const channelIds = slack ? [] : [state.id, meta.parentId, ...this.channels.list().filter((channel) => channel.guildId === space).map((channel) => channel.id)];
-    const found = this.store.people([...new Set(channelIds.filter(Boolean))], slack ? "sl:" : "").map((row) => [row.id, row.name]);
-    for (const [id, names] of this.knownPeople.get(space) || []) for (const name of names) found.push([id, name]);
+    if (transportOf(state.id) !== "slack" && !this.channelMeta(state.id).guildId) return new Map();
+    const found = this.presentPeople(state);
     const agents = new Set(this.store.agents().map((agent) => normalize(agent.name)));
     // By name as written in the chat, and by the same name in any case or accent: null when two people share it.
     const names = new Map();
@@ -2797,7 +2807,7 @@ export class Orchestrator {
     const clean = [...new Set((Array.isArray(choices) ? choices : []).map((choice) => String(choice).trim().slice(0, 40)).filter(Boolean))].slice(0, 4);
     const request = { choices: clean };
     const english = this.store.settings.language === "en";
-    let item, ref = null;
+    let item, ref = null, asked = "";
     if (isWebRoom(state.id)) {
       [item] = await this.postAs(agent, state, text, undefined, traceId, { request, ...this.replyDelivery(replyTo) });
       this.emit({ type: "request", agentId: agent.id });
@@ -2808,11 +2818,9 @@ export class Orchestrator {
       }
     } else {
       const slack = slackIds(state.id);
-      // An agent asks the person it belongs to when they are in this chat, the owner otherwise.
-      const transport = transportOf(state.id);
-      const contacts = this.store.agentOwnerChats(agent).filter(id => id.startsWith(`${transport}:`)).map(id => id.slice(transport.length + 1));
-      const own = contacts.includes(replyTo?.authorId) ? replyTo.authorId : contacts[0];
-      const owner = own || (slack ? this.store.settings.slackOwnerIds[0] : !telegramChatId(state.id) && this.store.settings.ownerIds[0]);
+      const person = this.askedPerson(agent, state, replyTo);
+      const owner = person?.id || "";
+      asked = owner;
       // On Discord, Telegram and Slack the answers are buttons: a press is the answer, typed or not. A reply in voice only says them.
       const delivery = this.replyDelivery(replyTo);
       const pressable = clean.length && delivery.replyMode !== "voice";
@@ -2820,7 +2828,7 @@ export class Orchestrator {
       const body = clean.length && !pressable ? `${text}\n${english ? "Answers" : "Risposte"}: ${clean.join(" · ")}` : text;
       // Telegram has no <@id> markup: a group gets a real mention of the owner, a private chat is already theirs.
       const tgChat = telegramChatId(state.id);
-      const tgMention = tgChat && owner && Number(tgChat) < 0 ? { id: owner, name: (replyTo?.authorId === owner && replyTo?.authorName) || this.store.ownerName() || (english ? "Owner" : "Proprietario") } : null;
+      const tgMention = tgChat && owner && Number(tgChat) < 0 ? { id: owner, name: person.name || this.store.ownerName() || (english ? "Owner" : "Proprietario") } : null;
       const sent = await this.postAs(agent, state, body, undefined, traceId, { ping: owner && !tgChat ? `<@${owner}>` : "", tgMention, request, ...markup, ...delivery });
       item = state.history.findLast((entry) => entry.agentId === agent.id && entry.request === request);
       const last = Array.isArray(sent) ? sent.at(-1) : null;
@@ -2829,12 +2837,52 @@ export class Orchestrator {
         : { messageId: String(last?.id || ""), webhook: Boolean(last?.webhook_id), botId: String(last?.author?.id || ""), content: String(last?.content || "") };
     }
     if (clean.length) {
-      const record = this.choices.add({ agentId: agent.id, channelId: state.id, question: text, choices: clean, ref: ref || { messageId: String(item?.id || "") } });
+      const record = this.choices.add({ agentId: agent.id, channelId: state.id, question: text, choices: clean, ref: ref || { messageId: String(item?.id || "") }, personId: asked });
       this.emit({ type: "choice", agentId: agent.id, channelId: state.id, id: record.id, status: "open" });
     }
-    state.request = { agentId: agent.id, at: Date.now() };
+    state.request = { agentId: agent.id, at: Date.now(), ...(asked ? { personId: String(asked) } : {}) };
     this.log({ type: "request", agentId: agent.id, channelId: state.id, text: text.slice(0, 300) });
     return { id: item?.id, where: this.channels?.label(state.id) || state.id, here: Boolean(here) };
+  }
+
+  /**
+   * The person a request comes from: its author, or, when a colleague passed it on, the person who started that
+   * chain (each agent's turn keeps in its trace the message it answers).
+   */
+  requestPerson(item, channelId, hops = 0) {
+    if (!item || hops > 5) return null;
+    const person = item.kind === "owner" || item.kind === "human" || (!item.kind && !item.agentId);
+    if (person) return item.authorId ? { id: String(item.authorId), name: String(item.authorName || ""), kind: item.kind || "human" } : null;
+    if (item.kind !== "agent" || !item.traceId) return null;
+    const trace = this.brain?.traces?.get?.(item.traceId) || this.store.trace(item.traceId);
+    const origin = trace?.requestOrigin;
+    if (!origin?.id) return null;
+    const where = String(trace.channelId || channelId || "");
+    const message = this.states.get(where)?.history?.find((entry) => entry.id === origin.id) || (where ? this.store.archivedMessage(where, origin.id) : null);
+    return this.requestPerson(message ? { ...message, ...origin } : origin, where, hops + 1);
+  }
+
+  /**
+   * Whom an agent's question tags: the person who started the request, when they may decide for the agent (an owner
+   * of the space, one of the agent's owners, someone allowed to put it to work) and are in this conversation;
+   * otherwise the agent's own owner when they are in it, else the owner of the space (not on Telegram, where a
+   * question without a requester mentions nobody). Never someone who is not in the conversation.
+   */
+  askedPerson(agent, state, replyTo) {
+    const transport = transportOf(state.id);
+    const settings = this.store.settings;
+    const spaceOwners = ((transport === "slack" ? settings.slackOwnerIds : transport === "telegram" ? settings.telegramOwnerIds : settings.ownerIds) || []).map(String);
+    const here = new Map();
+    for (const [id, name] of this.presentPeople(state)) if (!here.has(id)) here.set(id, name);
+    const origin = this.requestPerson(replyTo, state.id);
+    if (origin && here.has(origin.id)) {
+      const decides = origin.kind === "owner" || spaceOwners.includes(origin.id) || this.ownsAgent({ authorId: origin.id }, agent, state) || this.authorized({ kind: "human", authorId: origin.id }, agent, state);
+      if (decides) return { id: origin.id, name: origin.name || here.get(origin.id) || "" };
+    }
+    const own = this.store.agentOwnerChats(agent).filter((id) => id.startsWith(`${transport}:`)).map((id) => id.slice(transport.length + 1)).find((id) => here.has(id));
+    if (own) return { id: own, name: here.get(own) || "" };
+    if (transport === "telegram" || !spaceOwners[0]) return null;
+    return { id: spaceOwners[0], name: here.get(spaceOwners[0]) || "" };
   }
 
   /** A button pressed in the chat: the question it belongs to, found by its message, or else the agent's open one in that thread. */

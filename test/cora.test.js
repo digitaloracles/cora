@@ -3203,6 +3203,86 @@ describe("panel auth", () => {
     }
   });
 
+  test("Banco opens on its tabs and takes live state in place instead of redrawing", async () => {
+    const agent = app.store.createAgent({ name: "Sportello", model: "ollama/test-model", enabled: false, tools: false });
+    const trace = app.traces.start({ agentId: agent.id, kind: "chat", channelId: "web", model: agent.model });
+    trace.spent({ in: 12, out: 3 });
+    trace.finish({ status: "done", output: "Turno chiuso." });
+    const paths = [];
+    const source = await fetch(`${base}/assets/app.js`).then((response) => response.text());
+    const panel = panelHarness({ source, language: "en", hash: "#/banco", fetch: async (path, options) => {
+      paths.push(path);
+      return fetch(`${base}${path}`, { ...options, headers: { ...options?.headers, Cookie: cookie } });
+    } });
+    try {
+      const boot = panel.run("boot()");
+      assert.deepEqual(panel.app.querySelector(".banco-tabs").querySelectorAll("span").map((node) => node.textContent), ["Overview", "Activity", "Latest reasoning"], "the outline already shows the tabs");
+      await boot;
+      const root = panel.app.querySelector(".banco");
+      const tabs = () => root.querySelector(".banco-tabs").querySelectorAll("a");
+      const shown = () => root.querySelectorAll(".banco-pane").map((pane) => !pane.hidden);
+      assert.deepEqual(tabs().map((tab) => [tab.textContent, tab.getAttribute("aria-selected")]), [["Overview", "true"], ["Activity", "false"], ["Latest reasoning", "false"]]);
+      assert.deepEqual(shown(), [true, false, false]);
+      assert.equal(panel.app.querySelector(".page-head"), null, "no title and no Archive, Lounge or New agent buttons");
+      assert.doesNotMatch(panel.app.textContent, /Teletype|Providers not available|Lives on/);
+      assert.deepEqual(root.querySelectorAll(".stat").map((node) => node.querySelector(".label").textContent), ["agents on air", "desktops on", "scheduled tasks"], "no channel card");
+      assert.ok(!paths.some((path) => path.startsWith("/api/traces")), "the reasoning waits for its tab");
+
+      tabs()[1].click();
+      assert.equal(panel.app.querySelector(".banco"), root, "a tab changes in place");
+      assert.deepEqual(shown(), [false, true, false]);
+      assert.equal(panel.run("location.hash"), "#/banco/attivita");
+      assert.equal(root.querySelectorAll(".banco-pane")[1].querySelector("h2").textContent, "Activity", "the teletype is called Activity");
+
+      const card = root.querySelector(".agent-card"), stats = root.querySelector(".banco-stats");
+      const picture = () => root.querySelector(".agent-card").querySelector(".monitor").querySelector("img")?.getAttribute("src") ?? null;
+      const shot = picture();
+      assert.equal(panel.run("S.bancoRefresh()"), true);
+      assert.equal(root.querySelector(".agent-card"), card, "an unchanged card stays the same node");
+      assert.equal(root.querySelector(".banco-stats"), stats, "unchanged figures stay the same node");
+      assert.deepEqual(shown(), [false, true, false], "the open tab survives the refresh");
+
+      app.store.updateAgent(agent.id, { name: "Sportello due" });
+      await panel.run("loadState().then(() => S.bancoRefresh())");
+      assert.equal(panel.app.querySelector(".banco"), root, "the page is not rebuilt");
+      assert.notEqual(root.querySelector(".agent-card"), card, "the changed card is replaced");
+      assert.match(root.querySelector(".agent-card").textContent, /Sportello due/);
+      assert.ok(root.querySelector(".agent-grid").className.includes("settled"), "a replaced card does not rise again");
+      assert.equal(picture(), shot, "the new card shows the picture already loaded, without fetching another");
+
+      const other = app.store.createAgent({ name: "Retro", model: "ollama/test-model", enabled: false, tools: false });
+      try {
+        await panel.run("loadState().then(() => S.bancoRefresh())");
+        const keyed = () => new Map(root.querySelectorAll(".agent-card").map((node) => [node.dataset.key, node]));
+        const before = keyed();
+        assert.ok(before.has(other.id), "a new agent gets its card");
+        panel.run("S.data.agents.reverse(); S.bancoRefresh()");
+        const after = keyed();
+        assert.deepEqual(root.querySelectorAll(".agent-card").map((node) => node.dataset.key), [...before.keys()].reverse(), "the cards follow the new order");
+        assert.ok([...before].every(([key, node]) => after.get(key) === node), "a card that only moved stays the same node");
+      } finally {
+        app.store.deleteAgent(other.id);
+        await panel.run("loadState().then(() => S.bancoRefresh())");
+      }
+
+      tabs()[2].click();
+      assert.deepEqual(shown(), [false, false, true]);
+      await waitFor(() => root.querySelector(".banco-traces").querySelector(".rows"));
+      assert.ok(paths.includes("/api/traces?limit=20"));
+      const row = root.querySelector(".banco-traces").querySelector(".row-link");
+      assert.match(root.querySelector(".banco-traces").textContent, /Turno chiuso\./);
+      panel.run("S.bancoRefresh()");
+      await waitFor(() => paths.filter((path) => path === "/api/traces?limit=20").length === 2);
+      await sleep(20);
+      assert.equal(root.querySelector(".banco-traces").querySelector(".row-link"), row, "an unchanged turn stays put");
+
+      await panel.navigate("#/banco/ragionamenti");
+      assert.deepEqual(panel.app.querySelector(".banco").querySelectorAll(".banco-pane").map((pane) => !pane.hidden), [false, false, true], "a link opens its tab");
+    } finally {
+      app.store.deleteAgent(agent.id);
+    }
+  });
+
   test("opens Agents with skeletons, global usage above the roster and individual usage on request", async () => {
     const first = app.store.createAgent({ name: "Memoria", model: "ollama/test-model", enabled: false, tools: false });
     const second = app.store.createAgent({ name: "Pannello", model: "ollama/test-model", enabled: false, tools: false });
@@ -6475,11 +6555,106 @@ describe("talking with the agents", () => {
     const olgaAgent = app.store.agent(olga.id);
     assert.equal(app.orchestrator.authorized({ kind: "human", authorId: STRANGER }, olgaAgent, state), false, "but not someone else's agent");
     assert.match(app.brain.systemPrompt(agent, { place: "", computer: true }), /## A chi appartieni\nAppartieni a Sara \(su Discord\)/);
+    // She is in this conversation: without a request of the owner's, the question goes to her.
+    app.store.appendArchive(CHANNEL, { id: "owner-seed-2", at: 1000, authorId: STRANGER, authorName: "Sara", kind: "human", agentId: null, content: "ci sono" });
     const before = discord.state.webhookPosts.length;
     await app.orchestrator.askOwner(agent, { question: "Posso usare il desktop per la landing?", choices: ["Sì", "No"] }, { channelId: CHANNEL });
     const asked = discord.state.webhookPosts.slice(before).find((item) => item.username === "Saretta");
     assert.match(asked.content, new RegExp(`^<@${STRANGER}> Posso usare il desktop`), "the question goes to the person it belongs to, not to the owner of the space");
     assert.doesNotMatch(asked.content, new RegExp(`<@${OWNER}>`));
+    await quiet();
+  });
+
+  test("ask_owner tags the person who started the request, followed back through colleagues, and never someone who is not in the conversation", async (t) => {
+    const ALLOWED = "700000000000000081", OUTSIDER = "700000000000000082", AWAY = "700000000000000083", CO_OWNER = "700000000000000084";
+    const THREAD = "1599000000000000801", ELSEWHERE = "1599000000000000802";
+    discord.dispatch("THREAD_CREATE", { id: THREAD, guild_id: GUILD, parent_id: CHANNEL, type: 11, name: "Rilascio" });
+    discord.dispatch("THREAD_CREATE", { id: ELSEWHERE, guild_id: GUILD, parent_id: CHANNEL, type: 11, name: "Altro thread" });
+    await waitFor(() => app.orchestrator.channelMeta(THREAD)?.parentId === CHANNEL && app.orchestrator.channelMeta(ELSEWHERE)?.parentId === CHANNEL, { what: "the two threads" });
+    // Busso belongs to Remo, who only ever wrote in another thread of the server.
+    const busso = (await call("/api/agents", { method: "POST", body: { name: "Busso", model: "ollama/test-model", chattiness: 1, tools: true, channelIds: [CHANNEL], ownerId: `discord:${AWAY}` } })).data;
+    t.after(() => app.store.deleteAgent(busso.id));
+    const settings = app.store.settings;
+    t.after(() => app.store.updateSettings({ ownerIds: settings.ownerIds, permissions: settings.permissions }));
+    app.store.updateSettings({ permissions: [...(settings.permissions || []), { id: `discord:${ALLOWED}`, name: "Vale", agents: [busso.id] }] });
+    const wrote = (id, author, name, kind, channel = THREAD) => {
+      const item = { id, at: Date.now() - 60000, authorId: author, authorName: name, kind, agentId: null, content: "ciao" };
+      app.store.appendArchive(channel, item);
+      return item;
+    };
+    wrote("ask-away", AWAY, "Remo", "human", ELSEWHERE);
+    app.orchestrator.toItem({ id: "ask-away-tag", channel_id: ELSEWHERE, guild_id: GUILD, content: "<@700000000000000085> guarda", timestamp: new Date().toISOString(), author: { id: AWAY, username: "remo", global_name: "Remo" }, mentions: [{ id: "700000000000000085", username: "tea", global_name: "Tea" }] });
+    const fromOwner = wrote("ask-owner", OWNER, "Sam", "owner");
+    const fromAllowed = wrote("ask-allowed", ALLOWED, "Vale", "human");
+    const fromOutsider = wrote("ask-outsider", OUTSIDER, "Mallory", "human");
+    const fromCoOwner = wrote("ask-co-owner", CO_OWNER, "Dario", "human");
+    const agent = () => app.store.agent(busso.id);
+    const ask = async (question, replyTo) => {
+      app.orchestrator.requestsByAgent.delete(busso.id);
+      const before = discord.state.webhookPosts.length;
+      await app.orchestrator.askOwner(agent(), { question, choices: ["Sì", "No"] }, { channelId: THREAD, replyTo });
+      const post = discord.state.webhookPosts.slice(before).find((item) => item.username === "Busso");
+      assert.equal(post.channelId, THREAD, "the question stays in the thread");
+      return post.content;
+    };
+    replies.set("Busso", () => ({ content: "PASS" }));
+
+    // Only the people of this thread and of its channel can be tagged: not Remo, nor whom he tagged elsewhere.
+    const people = app.orchestrator.turnChannel(THREAD).people.map((person) => person.name);
+    assert.ok(people.includes("Vale") && people.includes("Sam"), "who wrote here or in the channel above");
+    assert.ok(!people.includes("Remo") && !people.includes("Tea"), "never someone who only wrote or was tagged in another thread of the server");
+    await app.orchestrator.postAs(agent(), app.orchestrator.state(THREAD), "@Remo e @Vale: fatto.", undefined, undefined, { passive: true });
+    assert.equal(discord.state.webhookPosts.filter((item) => item.username === "Busso").at(-1).content, `@Remo e <@${ALLOWED}>: fatto.`, "a name from elsewhere stays text");
+
+    // The owner of the space asked: the question tags him, not the agent's own owner who is not in the conversation.
+    let content = await ask("Chiudo la release?", fromOwner);
+    assert.match(content, new RegExp(`^<@${OWNER}> Chiudo la release\\?`));
+    assert.doesNotMatch(content, new RegExp(`<@${AWAY}>`), "Remo is not in this conversation");
+    // No request (a routine): the agent's owner is not here, so the owner of the space.
+    content = await ask("Procedo con la routine?", null);
+    assert.match(content, new RegExp(`^<@${OWNER}> `));
+    // Someone the owner allowed to put Busso to work asked: the question goes to them.
+    content = await ask("Uso il desktop per la landing?", fromAllowed);
+    assert.match(content, new RegExp(`^<@${ALLOWED}> Uso il desktop`));
+    assert.doesNotMatch(content, new RegExp(`<@${OWNER}>`));
+    // Their written answer settles it, as the owner's would.
+    const open = app.orchestrator.choices.open().find((item) => item.agentId === busso.id);
+    assert.equal(open.personId, ALLOWED);
+    discord.say({ content: "Sì, usalo", author: ALLOWED, username: "Vale", channel: THREAD });
+    await waitFor(() => app.orchestrator.choices.get(open.id).status === "answered", { what: "the answer of the person asked" });
+    assert.deepEqual([app.orchestrator.choices.get(open.id).answer, app.orchestrator.choices.get(open.id).via], ["Sì, usalo", "text"]);
+    await quiet();
+    // Someone without a permission asked: they decide nothing, the owner of the space is asked.
+    content = await ask("Lo cancello?", fromOutsider);
+    assert.match(content, new RegExp(`^<@${OWNER}> `));
+    assert.doesNotMatch(content, new RegExp(`<@${OUTSIDER}>`));
+    // Two owners of the space: the one who asked.
+    app.store.updateSettings({ ownerIds: [OWNER, CO_OWNER] });
+    content = await ask("Pubblico?", { ...fromCoOwner, kind: "owner" });
+    assert.match(content, new RegExp(`^<@${CO_OWNER}> Pubblico\\?`));
+    assert.doesNotMatch(content, new RegExp(`<@${OWNER}>`));
+    app.store.updateSettings({ ownerIds: settings.ownerIds });
+
+    // A colleague passed the work on: the person who started it is asked, two hops back too.
+    const first = app.brain.traces.start({ agentId: olga.id, kind: "chat", channelId: THREAD, requestOrigin: { id: fromAllowed.id, kind: "human", authorId: ALLOWED, delegated: false } });
+    t.after(() => first.finish({ status: "ok" }));
+    const handoff = { id: "ask-handoff-1", at: Date.now(), authorId: null, authorName: "Olga", kind: "agent", agentId: olga.id, content: "@Busso controlla il deploy", traceId: first.id, delegated: true };
+    app.store.appendArchive(THREAD, handoff);
+    content = await ask("Riavvio il servizio?", handoff);
+    assert.match(content, new RegExp(`^<@${ALLOWED}> Riavvio`), "Vale started it, not Olga nor the owner");
+    const second = app.brain.traces.start({ agentId: olga.id, kind: "chat", channelId: THREAD, requestOrigin: { id: handoff.id, kind: "agent", delegated: true } });
+    t.after(() => second.finish({ status: "ok" }));
+    content = await ask("E il database?", { id: "ask-handoff-2", at: Date.now(), authorName: "Olga", kind: "agent", agentId: olga.id, content: "@Busso anche il db", traceId: second.id, delegated: true });
+    assert.match(content, new RegExp(`^<@${ALLOWED}> E il database`));
+
+    // The agent's own owner asked, but from outside this conversation: never tagged here.
+    content = await ask("Archivio il thread?", { id: "ask-away", kind: "human", authorId: AWAY, authorName: "Remo" });
+    assert.match(content, new RegExp(`^<@${OWNER}> `));
+    assert.doesNotMatch(content, new RegExp(`<@${AWAY}>`));
+    // Once he is in the conversation, a question without a request goes to him.
+    wrote("ask-away-here", AWAY, "Remo", "human");
+    content = await ask("Lo archivio adesso?", null);
+    assert.match(content, new RegExp(`^<@${AWAY}> Lo archivio`));
     await quiet();
   });
 
