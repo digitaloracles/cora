@@ -1523,13 +1523,15 @@ if (command === "port") { console.log("127.0.0.1:" + readFileSync(join(state, su
 if (command === "exec") process.exit(0);
 if (command === "inspect") {
   const name = args.at(-1);
+  if (name.startsWith("cora-fn-net-")) { console.log(existsSync(join(state, name + ".guard")) ? "true" : "false"); process.exit(existsSync(join(state, name + ".guard")) ? 0 : 1); }
   const exit = existsSync(join(state, name + ".exit")) ? readFileSync(join(state, name + ".exit"), "utf8").trim() : "1";
   console.log(alive(name) ? "true 0 false" : "false " + exit + " false");
   process.exit(0);
 }
 if (command === "logs") {
   const file = join(state, args.at(-1) + ".out");
-  if (existsSync(file)) process.stdout.write(readFileSync(file, "utf8").split("\\n").filter(Boolean).map((line) => "2026-12-02T00:00:00.000000000Z " + line).join("\\n") + "\\n");
+  const stamp = args.includes("--timestamps") ? "2026-12-02T00:00:00.000000000Z " : "";
+  if (existsSync(file)) process.stdout.write(readFileSync(file, "utf8").split("\\n").filter(Boolean).map((line) => stamp + line).join("\\n") + "\\n");
   process.exit(0);
 }
 if (command === "rm") {
@@ -1547,6 +1549,8 @@ if (command === "run") {
     const port = await new Promise((resolve) => { const server = createServer().listen(0, "127.0.0.1", () => { const { port } = server.address(); server.close(() => resolve(port)); }); });
     writeFileSync(join(state, name + ".port"), String(port));
     writeFileSync(join(state, name + ".guard"), "1");
+    // The guard's script says on its output when its rules are in.
+    if (script.includes("echo cora-network-ready")) writeFileSync(join(state, name + ".out"), "cora-network-ready\\n");
     console.log("guard");
     process.exit(0);
   }

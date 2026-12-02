@@ -55,7 +55,7 @@ with os.fdopen(fd,'rb') as src:
 
 export const SEALED_NETWORK_POLICY = "sealed-v2";
 /** The firewall of a sealed network namespace: internet out, nothing private, inbound only on `ports`. */
-export const sealedFirewall = (ports = [22, 6080]) => `set -eu
+export const sealedFirewall = (ports = [22, 6080], { announce = false } = {}) => `set -eu
 iptables-restore <<'RULES'
 *filter
 :INPUT DROP [0:0]
@@ -82,7 +82,7 @@ ip6tables-restore <<'RULES'
 COMMIT
 RULES
 touch /run/cora-network-ready
-exec sleep infinity
+${announce ? "echo cora-network-ready\n" : ""}exec sleep infinity
 `;
 export const SEALED_FIREWALL = sealedFirewall();
 

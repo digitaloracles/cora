@@ -227,6 +227,12 @@ export class Functions {
   constructor({ docker, helperImage = HELPER_IMAGE, home, store, artifacts, vault = null, log = () => {}, host = "127.0.0.1", idleMs = IDLE_MS, startMs = START_MS }) {
     Object.assign(this, { docker, helperImage, store, artifacts, vault, log, host, idleMs, startMs });
     this.helperReady = null;
+    // What this run of Cora already knows is there: the guards (and their ports), images, volumes, the network.
+    this.guards = new Map();
+    this.images = new Set();
+    this.apps = new Set();
+    this.datas = new Set();
+    this.networkReady = false;
     this.dir = join(home, "functions");
     this.live = new Map();
     this.locks = new Map();
@@ -334,7 +340,7 @@ export class Functions {
       if (again?.runKey === keys.runKey && again.port) return again;
       const failed = this.failures.get(id);
       if (failed?.runKey === keys.runKey && Date.now() - failed.at < RETRY_MS) throw new FunctionError(failed.message, failed.status);
-      if (again) await this.remove(id);
+      if (again) await this.removeFunction(id);
       this.live.delete(id);
       try {
         const port = await this.start(folder, commit, spec, keys, secrets);
@@ -349,7 +355,7 @@ export class Functions {
         const status = error instanceof FunctionError ? error.status : 502;
         this.failures.set(id, { runKey: keys.runKey, at: Date.now(), message, status });
         this.log({ type: "warning", text: `funzione di ${folder.path}: ${message.split("\n")[0].slice(0, 200)}` });
-        await this.remove(id).catch(() => {});
+        await this.removeFunction(id).catch(() => {});
         throw new FunctionError(message, status);
       }
     });
@@ -360,17 +366,11 @@ export class Functions {
     if (secrets.missing.length) throw new FunctionError(`the secrets ${secrets.missing.join(", ")} are bound to this function but are not in the vault`, 503);
     await this.helper();
     await this.pull(spec.image);
-    await this.ensureNetwork();
-    await this.remove(id);
-    await this.startGuard(id);
+    await this.removeFunction(id);
+    const port = await this.ensureGuard(id);
     const fresh = await this.ensureData(id);
+    const volume = await this.ensureApp(id, commit, keys.appKey);
     const state = this.state(id);
-    const volume = this.appVolume(id, keys.appKey);
-    if (!state.ready?.[keys.appKey] || !(await this.volumeExists(volume))) {
-      await this.prepareApp(id, commit, volume);
-      state.ready = { [keys.appKey]: Date.now(), ...(state.served && state.ready?.[state.served] ? { [state.served]: state.ready[state.served] } : {}) };
-      this.saveState(id, state);
-    }
     if (state.served && state.served !== keys.appKey && !fresh) await this.backupData(id, commit);
     // The first line is the agent's image, the last its command: every line in between is Cora's.
     const [entrypoint, ...args] = typeof spec.command === "string" ? ["/bin/sh", "-c", spec.command] : spec.command;
@@ -382,14 +382,12 @@ export class Functions {
       "-e", `PORT=${FUNCTION_PORT}`, "-e", "HOME=/tmp", ...Object.keys(secrets.env).flatMap((name) => ["-e", name]),
       "--label", `cora.function=${id}`, "--label", `cora.functionVersion=${keys.runKey}`,
       "--entrypoint", entrypoint, spec.image, ...args], "the function did not start", { env: secrets.env });
-    const port = await this.port(id);
     await this.waitReady(id, port);
-    const saved = this.state(id);
-    if (saved.served !== keys.appKey) {
-      saved.previous = saved.served || "";
-      saved.served = keys.appKey;
-      this.saveState(id, saved);
-      await this.pruneApps(id, [keys.appKey, saved.previous]).catch(() => {});
+    if (state.served !== keys.appKey) {
+      state.previous = state.served || "";
+      state.served = keys.appKey;
+      this.saveState(id, state);
+      await this.pruneApps(id, [keys.appKey, state.previous]).catch(() => {});
     }
     return port;
   }
@@ -414,7 +412,10 @@ export class Functions {
     if (pulled.code !== 0) throw new FunctionError(`could not pull the image ${image}: ${lastLines(pulled.stderr, 3) || `exit ${pulled.code}`}`, 502);
   }
 
-  /** A version just published: its image and Cora's helper are fetched now, so that its first request starts at once. */
+  /**
+   * A version just published: Cora's helper, its image and its files in their volume are made ready
+   * now, so that its first request only starts the container.
+   */
   async warm(folderId) {
     const folder = this.store.artifactFolder(folderId);
     const commit = folder?.head ? this.store.artifactCommit(folder.head) : null;
@@ -423,10 +424,17 @@ export class Functions {
     if (!parsed?.spec) return;
     await this.helper();
     await this.pull(parsed.spec.image);
+    await this.withLock(folderId, async () => {
+      if (this.store.artifactFolder(folderId)?.head !== commit.id) return;
+      await this.ensureApp(folderId, commit, this.keys(commit, parsed.spec, "").appKey);
+    });
   }
 
   async imageReady(image) {
-    return (await this.run(["image", "inspect", image, "--format", "{{.Id}}"], { timeoutMs: 20000 })).code === 0;
+    if (this.images.has(image)) return true;
+    const ready = (await this.run(["image", "inspect", image, "--format", "{{.Id}}"], { timeoutMs: 20000 })).code === 0;
+    if (ready) this.images.add(image);
+    return ready;
   }
 
   async volumeExists(volume) {
@@ -434,24 +442,65 @@ export class Functions {
   }
 
   async ensureNetwork() {
+    if (this.networkReady) return;
     const policy = await this.run(["network", "inspect", FUNCTIONS_NETWORK, "--format", '{{index .Options "com.docker.network.bridge.enable_icc"}}'], { timeoutMs: 20000 });
     if (policy.code === 0) {
       if (policy.stdout.toString("utf8").trim() !== "false") throw new FunctionError("the functions network must disable inter-container traffic", 503);
+      this.networkReady = true;
       return;
     }
     const made = await this.run(["network", "create", "--driver", "bridge", "-o", "com.docker.network.bridge.enable_icc=false", "--label", "cora.functions=1", FUNCTIONS_NETWORK], { timeoutMs: 20000 });
     if (made.code !== 0 && !/already exists/.test(String(made.stderr))) throw new FunctionError(`docker network create failed: ${lastLines(made.stderr, 2)}`, 503);
+    this.networkReady = true;
   }
 
-  /** The network namespace the function lives in: internet out, nothing private, in only on its port. */
-  async startGuard(id) {
-    await this.must(["run", "-d", "--name", this.guard(id), "--restart", "no", "--network", FUNCTIONS_NETWORK,
-      "--dns", "1.1.1.1", "--dns", "9.9.9.9", "--cap-drop", "ALL", "--cap-add", "NET_ADMIN", "--security-opt", "no-new-privileges",
-      "--read-only", "--tmpfs", "/run:rw,noexec,nosuid,size=1m", "--memory", "64m", "--cpus", "0.1",
-      "-p", `127.0.0.1::${FUNCTION_PORT}`, "--label", `cora.function=${id}`, "--label", `cora.networkPolicy=${FUNCTION_NETWORK_POLICY}`,
-      "--entrypoint", "/bin/sh", this.helperImage, "-c", sealedFirewall([FUNCTION_PORT])], "the function's network did not start");
-    const ready = await this.run(["exec", this.guard(id), "sh", "-c", "i=0; until test -f /run/cora-network-ready; do i=$((i+1)); test $i -lt 100 || exit 1; sleep 0.1; done"], { timeoutMs: 20000 });
-    if (ready.code !== 0) throw new FunctionError("the function's firewall is unavailable: it was not started", 503);
+  /**
+   * The network namespace the function lives in: internet out, nothing private, in only on its port.
+   * It outlives the function's container, so that a function starts again without it: the port on
+   * 127.0.0.1 it published, as long as it runs.
+   */
+  async ensureGuard(id) {
+    const known = this.guards.get(id);
+    if (known) {
+      const running = await this.run(["inspect", "-f", "{{.State.Running}}", this.guard(id)], { timeoutMs: 10000 });
+      if (running.code === 0 && running.stdout.toString("utf8").trim() === "true") return known.port;
+      this.guards.delete(id);
+    }
+    await this.ensureNetwork();
+    await this.run(["rm", "-f", this.guard(id)], { timeoutMs: 60000 });
+    try {
+      await this.must(["run", "-d", "--name", this.guard(id), "--restart", "no", "--network", FUNCTIONS_NETWORK,
+        "--dns", "1.1.1.1", "--dns", "9.9.9.9", "--cap-drop", "ALL", "--cap-add", "NET_ADMIN", "--security-opt", "no-new-privileges",
+        "--read-only", "--tmpfs", "/run:rw,noexec,nosuid,size=1m", "--memory", "16m", "--cpus", "0.1", "--pids-limit", "8",
+        "-p", `127.0.0.1::${FUNCTION_PORT}`, "--label", `cora.function=${id}`, "--label", `cora.networkPolicy=${FUNCTION_NETWORK_POLICY}`,
+        "--entrypoint", "/bin/sh", this.helperImage, "-c", sealedFirewall([FUNCTION_PORT], { announce: true })], "the function's network did not start");
+      await this.waitFirewall(id);
+      const port = await this.port(id);
+      this.guards.set(id, { port });
+      return port;
+    } catch (error) {
+      this.networkReady = false;
+      await this.run(["rm", "-f", this.guard(id)], { timeoutMs: 60000 });
+      throw error;
+    }
+  }
+
+  /** The guard says on its output when its rules are in: nothing else writes there, and the program does not exist yet. */
+  async waitFirewall(id) {
+    const deadline = Date.now() + 15000;
+    let checked = Date.now();
+    while (Date.now() < deadline) {
+      const logs = await this.run(["logs", this.guard(id)], { timeoutMs: 10000 });
+      const said = `${logs.stdout.toString("utf8")}\n${logs.stderr}`;
+      if (logs.code === 0 && /^cora-network-ready$/m.test(logs.stdout.toString("utf8"))) return;
+      if (Date.now() - checked > 1000) {
+        checked = Date.now();
+        const running = await this.run(["inspect", "-f", "{{.State.Running}}", this.guard(id)], { timeoutMs: 10000 });
+        if (running.stdout.toString("utf8").trim() !== "true") throw new FunctionError(`the function's firewall is unavailable: ${lastLines(said, 3) || "the guard stopped"}`, 503);
+      }
+      await sleep(50);
+    }
+    throw new FunctionError("the function's firewall is unavailable: it did not start in time", 503);
   }
 
   /**
@@ -460,11 +509,31 @@ export class Functions {
    */
   async ensureData(id) {
     const volume = this.dataVolume(id);
-    if (await this.volumeExists(volume)) return false;
+    if (this.datas.has(volume)) return false;
+    if (await this.volumeExists(volume)) {
+      this.datas.add(volume);
+      return false;
+    }
     await this.must(["volume", "create", "--label", `cora.function=${id}`, "--label", "cora.functionData=1", volume], "could not create /data");
     await this.must(["run", "--rm", "--network", "none", "--user", "0:0", "--cap-drop", "ALL", "--cap-add", "CHOWN", "--security-opt", "no-new-privileges",
       "-v", `${volume}:/data`, "--entrypoint", "/bin/sh", this.helperImage, "-c", "chmod 700 /data && chown 1000:1000 /data"], "could not prepare /data");
+    this.datas.add(volume);
     return true;
+  }
+
+  /** The volume with the folder's files at this version: copied once, then reused by every start. */
+  async ensureApp(id, commit, appKey) {
+    const volume = this.appVolume(id, appKey);
+    if (this.apps.has(volume)) return volume;
+    const state = this.state(id);
+    if (!state.ready?.[appKey] || !(await this.volumeExists(volume))) {
+      await this.prepareApp(id, commit, volume);
+      const saved = this.state(id);
+      saved.ready = { [appKey]: Date.now(), ...(saved.served && saved.ready?.[saved.served] ? { [saved.served]: saved.ready[saved.served] } : {}) };
+      this.saveState(id, saved);
+    }
+    this.apps.add(volume);
+    return volume;
   }
 
   /** The folder's files at this version in a volume of their own, read-only for the program. */
@@ -505,7 +574,10 @@ export class Functions {
     const listed = await this.run(["volume", "ls", "-q", "--filter", `label=cora.function=${id}`], { timeoutMs: 20000 });
     if (listed.code !== 0) return;
     for (const volume of listed.stdout.toString("utf8").split("\n").map((line) => line.trim()).filter(Boolean)) {
-      if (volume.startsWith(`cora-fn-app-${id}-`) && !wanted.has(volume)) await this.run(["volume", "rm", "-f", volume], { timeoutMs: 30000 });
+      if (volume.startsWith(`cora-fn-app-${id}-`) && !wanted.has(volume)) {
+        this.apps.delete(volume);
+        await this.run(["volume", "rm", "-f", volume], { timeoutMs: 30000 });
+      }
     }
   }
 
@@ -530,13 +602,13 @@ export class Functions {
           throw new FunctionError(oom === "true" ? "the function ran out of memory while starting" : `the function stopped while starting (exit ${code || "?"})${output ? `:\n${output}` : ""}`);
         }
       }
-      await sleep(150);
+      await sleep(50);
     }
     throw new FunctionError(`the function did not answer on $PORT within ${Math.round(this.startMs / 1000)} seconds`, 504);
   }
 
-  /** Stops a function and its network, keeping what it printed. */
-  async remove(id) {
+  /** Stops a function's container, keeping what it printed. Its guard stays, ready for the next start. */
+  async removeFunction(id) {
     const live = await this.liveOutput(id, OUTPUT_LINES).catch(() => "");
     if (live) {
       const file = join(this.folderDir(id), "output.log");
@@ -544,13 +616,13 @@ export class Functions {
       const lines = readFileSync(file, "utf8").split("\n");
       if (lines.length > OUTPUT_LINES * 3) writeFileSync(file, lines.slice(-OUTPUT_LINES * 2).join("\n"), { mode: 0o600 });
     }
-    await this.run(["rm", "-f", "-v", this.name(id), this.guard(id)], { timeoutMs: 60000 });
+    await this.run(["rm", "-f", "-v", this.name(id)], { timeoutMs: 60000 });
   }
 
   async stop(id) {
     return this.withLock(id, async () => {
       this.live.delete(id);
-      await this.remove(id);
+      await this.removeFunction(id);
     });
   }
 
@@ -567,8 +639,13 @@ export class Functions {
 
   /** A deleted folder leaves no container and no versions; its /data and its copies stay, as a backup. */
   async deleted(folderId) {
-    await this.stop(folderId).catch(() => {});
-    await this.pruneApps(folderId, []).catch(() => {});
+    await this.withLock(folderId, async () => {
+      this.live.delete(folderId);
+      await this.removeFunction(folderId);
+      this.guards.delete(folderId);
+      await this.run(["rm", "-f", this.guard(folderId)], { timeoutMs: 60000 });
+      await this.pruneApps(folderId, []);
+    }).catch(() => {});
   }
 
   arm() {
@@ -584,14 +661,15 @@ export class Functions {
         const current = this.live.get(id);
         if (current !== entry || entry.inflight > 0 || Date.now() - entry.lastUsed < this.idleMs) return;
         this.live.delete(id);
-        await this.remove(id);
+        await this.removeFunction(id);
       });
     }
     if (!this.live.size && this.timer) { clearInterval(this.timer); this.timer = null; }
   }
 
-  /** Containers left by a previous run of Cora: they start again on the next request. */
+  /** Containers left by a previous run of Cora, guards included: they start again on the next request. */
   async cleanup() {
+    this.guards.clear();
     const listed = await this.run(["ps", "-aq", "--filter", "label=cora.function"], { timeoutMs: 20000 });
     const ids = listed.code === 0 ? listed.stdout.toString("utf8").split("\n").map((line) => line.trim()).filter(Boolean) : [];
     if (ids.length) await this.run(["rm", "-f", "-v", ...ids], { timeoutMs: 60000 });

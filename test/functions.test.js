@@ -244,13 +244,17 @@ test("a static site with a function.json becomes dynamic on its own link, under 
   for (const flag of ["--user 1000:1000", "--cap-drop ALL", "--security-opt no-new-privileges", "--read-only", "--pids-limit 256", "--memory 512m", "--memory-swap 512m", "--cpus 1", ":/app:ro"]) assert.ok(line.includes(flag), flag);
   assert.ok(line.endsWith("--entrypoint node node:22-alpine server.js"), line);
   assert.ok(run.includes("API_KEY") && !line.includes("sekret-value-123456"), "a secret goes by name, never on the command line");
-  assert.ok(docker.calls().some((args) => args.join(" ") === `rm -f -v cora-fn-${folderId} cora-fn-net-${folderId}`), "the image's own volumes go with the container");
+  assert.ok(docker.calls().some((args) => args.join(" ") === `rm -f -v cora-fn-${folderId}`), "the image's own volumes go with the container");
+  // The guard outlives the function's container: restarts, crashes, idle stops and new versions reuse it.
+  assert.equal(docker.calls().filter((args) => args[0] === "run" && args.includes(`cora-fn-net-${folderId}`)).length, 1);
+  assert.ok(docker.calls().filter((args) => args[0] === "run" && args.includes(`cora-fn-${folderId}`)).length >= 5);
   // Cora's helper image, built once, runs the guard and the copies: never the desktop image.
   assert.equal(docker.calls().filter((args) => args[0] === "build").length, 1);
   assert.equal(readFileSync(join(docker.dir, "state", "helper.Dockerfile"), "utf8"), HELPER_DOCKERFILE);
   for (const args of docker.calls().filter((args) => args[0] === "run" && !args.includes(`cora-fn-${folderId}`) && args.some((arg) => String(arg).includes(folderId)))) assert.ok(args.includes(HELPER_IMAGE), args.join(" "));
   const guard = docker.calls().find((args) => args[0] === "run" && args.includes(`cora-fn-net-${folderId}`)).join(" ");
   assert.match(guard, /-p 127\.0\.0\.1::8080/);
+  assert.match(guard, /touch \/run\/cora-network-ready\necho cora-network-ready\nexec sleep infinity/);
   assert.match(guard, /--dports 8080 -j ACCEPT/);
   assert.match(guard, /-A OUTPUT -d 169\.254\.0\.0\/16 -j REJECT/);
   assert.match(guard, /-A OUTPUT -d 10\.0\.0\.0\/8 -j REJECT/);
