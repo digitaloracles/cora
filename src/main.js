@@ -30,6 +30,7 @@ import { config, resolveDiscordToken } from "./config.js";
 import { logTransitions } from "./connection-log.js";
 import { Discord } from "./discord.js";
 import { LLM } from "./llm.js";
+import { OllamaLibrary } from "./ollama-library.js";
 import { Credentials } from "./credentials.js";
 import { CompanyBrain } from "./company-brain.js";
 import { Doc, findDoc } from "./doc.js";
@@ -77,6 +78,9 @@ export function startCora(overrides = {}) {
   const slack = new Slack({ botToken: cfg.slackToken, appToken: cfg.slackAppToken, apiBase: cfg.slackApi });
   const bridge = new ToolBridge();
   const subscriptions = new Subscriptions({ store, claudeBin: cfg.claudeBin, codexBin: cfg.codexBin, grokBin: cfg.grokBin, museBin: cfg.museBin, geminiBin: cfg.geminiBin, kimiBin: cfg.kimiBin, qwenBin: cfg.qwenBin, mistralBin: cfg.mistralBin, piBin: cfg.piBin, fetchImpl: cfg.kimiFetch || null, timezone: cfg.timezone, residentDirectories: cfg.residentDirectories, ownerScoped: cfg.ownerMemory === true, emit: (event) => web?.broadcast(event) });
+  // What this machine can download, from the Ollama library: read at most once a day, never by the tests.
+  const ollamaLibrary = overrides.ollamaLibrary || new OllamaLibrary({ base: cfg.ollamaLibraryUrl, file: join(cfg.home, "ollama-library.json"), live: !process.env.NODE_TEST_CONTEXT });
+  ollamaLibrary.onChange = () => web?.broadcast({ type: "ollama-library" });
   const llm = new LLM({
     ollamaUrl: cfg.ollamaUrl,
     ollamaKey: cfg.ollamaKey,
@@ -105,6 +109,7 @@ export function startCora(overrides = {}) {
     cliWorkDir: join(cfg.home, "cli-work"),
     bridge,
     subscriptions,
+    library: ollamaLibrary,
   });
   // A harness that is behind its provider lists fewer models: Cora keeps them current itself.
   const harnessUpdates = overrides.harnessUpdates || new HarnessUpdates({

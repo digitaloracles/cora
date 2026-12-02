@@ -42,6 +42,8 @@ export const config = {
   resendApi: (setting("RESEND_API") || "https://api.resend.com").replace(/\/$/, ""),
   ollamaUrl: (env.OLLAMA_URL || "https://ollama.com").replace(/\/$/, ""),
   ollamaKey: env.OLLAMA_API_KEY || "",
+  // Where the list of models to download for this machine comes from: the Ollama library ("" keeps the list picked by hand).
+  ollamaLibraryUrl: (setting("OLLAMA_LIBRARY_URL") ?? "https://ollama.com").replace(/\/$/, ""),
   orcaUrl: (setting("ORCAROUTER_URL") || "https://api.orcarouter.ai/v1").replace(/\/$/, ""),
   orcaKey: env.ORCAROUTER_API_KEY || "",
   // The company brain: Postgres with pgvector (hush CORA_BRAIN_DATABASE_URL), embeddings from this machine's Ollama.

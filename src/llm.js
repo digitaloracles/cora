@@ -370,7 +370,7 @@ export function onPath(bin) {
 }
 
 export class LLM {
-  constructor({ ollamaUrl, ollamaKey, orcaUrl = "https://api.orcarouter.ai/v1", orcaKey = "", claudeBin = "claude", codexBin = "codex", grokBin = "grok", museBin = "muse", geminiBin = "agy", kimiBin = "kimi", qwenBin = "qwen", mistralBin = "vibe", piBin = "pi", grokHome = "", hermesBin = "hermes", hermesHome = "", hermesBaseUrl = "http://127.0.0.1:11434/v1", hermesEnds = null, deepseekBin = "dsh", deepseekKey = "", deepseekHome = "", martllmKey = "", mistralKey = "", cliWorkDir, bridge, codexModelsFile, subscriptions }) {
+  constructor({ ollamaUrl, ollamaKey, orcaUrl = "https://api.orcarouter.ai/v1", orcaKey = "", claudeBin = "claude", codexBin = "codex", grokBin = "grok", museBin = "muse", geminiBin = "agy", kimiBin = "kimi", qwenBin = "qwen", mistralBin = "vibe", piBin = "pi", grokHome = "", hermesBin = "hermes", hermesHome = "", hermesBaseUrl = "http://127.0.0.1:11434/v1", hermesEnds = null, deepseekBin = "dsh", deepseekKey = "", deepseekHome = "", martllmKey = "", mistralKey = "", cliWorkDir, bridge, codexModelsFile, subscriptions, library = null }) {
     this.hermes = { bin: hermesBin, home: hermesHome || join(homedir(), ".cora", "hermes-home"), baseUrl: String(hermesBaseUrl).replace(/\/$/, "") };
     const ollamaEnd = { ...HERMES_ENDS.ollama, ...(hermesEnds?.ollama || {}) };
     // A test (or a private endpoint) that only moves the catalog must check the key there too.
@@ -409,6 +409,8 @@ export class LLM {
     this.cliWorkDir = cliWorkDir;
     this.bridge = bridge;
     this.subscriptions = subscriptions;
+    // The Ollama library, for the list of models to download on this machine.
+    this.library = library;
     this.codexModelsFile = codexModelsFile || join(homedir(), ".codex", "models_cache.json");
     this.cache = { at: 0, models: [] };
   }
@@ -571,8 +573,8 @@ export class LLM {
     out.ollama.setup = setupState({ url: first.url, reachable: first.reachable });
     out.loaded = first.loaded || [];
     out.cloud = first.cloud || { signedIn: false, signinUrl: "" };
-    // Models to pick from instead of typing a name: the panel keeps those this machine can hold.
-    out.catalog = first.local ? LOCAL_CATALOG : [];
+    // Models to pick from instead of typing a name, from the Ollama library: the panel keeps those this machine can hold.
+    out.catalog = first.local ? (this.library?.catalog() || LOCAL_CATALOG) : [];
     return out;
   }
 

@@ -857,6 +857,10 @@ function connectEvents() {
       for (const ear of [...OLLAMA_HEARD.setup]) if (ear.node.isConnected) ear.fn(entry);
       return;
     }
+    if (entry.type === "ollama-library") {
+      for (const ear of [...OLLAMA_HEARD.library]) if (ear.node.isConnected) ear.fn(entry);
+      return;
+    }
     if (entry.type === "agent-owners") {
       const view = location.hash;
       guard(loadState()).then(() => {
@@ -1804,8 +1808,10 @@ const WEIGHTS_AT_LEAST = 100_000_000;
 
 function fitOf(model, card, reclaimable = 0) {
   if (!card || !card.memoryTotal || !model.size || model.size < WEIGHTS_AT_LEAST) return null;
-  const freeMib = card.memoryTotal - card.memoryUsed + reclaimable / 1_048_576;
-  const neededMib = VRAM_NEEDED(model.size) / 1_048_576;
+  // What the model loaded now gives back is already part of the card: never more than the card itself.
+  const freeMib = Math.min(card.memoryTotal, card.memoryTotal - card.memoryUsed + reclaimable / 1_048_576);
+  // For the models it recommends Ollama says how much of a card they take; the others are guessed from their weights.
+  const neededMib = (model.vram || VRAM_NEEDED(model.size)) / 1_048_576;
   if (neededMib <= freeMib) return { kind: "on", text: "entra" };
   // On an Apple M chip the card is the Mac's own memory: what frees it is closing apps.
   if (neededMib <= card.memoryTotal) return { kind: "warn", text: card.unified ? "stretta: chiudi qualche app per liberare memoria" : "stretta: libera la scheda" };
@@ -1843,11 +1849,12 @@ function loadMachine({ fresh = false } = {}) {
   return asking;
 }
 
-// Downloads and installs report through the event stream: every block on the page that shows them hears it.
-const OLLAMA_HEARD = { pull: new Set(), setup: new Set() };
+// Downloads, installs and a new read of the Ollama library report through the event stream: every block on the page that shows them hears it.
+const OLLAMA_HEARD = { pull: new Set(), setup: new Set(), library: new Set() };
 // The outcome of a download outlives the block it was shown in: the chain is drawn again when the
-// machine and the models are read, and without this the person never sees it finish.
+// machine and the models are read, and without this the person never sees it finish. Not for long, though.
 const LAST_PULL = new Map();
+const LAST_PULL_MS = 120_000;
 function hearOllama(kind, node, fn) {
   const now = Date.now();
   // A link drawn again leaves its old block behind: that one stops listening once it is off the page.
@@ -1955,8 +1962,22 @@ function ollamaSetup(setup, onReady) {
 }
 
 /**
- * The library's models this machine can hold, picked from a list and never typed: only those that
- * fit the card, the biggest that fits with room first, and how many more do not fit.
+ * What to suggest downloading: the biggest of Ollama's own picks that fits with room, otherwise the
+ * biggest such of the models picked by hand, otherwise of any.
+ */
+function suggestedDownload(fits) {
+  const biggest = (list) => list.filter((item) => item.fit?.kind === "on")
+    .reduce((best, item) => (!best || item.model.size >= best.model.size ? item : best), null)?.model.name || "";
+  return biggest(fits.filter((item) => item.model.recommended)) || biggest(fits.filter((item) => item.model.curated)) || biggest(fits);
+}
+
+/** A download in GB; a tag built differently for different machines says both. */
+const downloadGb = (model) => (model.sizeMin && model.sizeMin < model.size ? `${gbFromBytes(model.sizeMin)}–${gbFromBytes(model.size)}` : String(gbFromBytes(model.size)));
+
+/**
+ * The Ollama library's models this machine can hold, picked from a list and never typed: only those
+ * that fit the card, the suggested one first, then Ollama's picks and those picked by hand, and how
+ * many more do not fit.
  */
 function ollamaDownloads({ hardware, host, card, held }, { harness, onReady }) {
   const have = new Set((host?.models || []).filter((model) => model.local).map((model) => model.name));
@@ -1965,20 +1986,22 @@ function ollamaDownloads({ hardware, host, card, held }, { harness, onReady }) {
   const judged = wanted.map((model) => ({ model, fit: fitOf(model, card, held) }));
   const fits = judged.filter((item) => !item.fit || item.fit.kind !== "err");
   const tooBig = judged.length - fits.length;
-  const roomy = fits.filter((item) => item.fit?.kind === "on");
-  const suggested = roomy.length ? roomy[roomy.length - 1].model.name : "";
+  const suggested = suggestedDownload(fits);
   const where = card?.name || host?.label || tr("questa macchina");
   const title = card?.unified ? "Da scaricare per questo Mac" : "Da scaricare per questa macchina";
   const note = tooBig ? h("small", { class: "muted" }, raw(tr("{count} modelli più grandi non entrano nella memoria di {card}.", { count: tooBig, card: where }))) : null;
   if (!fits.length) return note ? h("div", { class: "chain-downloads" }, h("span", { class: "label" }, title), note) : null;
-  const ordered = [...fits.filter((item) => item.model.name === suggested), ...fits.filter((item) => item.model.name !== suggested)];
+  const rank = ({ model }) => (model.name === suggested ? 0 : model.recommended ? 1 : model.curated ? 2 : 3);
+  const ordered = fits.map((item, at) => ({ item, at })).sort((a, b) => rank(a.item) - rank(b.item) || a.at - b.at).map(({ item }) => item);
   const select = h("select", { "aria-label": title }, ordered.map(({ model, fit }) => h("option", {
     value: model.name, selected: model.name === suggested,
     "data-badges": JSON.stringify([...(model.name === suggested ? [["consigliato", "on"]] : []), ...(fit ? [[fit.text, fit.kind]] : [])]),
-  }, raw(`${model.name} · ${tr("{size} GB · {about}", { size: gbFromBytes(model.size), about: tr(model.about) })}${model.vision ? tr(" · vede") : ""}${model.thinking ? tr(" · ragiona") : ""}`))));
+  }, raw(`${model.name} · ${model.about ? tr("{size} GB · {about}", { size: downloadGb(model), about: tr(model.about) }) : tr("{size} GB", { size: downloadGb(model) })}${model.vision ? tr(" · vede") : ""}${model.thinking ? tr(" · ragiona") : ""}`))));
   const status = h("small", { class: "muted", role: "status" });
   const pullKey = `${host?.url || ""}|${harness}`;
-  status.textContent = LAST_PULL.get(pullKey) || "";
+  const last = LAST_PULL.get(pullKey);
+  if (last && Date.now() - last.at >= LAST_PULL_MS) LAST_PULL.delete(pullKey);
+  status.textContent = LAST_PULL.get(pullKey)?.line || "";
   const get = btn("Scarica", { icon: "download", cls: "primary sm", onclick: async () => {
     const name = select.value;
     if (!name || !host) return;
@@ -1992,7 +2015,7 @@ function ollamaDownloads({ hardware, host, card, held }, { harness, onReady }) {
     if (!host || event.host !== host.url) return;
     if (event.done) {
       const line = event.ok ? tr("{model} è pronto.", { model: event.model }) : tr("{model}: {error}", { model: event.model, error: event.error });
-      LAST_PULL.set(pullKey, line);
+      LAST_PULL.set(pullKey, { line, at: Date.now() });
       status.textContent = line;
       get.disabled = false;
       if (event.ok) onReady();
@@ -2511,8 +2534,6 @@ function brainPanel(agent) {
         status));
     }
 
-    const name = h("input", { type: "text", placeholder: tr("nome del modello, es. qwen3:14b"), autocomplete: "off", spellcheck: "false" });
-    const install = btn("Scarica", { icon: "upgrade", onclick: () => download(name.value.trim()) });
     S.onPull = (event) => {
       if (!host || event.host !== host.url) return;
       if (event.done) {
@@ -2525,8 +2546,6 @@ function brainPanel(agent) {
       const percent = event.total ? Math.round((event.completed / event.total) * 100) : 0;
       status.textContent = `${event.model}: ${event.status}${event.total ? ` ${percent}%` : ""}`;
     };
-    out.push(h("details", { class: "brain-custom" }, h("summary", {}, tr("Scarica un modello per nome")),
-      h("div", { class: "stack-sm" }, h("div", { class: "input-row" }, name, install), judged.length ? null : status)));
     return out;
   }
 
@@ -3301,6 +3320,8 @@ function modelChain(source, {
     if (onMachine && !machineRead) {
       machineRead = true;
       loadMachine({ fresh: true }).then((data) => { if (data && box.isConnected) draw(); });
+      // The library is read from ollama.com once a day: a list read while the chain is open replaces the one shown.
+      hearOllama("library", box, () => loadMachine({ fresh: true }).then((data) => { if (data && box.isConnected) draw(); }));
     }
     const view = onMachine && MACHINE.data ? machineView(MACHINE.data, first && hostChoice ? primary.host : "") : null;
     // One Ollama per card: the main link picks the server, and so the card. Reserves run on the first one.
@@ -3577,7 +3598,9 @@ function modelSelect(name, current, { allowDefault = true, harness = "", place =
       list.map((model) => h("option", { value: model.id, selected: model.id === current, disabled: model.usable === false && model.id !== current, "data-badges": badges?.(model)?.length ? JSON.stringify(badges(model)) : null },
         `${model.label}${model.size ? ` · ${gbFromBytes(model.size)} GB` : ""}${model.vision ? tr(" · vede") : ""}${model.tools ? "" : tr(" · senza strumenti")}${model.usable === false ? ` · ${tr(model.reason || "non disponibile")}` : ""}`))));
   }
-  if (current && !known.some((model) => model.id === current)) select.append(h("option", { value: current, selected: true }, tr("{model} (non disponibile ora)", { model: current })));
+  // Inside a harness the list already says where it runs: the model is named as the list names the others.
+  const missing = harness ? String(current).split("/").slice(piPlaceOf(current) === "local" ? 2 : 1).join("/") || current : current;
+  if (current && !known.some((model) => model.id === current)) select.append(h("option", { value: current, selected: true }, tr("{model} (non disponibile ora)", { model: missing })));
   return select;
 }
 
