@@ -163,3 +163,153 @@ test("the panel shows each harness's version and only the owner starts a check",
   assert.equal(off.data.harnessAutoUpdate, false);
   assert.equal(f.app.store.settings.harnessAutoUpdate, false);
 });
+
+test("a manual update queued behind a read-only check still installs once", async () => {
+  const m = machine();
+  const pkg = join(m.root, "node_modules", "@openai", "codex");
+  mkdirSync(pkg, { recursive: true });
+  const cli = join(pkg, "codex");
+  writeFileSync(m.version, "0.164.0");
+  script(cli, 'cat "' + m.version + '"');
+  script(join(m.bin, "npm"), 'echo install >> "' + m.log + '"\necho 0.170.0 > "' + m.version + '"');
+  let release;
+  const pendingRegistry = new Promise((resolve) => { release = resolve; });
+  const updates = new HarnessUpdates({
+    store: memoryStore({ harnessAutoUpdate: false }),
+    bins: { codex: cli },
+    env: m.env,
+    fetchImpl: async (url) => { await pendingRegistry; return m.fetchImpl(url); },
+  });
+  const checkOnly = updates.checkAll();
+  const manual = updates.checkAll({ update: true, waitForTurns: true });
+  assert.equal(updates.checkAll({ update: true, waitForTurns: true }), manual);
+  release();
+  assert.equal((await checkOnly).find((item) => item.provider === "codex").state, "outdated");
+  assert.equal((await manual).find((item) => item.provider === "codex").version, "0.170.0");
+  assert.deepEqual(m.calls(), ["install"]);
+});
+
+test("a git checkout like Hermes is updated by its own updater, waits for its turns and is checked against upstream again", async () => {
+  const m = machine();
+  const head = join(m.root, "head");
+  writeFileSync(head, "29112bef09");
+  script(join(m.bin, "hermes"), [
+    `echo "hermes $*" >> ${m.log}`,
+    `if [ "$1" = "--version" ]; then echo "Hermes Agent v0.21.0 (2026.8.31) · upstream $(cat ${head})"; exit 0; fi`,
+    `if [ "$1" = "update" ] && [ "$2" = "--check" ]; then if [ "$(cat ${head})" = "249dc60308" ]; then echo "Already up to date."; else echo "Update available: 49393 commits behind origin/main."; fi; exit 0; fi`,
+    `if [ "$1" = "update" ] && [ "$2" = "--yes" ]; then echo 249dc60308 > ${head}; exit 0; fi`,
+    "exit 2",
+  ].join("\n"));
+  const changed = [];
+  let busy = true;
+  const updates = new HarnessUpdates({ store: memoryStore(), bins: { hermes: "hermes" }, env: m.env, busy: (provider) => provider === "hermes" && busy, changed: (provider) => changed.push(provider) });
+  const waiting = await updates.checkOne("hermes");
+  assert.equal(waiting.state, "deferred");
+  assert.equal(waiting.latest, "+49393 commit");
+  assert.equal(waiting.auto, true);
+  assert.ok(!m.calls().includes("hermes update --yes"));
+  busy = false;
+  const done = await updates.checkOne("hermes");
+  assert.equal(done.state, "current");
+  assert.equal(done.version, "0.21.0 · 249dc603");
+  assert.equal(done.previous, "0.21.0 · 29112bef");
+  assert.equal(done.verifiedVersion, "0.21.0 · 249dc603");
+  assert.equal(done.latest, "");
+  assert.deepEqual(changed, ["hermes"]);
+  assert.equal(m.calls().filter((call) => call === "hermes update --yes").length, 1);
+  assert.equal(updates.installation("hermes"), undefined);
+});
+
+test("a Hermes update that leaves it behind is reported as failed, and with automatic updates off it is only checked", async () => {
+  const m = machine();
+  script(join(m.bin, "hermes"), [
+    `echo "hermes $*" >> ${m.log}`,
+    `if [ "$1" = "--version" ]; then echo "Hermes Agent v0.21.0 (2026.8.31) · upstream 29112bef09"; exit 0; fi`,
+    `if [ "$1" = "update" ] && [ "$2" = "--check" ]; then echo "Update available: 3 commits behind origin/main."; exit 0; fi`,
+    `if [ "$1" = "update" ]; then echo "error: could not apply local changes"; exit 1; fi`,
+  ].join("\n"));
+  const updates = new HarnessUpdates({ store: memoryStore(), bins: { hermes: "hermes" }, env: m.env });
+  const checked = await updates.checkOne("hermes", { update: false });
+  assert.equal(checked.state, "outdated");
+  assert.ok(!m.calls().includes("hermes update --yes"));
+  const failed = await updates.checkOne("hermes");
+  assert.equal(failed.state, "failed");
+  assert.equal(failed.version, "0.21.0 · 29112bef");
+  assert.match(failed.error, /could not apply local changes/);
+});
+
+test("a missing harness is installed from the panel into Cora's own prefix, once, and its catalog is read again", async () => {
+  const m = machine();
+  const prefix = join(m.root, "cora-clis");
+  script(join(m.bin, "npm"), `echo "npm $*" >> ${m.log}\nsleep 0.2\nmkdir -p ${prefix}/bin\nprintf '#!/bin/sh\\necho "codex-cli 0.170.0"\\n' > ${prefix}/bin/codex\nchmod +x ${prefix}/bin/codex`);
+  const env = { ...m.env, CORA_HARNESS_PREFIX: prefix };
+  const changed = [];
+  const events = [];
+  const updates = new HarnessUpdates({ store: memoryStore(), bins: { codex: "codex", muse: "muse" }, env, fetchImpl: m.fetchImpl, changed: (provider) => changed.push(provider), emit: (event) => events.push(event) });
+  assert.ok(env.PATH.split(":").includes(join(prefix, "bin")), "what the panel installs is on the server's PATH");
+  const listed = Object.fromEntries(updates.status().map((item) => [item.provider, item.installable]));
+  assert.equal(listed.codex, true);
+  assert.equal(listed.hermes, true);
+  assert.equal(listed.gemini, true, "Antigravity has Google's own installer");
+  assert.equal(listed.muse, false, "Muse comes with its own setup");
+
+  const [first, second] = await Promise.all([updates.install("codex"), updates.install("codex")]);
+  assert.equal(first, second);
+  assert.deepEqual(m.calls(), [`npm install --global --prefix ${prefix} --no-audit --no-fund @openai/codex@latest`], "two clicks install once");
+  assert.equal(first.state, "current");
+  assert.equal(first.version, "0.170.0");
+  assert.ok(first.installedAt);
+  assert.deepEqual(changed, ["codex"]);
+  assert.ok(events.some((event) => event.harnesses.find((item) => item.provider === "codex").state === "installing"), "the panel sees the install while it runs");
+  assert.equal(events.at(-1).harnesses.find((item) => item.provider === "codex").state, "current");
+
+  await updates.install("codex");
+  assert.equal(m.calls().length, 1, "an installed harness is not installed again");
+  await assert.rejects(updates.install("muse"), /non si installa/);
+});
+
+test("a failed install says why and leaves the harness missing", async () => {
+  const m = machine();
+  script(join(m.bin, "npm"), `echo "npm ERR! 404 Not Found - GET https://registry.npmjs.org/@openai%2fcodex" >&2\nexit 1`);
+  const changed = [];
+  const updates = new HarnessUpdates({ store: memoryStore(), bins: { codex: "codex" }, env: { ...m.env, CORA_HARNESS_PREFIX: join(m.root, "p") }, fetchImpl: m.fetchImpl, changed: (provider) => changed.push(provider) });
+  const state = await updates.install("codex");
+  assert.equal(state.state, "missing");
+  assert.match(state.error, /^installazione non riuscita: npm ERR! 404/);
+  assert.deepEqual(changed, []);
+});
+
+test("Hermes is installed with its maker's installer, without questions", async () => {
+  const m = machine();
+  const local = join(m.root, ".local", "bin");
+  const fetched = [];
+  const installer = `echo "installer $*" >> ${m.log}\nmkdir -p ${local}\nprintf '#!/bin/sh\\ncase "$1" in --version) echo "Hermes Agent v0.21.0 (2026.8.31)";; update) echo "Already up to date";; esac\\n' > ${local}/hermes\nchmod +x ${local}/hermes\n`;
+  const fetchImpl = async (url) => { fetched.push(url); return new Response(installer); };
+  const updates = new HarnessUpdates({ store: memoryStore(), bins: { hermes: "hermes" }, env: { ...m.env }, fetchImpl, changed: () => {} });
+  const state = await updates.install("hermes");
+  assert.deepEqual(fetched, ["https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh"]);
+  assert.deepEqual(m.calls(), ["installer --non-interactive --skip-browser --skip-computer-use"]);
+  assert.equal(state.version, "0.21.0");
+  assert.notEqual(state.state, "missing");
+});
+
+test("only the owner installs a harness from the panel, and only one the panel can install", async (t) => {
+  const asked = [];
+  const fake = {
+    status: () => [{ provider: "codex", product: "Codex", state: "missing", installable: true }],
+    version: () => "",
+    installable: (provider) => provider === "codex",
+    install: async (provider) => { asked.push(provider); return { state: "current" }; },
+    checkAll: async () => [], start() {}, stop() {},
+  };
+  const f = await knowledgeWorld({ harnessUpdates: fake });
+  t.after(() => f.close());
+  const refused = await f.request(f.alice, "/api/harnesses/codex/install", { method: "POST" });
+  assert.equal(refused.status, 403);
+  const other = await f.request(f.admin, "/api/harnesses/muse/install", { method: "POST" });
+  assert.equal(other.status, 400);
+  const accepted = await f.request(f.admin, "/api/harnesses/codex/install", { method: "POST" });
+  assert.equal(accepted.status, 202);
+  assert.deepEqual(accepted.data.harnesses.map((item) => [item.provider, item.installable]), [["codex", true]]);
+  assert.deepEqual(asked, ["codex"]);
+});

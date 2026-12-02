@@ -6,7 +6,7 @@ import { Store } from "../src/store.js";
 import { Voice, accentOf, speakable, speechParts, wavShape } from "../src/voice.js";
 import { FISH_CATALOG, FISH_VOICES } from "../src/voice-calls.js";
 const FISH_FEMALE = FISH_VOICES.female;
-import { CHANNEL, GUILD, MAIN_TOKEN, SLACK_CHANNEL, TG_GROUP, TG_OWNER, fakeDiscord, fakeDocker, fakeOllama, fakeSlack, fakeSoniox, fakeTelegram, sleep, tempHome, toneWav, waitFor } from "./helpers.js";
+import { CHANNEL, GUILD, MAIN_TOKEN, OWNER, SLACK_CHANNEL, TG_GROUP, TG_OWNER, fakeDiscord, fakeDocker, fakeOllama, fakeSlack, fakeSoniox, fakeTelegram, sleep, tempHome, toneWav, waitFor } from "./helpers.js";
 
 async function fixture(t, { sonioxKey = "", stored = new Map() } = {}) {
   const soniox = await fakeSoniox();
@@ -244,7 +244,62 @@ test("on Discord a voice message is heard as words and answered out loud: a voic
   assert.equal(discord.state.botPosts.filter((post) => post.flags === 1 << 13).length, 1);
 });
 
-test("with Fish connected a voice message speaks with the agent's call voice, at the call's speed, not with Soniox's", async (t) => {
+test("an audio file uploaded on Discord stays a downloadable file with its words beside it, and is answered in writing", async (t) => {
+  const { app, discord, soniox, replies, prompts, call, quiet } = await world(t);
+  await call("/api/agents", { method: "POST", body: { name: "Olga", model: "ollama/test-model", chattiness: 0, tools: false, voice: "Giulia" } });
+  replies.set("Olga", () => ({ content: "Ho il file, lo scarico." }));
+  soniox.state.transcripts.push("Buongiorno, questa è la voce da clonare.");
+  const sent = discord.say({ content: "@Olga la voce di Florinda", attachments: [discord.attachment("florinda.mp3", RECORDING, "audio/mpeg")] });
+  const url = sent.attachments[0].url;
+  await waitFor(() => prompts.find((item) => item.name === "Olga"), { what: "Olga reading the file" });
+  const prompt = prompts.find((item) => item.name === "Olga").text;
+  assert.ok(prompt.includes(`[allegato: florinda.mp3 ${url}] [trascrizione del file audio: «Buongiorno, questa è la voce da clonare.»]`), "the link stays, the words come beside it");
+  assert.doesNotMatch(prompt, /messaggio vocale/);
+  assert.doesNotMatch(prompt, /Cora consegna solo la tua voce/);
+  const written = await waitFor(() => discord.state.webhookPosts.find((post) => /Ho il file/.test(post.content || "")) || discord.state.botPosts.find((post) => /Ho il file/.test(post.content || "")), { what: "Olga's written answer" });
+  assert.ok(!written.flags, "a file is answered in writing, not with a voice message");
+  const archived = app.store.recentMessages(CHANNEL).find((item) => item.id === sent.id);
+  assert.ok(!archived.voice);
+  assert.ok(archived.content.includes(url));
+  await quiet();
+
+});
+
+test("an audio file uploaded on Telegram stays a file with its words beside it, and is answered in writing", async (t) => {
+  const { app, telegram, soniox, replies, prompts, call, quiet } = await world(t);
+  const MAIN_TG = "1111111:AAmainmainmainmainmainmainmainmainmain";
+  telegram.addBot(MAIN_TG, { id: 1111111, username: "cora_main_bot", first_name: "Cora" });
+  await call("/api/telegram/token", { method: "PUT", body: { token: MAIN_TG } });
+  await call("/api/settings", { method: "PUT", body: { transport: "telegram", telegramChatIds: [TG_GROUP] } });
+  await waitFor(() => app.telegram.state === "ready", { what: "Telegram polling" });
+  await call("/api/agents", { method: "POST", body: { name: "Olga", model: "ollama/test-model", chattiness: 0, tools: false, voice: "Giulia" } });
+  replies.set("Olga", () => ({ content: "Ho la puntata." }));
+  soniox.state.transcripts.push("Puntata uno del podcast.");
+  const seb = { id: Number(TG_OWNER), first_name: "Seb", is_bot: false };
+  telegram.push({ chat: { id: Number(TG_GROUP), type: "supergroup", title: "La banda" }, from: seb, caption: "@Olga ecco la puntata", audio: { file_id: telegram.file("audio-1", RECORDING), file_name: "puntata.mp3", mime_type: "audio/mpeg", file_size: RECORDING.length } });
+  await waitFor(() => telegram.state.sent.some((item) => item.method === "sendMessage"), { what: "Olga's written answer on Telegram" });
+  assert.match(prompts.find((item) => item.name === "Olga").text, /@Olga ecco la puntata \[file audio: puntata\.mp3\] \[trascrizione del file audio: «Puntata uno del podcast\.»\]/);
+  assert.equal(telegram.state.sent.filter((item) => item.method === "sendVoice").length, 0, "no voice note for a file");
+  await quiet();
+});
+
+test("an audio file uploaded on Slack stays a file with its words beside it, and is answered in writing", async (t) => {
+  const { app, slack, soniox, replies, prompts, call, quiet } = await world(t);
+  slack.addApp({ botToken: "xoxb-main-000000000001", appToken: "xapp-main-000000000001", id: "U0000000100", name: "cora", channels: [SLACK_CHANNEL] });
+  await call("/api/slack/token", { method: "PUT", body: { botToken: "xoxb-main-000000000001", appToken: "xapp-main-000000000001" } });
+  await call("/api/settings", { method: "PUT", body: { transport: "slack", slackChannelIds: [SLACK_CHANNEL] } });
+  await waitFor(() => app.slack.state === "ready", { what: "the Slack socket" });
+  await call("/api/agents", { method: "POST", body: { name: "Olga", model: "ollama/test-model", chattiness: 0, tools: false, voice: "Giulia" } });
+  replies.set("Olga", () => ({ content: "Ho la puntata." }));
+  soniox.state.transcripts.push("Puntata uno del podcast.");
+  slack.say({ text: "@Olga ecco la puntata", files: [slack.file("puntata.mp3", RECORDING, "audio/mpeg")] });
+  await waitFor(() => slack.state.posts.some((post) => !post.file && /Ho la puntata/.test(post.text || "")), { what: "Olga's written answer on Slack" });
+  assert.match(prompts.find((item) => item.name === "Olga").text, /@Olga ecco la puntata \[file audio: puntata\.mp3\] \[trascrizione del file audio: «Puntata uno del podcast\.»\]/);
+  assert.equal(slack.state.posts.filter((post) => post.file).length, 0, "no audio clip for a file");
+  await quiet();
+});
+
+test("with only Fish speaking a voice message speaks with the agent's call voice, at the call's speed", async (t) => {
   const { app, discord, soniox, replies, botTokens, call, quiet } = await world(t);
   const ADA = "600000000000000078";
   botTokens.CORA_BOT_ADA = "ada-token";
@@ -252,6 +307,7 @@ test("with Fish connected a voice message speaks with the agent's call voice, at
   const ada = (await call("/api/agents", { method: "POST", body: { name: "Ada", model: "ollama/test-model", chattiness: 0, tools: false, gender: "female", voice: "Giulia", voiceLanguage: "it" } })).data;
   await waitFor(() => app.bots.client(ada.id), { what: "Ada's bot online" });
   const opened = [];
+  app.brain.voiceCalls.voice = null;
   app.brain.voiceCalls.fish = {
     enabled: true,
     openTts(options) {
@@ -272,7 +328,7 @@ test("with Fish connected a voice message speaks with the agent's call voice, at
   assert.equal(soniox.state.speech.length, spokenBefore, "Soniox does not speak when the call voice is there");
   const tts = opened.at(-1);
   assert.equal(tts.text, "Sì Sam, alle nove.");
-  assert.equal(tts.options.voice, app.brain.voiceCalls.voiceOf(app.store.agents().find((agent) => agent.id === ada.id)), "the same voice Ada has in a call");
+  assert.equal(tts.options.voice, await app.brain.voiceCalls.voiceOf(app.store.agents().find((agent) => agent.id === ada.id)), "the same voice Ada has in a call");
   assert.ok(FISH_FEMALE.includes(tts.options.voice));
   assert.equal(tts.options.speed, app.brain.voiceCalls.speechSpeed(ada));
   assert.equal(tts.options.language, "it");
@@ -282,6 +338,8 @@ test("with Fish connected a voice message speaks with the agent's call voice, at
 /** Fish connected as the call's voice: it speaks a fixed tone and hears what `heard` holds. */
 function connectFish(app, heard) {
   const uploads = [];
+  // Fish alone speaks here: with Soniox connected it would be Soniox's voice (tested in voice-calls and soniox-speech).
+  app.brain.voiceCalls.voice = null;
   app.brain.voiceCalls.fish = {
     enabled: true,
     openTts() {
@@ -352,9 +410,10 @@ test("with Fish connected a Slack audio clip is heard by Fish, never by Soniox",
   assert.equal(soniox.state.speech.length, 0, "Soniox said nothing");
 });
 
-test("with Fish connected the Voice panel offers Fish voices, previews one, and the one picked speaks in calls and voice messages", async (t) => {
+test("with only Fish speaking the Voice panel offers Fish voices, previews one, and the one picked speaks in calls and voice messages", async (t) => {
   const { app, discord, soniox, replies, botTokens, call, quiet } = await world(t);
   const opened = [];
+  app.brain.voiceCalls.voice = null;
   app.brain.voiceCalls.fish = {
     enabled: true,
     openTts(options) {
@@ -385,7 +444,7 @@ test("with Fish connected the Voice panel offers Fish voices, previews one, and 
   const ada = (await call("/api/agents", { method: "POST", body: { name: "Ada", model: "ollama/test-model", chattiness: 0, tools: false, gender: "female", voice: picked.id, voiceLanguage: "it" } })).data;
   assert.equal(ada.voice, picked.id);
   await waitFor(() => app.bots.client(ada.id), { what: "Ada's bot online" });
-  assert.equal(app.brain.voiceCalls.voiceOf(app.store.agents().find((agent) => agent.id === ada.id)), picked.id, "the call voice is the one picked");
+  assert.equal(await app.brain.voiceCalls.voiceOf(app.store.agents().find((agent) => agent.id === ada.id)), picked.id, "the call voice is the one picked");
   replies.set("Ada", () => ({ content: "Eccomi." }));
   discord.say({ content: "", flags: 1 << 13, attachments: [discord.attachment("voice-message.ogg", RECORDING, "audio/ogg")] });
   await waitFor(() => discord.state.botPosts.find((post) => post.token === "ada-token" && post.flags === 1 << 13), { what: "Ada's voice message" });
@@ -399,7 +458,7 @@ test("an agent with no bot of its own and no voice picked answers in the speaker
   replies.set("Bea", () => ({ content: "Sure, I'll be there." }));
   soniox.state.language = "en";
   soniox.state.transcripts.push("Bea, are you coming tomorrow?");
-  discord.say({ content: "", attachments: [discord.attachment("memo.m4a", RECORDING, "audio/mp4")] });
+  discord.say({ content: "", flags: 1 << 13, attachments: [discord.attachment("memo.ogg", RECORDING, "audio/ogg")] });
   const clip = await waitFor(() => discord.state.webhookPosts.find((post) => post.username === "Bea" && post.file), { what: "Bea's audio" });
   assert.equal(discord.state.webhookPosts.filter((post) => post.username === "Bea" && !post.file).length, 0);
   assert.equal(clip.file, "messaggio-vocale.mp3");
@@ -560,6 +619,44 @@ test("long voice-only replies keep every spoken word and a synthesis failure nev
   await quiet();
   assert.equal(discord.state.webhookPosts.some((post) => post.content === "Questa risposta deve restare solo vocale."), false);
   assert.equal(app.store.recentMessages(CHANNEL).some((item) => item.content === "Questa risposta deve restare solo vocale."), false, "failed audio never enters the archive as delivered");
+});
+
+test("a written delivery correction stops retrying failed audio in the active turn", async (t) => {
+  const { app, discord, replies, soniox, call, quiet, delivery } = await world(t);
+  const agent = (await call("/api/agents", { method: "POST", body: { name: "Fia", model: "ollama/test-model", tools: true } })).data;
+  const progress = "Il riepilogo è verificato.";
+  const final = "Il riepilogo è pronto per la consegna.";
+  let release;
+  const gate = new Promise((resolve) => { release = resolve; });
+  t.after(() => release());
+  let attempts = 0;
+  app.voice.voiceNote = async () => { attempts++; throw new Error("fixture synthesis unavailable"); };
+  delivery.intention = { intent: "continue", reply: "" };
+  let calls = 0;
+  const say = (text) => ({ tool_calls: [{ function: { name: "say", arguments: { text, voice: true } } }] });
+  replies.set("Fia", async () => {
+    if (++calls === 1) return say("Controllo il riepilogo.");
+    if (calls === 2) { await gate; return say(progress); }
+    return { content: final };
+  });
+  soniox.state.transcripts.push("Fia, controlla il riepilogo.");
+  discord.say({ content: "", flags: 1 << 13, attachments: [discord.attachment("fia-active.ogg", RECORDING, "audio/ogg")] });
+  const warning = await waitFor(() => discord.state.webhookPosts.find((post) => /Non riesco a inviare il vocale/.test(post.content)));
+  const correction = {
+    id: "1599000000000000911", type: 19, channel_id: CHANNEL, guild_id: GUILD, timestamp: new Date().toISOString(),
+    author: { id: OWNER, username: "Sam" }, content: "Scrivi cristo scrivi",
+    referenced_message: { author: { username: "Fia" }, content: warning.content },
+  };
+  discord.dispatch("MESSAGE_CREATE", correction);
+  await waitFor(() => app.store.hasMessage(correction.id));
+  release();
+  await waitFor(() => discord.state.webhookPosts.some((post) => post.content === final));
+  await quiet();
+  const posts = discord.state.webhookPosts.filter((post) => post.username === "Fia");
+  assert.deepEqual(posts.map((post) => post.content), [warning.content, progress, final]);
+  assert.equal(attempts, 1);
+  const trace = app.store.traces(agent.id, 1)[0];
+  assert.ok(app.store.trace(trace.id).steps.some((step) => step.replyTo?.id === correction.id && step.replyTo.replyMode === "text"));
 });
 
 test("an interrupted voice task resumes with the original delivery preference and language", async (t) => {

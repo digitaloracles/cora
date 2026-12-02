@@ -82,7 +82,7 @@ async function stateOf(value, team) {
 async function labelIds(names, team, ctx) {
   if (!names.length) return [];
   ctx.workspaceLabels ||= flat((await ctx.linear.gql("{ issueLabels(first: 250, filter: { team: { null: true } }) { nodes { id name } } }")).issueLabels);
-  const labels = [...team.labels, ...ctx.workspaceLabels];
+  const labels = [...new Map([...team.labels, ...ctx.workspaceLabels].map((label) => [label.id, label])).values()];
   return names.map((name) => pick(labels, name, { what: `label of ${team.key}` }).id);
 }
 
@@ -443,6 +443,8 @@ export const linear = {
   secret: "CORA_LINEAR_KEY",
   appSecrets: ["CORA_LINEAR_CLIENT_ID", "CORA_LINEAR_CLIENT_SECRET"],
   label: "workspace",
+  // Several workspaces, each its own connection: agents name one with `workspace`.
+  multi: { param: "workspace", noun: "workspace", identity: ["workspaceId", "workspace"], keyMode: "key", describe: (record) => `${record.workspace}: ${record.mode === "oauth" ? "your name and avatar via the OAuth app" : `acting as ${record.account || "the key owner"}`}` },
   oauth: {
     authorize: "https://linear.app/oauth/authorize",
     token: "https://api.linear.app/oauth/token",
@@ -474,7 +476,7 @@ export const linear = {
       rows: [
         { title: "1. Il workspace", hint: "Il nome che compare in linear.app/<workspace>, per esempio turinglabs.", field: { name: "workspace", type: "text", placeholder: "turinglabs", label: "Workspace di Linear" } },
         { title: "2. La chiave API", steps: [
-          ["apri ", { href: "https://linear.app/settings/security", text: "linear.app/settings/security" }, " → Sicurezza → Chiavi API e crea una chiave personale;"],
+          ["apri ", { href: "https://linear.app/settings/account/security", text: "linear.app/settings/account/security" }, " → Security & access → Personal API keys → New API key;"],
           "copia la chiave;",
           ["incollala qui: Cora la verifica su Linear e la salva separatamente nella cassaforte (prefisso ", { code: "CORA_LINEAR_KEY" }, "), senza mostrarla più."],
         ], field: { name: "token", type: "password", label: "Chiave API di Linear" }, submit: "Verifica e collega" },

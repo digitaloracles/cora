@@ -31,6 +31,16 @@ class Element {
   set className(value) { this.attributes.class = value; }
   get id() { return this.attributes.id || ""; }
   set id(value) { this.attributes.id = String(value); }
+  /** data-* attributes under their camelCase names, read and written as a browser does. */
+  get dataset() {
+    const key = (name) => `data-${String(name).replace(/[A-Z]/g, (letter) => `-${letter.toLowerCase()}`)}`;
+    return new Proxy({}, {
+      get: (_, name) => this.attributes[key(name)],
+      set: (_, name, value) => { this.attributes[key(name)] = String(value); return true; },
+      has: (_, name) => key(name) in this.attributes,
+      deleteProperty: (_, name) => { delete this.attributes[key(name)]; return true; },
+    });
+  }
   get classList() {
     const names = () => this.className.split(" ").filter(Boolean);
     const write = (list) => { this.className = [...new Set(list)].join(" "); };
@@ -53,6 +63,7 @@ class Element {
   setAttribute(key, value) { this.attributes[key] = String(value); }
   getAttribute(key) { return this.attributes[key] ?? null; }
   addEventListener(type, handler) { (this.listeners[type] ||= []).push(handler); }
+  removeEventListener(type, handler) { this.listeners[type] = (this.listeners[type] || []).filter((each) => each !== handler); }
   /** What a real click does to the panel, so a test can follow a choice through. */
   dispatch(type, event = {}) {
     for (const handler of this.listeners[type] || []) handler({ type, preventDefault() {}, stopPropagation() {}, ...event });
@@ -85,7 +96,25 @@ class Element {
   }
   get elements() { return Object.fromEntries(this.fields.map((field) => [field.attributes.name, field])); }
   scrollIntoView() {}
+  getBoundingClientRect() { return { left: 0, right: 0, top: 0, bottom: 0, width: 0, height: 0 }; }
   focus() { let root = this; while (root.parent) root = root.parent; root.activeElement = this; }
+  contains(node) {
+    for (let at = node; at; at = at.parent) if (at === this) return true;
+    return false;
+  }
+  get selectedOptions() { return this.querySelectorAll("option").filter((option) => option.selected); }
+  after(...nodes) {
+    const parent = this.parent;
+    if (!parent) return;
+    const fresh = nodes.map((node) => node instanceof Element ? node : new Element("text", String(node)));
+    for (const node of fresh) { node.parent?.children && node.remove(); node.parent = parent; }
+    parent.children.splice(parent.children.indexOf(this) + 1, 0, ...fresh);
+  }
+  prepend(...nodes) {
+    const fresh = nodes.map((node) => node instanceof Element ? node : new Element("text", String(node)));
+    for (const node of fresh) { node.parent?.children && node.remove(); node.parent = this; }
+    this.children.unshift(...fresh);
+  }
   remove() {
     if (this.parent) this.parent.children = this.parent.children.filter((child) => child !== this);
     this.parent = null;
@@ -144,7 +173,7 @@ class FormData {
 }
 
 /** Runs the served panel against the integration server with a small, inert DOM. */
-export function panelHarness({ source, fetch, hash = "", language = "it" }) {
+export function panelHarness({ source, fetch, hash = "", language = "it", userAgent = "", maxTouchPoints = 0 }) {
   const document = new Element("document");
   document.documentElement = new Element("html");
   document.body = new Element("body");
@@ -159,7 +188,7 @@ export function panelHarness({ source, fetch, hash = "", language = "it" }) {
   const location = { hash };
   const context = createContext({
     EN, ...character, ...encryptedSpace, ...encryptedMemory, ...encryptedPasskeys, Node: Element, document, fetch, FormData,
-    navigator: { language }, location,
+    navigator: { language, userAgent, maxTouchPoints }, location,
     history: { replaceState(_state, _title, url) { location.hash = String(url); } },
     localStorage: { getItem: () => language },
     window: { addEventListener() {} },

@@ -1,5 +1,6 @@
 import { agentSlug } from "./agent-bots.js";
 import { agentTagline } from "./character.js";
+import { logTransitions } from "./connection-log.js";
 import { Slack, isDirectChannel } from "./slack.js";
 import { ValidationError } from "./store.js";
 
@@ -44,8 +45,9 @@ export function shortDescription(agent) {
 
 /**
  * The manifest that creates this agent's Slack app in one paste: Socket Mode
- * on (no public URL), the scopes above, and the agent's own name, which is
- * the only place Slack takes a bot's name from.
+ * on (no public URL), the scopes above, interactivity for the answer buttons
+ * (pressed over the same socket), and the agent's own name, which is the only
+ * place Slack takes a bot's name from.
  */
 export function appManifest(agent) {
   return {
@@ -60,7 +62,7 @@ export function appManifest(agent) {
     oauth_config: { scopes: { bot: BOT_SCOPES } },
     settings: {
       event_subscriptions: { bot_events: BOT_EVENTS },
-      interactivity: { is_enabled: false },
+      interactivity: { is_enabled: true },
       org_deploy_enabled: false,
       socket_mode_enabled: true,
       token_rotation_enabled: false,
@@ -151,8 +153,13 @@ export class SlackBots {
         if (event.channel_type === "im") this.onDirect?.(agentId, event);
         else this.onGuild?.(event, agentId);
       });
+      client.on("interactive", (payload) => this.onInteractive?.(agentId, payload));
+      let connected = false;
       client.on("ready", () => {
         this.log?.({ type: "slack", agentId, text: `app Slack collegata come @${client.user?.name}` });
+        // Slack never replays what a dead socket missed: after the first connection, history is read back.
+        if (connected) this.onReconnect?.(agentId);
+        connected = true;
         client.listChannels().catch(() => {});
         this.syncApp(this.store.agent(agentId)).catch(() => {});
       });
@@ -167,6 +174,7 @@ export class SlackBots {
           this.log?.({ type: "error", agentId, text: `app Slack: ${status.error}` });
         }
       });
+      logTransitions(client, (item) => this.log?.(item), { type: "slack", agentId, label: "app Slack" });
       client.start();
     }
   }
@@ -272,11 +280,11 @@ export class SlackBots {
   }
 
   /** Read a channel's recent messages with any app that is in it. */
-  async fetchMessages(channelId, limit, threadTs = "") {
+  async fetchMessages(channelId, limit, threadTs = "", latest = "") {
     for (const [agentId, { client }] of this.clients) {
       if (!client.user || !(await this.inChannel(agentId, channelId))) continue;
       try {
-        return await client.fetchMessages(channelId, limit, threadTs);
+        return await client.fetchMessages(channelId, limit, threadTs, latest);
       } catch {}
     }
     return null;

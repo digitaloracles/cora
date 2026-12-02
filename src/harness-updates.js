@@ -1,13 +1,16 @@
 import { spawn } from "node:child_process";
-import { existsSync, lstatSync, readFileSync, realpathSync, unlinkSync } from "node:fs";
-import { homedir } from "node:os";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { processesWithEnv, stopProcesses } from "./process-scan.js";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as wait } from "node:timers/promises";
 
 /**
  * Where each harness comes from. A CLI that is behind its provider sees fewer models
  * (Codex lists gpt-6.2 only to new clients), so Cora keeps them current by itself:
  * npm packages through whatever installed them, self-updating CLIs through their own
- * command, and a git checkout only reported, because pulling it may carry local changes away.
+ * command, a git checkout through its own updater, which keeps local edits, and a PyPI
+ * tool (Mistral Vibe) through its maker's installer, which upgrades what it installed.
  */
 export const HARNESS_SOURCES = {
   claude: { product: "Claude Code", package: "@anthropic-ai/claude-code" },
@@ -16,10 +19,28 @@ export const HARNESS_SOURCES = {
   gemini: { product: "Antigravity CLI", selfUpdate: ["update"] },
   muse: { product: "Muse Code", self: true },
   kimi: { product: "Kimi Code", package: "@moonshot-ai/kimi-code" },
+  qwen: { product: "Qwen Code", package: "@qwen-code/qwen-code" },
+  mistral: { product: "Mistral Vibe", pypi: "mistral-vibe" },
   pi: { product: "Pi", package: "@earendil-works/pi-coding-agent" },
   hermes: { product: "Hermes", git: true },
   deepseek: { product: "DeepSeek Harness", package: "@deepseek-ai/dsh" },
 };
+
+/**
+ * How a missing harness is installed from the panel: its npm package into Cora's own prefix,
+ * or its maker's installer. Muse comes with its own setup.
+ */
+export const HARNESS_INSTALLERS = {
+  ...Object.fromEntries(Object.entries(HARNESS_SOURCES).filter(([, source]) => source.package).map(([provider, source]) => [provider, { package: source.package }])),
+  hermes: { script: "https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh", args: ["--non-interactive", "--skip-browser", "--skip-computer-use"] },
+  // Google's installer for macOS and Linux: agy goes where the server already looks.
+  gemini: { script: "https://antigravity.google/cli/install.sh", args: (prefix) => ["--dir", join(prefix, "bin")] },
+  // Mistral's installer: uv (installed first when missing) puts vibe where the server already looks.
+  // Run again over a uv or Homebrew install, it upgrades it.
+  mistral: { script: "https://mistral.ai/vibe/install.sh", args: [], env: (prefix) => ({ UV_INSTALL_DIR: join(prefix, "bin"), UV_TOOL_BIN_DIR: join(prefix, "bin") }) },
+};
+
+const lastLine = (text) => String(text || "").trim().split("\n").map((line) => line.trim()).filter(Boolean).pop() || "";
 
 const CHECK_MS = 6 * 60 * 60 * 1000;
 const RETRY_MS = 15 * 60 * 1000;
@@ -76,17 +97,24 @@ function head(file) {
 export class HarnessUpdates {
   /**
    * `bins` maps a harness to the command Cora runs it with; `busy(provider)` says whether a turn
-   * is using it now; `changed(provider)` is told after a new version is in place, so the model
-   * catalogs are read again with it.
+   * is using it now; `interrupt(provider)` stops the turns running on it, which start again once
+   * the new version is in place; `homes` maps a harness to the home prefix of the processes Cora
+   * runs it with, which are stopped before it is rewritten; `changed(provider)` is told after a
+   * new version is in place, so the model catalogs are read again with it.
    */
-  constructor({ store, bins, busy = () => false, changed = () => {}, emit = () => {}, fetchImpl = fetch, registry = "https://registry.npmjs.org", env = process.env, grokHome = "", checkMs = CHECK_MS, retryMs = RETRY_MS, commandTimeoutMs = 10 * 60 * 1000 }) {
+  constructor({ store, bins, busy = () => false, interrupt = () => 0, homes = {}, changed = () => {}, emit = () => {}, fetchImpl = fetch, registry = "https://registry.npmjs.org", pypi = "https://pypi.org/pypi", env = process.env, grokHome = "", checkMs = CHECK_MS, retryMs = RETRY_MS, commandTimeoutMs = 10 * 60 * 1000, stopMs = 30000, procRoot = "/proc" }) {
     this.store = store;
     this.bins = bins;
     this.busy = busy;
+    this.interruptTurns = interrupt;
+    this.homes = homes;
+    this.stopMs = stopMs;
+    this.procRoot = procRoot;
     this.changed = changed;
     this.emit = emit;
     this.fetchImpl = fetchImpl;
     this.registry = registry.replace(/\/$/, "");
+    this.pypi = pypi.replace(/\/$/, "");
     this.env = env;
     this.grokHome = grokHome || env.GROK_HOME || join(homedir(), ".grok");
     this.checkMs = checkMs;
@@ -94,7 +122,90 @@ export class HarnessUpdates {
     this.commandTimeoutMs = commandTimeoutMs;
     this.states = { ...(store.value("harnessVersions", {}) || {}) };
     this.timer = null;
+    for (const state of Object.values(this.states)) {
+      if (state.state === "updating") state.state = "unknown";
+    }
     this.running = null;
+    this.progress = null;
+    this.installations = new Map();
+    this.installing = new Map();
+    // Where the panel installs a missing harness: the Mac app's own folder, or ~/.local here.
+    this.prefix = env.CORA_HARNESS_PREFIX || join(env.HOME || homedir(), ".local");
+    this.npmCli = env.CORA_NPM_CLI || "";
+    const installBin = join(this.prefix, "bin");
+    if (!String(env.PATH || "").split(":").includes(installBin)) env.PATH = [env.PATH, installBin].filter(Boolean).join(":");
+    for (const state of Object.values(this.states)) {
+      if (state.state === "installing") state.state = "missing";
+    }
+  }
+
+  installable(provider) {
+    return Boolean(HARNESS_INSTALLERS[provider]);
+  }
+
+  emitStatus() {
+    this.emit({ type: "harness-versions", harnesses: this.status(), progress: this.progress });
+  }
+
+  /** Installs a missing harness once, however many times it is asked while it runs. */
+  install(provider) {
+    if (!this.installable(provider)) return Promise.reject(new Error("questo harness non si installa dal pannello"));
+    if (this.installing.has(provider)) return this.installing.get(provider);
+    const job = this.installOne(provider).finally(() => this.installing.delete(provider));
+    this.installing.set(provider, job);
+    return job;
+  }
+
+  async installOne(provider) {
+    if (which(this.bins[provider], this.env.PATH)) return this.checkOne(provider, { update: false });
+    const recipe = HARNESS_INSTALLERS[provider];
+    this.set(provider, { state: "installing", error: "" });
+    this.emitStatus();
+    let result;
+    try {
+      result = recipe.package ? await this.npmInstall(recipe.package) : await this.scriptInstall(provider, recipe);
+    } catch (error) {
+      result = { code: -1, output: error.message };
+    }
+    if (!which(this.bins[provider], this.env.PATH)) {
+      const detail = result.code !== 0
+        ? (/ENOENT/.test(result.output) && recipe.package ? "npm non è installato sul server" : lastLine(result.output) || "uscito con codice " + result.code)
+        : "installato, ma il comando non è nel PATH del server";
+      this.set(provider, { state: "missing", version: "", error: ("installazione non riuscita: " + detail).slice(0, 300) });
+      this.emitStatus();
+      return this.states[provider];
+    }
+    try {
+      await this.checkOne(provider, { update: false });
+    } catch (error) {
+      this.set(provider, { state: "unknown", error: error.message });
+    }
+    this.set(provider, { installedAt: new Date().toISOString() });
+    await this.changed(provider);
+    this.emitStatus();
+    return this.states[provider];
+  }
+
+  npmInstall(pkg) {
+    mkdirSync(this.prefix, { recursive: true });
+    const args = ["install", "--global", "--prefix", this.prefix, "--no-audit", "--no-fund", `${pkg}@latest`];
+    const [command, before] = this.npmCli ? [process.execPath, [this.npmCli]] : ["npm", []];
+    return this.run(command, [...before, ...args], { timeoutMs: this.commandTimeoutMs, env: { npm_config_update_notifier: "false" } });
+  }
+
+  async scriptInstall(provider, recipe) {
+    const response = await this.fetchImpl(recipe.script);
+    if (!response.ok) return { code: -1, output: `installer non scaricato: HTTP ${response.status}` };
+    const dir = mkdtempSync(join(tmpdir(), `cora-install-${provider}-`));
+    const file = join(dir, "install.sh");
+    writeFileSync(file, await response.text(), { mode: 0o700 });
+    try {
+      const args = typeof recipe.args === "function" ? recipe.args(this.prefix) : recipe.args;
+      const env = typeof recipe.env === "function" ? recipe.env(this.prefix) : recipe.env || {};
+      return await this.run("/bin/bash", [file, ...args], { timeoutMs: this.commandTimeoutMs, env: { TERM: "dumb", ...env } });
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   }
 
   enabled() {
@@ -105,8 +216,21 @@ export class HarnessUpdates {
     // Where a CLI lives on the server stays on the server.
     return Object.keys(HARNESS_SOURCES).map((provider) => {
       const { path: _path, ...state } = this.states[provider] || { state: "unknown" };
-      return { provider, product: HARNESS_SOURCES[provider].product, ...state };
+      return { provider, product: HARNESS_SOURCES[provider].product, installable: this.installable(provider), ...state };
     });
+  }
+
+  publishProgress(values) {
+    this.progress = { ...this.progress, ...values };
+    this.emit({ type: "harness-versions", harnesses: this.status(), progress: this.progress });
+  }
+
+  phase(provider, phase) {
+    if (this.progress?.provider === provider) this.publishProgress({ phase });
+  }
+
+  installation(provider) {
+    return this.installations.get(provider);
   }
 
   /** One harness's version, for the selectors: empty when it was never read. */
@@ -152,8 +276,12 @@ export class HarnessUpdates {
   }
 
   async readVersion(provider, path) {
-    const { output } = await this.run(path, ["--version"]);
-    return parseVersion(output);
+    const { code, output } = await this.run(path, ["--version"]);
+    if (code !== 0) return "";
+    const version = parseVersion(output);
+    // A checkout keeps its release number between releases: the upstream commit says where it stands.
+    const commit = HARNESS_SOURCES[provider]?.git && /upstream\s+([0-9a-f]{7,})/i.exec(output)?.[1];
+    return version && commit ? `${version} · ${commit.slice(0, 8)}` : version;
   }
 
   /** How a CLI was installed, which decides how it is brought up to date. */
@@ -162,6 +290,12 @@ export class HarnessUpdates {
     if (source.self) return { kind: "self" };
     if (source.git) return { kind: "git" };
     if (source.selfUpdate) return { kind: "command" };
+    if (source.pypi) {
+      // The maker's installer upgrades what uv or Homebrew installed; a pip or pipx copy is the owner's.
+      const target = real(path);
+      const name = source.pypi.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      return new RegExp(`/uv/tools/${name}/|/Cellar/${name}/`).test(target) ? { kind: "installer" } : { kind: "manual" };
+    }
     const text = head(path);
     const wrapped = /\bmise\s+(?:x|exec)\s+(?:--\s+)?["']?([^"'\s]+)["']?\s+--/.exec(text)?.[1];
     if (wrapped) return { kind: "mise", tool: wrapped };
@@ -197,6 +331,11 @@ export class HarnessUpdates {
 
   async latest(provider) {
     const source = HARNESS_SOURCES[provider];
+    if (source.pypi) {
+      const response = await this.fetchImpl(`${this.pypi}/${source.pypi}/json`, { signal: AbortSignal.timeout(15000) });
+      if (!response.ok) throw new Error(`PyPI risponde ${response.status}`);
+      return parseVersion((await response.json())?.info?.version);
+    }
     if (!source.package) return "";
     const response = await this.fetchImpl(`${this.registry}/${source.package.replace("/", "%2f")}/latest`, { signal: AbortSignal.timeout(15000) });
     if (!response.ok) throw new Error(`npm risponde ${response.status}`);
@@ -212,6 +351,7 @@ export class HarnessUpdates {
       return this.run("npm", args, { timeoutMs });
     }
     if (method.kind === "command") return this.run(this.states[provider]?.path || this.bins[provider], source.selfUpdate, { timeoutMs });
+    if (method.kind === "installer") return this.scriptInstall(provider, HARNESS_INSTALLERS[provider]);
     return { code: -1, output: "nessun modo noto per aggiornarlo" };
   }
 
@@ -226,90 +366,224 @@ export class HarnessUpdates {
     } catch {}
   }
 
+  /**
+   * Holds a harness for an install in place: new turns wait from here on. With `interrupt` (the
+   * panel's button) the turns running on it are stopped instead of waited for, since a busy harness
+   * may never be idle; without it a busy harness is left alone. The processes Cora left running
+   * from it are stopped too, so nothing keeps the old code loaded. Answers the release, or null.
+   */
+  async hold(provider, { interrupt = false } = {}) {
+    let release;
+    this.installations.set(provider, new Promise((resolve) => { release = resolve; }));
+    const free = () => {
+      this.installations.delete(provider);
+      release();
+    };
+    if (this.busy(provider)) {
+      if (!interrupt) { free(); return null; }
+      this.phase(provider, "stopping");
+      this.interruptTurns(provider);
+      const deadline = Date.now() + this.stopMs;
+      while (this.busy(provider) && Date.now() < deadline) await wait(200, undefined, { ref: false });
+      if (this.busy(provider)) { free(); return null; }
+    }
+    await this.stopProcesses(provider);
+    return free;
+  }
+
+  /** The processes run with this harness's home that are still alive (Linux, same user). */
+  leftovers(provider) {
+    const home = this.homes[provider];
+    if (!home) return [];
+    return processesWithEnv("HERMES_HOME", (value) => value === home || value.startsWith(`${home}-`) || value.startsWith(`${home}/`), { procRoot: this.procRoot });
+  }
+
+  async stopProcesses(provider) {
+    return stopProcesses(this.leftovers(provider));
+  }
+
   set(provider, values) {
     this.states[provider] = { ...(this.states[provider] || {}), ...values };
     this.store.setValue("harnessVersions", this.states);
   }
 
-  async checkOne(provider, { update = true } = {}) {
+  /** Where a git checkout stands against its upstream, as `<cli> update --check` tells it. */
+  async checkoutStatus(path) {
+    const { code, output } = await this.run(path, ["update", "--check"], { timeoutMs: 120000 });
+    const available = code === 0 && /update available/i.test(output);
+    const behind = /(\d+)\s+commits?\s+behind/i.exec(output)?.[1];
+    return {
+      code, available,
+      state: available ? "outdated" : code === 0 ? "current" : "unknown",
+      latest: available ? (behind ? `+${behind} commit` : "nuova") : "",
+      error: code === 0 ? "" : output.trim().split("\n").pop()?.slice(0, 200) || "",
+    };
+  }
+
+  /**
+   * A git checkout (Hermes) is brought up to date by its own updater: `update --yes` parks local
+   * edits, pulls, reinstalls its dependencies and puts the edits back. The turns using it wait, as
+   * for any install in place, and the result is checked against the upstream again.
+   */
+  async updateCheckout(provider, path, version, { update, interrupt }) {
+    const found = await this.checkoutStatus(path);
+    this.set(provider, { state: found.state, latest: found.latest, error: found.error });
+    if (!found.available || !update) return this.states[provider];
+    const release = await this.hold(provider, { interrupt });
+    if (!release) {
+      this.set(provider, { state: "deferred", error: "" });
+      return this.states[provider];
+    }
+    try {
+      this.set(provider, { state: "updating", error: "" });
+      this.phase(provider, "installing");
+      const result = await this.run(path, ["update", "--yes"], { timeoutMs: this.commandTimeoutMs });
+      this.phase(provider, "restarting");
+      const started = await this.readVersion(provider, path);
+      this.phase(provider, "verifying");
+      const after = await this.checkoutStatus(path);
+      const now = started && await this.readVersion(provider, path);
+      if (result.code !== 0 || !now || after.code !== 0 || after.available) {
+        const detail = result.code !== 0
+          ? result.output.trim().split("\n").filter(Boolean).pop() || "uscito con codice " + result.code
+          : !now ? "il nuovo eseguibile non risponde"
+            : after.available ? `ancora indietro (${after.latest})` : after.error || "verifica non riuscita";
+        this.set(provider, { state: "failed", version: now || version, latest: after.latest || found.latest, error: detail.slice(0, 300) });
+        return this.states[provider];
+      }
+      this.set(provider, { version: now });
+      await this.changed(provider);
+      const verifiedAt = new Date().toISOString();
+      this.set(provider, { state: "current", latest: "", error: "", checkedAt: verifiedAt, previous: version, updatedAt: verifiedAt, verifiedVersion: now });
+      return this.states[provider];
+    } finally {
+      release();
+    }
+  }
+
+  async checkOne(provider, { update = true, interrupt = false } = {}) {
     const source = HARNESS_SOURCES[provider];
     const path = which(this.bins[provider], this.env.PATH);
     const checkedAt = new Date().toISOString();
     if (!path) {
-      this.set(provider, { state: "missing", version: "", latest: "", method: "", path: "", error: "", checkedAt });
+      this.set(provider, { state: "missing", auto: false, version: "", latest: "", method: "", path: "", error: "", checkedAt });
       return this.states[provider];
     }
     const version = await this.readVersion(provider, path);
     const method = await this.method(provider, path);
-    this.set(provider, { path, version, method: method.kind, checkedAt, auto: ["mise", "npm", "command"].includes(method.kind) });
+    this.set(provider, { path, version, method: method.kind, checkedAt, auto: ["mise", "npm", "command", "git", "installer"].includes(method.kind) });
     if (method.kind === "self") {
       this.set(provider, { state: "self", latest: "", error: "" });
       return this.states[provider];
     }
-    if (method.kind === "git") {
-      const { code, output } = await this.run(path, ["update", "--check"], { timeoutMs: 120000 });
-      const behind = /(\d+)\s+commits?\s+behind/i.exec(output)?.[1];
-      const available = code === 0 && /update available/i.test(output);
-      this.set(provider, { state: available ? "outdated" : code === 0 ? "current" : "unknown", latest: available ? (behind ? `+${behind} commit` : "nuova") : "", error: code === 0 ? "" : output.trim().split("\n").pop()?.slice(0, 200) || "" });
-      return this.states[provider];
-    }
+    if (method.kind === "git") return this.updateCheckout(provider, path, version, { update, interrupt });
     let latest = "";
-    if (source.package) {
+    const versioned = Boolean(source.package || source.pypi);
+    if (versioned) {
       try { latest = await this.latest(provider); } catch (error) {
         this.set(provider, { state: "unknown", latest: "", error: `ultima versione non letta: ${error.message}` });
         return this.states[provider];
       }
       if (!version || !latest || compareVersions(version, latest) >= 0) {
-        this.set(provider, { state: version ? "current" : "unknown", latest, error: version ? "" : "versione non letta" });
+        this.set(provider, { state: version && latest ? "current" : "unknown", latest, error: !version ? "versione non letta" : !latest ? "ultima versione non letta" : "" });
         return this.states[provider];
       }
       this.set(provider, { state: "outdated", latest, error: "" });
     }
     if (!update || method.kind === "manual") {
       if (method.kind === "manual" && latest) this.set(provider, { error: "installato a mano: aggiornalo sul server" });
-      if (!source.package) this.set(provider, { state: "unknown", latest: "" });
+      if (!versioned) this.set(provider, { state: "unknown", latest: "" });
       return this.states[provider];
     }
-    // A versioned install (mise) leaves the running turns on their own copy; anything rewritten in place waits for them.
-    if (method.kind !== "mise" && this.busy(provider)) {
+    // A versioned install (mise) leaves the running turns on their own copy; anything rewritten in place holds them.
+    const release = method.kind === "mise" ? () => {} : await this.hold(provider, { interrupt });
+    if (!release) {
       this.set(provider, { state: "deferred", error: "" });
       return this.states[provider];
     }
-    this.set(provider, { state: "updating" });
-    this.emit({ type: "harness-versions" });
-    const result = await this.update(provider, method, latest);
-    if (provider === "grok") this.relinkGrok(version);
-    const now = await this.readVersion(provider, path);
-    const moved = now && now !== version;
-    if (result.code !== 0 && !moved) {
-      this.set(provider, { state: source.package ? "failed" : "current", version: now || version, error: source.package ? (result.output.trim().split("\n").filter(Boolean).pop() || `uscito con ${result.code}`).slice(0, 300) : "", latest: source.package ? latest : "" });
+    try {
+      this.set(provider, { state: "updating", error: "" });
+      this.phase(provider, "installing");
+      const result = await this.update(provider, method, latest);
+      this.phase(provider, "restarting");
+      if (provider === "grok") this.relinkGrok(version);
+      // Agents start a fresh CLI for each turn. Launch the installed executable through the
+      // same path before releasing any waiting turns, then check it in a second fresh process.
+      const started = await this.readVersion(provider, path);
+      this.phase(provider, "verifying");
+      const now = started && await this.readVersion(provider, path);
+      const advanced = now && (!version || compareVersions(now, version) > 0);
+      const verified = now && now === started && (!latest || compareVersions(now, latest) >= 0);
+      const noChange = !versioned && result.code === 0 && now === version;
+      if (!verified || (!advanced && !noChange)) {
+        const detail = result.code !== 0
+          ? result.output.trim().split("\n").filter(Boolean).pop() || "uscito con codice " + result.code
+          : "verifica della versione non riuscita (" + (now || started || "versione non leggibile") + ")";
+        this.set(provider, { state: "failed", version: now || version, error: detail.slice(0, 300) });
+        return this.states[provider];
+      }
+      if (advanced) {
+        this.set(provider, { version: now });
+        await this.changed(provider);
+      }
+      const verifiedAt = new Date().toISOString();
+      this.set(provider, {
+        state: "current", error: "", checkedAt: verifiedAt,
+        ...(advanced ? { previous: version, updatedAt: verifiedAt, verifiedVersion: now } : {}),
+      });
       return this.states[provider];
+    } finally {
+      release();
     }
-    if (!moved) {
-      this.set(provider, source.package
-        ? { state: "failed", error: `dopo l'aggiornamento risponde ancora ${version || "senza versione"}` }
-        : { state: "current", latest: "", error: "" });
-      return this.states[provider];
-    }
-    this.set(provider, { state: latest && compareVersions(now, latest) < 0 ? "outdated" : "current", version: now, previous: version, updatedAt: new Date().toISOString(), error: "" });
-    try { await this.changed(provider); } catch {}
-    return this.states[provider];
   }
 
-  /** Every harness once, one at a time; a check already running is joined, not repeated. */
-  checkAll({ update = this.enabled() } = {}) {
-    if (this.running) return this.running;
-    this.running = (async () => {
-      const out = [];
-      for (const provider of Object.keys(HARNESS_SOURCES)) {
-        try { out.push({ provider, ...await this.checkOne(provider, { update }) }); } catch (error) {
-          this.set(provider, { state: "unknown", error: error.message });
-          out.push({ provider, ...this.states[provider] });
-        }
+  async checkBatch({ update, waitForTurns }) {
+    const providers = Object.keys(HARNESS_SOURCES);
+    const deferred = [];
+    let done = 0;
+    const check = async (provider) => {
+      if (this.installing.has(provider)) return this.states[provider];
+      this.publishProgress({ active: true, provider, phase: "checking", done, total: providers.length });
+      try {
+        return await this.checkOne(provider, { update, interrupt: waitForTurns });
+      } catch (error) {
+        this.set(provider, { state: this.states[provider]?.state === "updating" ? "failed" : "unknown", error: error.message });
+        return this.states[provider];
       }
-      this.emit({ type: "harness-versions" });
-      return out;
-    })().finally(() => { this.running = null; });
+    };
+    for (const provider of providers) {
+      const item = await check(provider);
+      if (waitForTurns && item.state === "deferred") deferred.push(provider);
+      else done++;
+    }
+    const deadline = Date.now() + 120000;
+    for (const provider of deferred) {
+      this.publishProgress({ provider, phase: "waiting", done });
+      while (this.busy(provider) && Date.now() < deadline) await wait(1000, undefined, { ref: false });
+      if (!this.busy(provider)) await check(provider);
+      done++;
+    }
+    return providers.map((provider) => ({ provider, ...this.states[provider] }));
+  }
+
+  /** Join a compatible check. A manual update following a read-only check still installs. */
+  checkAll({ update = this.enabled(), waitForTurns = false } = {}) {
+    if (this.queued) return this.queued;
+    if (this.running) {
+      if ((!update || this.runningUpdate) && (!waitForTurns || this.runningWait)) return this.running;
+      const next = () => {
+        this.queued = null;
+        return this.checkAll({ update, waitForTurns });
+      };
+      this.queued = this.running.then(next, next);
+      return this.queued;
+    }
+    this.runningUpdate = update;
+    this.runningWait = waitForTurns;
+    this.running = this.checkBatch({ update, waitForTurns }).finally(() => {
+      this.running = null;
+      this.publishProgress({ active: Boolean(this.queued), provider: "", phase: "", done: this.progress.total });
+    });
     return this.running;
   }
 }

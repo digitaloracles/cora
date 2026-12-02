@@ -53,6 +53,10 @@ export const config = {
   deepseekBin: setting("DSH_BIN") || "dsh",
   deepseekHome: setting("DSH_HOME") || "",
   deepseekApi: (setting("DEEPSEEK_API") || "https://api.deepseek.com").replace(/\/$/, ""),
+  // MartLLM, a model marketplace Hermes can run on: the space key (hush CORA_MARTLLM_API_KEY).
+  martllmKey: env.MARTLLM_API_KEY || "",
+  // The space's Mistral API key (hush CORA_MISTRAL_API_KEY): Hermes runs Mistral's models on it.
+  mistralKey: env.MISTRAL_API_KEY || "",
   // Soniox: agents hear voice messages and answer in a voice of their own. ffmpeg makes the voice notes.
   sonioxKey: env.SONIOX_API_KEY || "",
   // Fish Audio: live voice calls in Discord voice channels (realtime speech to text and streaming speech).
@@ -60,6 +64,12 @@ export const config = {
   sonioxApi: setting("SONIOX_API") || "https://api.soniox.com",
   githubApi: setting("GITHUB_API") || "https://api.github.com",
   githubWeb: setting("GITHUB_WEB") || "https://github.com",
+  // Agent skills: GitHub sources, the skills.sh registry search and its audits.
+  githubRaw: setting("GITHUB_RAW") || "https://raw.githubusercontent.com",
+  skillsApi: setting("SKILLS_API") || "https://skills.sh",
+  skillsAuditApi: setting("SKILLS_AUDIT_API") || "https://www.skills.sh/tele/audit",
+  // Optional: lifts the GitHub API limit for skill installs from 60 to 5000 requests an hour.
+  skillsGithubToken: env.SKILLS_GITHUB_TOKEN || "",
   sonioxTtsUrl: setting("SONIOX_TTS_URL") || "https://tts-rt.soniox.com/tts",
   ffmpeg: setting("FFMPEG") || firstExisting(["/usr/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/opt/homebrew/bin/ffmpeg", "ffmpeg"]),
   // doc's checks on what agents publish and say; Jev judges with this instance's TypeSafe key.
@@ -74,10 +84,16 @@ export const config = {
   museBin: setting("MUSE_BIN") || "muse",
   geminiBin: setting("GEMINI_BIN") || "agy",
   kimiBin: setting("KIMI_BIN") || "kimi",
+  qwenBin: setting("QWEN_BIN") || "qwen",
+  mistralBin: setting("MISTRAL_BIN") || "vibe",
   piBin: setting("PI_BIN") || "pi",
   codexModelsFile: setting("CODEX_MODELS") || "",
   hushBin: setting("HUSH_BIN") || "hush",
   vapidKey: env.VAPID_KEY || "",
+  apnsKey: env.APNS_KEY_P8 || "",
+  apnsKeyId: setting("APNS_KEY_ID") || "",
+  apnsTeamId: setting("APNS_TEAM_ID") || "",
+  apnsTopic: setting("APNS_TOPIC") || "space.usecora.ios",
   publicUrl: setting("PUBLIC_URL") || "https://github.com/digitaloracles/cora",
   sshAuthorizedKeys: setting("SSH_AUTHORIZED_KEYS") || join(homedir(), ".ssh", "authorized_keys"),
   sshJump: setting("SSH_JUMP") || `${userInfo().username}@${hostname().replace(/\.local$/i, "").toLowerCase()}`,
@@ -89,6 +105,10 @@ export const config = {
   cloudUrl: setting("CLOUD_URL") || "",
   cloudKey: setting("CLOUD_KEY") || "",
   cloudSpace: setting("CLOUD_SPACE") || "",
+  // MCP gateways that may ask this installation for an MCP access on someone's behalf (one address for Claude and ChatGPT).
+  mcpGateways: (setting("MCP_GATEWAYS") || "https://usecora.space").split(",").map((value) => value.trim()).filter(Boolean),
+  // A custom agent preview space (NOT-94): minutes it stays open after the first message; 0 is an ordinary space.
+  previewMinutes: Math.max(0, Number(setting("PREVIEW_MINUTES") || 0) || 0),
   // An on-premise install answers on its own domain: the passes are signed for that host.
   publicHost: (setting("PUBLIC_HOST") || "").replace(/^https?:\/\//, "").replace(/\/.*$/, ""),
 };

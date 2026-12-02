@@ -114,6 +114,8 @@ export async function fakeDiscord() {
     webhookAllowed: true,
     // channel id -> the only bot token allowed to read it (a private channel).
     privateTo: new Map(),
+    // Bot tokens without Message Content: like Discord, they read only the words of messages that name them.
+    contentBlind: new Set(),
     deniedPosts: new Map(),
     botUsers: new Map(),
     intentPatches: [],
@@ -121,8 +123,12 @@ export async function fakeDiscord() {
     profilePatches: [],
     // Answers to pressed buttons: POST /interactions/<id>/<token>/callback.
     interactionAnswers: [],
+    // Messages rewritten afterwards: PATCH on a webhook's or a channel's message.
+    messageEdits: [],
     // Threads opened through the API: id -> the thread, and who opened it.
     threads: new Map(),
+    // Every read of a channel's messages: which channel, with which bot token, and the query.
+    reads: [],
     nextId: 900000000000000000n,
   };
   const id = () => String(state.nextId++);
@@ -146,11 +152,29 @@ export async function fakeDiscord() {
       res.writeHead(200, { "Content-Type": file.type });
       return res.end(file.data);
     }
-    if ((match = /^\/channels\/(\d+)\/messages$/.exec(url.pathname)) && req.method === "GET") {
+    if ((match = /^\/channels\/(\d+)\/messages(?:\/(\d+))?$/.exec(url.pathname)) && req.method === "GET") {
       const only = state.privateTo.get(match[1]);
       const asking = String(req.headers.authorization || "").replace(/^Bot /, "");
+      state.reads.push({ channel: match[1], token: asking, query: Object.fromEntries(url.searchParams) });
       if (only && only !== asking) return json(res, 403, { message: "Missing Access", code: 50001 });
-      return json(res, 200, [...(state.history.get(match[1]) || [])].reverse());
+      const reader = state.botUsers.get(asking)?.id || (asking === MAIN_TOKEN ? BOT : "");
+      const messages = (state.history.get(match[1]) || []).map((item) => state.contentBlind.has(asking) && item.author?.id !== reader
+        && !(item.mentions || []).some((user) => user.id === reader) ? { ...item, content: "" } : item);
+      if (match[2]) {
+        const message = messages.find((item) => item.id === match[2]);
+        return message ? json(res, 200, message) : json(res, 404, { message: "Unknown Message" });
+      }
+      // Like Discord: `before` the older ones, `around` those around one message, `limit` of them.
+      const limit = Number(url.searchParams.get("limit")) || 50;
+      const before = url.searchParams.get("before");
+      const around = url.searchParams.get("around");
+      if (before) return json(res, 200, messages.filter((item) => BigInt(item.id) < BigInt(before)).slice(-limit).reverse());
+      if (around) {
+        const index = messages.findIndex((item) => item.id === around);
+        const from = Math.max(0, index - Math.floor(limit / 2));
+        return json(res, 200, index < 0 ? [] : messages.slice(from, from + limit).reverse());
+      }
+      return json(res, 200, [...messages].reverse());
     }
     if ((match = /^\/channels\/(\d+)\/threads$/.exec(url.pathname)) && req.method === "POST") {
       const asked = JSON.parse(String(body || "{}"));
@@ -172,6 +196,10 @@ export async function fakeDiscord() {
       if (req.method === "GET") return json(res, 200, []);
       return json(res, 200, { id: "500000000000000001", token: "webhook-token", name: "cora", application_id: BOT, channel_id: match[1] });
     }
+    if ((match = /^\/(?:webhooks\/(\d+)\/[^/]+|channels\/(\d+))\/messages\/(\d+)$/.exec(url.pathname)) && req.method === "PATCH") {
+      state.messageEdits.push({ webhookId: match[1] || "", channelId: match[2] || url.searchParams.get("thread_id") || "", messageId: match[3], authorized: Boolean(req.headers.authorization), ...JSON.parse(String(body || "{}")) });
+      return json(res, 200, { id: match[3] });
+    }
     if ((match = /^\/webhooks\/(\d+)\/([^/]+)$/.exec(url.pathname)) && req.method === "POST") {
       const payload = discordForm(req, body);
       const channelId = url.searchParams.get("thread_id") || CHANNEL;
@@ -179,7 +207,7 @@ export async function fakeDiscord() {
         id: id(), channel_id: channelId, guild_id: GUILD, content: payload.content, webhook_id: match[1],
         author: { id: match[1], username: payload.username, bot: true }, timestamp: new Date().toISOString(), attachments: [],
       };
-      state.webhookPosts.push({ ...payload, channelId, authorized: Boolean(req.headers.authorization) });
+      state.webhookPosts.push({ ...payload, channelId, authorized: Boolean(req.headers.authorization), withComponents: url.searchParams.get("with_components") === "true" });
       json(res, 200, message);
       setTimeout(() => dispatch("MESSAGE_CREATE", message), 20);
       return;
@@ -491,6 +519,10 @@ case "$1" in
         if [ -f "${dir}/cdp" ]; then cat "${dir}/cdp"; exit 0; fi
         echo '{"url":"https://example.test/","title":"Esempio","text":"ciao dal browser"}'; exit 0 ;;
     esac
+    if [ -f "${dir}/exec-fail" ] && grep -qF -- "$(head -n 1 "${dir}/exec-fail")" <<CMD
+$*
+CMD
+    then tail -n +2 "${dir}/exec-fail"; exit 1; fi
     for last; do :; done
     echo "ran: $last"; exit 0 ;;
 esac
@@ -655,12 +687,41 @@ if (flavor === "gemini" && argv.includes("/usage")) {
   process.stdout.write(JSON.stringify(options.geminiUsage || { status: "SUCCESS", response: "Account: fixture@example.test" }));
   process.exit(options.geminiUsageFailed ? 1 : 0);
 }
+if (flavor === "claude" && argv.includes("--input-format") && !argv.includes("--model")) {
+  // Claude Code's answer to initialize, as 2.1 gives it: each model with the levels it takes.
+  fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ flavor: "claude-catalog", argv, home: process.env.CLAUDE_CONFIG_DIR }) + "\\n");
+  let pending = "";
+  process.stdin.on("data", (chunk) => {
+    pending += chunk;
+    if (!pending.includes("\\n")) return;
+    const request = JSON.parse(pending.slice(0, pending.indexOf("\\n")));
+    const levels = ["low", "medium", "high", "xhigh", "max"];
+    process.stdout.write(JSON.stringify({ type: "control_response", response: { subtype: "success", request_id: request.request_id, response: { models: [
+      { value: "default", resolvedModel: "claude-opus-5-5", supportsEffort: true, supportedEffortLevels: levels, supportsThinkingOff: false },
+      { value: "opus", resolvedModel: "claude-opus-5-5", supportsEffort: true, supportedEffortLevels: levels, supportsThinkingOff: false },
+      { value: "haiku", resolvedModel: "claude-haiku-5-5", supportsEffort: true, supportedEffortLevels: ["low", "medium", "high"], supportsThinkingOff: true },
+    ] } } }) + "\\n");
+  });
+  setTimeout(() => process.exit(0), 20000);
+  return;
+}
 if (flavor === "codex" && argv.includes("debug") && argv.includes("models")) {
   fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ flavor: "codex-catalog", argv, home: process.env.CODEX_HOME }) + "\\n");
-  process.stdout.write(JSON.stringify({ models: [{ slug: "gpt-6.1-terra", display_name: "GPT-6.1 Terra", visibility: "list", priority: 1 }, { slug: "gpt-6-sol", display_name: "GPT-6-Sol", visibility: "list", priority: 2 }, { slug: "gpt-reserve", display_name: "GPT-Reserve", visibility: "hide", priority: 3 }] }));
+  const levels = (list) => list.map((effort) => ({ effort, description: effort }));
+  process.stdout.write(JSON.stringify({ models: [
+    { slug: "gpt-6.1-terra", display_name: "GPT-6.1 Terra", visibility: "list", priority: 1, default_reasoning_level: "low", supported_reasoning_levels: levels(["low", "medium", "high", "xhigh", "max", "ultra"]) },
+    { slug: "gpt-6-sol", display_name: "GPT-6-Sol", visibility: "list", priority: 2, default_reasoning_level: "medium", supported_reasoning_levels: levels(["low", "medium", "high", "xhigh", "max"]) },
+    { slug: "gpt-reserve", display_name: "GPT-Reserve", visibility: "hide", priority: 3 },
+  ] }));
   process.exit(0);
 }
 if (flavor === "grok" && argv[0] === "models") {
+  // Grok Build refreshes its cache beside the login, where each model says its levels.
+  const effort = (value, isDefault = false) => ({ id: value, value, label: value, default: isDefault });
+  if (process.env.GROK_HOME) fs.writeFileSync(path.join(process.env.GROK_HOME, "models_cache.json"), JSON.stringify({ models: {
+    "grok-4.8": { info: { name: "Grok 4.8", supports_reasoning_effort: true, reasoning_effort: "high", reasoning_efforts: [effort("xhigh"), effort("high", true), effort("medium"), effort("low")] } },
+    "grok-4.7-build-fast": { info: { name: "Grok 4.7 Build Fast", supports_reasoning_effort: true, reasoning_effort: "high", reasoning_efforts: [effort("high", true), effort("medium"), effort("low")] } },
+  } }));
   process.stdout.write("You are logged in with grok.com.\\nDefault model: grok-4.8\\nAvailable models:\\n  * grok-4.8 (default)\\n  - grok-4.7-build-fast\\n");
   process.exit(0);
 }
@@ -673,13 +734,13 @@ if (flavor === "muse" && argv[0] === "serve") {
       const message = JSON.parse(pending.slice(0, end));
       pending = pending.slice(end + 1);
       if (message.method === "initialize") process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: {} }) + "\\n");
-      if (message.method === "model/list") process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { source: "providerCatalog", models: [{ modelId: "muse-wonder-1.1", displayLabel: "Muse Wonder 1.1" }] } }) + "\\n");
+      if (message.method === "model/list") process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: message.id, result: { source: "providerCatalog", models: [{ modelId: "muse-wonder-1.1", displayLabel: "Muse Wonder 1.1", variants: ["minimal", "low", "medium", "high", "xhigh", "max"], defaultReasoningEffort: "high" }] } }) + "\\n");
     }
   });
   return;
 }
 if (flavor === "gemini" && argv[0] === "models") {
-  process.stdout.write("gemini-4-argon-high  Gemini 4 Argon (High)\\ngemini-3.8-flash-medium  Gemini 3.8 Flash (Medium)\\n");
+  process.stdout.write("gemini-4-argon-high  Gemini 4 Argon (High)\\ngemini-4-argon-low  Gemini 4 Argon (Low)\\ngemini-4-argon-medium  Gemini 4 Argon (Medium)\\ngemini-3.8-flash-medium  Gemini 3.8 Flash (Medium)\\n");
   process.exit(0);
 }
 const countCalls = (file, kind) => {
@@ -822,6 +883,13 @@ const handle = async () => {
       if (usageFile) fs.writeFileSync(usageFile, JSON.stringify({ session_id: null, completed: false, failed: true }));
       process.stdout.write(control.hermesRefusal + "\\n");
       if (argv.includes("--query-file")) process.exitCode = 1;
+      return;
+    }
+    // A runtime that prints only its Python bootstrap and exits 0, with the provider's
+    // real reason left in the usage report: what production showed as the agent's answer.
+    if (control.hermesBroken) {
+      if (usageFile) fs.writeFileSync(usageFile, JSON.stringify({ session_id: null, completed: false, failed: true, failure: control.hermesBroken }));
+      process.stdout.write("ermes runtime…\\n→ Installing Python dependencies…\\n✓ Installing Python dependencies\\n");
       return;
     }
     if (control.tool) {
@@ -973,6 +1041,9 @@ export async function fakeTelegram() {
     waiting: new Set(),
     // Files people sent, by file_id: what getFile and /file/ serve.
     files: new Map(),
+    // Button presses answered, and messages edited after them.
+    answers: [],
+    edits: [],
   };
   const ok = (res, result) => {
     res.writeHead(200, { "Content-Type": "application/json" });
@@ -1026,6 +1097,10 @@ export async function fakeTelegram() {
         return ok(res, message({ text: params.text || params.caption || "" }));
       }
       case "sendChatAction": return ok(res, true);
+      case "answerCallbackQuery": state.answers.push({ token, ...params }); return ok(res, true);
+      case "editMessageText":
+      case "editMessageCaption":
+      case "editMessageReplyMarkup": state.edits.push({ token, method, ...params }); return ok(res, method === "editMessageReplyMarkup" ? true : message({ message_id: params.message_id, text: params.text }));
       case "setMyName": state.names.push({ token, name: params.name }); return ok(res, true);
       case "getChatAdministrators": return ok(res, [{ status: "creator", user: { id: Number(TG_OWNER), first_name: "Seb" } }]);
       case "getChatMember": return ok(res, state.memberStates.get(`${params.chat_id}:${params.user_id}`) || { status: state.members.has(`${params.chat_id}:${params.user_id}`) ? "member" : "left" });
@@ -1046,6 +1121,15 @@ export async function fakeTelegram() {
     /** A message in a chat, heard by every bot there is (a group), or only by `to` (a private chat with one bot). */
     push(message, { to = [...state.bots.keys()] } = {}) {
       state.updates.push({ update_id: state.nextUpdate++, to, message: { message_id: state.nextMessage++, date: Math.floor(Date.now() / 1000), ...message } });
+      for (const waiter of state.waiting) {
+        clearTimeout(waiter.timer);
+        state.waiting.delete(waiter);
+        waiter.deliver();
+      }
+    },
+    /** Someone pressing an inline button: only the bot that posted the message (`to`) hears it. */
+    press(query, { to }) {
+      state.updates.push({ update_id: state.nextUpdate++, to, callback_query: { id: String(state.nextUpdate * 7919), chat_instance: "1", ...query } });
       for (const waiter of state.waiting) {
         clearTimeout(waiter.timer);
         state.waiting.delete(waiter);
@@ -1101,6 +1185,9 @@ export async function fakeSlack() {
     iconError: "",
     configCalls: [],
     rotations: 0,
+    // Messages edited after a button press, and the notes only one person sees.
+    updates: [],
+    ephemeral: [],
   };
   const ok = (res, body) => {
     res.writeHead(200, { "Content-Type": "application/json" });
@@ -1195,6 +1282,15 @@ export async function fakeSlack() {
         state.posts.push(message);
         return ok(res, { ts: message.ts, channel: params.channel });
       }
+      case "chat.update": {
+        const post = state.posts.find((item) => item.channel === params.channel && item.ts === params.ts);
+        if (!post || post.app !== app.name) return fail(res, "cant_update_message");
+        state.updates.push({ ...params, app: app.name });
+        return ok(res, { channel: params.channel, ts: params.ts });
+      }
+      case "chat.postEphemeral":
+        state.ephemeral.push({ ...params, app: app.name });
+        return ok(res, { message_ts: ts() });
       case "reactions.add":
       case "reactions.remove":
         state.reactions.push({ action: method.split(".")[1], channel: params.channel, ts: params.timestamp, name: params.name, app: app.name });
@@ -1287,11 +1383,12 @@ export async function fakeSlack() {
       return { id: `F${state.files.size}${name.length}`, name, mimetype, size: data.length, url_private: `http://127.0.0.1:${port}/files/${name}`, ...extra };
     },
     /** Deliver an event to every app in that channel, the way Slack does. */
-    say({ text, channel = SLACK_CHANNEL, user = SLACK_OWNER, threadTs = "", files = null, botId = "", username = "" }) {
+    say({ text, channel = SLACK_CHANNEL, user = SLACK_OWNER, threadTs = "", files = null, botId = "", username = "", attachments = null }) {
       const event = {
         type: "message", channel, user: botId ? undefined : user, text, ts: ts(),
         channel_type: channel.startsWith("D") ? "im" : "channel",
       };
+      if (attachments) event.attachments = attachments;
       if (threadTs) {
         event.thread_ts = threadTs;
         markReply(channel, threadTs, event.ts);
@@ -1317,8 +1414,13 @@ export async function fakeSlack() {
       return event;
     },
     /** A message written while Cora was down: in the archive, never delivered. */
-    archive({ text, channel = SLACK_CHANNEL, user = SLACK_OWNER, at = null, threadTs = "" }) {
+    archive({ text, channel = SLACK_CHANNEL, user = SLACK_OWNER, at = null, threadTs = "", attachments = null, files = null }) {
       const event = { type: "message", channel, user, text, ts: at || ts(), channel_type: "channel" };
+      if (attachments) event.attachments = attachments;
+      if (files) {
+        event.files = files;
+        event.subtype = "file_share";
+      }
       if (threadTs) {
         event.thread_ts = threadTs;
         markReply(channel, threadTs, event.ts);
@@ -1330,6 +1432,24 @@ export async function fakeSlack() {
     },
     postsIn(channel) {
       return state.posts.filter((post) => (post.channel || post.channel_id) === channel);
+    },
+    /** Someone pressing a button on a posted message: Slack tells only the app that posted it. */
+    press(post, actionId, user = SLACK_OWNER) {
+      const blocks = JSON.parse(post.blocks || "[]");
+      const action = blocks.flatMap((block) => block.elements || []).find((element) => element.action_id === actionId);
+      if (!action) throw new Error(`no button ${actionId}`);
+      const app = [...state.apps.values()].find((entry) => entry.name === post.app);
+      const payload = {
+        type: "block_actions", user: { id: user, username: state.users.get(user)?.name || user }, api_app_id: `A${app.id.slice(1)}`,
+        container: { type: "message", message_ts: post.ts, channel_id: post.channel }, channel: { id: post.channel },
+        message: { type: "message", ts: post.ts, text: post.text, blocks, ...(post.thread_ts ? { thread_ts: post.thread_ts } : {}) },
+        actions: [{ ...action, block_id: "b", action_ts: `${Date.now() / 1000}` }], trigger_id: `trigger-${state.nextTs++}`,
+      };
+      for (const [socket, token] of state.sockets) {
+        if (token !== app.appToken) continue;
+        envelope += 1;
+        socket.write(encodeFrame(JSON.stringify({ envelope_id: `env-${envelope}`, type: "interactive", payload })));
+      }
     },
     close() {
       for (const socket of state.sockets.keys()) socket.destroy();

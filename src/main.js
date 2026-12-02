@@ -16,11 +16,15 @@ import { Telegram } from "./telegram.js";
 import { TelegramBots } from "./telegram-bots.js";
 import { hushStore } from "./secrets.js";
 import { Traces } from "./traces.js";
+import { OtlpExporter } from "./otel.js";
 import { Push } from "./push.js";
+import { Apns } from "./apns.js";
+import { QuotaAlerts } from "./quota-alerts.js";
 import { Brain } from "./brain.js";
 import { ToolBridge } from "./bridge.js";
 import { Boxes, plainKeys } from "./box.js";
 import { config, resolveDiscordToken } from "./config.js";
+import { logTransitions } from "./connection-log.js";
 import { Discord } from "./discord.js";
 import { LLM } from "./llm.js";
 import { Credentials } from "./credentials.js";
@@ -28,6 +32,7 @@ import { CompanyBrain } from "./company-brain.js";
 import { Doc, findDoc } from "./doc.js";
 import { Librarian } from "./librarian.js";
 import { Orchestrator } from "./orchestrator.js";
+import { StorageMaintenance } from "./storage-maintenance.js";
 import { Scheduler } from "./scheduler.js";
 import { SlackApps } from "./slack-apps.js";
 import { Store } from "./store.js";
@@ -40,14 +45,19 @@ import { KeyConnectors } from "./connectors/key-connectors.js";
 import { EmailChannel } from "./email-channel.js";
 import { MailDomains } from "./mail-domains.js";
 import { KnowledgeSources } from "./knowledge.js";
+import { Meet } from "./meet.js";
 import { createWeb } from "./web.js";
 import { HarnessUpdates } from "./harness-updates.js";
+import { Skills } from "./skills.js";
+import { ServerUpdates } from "./server-updates.js";
 
 export function startCora(overrides = {}) {
   const cfg = { ...config, ...overrides };
+  const serverUpdates = new ServerUpdates({ home: cfg.home });
   const store = new Store(cfg.home);
   if (cfg.useResidentSubscriptions !== undefined) store.updateSettings({ useResidentSubscriptions: cfg.useResidentSubscriptions });
   let web = null;
+  let quotaAlerts = null;
   const activity = (entry) => {
     const record = { at: new Date().toISOString(), ...entry };
     if (record.agentId && !record.agentName) record.agentName = store.agent(record.agentId)?.name;
@@ -62,7 +72,7 @@ export function startCora(overrides = {}) {
   const telegram = new Telegram({ token: cfg.telegramToken, apiBase: cfg.telegramApi, pollTimeout: cfg.telegramPollTimeout, chats: store.value("telegramChats", []) });
   const slack = new Slack({ botToken: cfg.slackToken, appToken: cfg.slackAppToken, apiBase: cfg.slackApi });
   const bridge = new ToolBridge();
-  const subscriptions = new Subscriptions({ store, claudeBin: cfg.claudeBin, codexBin: cfg.codexBin, grokBin: cfg.grokBin, museBin: cfg.museBin, geminiBin: cfg.geminiBin, kimiBin: cfg.kimiBin, piBin: cfg.piBin, fetchImpl: cfg.kimiFetch || null, timezone: cfg.timezone, residentDirectories: cfg.residentDirectories, ownerScoped: cfg.ownerMemory === true, emit: (event) => web?.broadcast(event) });
+  const subscriptions = new Subscriptions({ store, claudeBin: cfg.claudeBin, codexBin: cfg.codexBin, grokBin: cfg.grokBin, museBin: cfg.museBin, geminiBin: cfg.geminiBin, kimiBin: cfg.kimiBin, qwenBin: cfg.qwenBin, mistralBin: cfg.mistralBin, piBin: cfg.piBin, fetchImpl: cfg.kimiFetch || null, timezone: cfg.timezone, residentDirectories: cfg.residentDirectories, ownerScoped: cfg.ownerMemory === true, emit: (event) => web?.broadcast(event) });
   const llm = new LLM({
     ollamaUrl: cfg.ollamaUrl,
     ollamaKey: cfg.ollamaKey,
@@ -74,13 +84,17 @@ export function startCora(overrides = {}) {
     hermesEnds: cfg.hermesEnds,
     deepseekBin: cfg.deepseekBin,
     deepseekKey: cfg.deepseekKey,
+    mistralKey: cfg.mistralKey,
     deepseekHome: cfg.deepseekHome || join(cfg.home, "dsh-home"),
+    martllmKey: cfg.martllmKey,
     claudeBin: cfg.claudeBin,
     codexBin: cfg.codexBin,
     grokBin: cfg.grokBin,
     museBin: cfg.museBin,
     geminiBin: cfg.geminiBin,
     kimiBin: cfg.kimiBin,
+    qwenBin: cfg.qwenBin,
+    mistralBin: cfg.mistralBin,
     piBin: cfg.piBin,
     grokHome: cfg.grokHome || join(cfg.home, "grok-home"),
     codexModelsFile: cfg.codexModelsFile,
@@ -91,8 +105,10 @@ export function startCora(overrides = {}) {
   // A harness that is behind its provider lists fewer models: Cora keeps them current itself.
   const harnessUpdates = overrides.harnessUpdates || new HarnessUpdates({
     store,
-    bins: { claude: cfg.claudeBin, codex: cfg.codexBin, grok: cfg.grokBin, gemini: cfg.geminiBin, muse: cfg.museBin, kimi: cfg.kimiBin, pi: cfg.piBin, hermes: cfg.hermesBin, deepseek: cfg.deepseekBin },
+    bins: { claude: cfg.claudeBin, codex: cfg.codexBin, grok: cfg.grokBin, gemini: cfg.geminiBin, muse: cfg.museBin, kimi: cfg.kimiBin, qwen: cfg.qwenBin, mistral: cfg.mistralBin, pi: cfg.piBin, hermes: cfg.hermesBin, deepseek: cfg.deepseekBin },
     busy: (provider) => llm.harnessBusy(provider) || subscriptions.store.subscriptions().some((record) => record.provider === provider && (subscriptions.logins.has(record.id) || subscriptions.busy.has(record.id))),
+    interrupt: (provider) => llm.interruptHarness(provider),
+    homes: { hermes: cfg.hermesHome },
     changed: async (provider) => {
       subscriptions.forgetCatalog(provider);
       llm.forgetModels();
@@ -102,11 +118,12 @@ export function startCora(overrides = {}) {
     emit: (event) => web?.broadcast(event),
   });
   llm.harnessVersion = (provider) => harnessUpdates.version(provider);
+  llm.harnessInstallation = subscriptions.harnessInstallation = (provider) => harnessUpdates.installation?.(provider);
   const credentials = new Credentials({ store, key: cfg.vaultKey || cfg.sessionKey || cfg.adminPassword });
   llm.credentials = credentials;
   subscriptions.usage = new SubscriptionUsage({ store, subscriptions, providerRecords: () => providerUsageRecords(llm),
     read: overrides.subscriptionUsageReader || ((record, signal) => record.server ? providerUsageData(record, { llm, config: cfg }, signal) : subscriptions.usageData(record.id, signal)),
-    emit: () => web?.broadcast({ type: "subscription-usage" }) });
+    emit: () => { web?.broadcast({ type: "subscription-usage" }); try { quotaAlerts?.check(); } catch (error) { activity({ type: "warning", text: `avvisi quote: ${error.message}` }); } } });
   // SSH into a desktop: the keys that already open this machine, plus the ones added in the panel.
   const sshKeys = () => {
     let host = [];
@@ -114,7 +131,7 @@ export function startCora(overrides = {}) {
     return [...new Set([...host, ...store.settings.sshKeys])];
   };
   const mailboxFor = (agent) => store.value(`agentMailbox:${agent.id}`, null);
-  const boxes = new Boxes({ docker: cfg.docker, image: cfg.boxImage, timezone: cfg.timezone, access: (agent) => ({ sshPort: store.sshPort(agent.id), keys: sshKeys() }), sealed: (id) => Boolean(store.agent(id)?.sealed),
+  const boxes = new Boxes({ desktopCacheDir: join(cfg.home, "desktop-cache-policy"), docker: cfg.docker, image: cfg.boxImage, timezone: cfg.timezone, access: (agent) => agent.id.startsWith("meet_") ? {} : ({ sshPort: store.sshPort(agent.id), keys: sshKeys() }), sealed: (id) => Boolean(store.agent(id)?.sealed),
     gitAttribution: { enabled: cfg.gitAttribution, email: cfg.gitCoauthorEmail },
     mailbox: { endpoint: cfg.mailEndpoint, domain: cfg.mailDomain, namespace: cfg.mailNamespace, token: cfg.mailRegistrationToken, identity: mailboxFor,
       changed: (agent, state) => {
@@ -127,8 +144,8 @@ export function startCora(overrides = {}) {
     },
   });
   const live = (event) => web?.broadcast(event);
-  const traces = new Traces({ store, emit: live });
-  const push = new Push({ store, secret: cfg.vapidKey, subject: cfg.publicUrl, log: activity });
+  const traces = new Traces({ store, emit: live, exporter: OtlpExporter.fromEnv({ agentName: (id) => store.agent(id)?.name || "", log: activity }) });
+  const push = new Push({ store, secret: cfg.vapidKey, subject: cfg.publicUrl, log: activity, apns: cfg.apns || null });
   const tokenFor = cfg.botTokenFor || ((name) => process.env[name] || process.env[name.replace(/^CORA_/, "CORO_")] || "");
   const bots = new AgentBots({ store, apiBase: cfg.discordApi, gatewayUrl: cfg.discordGateway, tokenFor, log: activity });
   const tgBots = new TelegramBots({ store, apiBase: cfg.telegramApi, pollTimeout: cfg.telegramPollTimeout, tokenFor, log: activity });
@@ -151,6 +168,15 @@ export function startCora(overrides = {}) {
   // The company brain lives in Postgres (pgvector); without its URL the agents simply have no brain to read.
   const companyBrain = new CompanyBrain({ url: cfg.brainDatabaseUrl, embed: (model, texts) => llm.embed(model, texts, cfg.brainEmbedUrl), embedModel: () => store.settings.brainEmbedModel, log: activity, assertWritable: () => store.assertContentWriteAllowed() });
   const knowledge = new KnowledgeSources({ store, internal: companyBrain, storeSecret, tokenFor, allowLocal: cfg.knowledgeAllowLocal === true, ownerMemory: cfg.ownerMemory === true });
+  store.plans.canShare = (firstId, secondId) => {
+    if (firstId === secondId) return true;
+    const first = store.agent(firstId), second = store.agent(secondId);
+    if (!first || !second || knowledge.isSealed(first) || knowledge.isSealed(second)) return false;
+    if (!knowledge.ownerMemory) return true;
+    const owners = knowledge.proprietorIds(first);
+    const otherOwners = knowledge.proprietorIds(second);
+    return owners.length > 0 && owners.length === otherOwners.length && owners.every((id) => otherOwners.includes(id));
+  };
   knowledge.onSealChanged = async (agent) => {
     const desktop = await boxes.inspect(agent.id);
     if (desktop.exists || agent.tools) await boxes.upgrade(agent);
@@ -160,11 +186,15 @@ export function startCora(overrides = {}) {
     gitAttribution: { enabled: cfg.gitAttribution, email: cfg.gitCoauthorEmail },
     mailboxFor,
   });
+  const skills = new Skills({ store, boxes, home: cfg.home, githubApi: cfg.githubApi, githubRaw: cfg.githubRaw, skillsApi: cfg.skillsApi, auditApi: cfg.skillsAuditApi, githubToken: cfg.skillsGithubToken, log: activity });
+  brain.skills = skills;
   const filesDir = join(cfg.home, "files");
   const orchestrator = new Orchestrator({ store, discord, brain, log: activity, bots, channels, telegram, tgBots, slack, skBots, emit: live, filesDir, notifier: push, watching: () => web?.watching(), voice });
   knowledge.agentChannels = (agent) => brain.channelIdsFor(agent);
   channels.sealedChannel = (channelId, parentId) => knowledge.sealedChannel(channelId, parentId);
   knowledge.channelParent = (channelId) => channels.info(channelId)?.parentId || null;
+  quotaAlerts = new QuotaAlerts({ store, subscriptions, timezone: cfg.timezone, notify: (notice) => (push.enabled ? push.notify(notice) : Promise.resolve()),
+    ownerOf: (record) => (knowledge.ownerMemory ? record.connectedBy?.id || "unavailable" : "") });
   if (knowledge.ownerMemory) {
     push.ownerForAgent = (agent) => knowledge.ownerId(agent);
     orchestrator.memoryOwner = (agent) => knowledge.ownerId(agent);
@@ -173,14 +203,17 @@ export function startCora(overrides = {}) {
   // DMs to an agent's own bot reach the orchestrator, where that one agent answers.
   bots.onDirect = (agentId, raw) => orchestrator.onDirectMessage(agentId, raw).catch((error) => activity({ type: "error", agentId, text: `dm: ${error.message}` }));
   // Every agent bot that may read content also listens: a private channel is heard if one of them is in it.
+  bots.onInteraction = (interaction, client) => orchestrator.onInteraction(interaction, client).catch((error) => activity({ type: "error", channelId: interaction.channel_id, text: `pulsante: ${error.message}` }));
   bots.onGuild = (raw, agentId) => orchestrator.onMessage(raw, agentId).catch((error) => activity({ type: "error", channelId: raw.channel_id, text: error.message }));
   // Every agent's Slack app listens: a channel is heard as long as one of them is in it.
   skBots.onGuild = (event, agentId) => orchestrator.onSlackMessage(event, agentId).catch((error) => activity({ type: "error", agentId, text: `slack: ${error.message}` }));
   skBots.onDirect = (agentId, event) => orchestrator.onSlackDirect(agentId, event).catch((error) => activity({ type: "error", agentId, text: `slack dm: ${error.message}` }));
+  skBots.onInteractive = (agentId, payload) => orchestrator.onSlackChoice(payload, agentId).catch((error) => activity({ type: "error", agentId, text: `pulsante Slack: ${error.message}` }));
   brain.ask = (agent, request, where) => orchestrator.askOwner(agent, request, where);
   // Threads opened and written in through Cora, never through another bot.
   brain.openThread = (agent, currentId, options) => orchestrator.openThread(agent, currentId, options);
   brain.threadFor = (agent, threadId) => orchestrator.threadFor(agent, threadId);
+  brain.readChannel = (agent, target, options) => orchestrator.readChannel(agent, target, options);
   brain.conversationAgents = (channelId) => orchestrator.conversationAgents(channelId);
   // A private word to the owner from Cora: where a secret's link goes when they ask an agent for it.
   brain.messageOwner = (text) => orchestrator.messageOwner(text);
@@ -205,6 +238,15 @@ export function startCora(overrides = {}) {
   });
   artifacts.knowledge = knowledge;
   brain.artifacts = artifacts;
+  const meet = new Meet({ store, boxes, googleConnector, voice, artifacts, log: activity, instanceUrl, timezone: cfg.timezone,
+    notice: (channelId, text) => orchestrator.notice(channelId, text),
+    // A meeting is written down in a thread of its own too, beside the conversation that sent the agent.
+    thread: async ({ agent, origin, callName, startedAt, endedAt, lines }) => {
+      const channelId = await orchestrator.callTranscript({ agent, origin, callName, startedAt });
+      if (channelId) await orchestrator.writeTranscript(channelId, lines, { ended: true, startedAt, endedAt });
+      return channelId;
+    } });
+  brain.meet = meet;
   // Secrets by name: encrypted here, put into an agent's hush, never shown back.
   const vault = new Vault({
     store, key: cfg.vaultKey || cfg.sessionKey, boxes, log: activity, instanceUrl, access: artifacts, shareSuffix,
@@ -215,7 +257,7 @@ export function startCora(overrides = {}) {
   googleConnector.knowledge = knowledge;
   googleConnector.log = activity;
   // Connectors that take a key or an app: the value is checked with the service and kept in the vault.
-  const keyConnectors = new KeyConnectors({ store, vault, google: googleConnector, log: activity });
+  const keyConnectors = new KeyConnectors({ store, vault, google: googleConnector, log: activity, broker: cfg.connectorBroker || (cfg.cloudUrl && cfg.cloudSpace ? cfg.cloudUrl : ""), space: cfg.cloudSpace, ...(cfg.graphApi ? { graphApi: cfg.graphApi } : {}) });
   brain.connectors = keyConnectors;
   brain.vault = vault;
   // Live voice calls in Discord voice channels: Fish Audio's key from the environment, or the vault's when it keeps one.
@@ -226,7 +268,39 @@ export function startCora(overrides = {}) {
     try { fish.setKey(secret ? vault.value(secret) : ""); } catch { fish.setKey(""); }
   };
   fishFromVault();
-  const voiceCalls = new VoiceCalls({ store, bots, llm, fish, log: activity, emit: live, language: (agent) => agent.voiceLanguage || store.settings.language || "it" });
+  // Notifications to the iOS app: the APNs key, its id and the team from the environment, or from the vault (CORA_APNS_KEY_P8, CORA_APNS_KEY_ID, CORA_APNS_TEAM_ID).
+  let apnsLoaded = "";
+  push.loadApns = () => {
+    if (cfg.apns) return;
+    const read = (name, fallback) => {
+      if (fallback) return fallback;
+      const secret = store.vaultSecret(name);
+      try { return secret ? vault.value(secret).toString("utf8").trim() : ""; } catch { return ""; }
+    };
+    const key = read("CORA_APNS_KEY_P8", cfg.apnsKey), keyId = read("CORA_APNS_KEY_ID", cfg.apnsKeyId), teamId = read("CORA_APNS_TEAM_ID", cfg.apnsTeamId);
+    const signature = key && keyId && teamId ? `${keyId}.${teamId}.${key.length}` : "";
+    if (signature === apnsLoaded) return;
+    apnsLoaded = signature;
+    push.apns?.close?.();
+    push.apns = null;
+    if (!signature) return;
+    try { push.apns = new Apns({ key, keyId, teamId, topic: cfg.apnsTopic }); activity({ type: "settings", text: `notifiche iOS attive (APNs ${keyId})` }); }
+    catch (error) { activity({ type: "error", text: `notifiche iOS: chiave APNs non valida (${error.message})` }); }
+  };
+  push.loadApns();
+  const voiceCalls = new VoiceCalls({
+    store, bots, llm, fish, voice, log: activity, emit: live, language: (agent) => agent.voiceLanguage || store.settings.language || "it",
+    // In a call the agent knows what it knows in writing, and every call is written down in a thread of its own.
+    context: (agent, options) => brain.callContext(agent, options),
+    transcript: {
+      open: (options) => orchestrator.callTranscript(options),
+      write: (channelId, lines, options) => orchestrator.writeTranscript(channelId, lines, options),
+      // The thread an agent was called from reads the call as it goes, without it being posted there.
+      mirror: (channelIds, lines, options) => orchestrator.mirrorCall(channelIds, lines, options),
+    },
+    // The thread the agent was called from is in its voice prompt: the call continues what was written there.
+    origin: (agent, channelId, options) => brain.callOrigin(agent, channelId, options),
+  });
   voiceCalls.refreshKey = fishFromVault;
   orchestrator.callVoice = voiceCalls;
   brain.voiceCalls = voiceCalls;
@@ -237,7 +311,6 @@ export function startCora(overrides = {}) {
     store, boxes, apiBase: cfg.githubApi, webBase: cfg.githubWeb, keyFor: tokenFor, storeSecret, sessionKey: cfg.sessionKey, instanceUrl, log: activity,
   });
   brain.github = github;
-  github.start();
   const librarian = new Librarian({
     brain: companyBrain, store, llm, log: activity, traces, timezone: cfg.timezone, knowledge,
     channelLabel: (id) => brain.channelLabel(id),
@@ -245,20 +318,24 @@ export function startCora(overrides = {}) {
     messageOwner: (text, ownerId) => ownerId ? orchestrator.messagePerson(text, knowledge.contactFor(ownerId)) : orchestrator.messageOwner(text),
     reviewUrl: () => (instanceUrl ? `${instanceUrl}/#/brain/revisione` : ""),
   });
-  const scheduler = new Scheduler({ store, orchestrator, brain, librarian, companyBrain: knowledge.ownerMemory ? { enabled: companyBrain.enabled, exportAll: () => knowledge.exportAll() } : companyBrain, artifacts, backups: join(cfg.home, "backups"), timezone: cfg.timezone, tickMs: cfg.schedulerTickMs, log: activity });
+  const storage = new StorageMaintenance({ store, home: cfg.home, timezone: cfg.timezone, docker: cfg.docker, boxes, brainEnabled: () => companyBrain.enabled, log: activity });
+  const scheduler = new Scheduler({ storage, store, orchestrator, brain, librarian, companyBrain: knowledge.ownerMemory ? { enabled: companyBrain.enabled, exportAll: () => knowledge.exportAll() } : companyBrain, artifacts, backups: join(cfg.home, "backups"), timezone: cfg.timezone, tickMs: cfg.schedulerTickMs, log: activity });
   companyBrain.onNote = () => librarian.requestRun({ reason: "memoria" });
   // Cora's own app on Slack keeps its name and wears Cora's mark, served by this instance.
   const syncMainSlackApp = (options) => slackApps.sync({ key: "main", botToken: slack.botToken, name: "Cora", iconUrl: instanceUrl ? `${instanceUrl}/assets/icon-512.png` : "" }, options);
   const agentTransfer = new AgentTransfer({ store, knowledge, companyBrain, vault, keyConnectors, activity, timezone: cfg.timezone, allowLocal: cfg.agentImportAllowLocal === true });
-  web = createWeb({ config: { ...cfg, filesDir }, store, subscriptions, discord, telegram, slack, channels, boxes, llm, orchestrator, brain, bots, tgBots, skBots, activity, storeSecret, traces, push, voice, companyBrain, librarian, slackApps, syncMainSlackApp, artifacts, vault, credentials, github, mailDomains, email, googleConnector, keyConnectors, knowledge, agentTransfer, voiceCalls, harnessUpdates });
+  web = createWeb({ storage, config: { ...cfg, filesDir }, store, subscriptions, discord, telegram, slack, channels, boxes, llm, orchestrator, brain, bots, tgBots, skBots, activity, storeSecret, traces, push, voice, companyBrain, librarian, slackApps, syncMainSlackApp, artifacts, vault, credentials, github, mailDomains, email, googleConnector, keyConnectors, knowledge, agentTransfer, voiceCalls, harnessUpdates, serverUpdates, skills, meet });
 
   discord.on("message", (message) => {
+    // An agent already receives guild messages on its own gateway.
+    if (!listenerToken) return;
     orchestrator.onMessage(message).catch((error) => activity({ type: "error", channelId: message.channel_id, text: error.message }));
   });
   discord.on("interaction", (interaction) => {
     orchestrator.onInteraction(interaction).catch((error) => activity({ type: "error", channelId: interaction.channel_id, text: `pulsante: ${error.message}` }));
   });
   discord.on("status", (status) => web.broadcast({ type: "discord", state: status.state, error: status.error }));
+  logTransitions(discord, activity, { type: "discord", label: "Discord" });
   discord.on("warning", (text) => activity({ type: "warning", text }));
   // Long tasks a restart cut short start again once: when Discord is up, or after a while if Cora lives elsewhere.
   let resumed = false;
@@ -270,22 +347,33 @@ export function startCora(overrides = {}) {
     const ids = orchestrator.resumeInterrupted();
     if (ids.length) activity({ type: "settings", text: `riprendo ${ids.length} lavori interrotti dal riavvio` });
   };
-  const resumeFallback = setTimeout(resume, 20000);
-  discord.on("ready", () => {
+  let resumeFallback = null;
+  // Give the gateway a moment to deliver the servers' channels, then answer what was missed.
+  const catchUpSoon = () => {
     if (stopping) return;
-    activity({ type: "discord", text: `connesso come ${discord.user?.username}` });
-    // Give the gateway a moment to deliver the servers' channels, then answer what was missed.
     clearTimeout(catchUpTimer);
     catchUpTimer = setTimeout(() => {
       if (stopping) return;
       orchestrator.catchUp().catch((error) => activity({ type: "error", text: `recupero messaggi: ${error.message}` }));
       resume();
     }, 3000);
+  };
+  // An agent's bot or app that had to start a new session missed what was written meanwhile.
+  bots.onReconnect = catchUpSoon;
+  skBots.onReconnect = catchUpSoon;
+  discord.on("ready", () => {
+    if (stopping) return;
+    activity({ type: "discord", text: `connesso come ${discord.user?.username}` });
+    catchUpSoon();
   });
   slack.on("message", (event) => {
     orchestrator.onSlackMessage(event).catch((error) => activity({ type: "error", text: `slack: ${error.message}` }));
   });
+  slack.on("interactive", (payload) => {
+    orchestrator.onSlackChoice(payload).catch((error) => activity({ type: "error", text: `pulsante Slack: ${error.message}` }));
+  });
   slack.on("status", (status) => web.broadcast({ type: "slack", state: status.state, error: status.error }));
+  logTransitions(slack, activity, { type: "slack", label: "Slack" });
   const publishSlackChannels = () => {
     if (stopping) return;
     channels.adoptSlackChannels();
@@ -299,15 +387,13 @@ export function startCora(overrides = {}) {
     if (slack.team?.id && slack.team.id !== store.settings.slackTeamId) store.updateSettings({ slackTeamId: slack.team.id });
     slack.listChannels().catch(() => {});
     syncMainSlackApp().catch(() => {});
-    clearTimeout(catchUpTimer);
-    catchUpTimer = setTimeout(() => {
-      if (stopping) return;
-      orchestrator.catchUp().catch((error) => activity({ type: "error", text: `recupero messaggi: ${error.message}` }));
-      resume();
-    }, 3000);
+    catchUpSoon();
   });
   telegram.on("message", (message) => {
     orchestrator.onTelegramMessage(message).catch((error) => activity({ type: "error", text: `telegram: ${error.message}` }));
+  });
+  telegram.on("callback", (query) => {
+    orchestrator.onTelegramChoice(query).catch((error) => activity({ type: "error", text: `pulsante Telegram: ${error.message}` }));
   });
   telegram.on("status", (status) => web.broadcast({ type: "telegram", state: status.state, error: status.error }));
   telegram.on("ready", () => activity({ type: "telegram", text: `connesso come @${telegram.user?.username}` }));
@@ -318,6 +404,9 @@ export function startCora(overrides = {}) {
   // Agents' own bots listen as well: their private chats, and groups the main bot is not in.
   tgBots.onMessage = (agentId, message) => {
     orchestrator.onTelegramMessage(message, agentId).catch((error) => activity({ type: "error", agentId, text: `telegram: ${error.message}` }));
+  };
+  tgBots.onCallback = (agentId, query) => {
+    orchestrator.onTelegramChoice(query, agentId).catch((error) => activity({ type: "error", agentId, text: `pulsante Telegram: ${error.message}` }));
   };
   tgBots.onChat = (info) => {
     if (info.type === "private" || JSON.stringify(telegram.chats.get(info.id)) === JSON.stringify(info)) return;
@@ -333,7 +422,19 @@ export function startCora(overrides = {}) {
   });
 
   const ready = Promise.all([bridge.start(), (store.settings.useResidentSubscriptions ? subscriptions.discoverResidents() : Promise.resolve()).then(() => subscriptions.consolidate())]).then(() => new Promise((resolve) => web.server.listen(cfg.port, cfg.host, resolve)));
-  ready.then(() => {
+  let activationTimer = null;
+  let updateActivityTimer = null;
+  const activate = () => {
+    if (stopping) return;
+    if (serverUpdates.probation()) {
+      activationTimer = setTimeout(activate, 250);
+      return;
+    }
+    const reportUpdate = () => serverUpdates.recordResult(store, activity);
+    reportUpdate();
+    updateActivityTimer = setInterval(reportUpdate, 5000).unref();
+    resumeFallback = setTimeout(resume, 20000);
+    github.start();
     if (overrides.subscriptionUsageIntervalMs !== 0) subscriptions.usage.start(overrides.subscriptionUsageIntervalMs);
     console.log(`> cora on http://${cfg.host}:${web.server.address().port}`);
     if (!cfg.adminPassword) console.error("! CORA_ADMIN_PASSWORD is not set: the panel refuses every login");
@@ -358,6 +459,8 @@ export function startCora(overrides = {}) {
     scheduler.start();
     // Never under the test runner: a check there would upgrade the developer's own CLIs.
     if (cfg.harnessAutoUpdate !== false && !process.env.NODE_TEST_CONTEXT) harnessUpdates.start();
+    meet.resume();
+    meet.startCalendar();
     email.start();
     googleConnector.start();
     if (cfg.startBoxes !== false) {
@@ -365,17 +468,24 @@ export function startCora(overrides = {}) {
         if (agent.enabled && agent.tools) boxes.ensure(agent, { upgrade: true }).catch((error) => activity({ type: "error", agentId: agent.id, text: `desktop: ${error.message}` }));
       }
     }
-  });
+  };
+  ready.then(activate);
 
   let botTimer = null;
   let slackCatalogTimer = null;
   const stop = async () => {
     stopping = true;
     clearTimeout(catchUpTimer);
+    clearTimeout(activationTimer);
+    clearInterval(updateActivityTimer);
     clearTimeout(resumeFallback);
     clearInterval(botTimer);
     clearInterval(slackCatalogTimer);
+    meet.stop();
+    meet.stopCalendar();
     scheduler.stop();
+    await storage.pending;
+    await storage.desktopCache.queue;
     harnessUpdates.stop();
     github.stop();
     await email.stop();
@@ -395,10 +505,11 @@ export function startCora(overrides = {}) {
     web.server.closeAllConnections?.();
     await closed;
     await bridge.stop();
+    await traces.exporter?.shutdown();
     await companyBrain.close();
     store.close();
   };
-  return { ready, stop, store, agentTransfer, subscriptions, discord, telegram, slack, channels, orchestrator, scheduler, brain, boxes, llm, bridge, bots, tgBots, skBots, traces, push, voice, companyBrain, librarian, artifacts, vault, github, mailDomains, email, googleConnector, keyConnectors, knowledge, harnessUpdates, server: web.server };
+  return { ready, stop, store, agentTransfer, subscriptions, discord, telegram, slack, channels, orchestrator, scheduler, brain, boxes, llm, bridge, bots, tgBots, skBots, traces, push, voice, companyBrain, librarian, artifacts, vault, github, mailDomains, email, googleConnector, keyConnectors, knowledge, harnessUpdates, skills, meet, server: web.server };
 }
 
 const isMain = (() => {

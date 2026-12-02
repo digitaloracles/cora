@@ -243,6 +243,11 @@ test("a share can be public, or open with a password; addresses are lowercase ho
   assert.equal(form.status, 200);
   assert.match(form.body, /<input id="password" name="password" type="password"/);
   assert.match(form.headers["content-security-policy"], /form-action 'self'/);
+  assert.match(form.body, /--bg:#fbfaf6/, "the password page wears the panel's Cora theme: paper");
+  assert.match(form.body, /--accent:#264cd6/, "and the cobalt action color");
+  assert.match(form.body, /<svg class="mark"[^>]*viewBox="0 0 120 120"/, "with the halftone planet as its mark");
+  assert.doesNotMatch(form.body, /#f2a93b|#050505|DM Mono/i, "nothing left of the old night-and-amber look");
+  assert.match(form.headers["content-security-policy"], /font-src 'self'/, "its fonts come from the share host itself");
   const post = (password, headers = { "sec-fetch-site": "same-origin" }) => hit(port, HOST, "/_cora/password?next=%2Fabout", {
     method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", ...headers }, body: new URLSearchParams({ password }).toString() });
   assert.equal((await post("fixture-door-1", { "sec-fetch-site": "cross-site" })).status, 403, "another site cannot post the form");
@@ -285,7 +290,7 @@ test("a share can be public, or open with a password; addresses are lowercase ho
   assert.equal(giulia.response.status, 302, "an address is the same address in capitals");
 });
 
-test("files uploaded from the panel land where the person is: a reviewer publishes them, anyone else proposes", async (t) => {
+test("files uploaded from the panel land where the person is and go on air at once for anyone who may write there, reviewer or not", async (t) => {
   const { app, base, cookie, call, agent, put, owner } = await fixture(t);
   put("site/index.html", "<h1>Home</h1>");
   const pushed = await app.artifacts.push({ agent, folder: "caricati", path: "/home/agent/work/site", message: "sito", requester: { kind: "owner", id: "1", name: "Owner" }, create: { description: "Caricati dal pannello", kind: "site" } });
@@ -340,7 +345,9 @@ test("files uploaded from the panel land where the person is: a reviewer publish
   const theirs = await fetch(`${base}/api/artifacts/folders/${folderId}/upload`, { method: "POST", headers: { Cookie: member, "X-Cora": "1", "Content-Type": "application/json" }, body: JSON.stringify({ files: [{ path: "bozza.html", sha: draft.sha }] }) });
   const proposal = await theirs.json();
   assert.equal(theirs.status, 201);
-  assert.equal(proposal.commit.status, "proposed", "someone who does not review the folder proposes, like an agent");
+  assert.equal(proposal.commit.status, "published", "a person who may write to the folder publishes without being one of its reviewers");
+  assert.equal(app.artifacts.canReview(app.store.artifactFolder(folderId), app.store.panelUser("ac_member")), false);
+  assert.ok((await call(`/api/artifacts/folders/${folderId}`)).data.tree.some((file) => file.path === "bozza.html"), "and it is served at once");
   const owners = await (await blob("<p>solo del proprietario</p>")).json();
   const lifted = await fetch(`${base}/api/artifacts/folders/${folderId}/upload`, { method: "POST", headers: { Cookie: member, "X-Cora": "1", "Content-Type": "application/json" }, body: JSON.stringify({ files: [{ path: "preso.html", sha: owners.sha }] }) });
   assert.equal(lifted.status, 409, "what another person uploaded and never placed stays theirs");
@@ -375,6 +382,12 @@ test("a folder of files opens like a drive: cards, search, a page per file, a zi
   const mark = await hit(port, HOST, "/_cora/icon.svg");
   assert.equal(mark.headers["content-type"], "image/svg+xml", "the tab shows Cora's mark");
   assert.match(mark.body, /^<svg /);
+  for (const font of ["/_cora/fonts/unbounded-600.woff2", "/_cora/fonts/schibsted-grotesk.woff2"]) {
+    const served = await hit(port, HOST, font);
+    assert.equal(served.status, 200, `${font} is served to anyone, like the mark`);
+    assert.equal(served.headers["content-type"], "font/woff2");
+  }
+  assert.doesNotMatch(home.body, /fonts\.googleapis|fonts\.gstatic/, "a shared folder loads nothing from elsewhere");
   assert.doesNotMatch(home.body, /<script>alert/);
   const found = await get("/?q=NOTA");
   assert.match(found.body, /Risultati per «NOTA»/);
@@ -663,7 +676,7 @@ test("an agent shares a folder itself when a person asks it, at any level and wi
   assert.match(notices.at(-1).text, /Richiesta di un link per \*\*progetti\/design\*\* \(da-routine\) da Nico/);
 });
 
-test("from the panel a file or a whole subfolder comes out as a commit: a reviewer's goes on air, anyone else's is proposed", async (t) => {
+test("from the panel a file or a whole subfolder comes out as a commit that goes on air for anyone who may write there", async (t) => {
   const { app, base, call, agent, put, owner } = await fixture(t);
   put("site/index.html", "<h1>Home</h1>");
   put("site/landing/index.html", "<h1>Landing</h1>");
@@ -691,8 +704,8 @@ test("from the panel a file or a whole subfolder comes out as a commit: a review
   const theirs = await fetch(`${base}/api/artifacts/folders/${folderId}/remove`, { method: "POST", headers: { Cookie: member, "X-Cora": "1", "Content-Type": "application/json" }, body: JSON.stringify({ paths: ["index.html"] }) });
   const proposal = await theirs.json();
   assert.equal(theirs.status, 201);
-  assert.equal(proposal.commit.status, "proposed", "someone who does not review the folder only proposes it");
-  assert.deepEqual((await call(`/api/artifacts/folders/${folderId}`)).data.tree.map((file) => file.path), ["index.html"], "and nothing goes until it is approved");
+  assert.equal(proposal.commit.status, "published", "a person who may write there removes it without a reviewer");
+  assert.deepEqual((await call(`/api/artifacts/folders/${folderId}`)).data.tree.map((file) => file.path), [], "and it is gone at once");
 });
 
 test("an agent sets who may push to a folder for the person asking; publishing without review only on the owner's word", async (t) => {
@@ -752,6 +765,39 @@ test("a reviewer can ignore a proposal that is no longer needed: out of the revi
   assert.equal(again.status, 409);
   assert.match(again.data.error, /già ignorato/);
   assert.equal((await call(`/api/artifacts/commits/${first.commit.id}/review`, { method: "POST", body: { decision: "nope" } })).status, 400);
+});
+
+test("Ignora tutti sets aside every proposal the reviewer saw, and only those", async (t) => {
+  const { app, call, agent, put, owner } = await fixture(t);
+  const boss = { kind: "owner", id: "1", name: "Owner" };
+  put("a/index.html", "<h1>a</h1>");
+  put("b/index.html", "<h1>b</h1>");
+  const a1 = await app.artifacts.push({ agent, folder: "progetti/a", path: "/home/agent/work/a", message: "a1", requester: boss, create: { description: "A" } });
+  const b1 = await app.artifacts.push({ agent, folder: "progetti/b", path: "/home/agent/work/b", message: "b1", requester: boss, create: { description: "B" } });
+  put("c/index.html", "<h1>c</h1>");
+  const a2 = await app.artifacts.push({ agent, folder: "progetti/c", path: "/home/agent/work/c", message: "c1", requester: boss, create: { description: "C" } });
+  const notices = [];
+  app.artifacts.notice = (channelId, text) => notices.push(text);
+  const shown = (await call("/api/artifacts")).data.reviews.map((commit) => commit.id);
+  assert.deepEqual(shown.sort(), [a1.commit.id, b1.commit.id, a2.commit.id].sort());
+
+  put("d/index.html", "<h1>d, arrivato dopo</h1>");
+  const late = await app.artifacts.push({ agent, folder: "progetti/d", path: "/home/agent/work/d", message: "d1", requester: boss, create: { description: "D" } });
+  assert.equal((await call("/api/artifacts/reviews/ignore", { method: "POST", body: { ids: [] } })).status, 400);
+
+  const done = await call("/api/artifacts/reviews/ignore", { method: "POST", body: { ids: [...shown, "ac_000000000000"] } });
+  assert.equal(done.status, 200);
+  assert.deepEqual(done.data.ignored.sort(), shown.sort());
+  assert.deepEqual(done.data.skipped.map((item) => item.id), ["ac_000000000000"]);
+  assert.equal(done.data.left, 1, "the commit pushed after the list was drawn still waits");
+  assert.deepEqual((await call("/api/artifacts")).data.reviews.map((commit) => commit.id), [late.commit.id]);
+  for (const id of shown) assert.equal(app.store.artifactCommit(id).status, "ignored", "kept in the history as ignored");
+  assert.equal(app.store.artifactFolder(a1.folder.id).head || "", "", "nothing goes on air");
+  assert.deepEqual(notices, [], "nobody is told");
+
+  const twice = await call("/api/artifacts/reviews/ignore", { method: "POST", body: { ids: shown } });
+  assert.deepEqual([twice.data.ignored.length, twice.data.skipped.length], [0, 3], "a second click changes nothing");
+  void owner;
 });
 
 test("a space on its own address has shares too: the cloud calls it by that address, with the share's host signed", async (t) => {

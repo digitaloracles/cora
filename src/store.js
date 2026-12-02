@@ -11,6 +11,8 @@ import { HARNESSES, PI_SERVICES, SUBSCRIPTION_PROVIDERS, isSubscriptionProvider,
 import { modelKeyBackend } from "./hermes-keys.js";
 import { VOICE_LANGUAGES } from "./voice.js";
 import { aggregateMeters } from "./usage.js";
+import { ThreadPlans } from "./thread-plans.js";
+import { EFFORTS } from "./reasoning.js";
 
 export const SHARED = "_shared";
 export const CONTEXT_LIMITS = { fileChars: 30000, totalChars: 60000, files: 20 };
@@ -31,6 +33,7 @@ const DEFAULT_SETTINGS = {
   guildIds: [],
   ownerIds: [],
   conversationIdleMinutes: 30,
+  conversationReleaseHours: 24,
   maxRepliesPerRound: 2,
   historySize: 30,
   defaultModel: "ollama/deepseek-v4.1-flash",
@@ -115,7 +118,7 @@ const AGENT_DEFAULTS = {
   think: false,
   effort: "",
 };
-const EFFORTS = ["", "low", "medium", "high"];
+
 /** How an agent speaks of itself, and the voice it gets; empty means not said. */
 export const GENDERS = ["male", "female", "neutral"];
 
@@ -236,7 +239,7 @@ CREATE TABLE IF NOT EXISTS vault_requests (token_hash TEXT PRIMARY KEY, status T
 CREATE TABLE IF NOT EXISTS vault_sends (token_hash TEXT PRIMARY KEY, id TEXT NOT NULL UNIQUE, status TEXT NOT NULL, expires_at INTEGER NOT NULL, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS vault_events (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, data TEXT NOT NULL);
 `;
-const TRACES_KEPT_PER_AGENT = 300;
+export const TRACES_KEPT_PER_AGENT = 300;
 
 export class ValidationError extends Error {
   constructor(message) {
@@ -253,6 +256,14 @@ function clampNumber(value, min, max, fallback) {
   const number = Number(value);
   if (!Number.isFinite(number)) return fallback;
   return Math.min(max, Math.max(min, number));
+}
+
+/** How fast a voice speaks in a call (0.5–2, 1 natural); null leaves it to the next level down. */
+export function cleanVoiceSpeed(value) {
+  if (value === null || value === undefined || value === "") return null;
+  const number = Number(value);
+  if (!Number.isFinite(number) || number < 0.5 || number > 2) return null;
+  return Math.round(number * 100) / 100;
 }
 
 function cleanIds(value, pattern = /^\d{5,25}$/) {
@@ -329,6 +340,8 @@ export function sanitizeAgent(input, previous = {}, { avatarBase = "" } = {}) {
     model: checkModel(merged.model),
     subscriptionId: cleanText(merged.subscriptionId, 80).trim(),
     credentialId: /^key_[a-f0-9]{12}$/.test(String(merged.credentialId || "")) ? String(merged.credentialId) : "",
+    // Who takes over, in order, when its own model hits a limit or fails: any harness, any account.
+    fallbacks: cleanBrainBackups(merged.fallbacks, AGENT_FALLBACKS),
     ownerId: owners[0] || "",
     ownerIds: owners,
     coOwnerIds: [...new Set((Array.isArray(merged.coOwnerIds) ? merged.coOwnerIds : []).map(id => cleanText(id, 160).trim()).filter(id => id && id !== merged.brainOwnerId))].slice(0, 20),
@@ -349,6 +362,9 @@ export function sanitizeAgent(input, previous = {}, { avatarBase = "" } = {}) {
     gender: GENDERS.includes(merged.gender) ? merged.gender : "",
     voice: cleanText(merged.voice, 40).replace(/[^\w .-]/g, "").trim(),
     voiceLanguage: VOICE_LANGUAGES.includes(merged.voiceLanguage) ? merged.voiceLanguage : "",
+    voiceSpeed: cleanVoiceSpeed(merged.voiceSpeed),
+    // The language its instructions are written in (src/prompt-lang.js); empty means the instance's language.
+    language: ["it", "en", "es", "de"].includes(merged.language) ? merged.language : "",
     lastSleepAt: previous.lastSleepAt || null,
     sshPort: previous.sshPort || null,
     createdAt: previous.createdAt || new Date().toISOString(),
@@ -356,6 +372,8 @@ export function sanitizeAgent(input, previous = {}, { avatarBase = "" } = {}) {
   };
   // A model with no key of its own does not keep one hanging off it.
   if (!modelKeyBackend(agent.model)) agent.credentialId = "";
+  const own = `${agent.model}|${agent.subscriptionId}|${agent.credentialId}`;
+  agent.fallbacks = agent.fallbacks.filter((entry) => `${entry.model}|${entry.subscriptionId}|${entry.credentialId}` !== own);
   return { ...agent, ...avatarFields(agent, avatarBase) };
 }
 
@@ -366,6 +384,7 @@ const AGENT_ID = /^ag_[0-9a-f]{12}$/;
 const SUBSCRIPTION_ID = /^sub_[a-f0-9]{12}$/;
 const CREDENTIAL_ID = /^key_[a-f0-9]{12}$/;
 const BRAIN_BACKUPS = 3;
+const AGENT_FALLBACKS = 4;
 
 function cleanAccountId(value, pattern) {
   const id = String(value || "").trim();
@@ -373,7 +392,7 @@ function cleanAccountId(value, pattern) {
 }
 
 /** The librarian's backup models, in the order they are tried; an entry without a model is dropped. */
-function cleanBrainBackups(list) {
+function cleanBrainBackups(list, limit = BRAIN_BACKUPS) {
   const seen = new Set();
   const backups = [];
   for (const entry of Array.isArray(list) ? list : []) {
@@ -384,7 +403,7 @@ function cleanBrainBackups(list) {
     if (seen.has(key)) continue;
     seen.add(key);
     backups.push(backup);
-    if (backups.length === BRAIN_BACKUPS) break;
+    if (backups.length === limit) break;
   }
   return backups;
 }
@@ -413,13 +432,13 @@ export function decisionChain(settings) {
 }
 
 /**
- * The models an agent's reply is tried on: its own first, then the space's backups
- * (the brain's, then the decision maker's), each model and account once.
+ * The models an agent's reply is tried on: its own first, then its own fallbacks, then the
+ * space's backups (the brain's, then the decision maker's), each model and account once.
  */
 export function replyChain(settings, agent) {
   const own = { model: agent?.model || settings.defaultModel || "", subscriptionId: agent?.subscriptionId || "", credentialId: agent?.credentialId || "", own: true };
   const seen = new Set();
-  return [own, ...(settings.brainBackups || []), ...(settings.decisionBackups || [])].filter((entry) => {
+  return [own, ...(agent?.fallbacks || []), ...(settings.brainBackups || []), ...(settings.decisionBackups || [])].filter((entry) => {
     const key = `${entry.model}|${entry.subscriptionId || ""}|${entry.credentialId || ""}`;
     if (!entry.model || seen.has(key)) return false;
     seen.add(key);
@@ -450,12 +469,22 @@ function cleanIdleMinutes(value) {
   return value;
 }
 
+function cleanReleaseHours(value) {
+  if (value === null) return null;
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1 || value > Math.floor(Number.MAX_SAFE_INTEGER / 3600000)) {
+    throw new ValidationError("Inserisci un numero intero di ore, almeno 1, oppure scegli ∞ Ascolto senza scadenza.");
+  }
+  return value;
+}
+
 export function sanitizeSettings(input, previous = DEFAULT_SETTINGS) {
   const merged = { ...DEFAULT_SETTINGS, ...previous, ...input };
   return {
     guildIds: cleanIds(merged.guildIds),
     ownerIds: cleanIds(merged.ownerIds),
+    voiceSpeed: cleanVoiceSpeed(merged.voiceSpeed),
     conversationIdleMinutes: cleanIdleMinutes(merged.conversationIdleMinutes),
+    conversationReleaseHours: cleanReleaseHours(merged.conversationReleaseHours),
     maxRepliesPerRound: Math.round(clampNumber(merged.maxRepliesPerRound, 1, 6, 2)),
     historySize: Math.round(clampNumber(merged.historySize, 5, 100, 30)),
     defaultModel: checkModel(merged.defaultModel) || DEFAULT_SETTINGS.defaultModel,
@@ -480,7 +509,7 @@ export function sanitizeSettings(input, previous = DEFAULT_SETTINGS) {
       label: cleanText(host?.label, 60).trim(),
       gpu: cleanText(host?.gpu, 80).trim(),
     })).filter((host) => host.url),
-    language: ["it", "en"].includes(merged.language) ? merged.language : "it",
+    language: ["it", "en", "es", "de"].includes(merged.language) ? merged.language : "it",
     noticeChannel: cleanText(merged.noticeChannel, 100).trim().replace(/^#/, ""),
     sshKeys: plainKeys(Array.isArray(merged.sshKeys) ? merged.sshKeys.join("\n") : merged.sshKeys).slice(0, 30),
     permissions: cleanPermissions(merged.permissions),
@@ -602,7 +631,7 @@ function traceRow(row, full) {
     output: full ? row.output : row.output.slice(0, 240),
     error: row.error,
   };
-  if (full) Object.assign(trace, { system: row.system || "", prompt: row.prompt, steps: JSON.parse(row.steps) });
+  if (full) Object.assign(trace, { system: row.system || "", prompt: row.prompt, steps: JSON.parse(row.steps), requestOrigin: row.request_origin ? JSON.parse(row.request_origin) : null });
   return trace;
 }
 
@@ -616,6 +645,7 @@ export class Store {
     this.db = new DatabaseSync(this.path);
     try { chmodSync(this.path, 0o600); } catch {}
     this.db.exec(SCHEMA);
+    this.plans = new ThreadPlans(this.db);
     this.db.exec(`CREATE TABLE IF NOT EXISTS thread_sessions (
   id TEXT PRIMARY KEY,
   agent_id TEXT NOT NULL,
@@ -644,6 +674,7 @@ CREATE INDEX IF NOT EXISTS thread_sessions_channel ON thread_sessions(channel_id
       try { this.db.exec(`ALTER TABLE traces ADD COLUMN ${column} INTEGER NOT NULL DEFAULT 0`); } catch {}
     }
     try { this.db.exec("ALTER TABLE traces ADD COLUMN meter TEXT"); } catch {}
+    try { this.db.exec("ALTER TABLE traces ADD COLUMN request_origin TEXT"); } catch {}
     // The goal a task worked toward: the column is new, so older traces get it back from their "Obiettivo" notes.
     try {
       this.db.exec("ALTER TABLE traces ADD COLUMN goal TEXT NOT NULL DEFAULT ''");
@@ -1019,6 +1050,25 @@ CREATE INDEX IF NOT EXISTS thread_sessions_channel ON thread_sessions(channel_id
     if (!record || record.provider !== backend) throw new ValidationError("chiave incompatibile con il modello");
   }
 
+  /** Each fallback names an account of its own harness, or none (the server's); it may be signed out now and in later. */
+  checkAgentFallbacks(agent, previous = {}) {
+    const before = new Set((previous.fallbacks || []).map((entry) => `${entry.model}|${entry.subscriptionId}|${entry.credentialId}`));
+    agent.fallbacks.forEach((entry, index) => {
+      if (before.has(`${entry.model}|${entry.subscriptionId}|${entry.credentialId}`)) return;
+      const problem = (text) => new ValidationError(`riserva ${index + 1}: ${text}`);
+      const provider = subscriptionProviderOf(entry.model) || entry.model.split("/")[0];
+      if (entry.subscriptionId) {
+        const subscription = this.subscription(entry.subscriptionId);
+        if (!subscription || subscription.provider !== provider || (subscription.resident && !this.settings.useResidentSubscriptions)) throw problem("account incompatibile con il modello");
+        if (provider === "pi" && subscription.service !== entry.model.split("/")[1]) throw problem("account incompatibile con il modello");
+      }
+      if (entry.credentialId) {
+        const record = this.credential(entry.credentialId);
+        if (!record || record.provider !== modelKeyBackend(entry.model)) throw problem("chiave incompatibile con il modello");
+      }
+    });
+  }
+
   checkAgentSubscription(agent, { unchanged = false } = {}) {
     const model = agent.model || this.settings.defaultModel;
     const provider = subscriptionProviderOf(model) || model.split("/")[0];
@@ -1094,6 +1144,7 @@ CREATE INDEX IF NOT EXISTS thread_sessions_channel ON thread_sessions(channel_id
     if (agent.core) this.assertContentWriteAllowed();
     this.checkAgentSubscription(agent);
     this.checkAgentCredential(agent);
+    this.checkAgentFallbacks(agent);
     if (this.cachedAgents.some((other) => other.name.toLowerCase() === agent.name.toLowerCase())) {
       throw new ValidationError("an agent with this name already exists");
     }
@@ -1110,6 +1161,7 @@ CREATE INDEX IF NOT EXISTS thread_sessions_channel ON thread_sessions(channel_id
     if (agent.core !== previous.core) this.assertContentWriteAllowed();
     this.checkAgentSubscription(agent, { unchanged: (agent.subscriptionId || "") === (previous.subscriptionId || "") && (agent.model || this.settings.defaultModel).split("/")[0] === (previous.model || this.settings.defaultModel).split("/")[0] });
     this.checkAgentCredential(agent);
+    this.checkAgentFallbacks(agent, previous);
     if (this.cachedAgents.some((other) => other.id !== id && other.name.toLowerCase() === agent.name.toLowerCase())) {
       throw new ValidationError("an agent with this name already exists");
     }
@@ -1266,12 +1318,26 @@ CREATE INDEX IF NOT EXISTS thread_sessions_channel ON thread_sessions(channel_id
     if (item.voiceOnly) meta.voiceOnly = true;
     if (item.replyMode) meta.replyMode = item.replyMode;
     if (item.spokenIn) meta.spokenIn = item.spokenIn;
+    if (item.call?.id) meta.call = { id: String(item.call.id), name: String(item.call.name || "") };
     this.stmt("INSERT OR IGNORE INTO messages(id, channel_id, at, author_id, author_name, kind, agent_id, content, meta) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)")
       .run(String(item.id), String(channelId), Number(item.at) || Date.now(), item.authorId || null, String(item.authorName || "?"), String(item.kind || "human"), item.agentId || null, cleanText(item.content, 4000), Object.keys(meta).length ? JSON.stringify(meta) : null);
   }
 
   hasMessage(id) {
     return Boolean(this.stmt("SELECT 1 FROM messages WHERE id = ?").get(String(id)));
+  }
+
+  archivedMessage(channelId, id) {
+    const row = this.stmt("SELECT * FROM messages WHERE id = ? AND channel_id = ?").get(String(id), String(channelId));
+    return row ? messageRow(row) : null;
+  }
+
+  /** When a person (not an agent) last wrote in each of these channels, in ms. */
+  lastPersonMessages(channelIds) {
+    const ids = [...new Set(channelIds.map(String))];
+    if (!ids.length) return new Map();
+    const rows = this.db.prepare(`SELECT channel_id, MAX(at) AS last FROM messages WHERE channel_id IN (${ids.map(() => "?").join(",")}) AND kind IN ('owner', 'human') GROUP BY channel_id`).all(...ids);
+    return new Map(rows.map((row) => [row.channel_id, row.last]));
   }
 
   /** The last messages of one channel, oldest first. */
@@ -1309,7 +1375,7 @@ CREATE INDEX IF NOT EXISTS thread_sessions_channel ON thread_sessions(channel_id
   }
 
   /** Everyone who wrote in a chat (not the panel), once per platform and person, newest first: who the owner can give permissions to. */
-  speakers(limit = 200, { channelIds = null, agentId = "" } = {}) {
+  speakers(limit = 200, { channelIds = null, agentId = "", transport = "" } = {}) {
     const scope = [], params = [];
     if (channelIds) {
       if (channelIds.length) { scope.push(`channel_id IN (${channelIds.map(() => "?").join(",")})`); params.push(...channelIds); }
@@ -1320,7 +1386,7 @@ CREATE INDEX IF NOT EXISTS thread_sessions_channel ON thread_sessions(channel_id
       author_id AS userId, author_name AS name, MAX(at) AS last, COUNT(*) AS messages FROM messages
       WHERE kind IN ('owner', 'human') AND author_id IS NOT NULL AND author_id != '' AND channel_id NOT LIKE 'web%'
       ${scope.length ? `AND (${scope.join(" OR ")})` : ""}
-      GROUP BY transport, author_id ORDER BY last DESC LIMIT ?`).all(...params, limit);
+      GROUP BY transport, author_id HAVING (? = '' OR transport = ?) ORDER BY last DESC LIMIT ?`).all(...params, transport, transport, limit);
   }
 
   hasAgentPermission(contact, agentId) {
@@ -1562,18 +1628,26 @@ CREATE INDEX IF NOT EXISTS thread_sessions_channel ON thread_sessions(channel_id
       systemHash = createHash("sha256").update(trace.system).digest("hex");
       this.stmt("INSERT OR IGNORE INTO trace_systems(hash, text) VALUES (?, ?)").run(systemHash, trace.system);
     }
-    this.stmt(`INSERT OR REPLACE INTO traces(id, agent_id, kind, channel_id, model, started_at, ended_at, status, step_count, tools, system_hash, prompt, steps, output, error, tokens_in, tokens_out, goal, meter)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+    this.stmt(`INSERT OR REPLACE INTO traces(id, agent_id, kind, channel_id, model, started_at, ended_at, status, step_count, tools, system_hash, prompt, steps, output, error, tokens_in, tokens_out, goal, meter, request_origin)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
       trace.id, trace.agentId, trace.kind, trace.channelId || null, trace.model || "", trace.startedAt, trace.endedAt || null, trace.status,
       trace.steps.length + (trace.dropped || 0), tools, systemHash, trace.prompt || "", JSON.stringify(trace.steps), trace.output || "", trace.error || "",
       Number(trace.tokensIn) || 0, Number(trace.tokensOut) || 0, String(trace.goal || "").slice(0, 600),
-      trace.meter ? JSON.stringify(trace.meter) : null,
+      trace.meter ? JSON.stringify(trace.meter) : null, trace.requestOrigin ? JSON.stringify(trace.requestOrigin) : null,
     );
     if (trace.status !== "running" && Math.random() < 0.05) this.pruneTraces(trace.agentId);
   }
 
+  /** Turns kept per agent from Settings › Pulizia e backup; 0 keeps every turn. */
+  tracesKept() {
+    const kept = this.value("storagePolicy", {})?.turns;
+    return Number.isInteger(kept) && kept >= 0 ? kept : TRACES_KEPT_PER_AGENT;
+  }
+
   pruneTraces(agentId) {
-    this.stmt("DELETE FROM traces WHERE agent_id = ? AND id NOT IN (SELECT id FROM traces WHERE agent_id = ? ORDER BY started_at DESC LIMIT ?)").run(agentId, agentId, TRACES_KEPT_PER_AGENT);
+    const kept = this.tracesKept();
+    if (kept === 0) return;
+    this.stmt("DELETE FROM traces WHERE agent_id = ? AND id NOT IN (SELECT id FROM traces WHERE agent_id = ? ORDER BY started_at DESC LIMIT ?)").run(agentId, agentId, kept);
     this.stmt("DELETE FROM trace_systems WHERE hash NOT IN (SELECT system_hash FROM traces WHERE system_hash IS NOT NULL)").run();
   }
 
@@ -1586,9 +1660,14 @@ CREATE INDEX IF NOT EXISTS thread_sessions_channel ON thread_sessions(channel_id
       .all(agentId, limit).map((row) => traceRow(row, false));
   }
 
-  latestHumanMessage(channelId) {
-    const row = this.stmt("SELECT * FROM messages WHERE channel_id = ? AND kind IN ('owner', 'human') ORDER BY at DESC LIMIT 1").get(String(channelId));
+  latestHumanMessage(channelId, before = Number.MAX_SAFE_INTEGER) {
+    const row = this.stmt("SELECT * FROM messages WHERE channel_id = ? AND kind IN ('owner', 'human') AND at <= ? ORDER BY at DESC LIMIT 1").get(String(channelId), before);
     return row ? messageRow(row) : null;
+  }
+
+  /** The latest human messages of one channel up to `before`, newest first. */
+  latestHumanMessages(channelId, before = Number.MAX_SAFE_INTEGER, limit = 20) {
+    return this.stmt("SELECT * FROM messages WHERE channel_id = ? AND kind IN ('owner', 'human') AND at <= ? ORDER BY at DESC LIMIT ?").all(String(channelId), before, limit).map(messageRow);
   }
 
   agentThreadTraces(agentId, channelId, since = 0, limit = 4) {
@@ -1655,8 +1734,8 @@ CREATE INDEX IF NOT EXISTS thread_sessions_channel ON thread_sessions(channel_id
   }
 
   threadParticipantIds(channelId) {
-    return this.stmt("SELECT agent_id FROM thread_sessions WHERE channel_id = ? UNION SELECT agent_id FROM traces WHERE channel_id = ?")
-      .all(String(channelId), String(channelId)).map((row) => row.agent_id);
+    return this.stmt("SELECT agent_id FROM thread_sessions WHERE channel_id = ? UNION SELECT agent_id FROM traces WHERE channel_id = ? UNION SELECT agent_id FROM thread_plans WHERE channel_id = ?")
+      .all(String(channelId), String(channelId), String(channelId)).map((row) => row.agent_id);
   }
 
   /** Every thread with its newest sessions (live ones always) and how many it had in all. */

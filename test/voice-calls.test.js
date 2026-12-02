@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { VoiceCalls, namedAgent, fishVoiceFor, agentVoice, spokenReply, splitWork, voiceGain, FISH_CATALOG, FISH_VOICES } from "../src/voice-calls.js";
+import { VoiceCalls, namedAgent, fishVoiceFor, agentVoice, sonioxVoiceFor, spokenReply, splitWork, voiceGain, FISH_CATALOG, FISH_VOICES } from "../src/voice-calls.js";
 import { Upsampler, toMono, peakOf } from "../src/discord-voice.js";
 
 const GUILD = "g1";
@@ -91,7 +91,7 @@ class FakeTts extends EventEmitter {
   abort() { this.aborted = true; }
 }
 
-function setup({ replies = {}, agentChain = 6, dispatch = null, listenGapMs, now } = {}) {
+function setup({ replies = {}, agentChain = 6, dispatch = null, listenGapMs, now, context = null, transcript = null, origin = null } = {}) {
   const people = [{ userId: SEB, name: "Seb", bot: false }];
   const members = () => [...people, ...[...calls.calls.values()].flatMap((call) => [...call.members.values()].map((member) => ({ userId: member.userId, name: member.agent.name, bot: true })))];
   const clients = { [radix.id]: fakeClient("bot-radix", members), [ada.id]: fakeClient("bot-ada", members) };
@@ -111,7 +111,7 @@ function setup({ replies = {}, agentChain = 6, dispatch = null, listenGapMs, now
   const calls = new VoiceCalls({
     store: { settings: { defaultModel: "ollama/fast" }, agents: () => [radix, ada] }, bots: { client: (id) => clients[id] || null }, llm, fish, agentChain, dispatch,
     log: (entry) => log.push(entry), makeLink: (options) => { const link = new FakeLink(options); links.push(link); return link; },
-    listenGapMs, now,
+    listenGapMs, now, context, transcript, origin,
   });
   return { calls, fish, llm, asked, links, log, people, clients };
 }
@@ -130,6 +130,56 @@ test("voice calls: an agent joins where the person asking is, and refuses what i
   off.fish.enabled = false;
   await assert.rejects(off.calls.join(radix, { channelId: VOICE }), /Fish Audio is not connected/);
   off.calls.stop();
+});
+
+test("voice calls: with Soniox connected agents speak through Soniox in distinct Italian voices, Fish only listens", async (t) => {
+  const { calls, fish, links, asked } = setup({ replies: { Ada: "Sto provando la voce nuova.", Radix: "PASS" } });
+  t.after(() => calls.stop());
+  const catalog = [
+    { id: "Marco", gender: "male", languages: ["it"] },
+    { id: "Riccardo", gender: "male", languages: ["it"] },
+    { id: "Massimo", gender: "male", languages: ["it"] },
+    { id: "Giulia", gender: "female", languages: ["it"] },
+    { id: "Grace", gender: "female", languages: ["en"] },
+  ];
+  const soniox = { enabled: true, ttss: [], voices: async () => catalog, openTts(options) { const tts = new FakeTts(options); this.ttss.push(tts); return tts; } };
+  calls.voice = soniox;
+  assert.equal(calls.speechProvider, "soniox");
+  await calls.join(radix, { channelId: VOICE });
+  await calls.join(ada, { channelId: VOICE });
+  links[0].emit("audio", SEB, speech16(8000));
+  await until(() => fish.stts.length === 1, "Seb's stream on Fish");
+  fish.stts[0].emit("committed", { text: "Ada, come suona adesso?", user_turn: true });
+  await until(() => soniox.ttss.length === 1, "Ada speaks on Soniox", 4000);
+  assert.equal(fish.ttss.length, 0, "Fish no longer speaks");
+  assert.equal(soniox.ttss[0].text, "Sto provando la voce nuova.");
+  assert.equal(soniox.ttss[0].options.voice, "Giulia", "a female agent takes the Italian female voice");
+  assert.equal(soniox.ttss[0].options.language, "it");
+  assert.equal(soniox.ttss[0].options.speed, 1.15, "Soniox speaks a little faster than natural, inside its range");
+  assert.equal(calls.calls.get(VOICE).members.get(radix.id).voice, "Riccardo", "the measured Italian voice comes first");
+  const pcm = await calls.speech(ada, "Ciao.");
+  assert.ok(pcm.length >= 480, "voice messages speak with the same Soniox voice");
+  assert.equal(soniox.ttss.at(-1).options.voice, "Giulia");
+  assert.ok(asked.length >= 1);
+});
+
+test("voice calls: Soniox voices are the agent's own choice, else different between colleagues of a gender", () => {
+  const catalog = [
+    { id: "Marco", gender: "male", languages: ["it"] },
+    { id: "Riccardo", gender: "male", languages: ["it"] },
+    { id: "Massimo", gender: "male", languages: ["it"] },
+    { id: "Daniel", gender: "male", languages: ["en"] },
+  ];
+  const one = { id: "a1", gender: "male", createdAt: "2026-01-01" };
+  const two = { id: "a2", gender: "male", createdAt: "2026-01-02" };
+  const three = { id: "a3", gender: "male", createdAt: "2026-01-03", voice: "Riccardo" };
+  const fishChoice = { id: "a4", gender: "male", createdAt: "2026-01-04", voice: FISH_VOICES.male[0] };
+  const agents = [one, two, three, fishChoice];
+  assert.equal(sonioxVoiceFor(three, agents, catalog), "Riccardo", "a Soniox voice picked in the panel wins");
+  const voices = [one, two, fishChoice].map((agent) => sonioxVoiceFor(agent, agents, catalog));
+  assert.deepEqual(voices, ["Massimo", "Marco", "Massimo"], "free Italian voices in order, a colleague's choice skipped, a Fish choice ignored");
+  assert.equal(sonioxVoiceFor(one, [one], catalog, "en"), "Daniel", "an English agent takes a voice native in English");
+  assert.equal(sonioxVoiceFor(one, [one], []), "Riccardo", "without the catalog the preferred Italian voices still serve");
 });
 
 test("voice calls: one speech-to-text stream per person, through the first agent's bot only, never for the call's own agents or silence", async (t) => {
@@ -297,6 +347,73 @@ test("voice calls: asked to leave, an agent says goodbye and goes; an agent cann
   await until(() => two.fish.ttss.length === 2, "Ada answering Radix");
   await wait(30);
   assert.equal(two.calls.calls.get(VOICE)?.members.has(ada.id), true, "an agent's words never make another leave");
+});
+
+test("voice calls: the agent knows its memories, threads and plans, and checks in writing what it does not find", async (t) => {
+  const loads = [];
+  const context = async (agent, { query, channelId }) => {
+    loads.push({ agent: agent.id, query, channelId });
+    return `I tuoi thread delle ultime 24 ore, dal più recente:\n- «Investigare opentelemetry» (27/11 09:08): NOT-115 su main, span invoke_agent (${loads.length})`;
+  };
+  const jobs = [];
+  const { calls, fish, links, asked } = setup({ context, dispatch: async (work) => { jobs.push(work); return "thread"; }, replies: { Radix: "Ci lavoro, NOT-115 è su main." } });
+  t.after(() => calls.stop());
+  await calls.join(radix, { channelId: VOICE, origin: "cora-voice" });
+  await until(() => loads.length === 1, "the context loaded on joining");
+  assert.deepEqual(loads[0], { agent: "ag_radix", query: "General", channelId: "cora-voice" }, "loaded for the conversation that called it in");
+  links[0].emit("audio", SEB, speech16(8000));
+  await until(() => fish.stts.length === 1, "Seb's stream");
+  fish.stts[0].emit("committed", { text: "Radix, a che punto è OpenTelemetry?", user_turn: true });
+  await until(() => asked.length === 1, "Radix answering");
+  assert.match(asked[0].system, /## Cosa sai e cosa stai facendo\n[\s\S]*«Investigare opentelemetry»[\s\S]*NOT-115 su main/, "its threads are in what it knows");
+  assert.match(asked[0].system, /non dire mai che non esiste, che non lo conosci o che non hai niente di aperto: di' che controlli per scritto e aggiungi la riga «LAVORO:»/);
+  assert.doesNotMatch(asked[0].system, /non tirare fuori impegni di altri progetti/);
+
+  // A stale context is reloaded on the person's words, and the answer waits for it briefly.
+  let slow;
+  const late = setup({ context: () => new Promise((resolve) => { slow = resolve; }), replies: { Radix: "Sì." } });
+  t.after(() => late.calls.stop());
+  await late.calls.join(radix, { channelId: VOICE });
+  late.links[0].emit("audio", SEB, speech16(8000));
+  await until(() => late.fish.stts.length === 1, "Seb's stream");
+  late.fish.stts[0].emit("committed", { text: "Radix, ci sei?", user_turn: true });
+  await wait(50);
+  assert.equal(late.asked.length, 0, "the answer waits for the context being loaded");
+  slow("Memoria: niente di specifico");
+  await until(() => late.asked.length === 1, "the answer once the context is there");
+  assert.match(late.asked[0].system, /Memoria: niente di specifico/);
+});
+
+test("voice calls: every call is written down in a thread of its own, word by word, and closed when the last agent leaves", async (t) => {
+  const opened = [];
+  const written = [];
+  const transcript = {
+    open: async (options) => { opened.push(options); return "thread-vocale"; },
+    write: async (channelId, lines, options) => { written.push({ channelId, lines, options }); },
+  };
+  const { calls, fish, links } = setup({ transcript, replies: { Radix: "Ciao Seb." } });
+  t.after(() => calls.stop());
+  await calls.join(radix, { channelId: VOICE, origin: "cora-voice" });
+  await calls.join(ada, { channelId: VOICE });
+  await until(() => opened.length === 1, "the transcript thread");
+  assert.equal(opened[0].origin, "cora-voice");
+  assert.equal(opened[0].callName, "General");
+  links[0].emit("audio", SEB, speech16(8000));
+  await until(() => fish.stts.length === 1, "Seb's stream");
+  fish.stts[0].emit("committed", { text: "Radix, mi senti?", user_turn: true });
+  const call = calls.calls.get(VOICE);
+  await until(() => call.history.length === 2, "Radix's answer");
+  await calls.leave(radix);
+  await calls.leave(ada);
+  await until(() => written.some((entry) => entry.options.ended), "the closing batch");
+  const lines = written.flatMap((entry) => entry.lines);
+  assert.deepEqual(lines.map((line) => [line.name, line.text, line.agentId, line.userId]), [
+    ["Seb", "Radix, mi senti?", null, SEB],
+    ["Radix", "Ciao Seb.", "ag_radix", null],
+  ]);
+  assert.ok(written.every((entry) => entry.channelId === "thread-vocale"));
+  assert.equal(written.filter((entry) => entry.options.ended).length, 1, "closed once");
+  assert.ok(written.at(-1).options.startedAt > 0);
 });
 
 test("voice calls: leaving closes the person's stream, and the last agent out ends the call", async (t) => {
@@ -656,9 +773,9 @@ test("voice calls: an agent has one voice, the same in every call and in its voi
 
   await calls.join(radix, { channelId: VOICE });
   const member = [...calls.calls.get(VOICE).members.values()][0];
-  assert.equal(member.voice, calls.voiceOf(radix), "in a call the agent speaks with its own voice, not one picked by who else is there");
+  assert.equal(member.voice, await calls.voiceOf(radix), "in a call the agent speaks with its own voice, not one picked by who else is there");
   await calls.join(ada, { channelId: VOICE });
-  assert.equal(member.voice, calls.voiceOf(radix));
+  assert.equal(member.voice, await calls.voiceOf(radix));
 
   const pcm = await calls.speech(radix, "Ciao Seb.", "it");
   const note = fish.ttss.at(-1).options;
@@ -683,4 +800,68 @@ test("voice calls: a voice Fish makes quieter is raised to the others' loudness,
   const out = Buffer.concat([louder(pcm.subarray(0, 3)), louder(pcm.subarray(3))]);
   assert.equal(out.length, 6);
   assert.deepEqual([out.readInt16LE(0), out.readInt16LE(2), out.readInt16LE(4)], [Math.round(1000 * quiet.gain), -32768, 32767]);
+});
+
+test("voice calls: called from a thread, the agent hears that thread, says only numbers written there, keeps jobs there and writes the call back there", async (t) => {
+  const loads = [];
+  const origin = async (agent, channelId, options) => {
+    loads.push({ agent: agent.id, channelId, ...options });
+    return "«Ricerca posizione fiscale sicura dal 2027»:\n[11:52] Seb ★: Srls dal 1° gennaio o ditta + concordato?\n[11:53] Tu (Radix): Nel 2027 il forfettario non è possibile: gli incassi 2026 arrivano a 93,5k.";
+  };
+  const mirrored = [];
+  const transcript = {
+    open: async () => "web-t-vocale",
+    write: async () => {},
+    mirror: async (channelIds, lines, options) => { mirrored.push({ channelIds, lines, options }); },
+  };
+  const jobs = [];
+  const { calls, fish, links, asked } = setup({ origin, transcript, dispatch: async (work) => { jobs.push(work); return work.channelId; }, replies: { Radix: "Nel thread ho scritto che nel 2027 non si può. Lo verifico e te lo scrivo.\nLAVORO: NOT-101 Confrontare Srls e concordato per Seb" } });
+  t.after(() => calls.stop());
+  await calls.join(radix, { channelId: VOICE, origin: "fiscale" });
+  const call = calls.calls.get(VOICE);
+  await until(() => loads.length === 1, "the origin thread loaded on joining");
+  assert.deepEqual(loads[0], { agent: "ag_radix", channelId: "fiscale", callId: `${VOICE}:${call.startedAt}` }, "the thread it was called from, without the lines of this call");
+  links[0].emit("audio", SEB, speech16(8000));
+  await until(() => fish.stts.length === 1, "Seb's stream");
+  fish.stts[0].emit("committed", { text: "Radix, quindi conviene il forfettario?", user_turn: true });
+  await until(() => asked.length === 1, "Radix answering");
+  const system = asked[0].system;
+  assert.match(system, /## Il thread da cui ti hanno chiamato\n[^\n]*vale il thread:\n«Ricerca posizione fiscale sicura dal 2027»:\n[\s\S]*Tu \(Radix\): Nel 2027 il forfettario non è possibile: gli incassi 2026 arrivano a 93,5k\./, "its own written answers are in the call");
+  assert.ok(system.indexOf("## Il thread da cui ti hanno chiamato") < system.indexOf("## Ora"), "the thread comes before the call's rules");
+  assert.match(system, /A voce dai numeri, cifre, importi, date e fatti solo se sono scritti nel thread da cui ti hanno chiamato o in quello che sai qui, con le stesse parole: non stimarli, non calcolarli e non ricordarli a memoria\. Se non li trovi scritti, di' «lo verifico e te lo scrivo» e aggiungi la riga «LAVORO:» con la domanda\./);
+  assert.match(system, /Il lavoro resta nel thread da cui ti hanno chiamato: metti la sigla di una issue \(es\. NOT-43, REF-73\) solo se la persona l'ha detta a voce/);
+  assert.doesNotMatch(system, /sempre con la sigla della issue/);
+  await until(() => jobs.length === 1, "the job handed over");
+  assert.equal(jobs[0].channelId, "fiscale", "the job goes to the thread it was called from");
+  assert.equal(jobs[0].fromOrigin, true, "Cora is told it came from that thread, so a key the model wrote does not move it");
+  assert.equal(jobs[0].said, "Radix, quindi conviene il forfettario?");
+  await calls.leave(radix);
+  await until(() => mirrored.some((entry) => entry.options.ended), "the call's end in the origin thread");
+  assert.ok(mirrored.every((entry) => entry.channelIds.length === 1 && entry.channelIds[0] === "fiscale"));
+  assert.deepEqual(mirrored.flatMap((entry) => entry.lines).map((line) => [line.name, line.text]), [
+    ["Seb", "Radix, quindi conviene il forfettario?"],
+    ["Radix", "Nel thread ho scritto che nel 2027 non si può. Lo verifico e te lo scrivo."],
+  ], "the lines said, never the LAVORO line");
+  const end = mirrored.find((entry) => entry.options.ended).options;
+  assert.equal(end.transcriptId, "web-t-vocale", "the end links the panel transcript");
+  assert.equal(end.callId, `${VOICE}:${call.startedAt}`);
+  assert.equal(end.callName, "General");
+  assert.equal(mirrored.filter((entry) => entry.options.ended).length, 1, "ended once");
+});
+
+test("voice calls: joined without a thread, the prompt has no origin and jobs still carry their issue key", async (t) => {
+  const mirrored = [];
+  const { calls, fish, links, asked } = setup({ origin: async () => "ORIGINE-SENZA-THREAD", transcript: { open: async () => "web-t-vocale", write: async () => {}, mirror: async (...args) => mirrored.push(args) }, dispatch: async () => "x", replies: { Radix: "Ci sono." } });
+  t.after(() => calls.stop());
+  await calls.join(radix, { channelId: VOICE });
+  links[0].emit("audio", SEB, speech16(8000));
+  await until(() => fish.stts.length === 1, "Seb's stream");
+  fish.stts[0].emit("committed", { text: "Radix, ci sei?", user_turn: true });
+  await until(() => asked.length === 1, "Radix answering");
+  assert.doesNotMatch(asked[0].system, /## Il thread da cui ti hanno chiamato|ORIGINE-SENZA-THREAD/);
+  assert.match(asked[0].system, /Metti la sigla della issue a cui si riferisce, se ne ha una/);
+  assert.match(asked[0].system, /A voce dai numeri, cifre, importi, date e fatti solo se sono scritti in quello che sai qui/);
+  await calls.leave(radix);
+  await wait(30);
+  assert.deepEqual(mirrored, [], "no origin, nothing written back");
 });

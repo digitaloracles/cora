@@ -3,17 +3,21 @@ import { randomBytes } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ThreadState } from "./thread-state.js";
+import { OpenChoices } from "./open-choices.js";
 import { ThreadSessions, killPid, noteChildPid, pidAlive, recoverHarness, sessionFailure } from "./thread-sessions.js";
 import { ProcessUsage } from "./process-usage.js";
-import { TRANSPORT_LABELS, isSlackChannel, isTelegramChannel, slackChannel, slackIds, telegramBotAgent, telegramChannel, telegramChatId, transportOf } from "./channels.js";
-import { SALOTTO, isWebRoom, isSalotto, ownerRoom, privateRoom, roomAgentId } from "./rooms.js";
+import { escapeSlack, isDirectChannel } from "./slack.js";
+import { TRANSPORT_LABELS, discordLink, isSlackChannel, slackLink, isTelegramChannel, slackChannel, slackIds, telegramBotAgent, telegramChannel, telegramChatId, transportOf } from "./channels.js";
+import { SALOTTO, isAppThread, isWebRoom, isSalotto, ownerRoom, privateRoom, roomAgentId } from "./rooms.js";
+import { AppThreads } from "./app-threads.js";
 import { MEMORY_TOOLS } from "./tools.js";
 import { userName } from "./telegram.js";
 import { asksToStop } from "./brain.js";
 import { VOICE_MESSAGE, obfuscated } from "./discord.js";
 import { AUDIO_LIMIT_BYTES, VOICE_LANGUAGES, speechParts } from "./voice.js";
 import { imageMime } from "./images.js";
-import { issueKeys, sharesTopic, topicPlace } from "./thread-topics.js";
+import { issueKeys, sharesTopic, spokenKeys, topicPlace } from "./thread-topics.js";
+import { L, withPromptLanguage } from "./prompt-lang.js";
 
 const HUMAN_DEBOUNCE_MS = 1200;
 // After a restart, unanswered human messages this recent are picked up again.
@@ -31,6 +35,10 @@ const SLACK_SUBTYPES = new Set(["bot_message", "file_share", "me_message", "thre
 
 const isAudio = (type) => String(type || "").startsWith("audio/");
 const slackAudio = (file) => isAudio(file.mimetype) || file.subtype === "slack_audio" || file.media_display_type === "audio";
+const slackClip = (file) => file.subtype === "slack_audio";
+const slackAudioLabel = (file) => slackClip(file) ? "[messaggio vocale]" : `[file audio: ${file.name || "audio"}]`;
+const slackFileLabel = (file) => String(file.mimetype || "").startsWith("image/") ? "[immagine]" : slackAudio(file) ? slackAudioLabel(file) : `[allegato: ${file.name || "file"}]`;
+const slackShares = (event) => (event.attachments || []).filter((item) => item?.is_share || item?.is_msg_unfurl);
 
 function normalize(text) {
   return String(text || "").normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
@@ -144,6 +152,14 @@ export function listenersLeaving(message, agents) {
   return called.filter((agent) => listenExit(windows.get(agent.id) || "")).map((agent) => agent.id);
 }
 
+function keepsWorkingInThreads(text) {
+  const spoken = /\[messaggio vocale: «([\s\S]*)»\]/.exec(text)?.[1];
+  const value = normalize(spoken ?? text).replace(/`[^`]*`|«[^»]*»|"[^"]*"|“[^”]*”/g, " ");
+  const quietHere = /\b(?:non\s+(?:parlare|scrivere|rispondere|postare)\s+qui|(?:do not|don't)\s+(?:speak|write|reply|post)\s+here)\b/u;
+  const threadWork = /\b(?:(?:lavora|continua|scrivi|rispondi)\s+(?:solo\s+)?(?:nei|nel)\s+thread|(?:work|continue|write|reply)\s+(?:only\s+)?in\s+(?:the\s+)?threads?)\b/u;
+  return quietHere.test(value) && threadWork.test(value) && !listenExit(value);
+}
+
 function explicitIds(content, agents, voice = false) {
   return agents.filter((agent) => tagged(content, agent.name) || (voice && spokenTo(content, agent.name))).map((agent) => agent.id);
 }
@@ -159,10 +175,33 @@ function lastCalled(history, agents) {
 }
 
 
+/** The answers an agent offers, as one row of Discord buttons; the press says which agent asked and which answer. */
+function choiceButtons(agent, choices) {
+  return [{ type: 1, components: choices.slice(0, 5).map((label, index) => ({ type: 2, style: index ? 2 : 1, label: label.slice(0, 80), custom_id: `cora:choice:${agent.id}:${index}` })) }];
+}
+
+/** The same answers as a Telegram inline keyboard, one button per row so long labels stay whole. */
+function choiceKeyboard(agent, choices) {
+  return choices.slice(0, 5).map((label, index) => [{ text: label.slice(0, 64), callback_data: `cora:choice:${agent.id}:${index}` }]);
+}
+
+/** The same answers as Slack buttons, for the actions block under the question. */
+function choiceSlackButtons(agent, choices) {
+  return choices.slice(0, 5).map((label, index) => ({
+    type: "button", text: { type: "plain_text", text: label.slice(0, 75), emoji: true }, action_id: `cora:choice:${agent.id}:${index}`, value: String(index), ...(index ? {} : { style: "primary" }),
+  }));
+}
+
 function discordConversationMessage(raw, archived = null) {
   return (raw.type === undefined || raw.type === 0 || raw.type === 19)
     && Boolean(raw.content?.trim() || raw.attachments?.length || raw.embeds?.length || raw.sticker_items?.length
-      || (archived?.voice || archived?.voiceOnly) && archived.content?.trim());
+      || Boolean(archived?.content?.trim()));
+}
+
+/** A person's message that reached a bot without Message Content: no words, nothing attached, yet it may name an agent. */
+function blankHumanMessage(raw) {
+  return (raw.type === undefined || raw.type === 0 || raw.type === 19) && !raw.author?.bot && !raw.webhook_id
+    && !raw.content?.trim() && !raw.attachments?.length && !raw.embeds?.length && !raw.sticker_items?.length;
 }
 
 function describeMessage(raw, nameFor = () => null) {
@@ -193,8 +232,10 @@ export class Orchestrator {
   constructor({ store, discord, brain, log, bots = null, channels, telegram = null, tgBots = null, slack = null, skBots = null, voice = null, emit = () => {}, filesDir = null, notifier = null, watching = () => false }) {
     this.notifier = notifier;
     this.voice = voice;
+    this.appThreads = new AppThreads(store);
     // Messages being read right now (a voice message takes seconds): the other bots' copies wait for nothing.
     this.arriving = new Set();
+    this.readingMentions = new Set();
     this.watching = watching;
     this.requestsByAgent = new Map();
     this.bots = bots;
@@ -204,6 +245,7 @@ export class Orchestrator {
     this.slack = slack;
     this.skBots = skBots;
     this.emit = emit;
+    this.choices = new OpenChoices({ store });
     this.filesDir = filesDir;
     this.store = store;
     this.discord = discord;
@@ -237,7 +279,7 @@ export class Orchestrator {
   state(channelId) {
     let state = this.states.get(channelId);
     if (!state) {
-      state = { id: channelId, history: [], seen: new Set(), heardFrom: new Set(), humanQueue: new Map(), mainBlind: false, focus: this.engagements[channelId] || null, generation: 0, ownerOrigin: false, running: false, pending: false, timer: null, loading: null };
+      state = { id: channelId, history: [], seen: new Set(), humanQueue: new Map(), mainBlind: false, focus: this.engagements[channelId] || null, generation: 0, ownerOrigin: false, running: false, pending: false, timer: null, loading: null };
       this.states.set(channelId, state);
     }
     return state;
@@ -259,6 +301,10 @@ export class Orchestrator {
   }
 
   agentsFor(channelId) {
+    if (isAppThread(channelId)) {
+      const ids = this.appThreads.agentIds(channelId);
+      return ids.map((id) => this.store.agent(id)).filter((agent) => agent?.enabled);
+    }
     if (isWebRoom(channelId)) {
       const only = roomAgentId(channelId);
       return this.store.agents().filter((agent) => agent.enabled && (!only || agent.id === only) && (only || !agent.sealed) && (!this.brain.knowledge?.ownerMemory || only || channelId === ownerRoom(this.brain.knowledge.ownerId(agent))));
@@ -282,10 +328,9 @@ export class Orchestrator {
   async conversationAgents(channelId) {
     let agents = this.agentsFor(channelId);
     const state = this.states.get(channelId);
-    if (state?.mainBlind && state.heardFrom.size) agents = agents.filter((agent) => state.heardFrom.has(agent.id));
     const transport = transportOf(channelId);
     if (transport === "discord" && !this.dmAgentId(channelId) && this.bots) {
-      const access = await Promise.allSettled(agents.map((agent) => this.bots.canRead(agent, channelId)));
+      const access = await Promise.allSettled(agents.map((agent) => this.bots.canRead(agent, channelId, { requireOwn: state?.mainBlind })));
       agents = agents.filter((agent, index) => access[index].status === "fulfilled" && access[index].value);
     } else if (transport === "slack" && this.skBots) {
       const info = this.channels.info(channelId);
@@ -452,11 +497,16 @@ export class Orchestrator {
   async ensureHistory(state, { exclude = null } = {}) {
     if (state.loaded) return;
     if (isWebRoom(state.id) || isTelegramChannel(state.id) || isSlackChannel(state.id) || this.dmAgentId(state.id)) {
-      const existing = state.history;
-      state.history = [];
-      state.seen = new Set();
-      for (const item of [...this.store.recentMessages(state.id, this.store.settings.historySize), ...existing]) this.push(state, item);
-      state.loaded = true;
+      if (!state.loading) {
+        const existing = state.history;
+        state.history = [];
+        state.seen = new Set();
+        for (const item of [...this.store.recentMessages(state.id, this.store.settings.historySize), ...existing]) this.push(state, item);
+        state.loading = this.slackBackfill(state, exclude)
+          .catch((error) => this.log({ type: "error", channelId: state.id, text: `cronologia Slack: ${error.message}` }))
+          .finally(() => { state.loaded = true; });
+      }
+      await state.loading;
       return;
     }
     if (!state.loading) {
@@ -464,7 +514,7 @@ export class Orchestrator {
         .catch(async (error) => {
           // A private channel the main bot cannot read: another agent's bot may be in it, and
           // only the agents whose bots are in it can speak there. A passing network error is not that.
-          if (/\b40[13]\b/.test(error.message)) state.mainBlind = true;
+          if ([401, 403, 404].includes(error.status) || /\b40[134]\b/.test(error.message)) state.mainBlind = true;
           const viaBot = await this.bots?.fetchMessages(state.id, this.store.settings.historySize);
           if (viaBot) return viaBot;
           throw error;
@@ -473,24 +523,87 @@ export class Orchestrator {
           const archived = new Map(this.store.recentMessages(state.id, this.store.settings.historySize).map((item) => [item.id, item]));
           // A voice message comes back as the words it was heard as, not as its attachment.
           const items = [];
-          for (const raw of messages) {
+          let blank = 0;
+          for (let raw of messages) {
             const kept = archived.get(raw.id);
+            if (!kept && blankHumanMessage(raw)) raw = await this.readAsMentioned(raw, state.id) || raw;
             if (!discordConversationMessage(raw, kept)) continue;
             if (raw.id === exclude || this.arriving.has(raw.id)) continue;
-            const item = { ...this.toItem(raw), ...(kept?.passive ? { passive: true } : {}), ...(kept?.voice || kept?.voiceOnly ? kept : {}) };
+            // A bot without Message Content reads other people's messages as empty: the archive keeps their words.
+            const unread = !raw.content?.trim() && Boolean(kept?.content?.trim());
+            if (unread) blank += 1;
+            const item = { ...this.toItem(raw), ...(kept?.passive ? { passive: true } : {}), ...(kept?.voice || kept?.voiceOnly ? kept : {}), ...(unread ? { content: kept.content } : {}) };
             if (!kept && Date.now() - item.at < CATCH_UP_MS) await this.arrive(raw.id, () => this.hearDiscord(state, item, raw));
             items.push(item);
           }
+          if (blank) this.log({ type: "warning", channelId: state.id, text: `cronologia: Discord ha dato ${blank} messaggi senza testo, le parole vengono dall'archivio` });
+          // What was said in a voice call is never posted on Discord: the archive keeps it as the thread's context.
+          const listed = new Set(items.map((item) => item.id));
+          const calls = [...archived.values()].filter((item) => item.call?.id && !listed.has(item.id));
           const existing = state.history;
           state.history = [];
           state.seen = new Set();
-          for (const item of [...items, ...existing]) this.push(state, item);
+          for (const item of [...items, ...calls, ...existing]) this.push(state, item);
           state.history.sort((a, b) => a.at - b.at);
         })
         .catch((error) => this.log({ type: "error", channelId: state.id, text: `history: ${error.message}` }))
         .finally(() => { state.loaded = true; });
     }
     await state.loading;
+  }
+
+  /**
+   * The archive holds only what Cora heard: a thread written before an agent's app was
+   * in the channel, or while Cora was away, is read from Slack once, as context only.
+   */
+  async slackBackfill(state, exclude = null) {
+    const slack = slackIds(state.id);
+    if (!slack || slack.channelId.startsWith("D") || !this.channels.on("slack")) return;
+    const events = await this.slackHistory(slack.channelId, this.store.settings.historySize, slack.threadTs);
+    if (!events?.length) return;
+    const client = this.slack?.user ? this.slack : await this.skBots?.clientIn(slack.channelId) || this.slack;
+    if (!client) return;
+    const skip = exclude instanceof Set ? exclude : new Set(exclude ? [exclude] : []);
+    let added = 0;
+    for (const event of events) {
+      if (slack.threadTs ? event.thread_ts !== slack.threadTs && event.ts !== slack.threadTs : event.thread_ts && event.thread_ts !== event.ts) continue;
+      if (event.subtype && !SLACK_SUBTYPES.has(event.subtype)) continue;
+      if (this.skBots?.isOwnMessage(event) || this.slack?.isOwnMessage(event) || this.skBots?.agentIdForBot(event.bot_id)) continue;
+      const id = `sl_${slack.channelId}_${event.ts}`;
+      if (skip.has(id) || this.arriving.has(id) || state.seen.has(id)) continue;
+      // A thread's first message is archived with the channel: here it is context only.
+      const opening = slack.threadTs && event.ts === slack.threadTs;
+      if (!opening && this.store.hasMessage(id)) continue;
+      const item = await this.slackItem({ ...event, channel: slack.channelId }, client, { images: false });
+      if (!this.push(state, item)) continue;
+      if (!this.store.hasMessage(id)) this.store.appendArchive(state.id, item);
+      added += 1;
+    }
+    if (added) state.history.sort((a, b) => a.at - b.at);
+  }
+
+  /** The one agent a person's message names, when that agent has a bot of its own to read it with. */
+  mentionedAgent(raw) {
+    const targets = (raw.mentions || []).map((user) => this.bots?.agentIdForUser(user.id)).filter(Boolean);
+    const agent = !raw.author?.bot && targets.length === 1 ? this.store.agent(targets[0]) : null;
+    return agent?.enabled ? agent : null;
+  }
+
+  /**
+   * Discord gives a bot without Message Content the words of a message only when it names that bot:
+   * read a blank message that names an agent again with that agent's own bot, which sees its words.
+   */
+  async readAsMentioned(raw, channelId) {
+    const agent = this.mentionedAgent(raw);
+    const own = agent && this.bots?.client(agent.id);
+    if (!own) return null;
+    try {
+      const message = await own.request("GET", `/channels/${channelId}/messages/${raw.id}`);
+      return message?.content?.trim() ? { ...message, guild_id: message.guild_id || raw.guild_id } : null;
+    } catch (error) {
+      if (error.status !== 403 && error.status !== 404) this.log({ type: "warning", channelId, text: `rilettura del messaggio ${raw.id}: ${error.message}` });
+      return null;
+    }
   }
 
   async attachImages(item, raw) {
@@ -511,16 +624,34 @@ export class Orchestrator {
     const guildId = raw.guild_id || this.channels.discordInfo(raw.channel_id)?.guildId;
     if (!guildId || !this.allowedGuild(guildId)) return;
     // Only real messages and replies: joins, pins, boosts and the like have no text for the agents.
-    if (!discordConversationMessage(raw)) return;
+    // A blank one that names an agent is a message this bot may not read: the named agent's bot reads it below.
+    const target = this.mentionedAgent(raw);
+    const unreadable = blankHumanMessage(raw) && target && viaAgentId !== target.id;
+    if (!discordConversationMessage(raw) && !unreadable) return;
     if (this.discord.isOwnMessage(raw) || this.bots?.isOwnMessage(raw)) return;
     // What an agent's own bot posts is already in the history (Cora posted it); the gateway echo can arrive first.
     if (raw.author?.id && this.bots?.agentIdForUser(raw.author.id)) return;
     const state = this.state(raw.channel_id);
-    // Who delivered it is who is in the channel: in a private one, only they can answer.
-    if (viaAgentId) state.heardFrom.add(viaAgentId);
-    // Several bots may hear the same channel: the first delivery wins, the rest are the same message.
-    if (state.seen.has(raw.id) || this.store.hasMessage(raw.id)) return;
+    if (state.seen.has(raw.id) || this.store.hasMessage(raw.id) || this.arriving.has(raw.id)) return;
+    if (target && viaAgentId !== target.id) {
+      // A different gateway is a wake-up signal. The addressed bot reads the message itself.
+      // Its own gateway delivery can still win while the REST read is in flight.
+      if (this.readingMentions.has(raw.id)) return;
+      this.readingMentions.add(raw.id);
+      try {
+        const own = this.bots.client(target.id);
+        if (!own) return;
+        const message = await own.request("GET", `/channels/${state.id}/messages/${raw.id}`);
+        await this.onMessage({ ...message, guild_id: guildId }, target.id);
+      } catch (error) {
+        if (error.status !== 403 && error.status !== 404) throw error;
+      } finally {
+        this.readingMentions.delete(raw.id);
+      }
+      return;
+    }
     await this.arrive(raw.id, async () => {
+      if (target && !this.channels.discordInfo(state.id)) await this.threadFor(target, state.id);
       await this.ensureHistory(state, { exclude: raw.id });
       const item = this.toItem(raw);
       if (item.kind === "owner" || item.kind === "human") {
@@ -551,8 +682,10 @@ export class Orchestrator {
    * A voice message, heard: Fish writes down what was said (Soniox only where Fish is not
    * connected) and the agents read those words where the attachment was. The message is
    * marked as spoken, and a spoken message gets a spoken answer. With neither it stays an attachment.
+   * An audio file someone uploaded (a recording, a song) is not a voice message: it stays an
+   * attachment the agents can download, its words are added beside it, and the answer is written.
    */
-  async hear(state, item, { placeholder, filename, size = 0, read }) {
+  async hear(state, item, { placeholder, filename, size = 0, read, file = false }) {
     if (item.kind !== "owner" && item.kind !== "human") return;
     const ears = this.callVoice?.speaks ? this.callVoice : this.voice?.enabled ? this.voice : null;
     if (!ears) return;
@@ -564,23 +697,32 @@ export class Orchestrator {
       const heard = await ears.transcribe(audio, { filename, languages: this.languagesFor(state), reference: item.id });
       item.spokenIn = heard.language;
       const words = heard.text.length > TRANSCRIPT_LIMIT ? `${heard.text.slice(0, TRANSCRIPT_LIMIT)}…` : heard.text;
-      line = words ? `[messaggio vocale: «${words}»]` : "[messaggio vocale senza parole]";
+      if (file) line = words ? `[trascrizione del file audio: «${words}»]` : "[file audio senza parole]";
+      else line = words ? `[messaggio vocale: «${words}»]` : "[messaggio vocale senza parole]";
     } catch (error) {
-      this.log({ type: "error", channelId: state.id, text: `vocale: ${error.message}` });
-      line = `[messaggio vocale che non sono riuscito ad ascoltare: ${error.message.slice(0, 160)}]`;
+      this.log({ type: "error", channelId: state.id, text: `${file ? "file audio" : "vocale"}: ${error.message}` });
+      line = file
+        ? `[file audio che non sono riuscito a trascrivere: ${error.message.slice(0, 160)}]`
+        : `[messaggio vocale che non sono riuscito ad ascoltare: ${error.message.slice(0, 160)}]`;
+    }
+    if (file) {
+      delete item.spokenIn;
+      item.content = item.content.includes(placeholder) ? item.content.replace(placeholder, () => `${placeholder} ${line}`) : `${item.content} ${placeholder} ${line}`.trim();
+      return;
     }
     item.voice = true;
     item.content = item.content.includes(placeholder) ? item.content.replace(placeholder, () => line) : `${item.content} ${line}`.trim();
     item.replyMode = await this.brain.voiceReplyMode(item.content);
   }
 
-  /** A Discord voice message (or any audio file) in a message. */
+  /** A Discord voice message, or an audio file uploaded to a message. */
   async hearDiscord(state, item, raw) {
     const attachments = raw.attachments || [];
-    const audio = (raw.flags & VOICE_MESSAGE) ? attachments[0] : attachments.find((attachment) => isAudio(attachment.content_type));
+    const spoken = Boolean(raw.flags & VOICE_MESSAGE);
+    const audio = spoken ? attachments[0] : attachments.find((attachment) => isAudio(attachment.content_type));
     if (!audio?.url) return;
     await this.hear(state, item, {
-      placeholder: `[allegato: ${audio.filename} ${audio.url}]`, filename: audio.filename, size: audio.size,
+      placeholder: `[allegato: ${audio.filename} ${audio.url}]`, filename: audio.filename, size: audio.size, file: !spoken,
       read: async () => {
         const response = await fetch(audio.url, { signal: AbortSignal.timeout(30000) });
         return response.ok ? Buffer.from(await response.arrayBuffer()) : null;
@@ -619,7 +761,8 @@ export class Orchestrator {
   async catchUp() {
     if (this.channels.on("slack")) await this.catchUpSlack();
     if (!this.channels.on("discord")) return;
-    for (const channel of this.channels.list().filter((item) => item.kind === "discord")) {
+    // Also the channels only an agent's own bot sees: the main bot is not in them, the agents are.
+    for (const channel of this.channels.known().filter((item) => item.kind === "discord")) {
       const state = this.state(channel.id);
       if (state.running || state.nextRoundAt) continue;
       state.loaded = false;
@@ -656,6 +799,8 @@ export class Orchestrator {
     const listening = this.agentsFor(state.id);
     const available = listening.filter((agent) => !this.brain.knowledge || this.brain.knowledge.acceptsMessage(agent, item, state.id));
     if (!state.focus) state.focus = this.engagements[state.id] || null;
+    // Someone it may not take messages from does not end its conversation with the others.
+    const kept = (state.focus?.ids || []).filter((id) => listening.some((agent) => agent.id === id) && !available.some((agent) => agent.id === id));
     if (state.focus) {
       const ids = state.focus.ids.filter((id) => available.some((agent) => agent.id === id));
       const turn = (state.focus.turn || ids).filter((id) => ids.includes(id));
@@ -663,32 +808,46 @@ export class Orchestrator {
     }
     const previous = state.focus?.ids || [];
     const calls = (agent) => tagged(item.content, agent.name) || (item.voice && spokenTo(item.content, agent.name));
-    const named = available.filter(calls).map((agent) => agent.id);
+    // A pressed answer is called to the agent that offered it.
+    const named = available.filter((agent) => calls(agent) || item.choiceFor === agent.id).map((agent) => agent.id);
     const candidates = available.filter((agent) => previous.includes(agent.id) || named.includes(agent.id));
-    const recipientsForExit = named.length ? candidates.filter((agent) => named.includes(agent.id)) : candidates;
+    const addressedForExit = named.length ? candidates.filter((agent) => named.includes(agent.id)) : candidates;
+    const windows = addressedForExit.length > 1 ? mentionWindows(item.content, addressedForExit) : new Map();
+    const recipientsForExit = addressedForExit.filter((agent) => !keepsWorkingInThreads(windows.get(agent.id) || item.content));
     const decision = recipientsForExit.length ? await this.brain.disengagement({ message: item.content, agents: recipientsForExit, history: state.history.filter((entry) => entry.id !== item.id), reminded: Boolean(state.focus?.remindedAt) }) : null;
     const exits = decision === null ? listenersLeaving(item.content, recipientsForExit) : recipientsForExit.filter((agent) => decision.includes(agent.id)).map((agent) => agent.id);
     // A "no" to the inactivity question lets go of whoever it was asked for, or of those it tags.
-    const declined = decision === null && !exits.length && state.focus?.remindedAt && idleDecline(item.content) ? (named.length ? named : previous).filter((id) => previous.includes(id)) : [];
+    const declined = decision === null && !exits.length && state.focus?.remindedAt && idleDecline(item.content) ? recipientsForExit.filter((agent) => previous.includes(agent.id)).map((agent) => agent.id) : [];
     const leaving = exits.length ? exits : declined;
     // The answer to an agent's question comes from whoever it asked: the owner, or the person the agent belongs to.
+    // After a restart the question still open in this thread says who is waiting.
+    if (!state.request) {
+      const open = this.choices.open().findLast((record) => record.channelId === state.id);
+      if (open) state.request = { agentId: open.agentId, at: Date.parse(open.askedAt) };
+    }
     const askedBy = state.request ? this.store.agent(state.request.agentId) : null;
     const asked = state.request && !item.others?.length && (item.kind === "owner" || this.ownsAgent(item, askedBy, state)) ? state.request : null;
-    if (asked) state.request = null;
+    if (asked) {
+      state.request = null;
+      if (!item.choiceFor) this.closeChoice((record) => record.agentId === asked.agentId && record.channelId === state.id, { answer: item.content, by: item.authorName, via: "text" });
+    }
     const direct = roomAgentId(state.id) || this.dmAgentId(state.id);
+    // In a thread opened in the app a message that names nobody is for the agents of the thread.
+    const members = isAppThread(state.id) ? available.map((agent) => agent.id) : [];
     const inferred = lastCalled(state.history, available).filter((id) => previous.includes(id));
     const remembered = (state.focus?.turn || []).filter((id) => previous.includes(id));
     const partners = inferred.length ? inferred : (remembered.length ? remembered : previous);
-    const recipients = named.length ? named : asked ? [asked.agentId] : partners.length ? partners : direct ? [direct] : [];
+    const recipients = named.length ? named : asked ? [asked.agentId] : partners.length ? partners : direct ? [direct] : members;
     const ids = [...new Set([...previous, ...recipients])].filter((id) => !leaving.includes(id) && available.some((agent) => agent.id === id));
     const now = Number(item.at) || Date.now();
     const turn = (named.length ? named : partners).filter((id) => ids.includes(id));
-    state.focus = ids.length ? { ids, turn, at: now, remindedAt: 0, owner: item.kind === "owner" || Boolean(state.focus?.owner) } : null;
+    if (kept.length && !ids.length) state.focus = { ...state.focus, ids: kept, turn: kept };
+    else state.focus = ids.length ? { ids: [...ids, ...kept], turn, at: now, remindedAt: 0, owner: item.kind === "owner" || Boolean(state.focus?.owner) } : null;
     this.engagements[state.id] = state.focus;
     this.store.setValue("conversationEngagements", this.engagements);
     item.addressed = recipients.filter((id) => available.some((agent) => agent.id === id));
     // Called by name where they do not listen, or while switched off: they cannot answer, so Cora says why.
-    item.deaf = direct ? [] : this.store.agents().filter((agent) => !available.some((candidate) => candidate.id === agent.id) && calls(agent)).map((agent) => agent.id);
+    item.deaf = direct || isAppThread(state.id) ? [] : this.store.agents().filter((agent) => !available.some((candidate) => candidate.id === agent.id) && calls(agent)).map((agent) => agent.id);
     // Of those, the ones that do listen here but may not take this person's messages.
     item.refused = item.deaf.filter((id) => listening.some((agent) => agent.id === id));
     item.handledBy = [...leaving];
@@ -712,6 +871,7 @@ export class Orchestrator {
   }
 
   async checkEngagements(now = Date.now()) {
+    this.releaseIdleEngagements(now);
     const minutes = this.store.settings.conversationIdleMinutes;
     if (minutes === null) return;
     const inactivityMs = minutes * 60000;
@@ -728,7 +888,8 @@ export class Orchestrator {
           if (this.states.get(channelId)?.working?.has(agent.id) || this.threadWork.has(channelId, agent.id)) continue;
           if (transportOf(channelId) === "discord" && !this.dmAgentId(channelId) && this.bots && !await this.bots.canRead(agent, channelId)) continue;
           if (this.engagements[channelId] !== focus || this.store.settings.conversationIdleMinutes !== minutes) break;
-          const text = this.store.settings.language === "en" ? `It has been ${minutes} minutes since the last message. Should I keep listening to this conversation? I will stay connected until you explicitly ask me to leave.` : `Sono passati ${minutes} minuti dall'ultimo messaggio. Devo rimanere in ascolto di questa conversazione? Resto collegato finché non mi chiedi esplicitamente di uscire.`;
+          const hours = this.store.settings.conversationReleaseHours;
+          const text = withPromptLanguage(this.brain.agentLanguage(agent), () => hours ? L`Sono passati ${minutes} minuti dall'ultimo messaggio. Devo rimanere in ascolto di questa conversazione? Resto collegato finché non mi chiedi di uscire o finché nessuno scrive per ${hours} ore; dopo basta chiamarmi.` : L`Sono passati ${minutes} minuti dall'ultimo messaggio. Devo rimanere in ascolto di questa conversazione? Resto collegato finché non mi chiedi esplicitamente di uscire.`);
           try { await this.postAs(agent, this.state(channelId), text, undefined, undefined, { passive: true }); }
           finally {
             // A question that cannot be delivered counts as asked: it waits for the next message instead of retrying every minute.
@@ -742,6 +903,24 @@ export class Orchestrator {
       } catch (error) { this.log({ type: "error", channelId, text: `ascolto: ${error.message}` }); }
       finally { this.reminding.delete(channelId); }
     }
+  }
+
+  /** A conversation silent for the configured hours lets its agents go, without a word: it moves to the history, and calling an agent there engages it again. */
+  releaseIdleEngagements(now = Date.now()) {
+    const hours = this.store.settings.conversationReleaseHours;
+    if (hours === null || hours === undefined) return [];
+    const released = [];
+    for (const [channelId, focus] of Object.entries(this.engagements)) {
+      if (!focus?.ids?.length || now - focus.at < hours * 3600000 || this.reminding.has(channelId)) continue;
+      const state = this.states.get(channelId);
+      if (state?.running || state?.pending || focus.ids.some((id) => state?.working?.has(id) || this.threadWork.has(channelId, id))) continue;
+      delete this.engagements[channelId];
+      if (state) state.focus = null;
+      released.push(channelId);
+      this.log({ type: "agent", channelId, text: `smette di ascoltare ${this.channelMeta(channelId)?.name || channelId} dopo ${hours} ore senza messaggi` });
+    }
+    if (released.length) this.store.setValue("conversationEngagements", this.engagements);
+    return released;
   }
 
   /** Human routing is serialized before the message becomes visible to working agents. */
@@ -809,7 +988,8 @@ export class Orchestrator {
     if (text) parts.push(text);
     if (message.photo) parts.push("[foto]");
     if (message.document) parts.push(`[allegato: ${message.document.file_name || "file"}]`);
-    if (message.voice || message.audio) parts.push("[messaggio vocale]");
+    if (message.voice) parts.push("[messaggio vocale]");
+    if (message.audio) parts.push(`[file audio: ${message.audio.file_name || "audio"}]`);
     if (message.video || message.video_note) parts.push("[video]");
     if (message.sticker) parts.push(`[sticker ${message.sticker.emoji || ""}]`.replace(" ]", "]"));
     if (message.location) parts.push(`[posizione: ${message.location.latitude}, ${message.location.longitude}]`);
@@ -880,11 +1060,136 @@ export class Orchestrator {
     const audio = message.voice || message.audio;
     if (audio?.file_id) {
       await this.hear(state, item, {
-        placeholder: "[messaggio vocale]", filename: message.voice ? "voice.ogg" : audio.file_name || "audio.mp3", size: audio.file_size,
+        placeholder: message.voice ? "[messaggio vocale]" : `[file audio: ${audio.file_name || "audio"}]`,
+        filename: message.voice ? "voice.ogg" : audio.file_name || "audio.mp3", size: audio.file_size, file: !message.voice,
         read: () => client.download(audio.file_id, AUDIO_LIMIT_BYTES),
       });
     }
     await this.ingest(state, item);
+  }
+
+  /**
+   * One of the answers an agent offered with ask_owner, pressed on Telegram: like on Discord it
+   * reaches that agent as the presser's message, and the keyboard gives way to the answer chosen.
+   * The press arrives at the bot that posted the question, the main one or the agent's own.
+   */
+  async onTelegramChoice(query, viaAgentId = null) {
+    const data = String(query?.data || "");
+    const match = /^cora:choice:(ag_[a-f0-9]{12}):(\d)$/.exec(data);
+    const message = query?.message;
+    if (!match || !message?.chat) return;
+    const client = (viaAgentId && this.tgBots?.client(viaAgentId)) || this.telegram;
+    this.pressed ??= new Set();
+    if (query.id && this.pressed.has(`tg:${query.id}`)) return;
+    if (query.id) { this.pressed.add(`tg:${query.id}`); if (this.pressed.size > 500) this.pressed.delete(this.pressed.values().next().value); }
+    const english = this.store.settings.language === "en";
+    const toast = (text) => client.request("answerCallbackQuery", { callback_query_id: query.id, ...(text ? { text } : {}) }).catch(() => {});
+    if (encryptionRequired(this.store) || !this.channels.on("telegram")) return toast();
+    const chatId = String(message.chat.id);
+    const privateWith = viaAgentId && message.chat.type === "private" ? viaAgentId : null;
+    if (!privateWith && !this.store.settings.telegramChatIds.includes(chatId)) return toast();
+    const agent = this.store.agent(match[1]);
+    if (!agent || (privateWith && privateWith !== agent.id)) return toast(english ? "That agent is no longer here." : "Questo agente non c'è più.");
+    const from = query.from || {};
+    if (from.is_bot) return toast();
+    const channelId = telegramChannel(chatId, privateWith || "");
+    if (privateWith) this.dmAgent.set(channelId, privateWith);
+    const state = this.state(channelId);
+    const owner = this.isTelegramOwner(from.id) && !(privateWith && !this.store.settings.telegramOwnerIds.length);
+    const kind = owner ? "owner" : "human";
+    const authorName = userName(from);
+    if (kind !== "owner" && !this.authorized({ kind, authorId: String(from.id || "") }, agent, state)) {
+      return toast(english ? `Only the owner or someone allowed to work with ${agent.name} can answer.` : `Può rispondere solo il proprietario o chi ha il permesso di far lavorare ${agent.name}.`);
+    }
+    const buttons = (message.reply_markup?.inline_keyboard || []).flat();
+    const label = String(buttons.find((button) => button.callback_data === data)?.text || "").trim();
+    if (!label) return toast(english ? "That answer is no longer available." : "Questa risposta non è più disponibile.");
+    await toast();
+    // The question keeps its formatting: the answer is appended after it, so its entities still fit.
+    const question = String(message.text ?? message.caption ?? "");
+    const chosen = `\n→ ${label}`;
+    const text = `${question}${chosen} (${authorName})`;
+    const entities = [...(message.entities || message.caption_entities || []), { type: "bold", offset: question.length + 3, length: label.length }];
+    const edit = message.text !== undefined
+      ? client.request("editMessageText", { chat_id: message.chat.id, message_id: message.message_id, text: text.slice(0, 4096), entities, link_preview_options: { is_disabled: true } })
+      : client.request("editMessageCaption", { chat_id: message.chat.id, message_id: message.message_id, caption: text.slice(0, 1024), caption_entities: entities });
+    await edit.catch(() => client.request("editMessageReplyMarkup", { chat_id: message.chat.id, message_id: message.message_id }).catch(() => {}));
+    this.closeButtonChoice(agent.id, channelId, "messageId", message.message_id, { answer: label, by: authorName, via: "telegram" });
+    this.log({ type: "message", agentId: agent.id, channelId, text: `${authorName} ha scelto «${label}» per ${agent.name}` });
+    await this.ensureHistory(state);
+    await this.ingest(state, {
+      id: `tg_${chatId}${privateWith ? `@${privateWith}` : ""}_cb${query.id}`,
+      at: Date.now(),
+      authorId: String(from.id || ""),
+      authorName,
+      kind,
+      agentId: null,
+      content: label,
+      choiceFor: agent.id,
+    });
+  }
+
+  /**
+   * One of the answers an agent offered with ask_owner, pressed on Slack: like on Discord and Telegram it
+   * reaches that agent as the presser's message, and the buttons give way to the answer chosen. Slack
+   * delivers the press to the app that posted the question, over its own socket.
+   */
+  async onSlackChoice(payload, viaAgentId = null) {
+    const action = (payload?.actions || []).find((entry) => /^cora:choice:/.test(String(entry?.action_id || "")));
+    const match = /^cora:choice:(ag_[a-f0-9]{12}):(\d)$/.exec(String(action?.action_id || ""));
+    const message = payload?.message;
+    const channel = String(payload?.channel?.id || payload?.container?.channel_id || "");
+    if (!match || !message?.ts || !channel) return;
+    const client = (viaAgentId && this.skBots?.client(viaAgentId)) || this.slack;
+    if (!client?.user) return;
+    const key = `sl:${channel}:${message.ts}:${action.action_ts || payload.trigger_id || ""}`;
+    this.pressed ??= new Set();
+    if (this.pressed.has(key)) return;
+    this.pressed.add(key);
+    if (this.pressed.size > 500) this.pressed.delete(this.pressed.values().next().value);
+    const english = this.store.settings.language === "en";
+    const user = payload.user || {};
+    const threadTs = message.thread_ts && message.thread_ts !== message.ts ? message.thread_ts : "";
+    const notice = (text) => client.request("chat.postEphemeral", { channel, user: user.id, text, ...(threadTs ? { thread_ts: threadTs } : {}) }).catch(() => {});
+    if (encryptionRequired(this.store) || !this.channels.on("slack") || !user.id) return;
+    const direct = isDirectChannel(channel);
+    const privateWith = direct ? viaAgentId : null;
+    if (direct ? !privateWith : !this.store.settings.slackChannelIds.includes(channel)) return;
+    const agent = this.store.agent(match[1]);
+    if (!agent || (privateWith && privateWith !== agent.id)) return notice(english ? "That agent is no longer here." : "Questo agente non c'è più.");
+    const channelId = slackChannel(channel, threadTs);
+    if (privateWith) this.dmAgent.set(channelId, privateWith);
+    const state = this.state(channelId);
+    const kind = this.isSlackOwner(user.id) ? "owner" : "human";
+    if (kind !== "owner" && !this.authorized({ kind, authorId: String(user.id) }, agent, state)) {
+      return notice(english ? `Only the owner or someone allowed to work with ${agent.name} can answer.` : `Può rispondere solo il proprietario o chi ha il permesso di far lavorare ${agent.name}.`);
+    }
+    const blocks = message.blocks || [];
+    const button = blocks.flatMap((block) => block.type === "actions" ? block.elements || [] : []).find((element) => element.action_id === action.action_id);
+    const label = String(button?.text?.text || "").trim();
+    if (!label) return notice(english ? "That answer is no longer available." : "Questa risposta non è più disponibile.");
+    const authorName = await client.userName(user.id);
+    // The question keeps its words; the buttons give way to the answer and who chose it.
+    const sections = blocks.filter((block) => block.type !== "actions");
+    const chosen = `→ *${escapeSlack(label)}* (${escapeSlack(authorName)})`;
+    await client.request("chat.update", {
+      channel, ts: message.ts,
+      text: `${message.text || ""}\n${chosen}`.slice(0, 3900),
+      blocks: [...sections, { type: "section", text: { type: "mrkdwn", text: chosen } }],
+    }).catch((error) => this.log({ type: "warning", agentId: agent.id, channelId, text: `pulsante Slack: la domanda non si aggiorna (${error.slack || error.message})` }));
+    this.closeButtonChoice(agent.id, channelId, "ts", message.ts, { answer: label, by: authorName, via: "slack" });
+    this.log({ type: "message", agentId: agent.id, channelId, text: `${authorName} ha scelto «${label}» per ${agent.name}` });
+    await this.ensureHistory(state);
+    await this.ingest(state, {
+      id: `sl_${channel}_cb${String(action.action_ts || Date.now()).replace(/\D/g, "")}`,
+      at: Date.now(),
+      authorId: String(user.id),
+      authorName,
+      kind,
+      agentId: null,
+      content: label,
+      choiceFor: agent.id,
+    });
   }
 
   /* ---------- Slack ---------- */
@@ -903,28 +1208,41 @@ export class Orchestrator {
   }
 
   /** Slack writes ids where people read names: mentions, channels and links come back as words. */
-  async slackText(event, client) {
-    const parts = [];
-    let text = String(event.text || "");
+  async slackWords(raw, client) {
+    let text = String(raw || "");
     for (const [match, userId] of [...text.matchAll(/<@([UW][A-Z0-9]+)(?:\|[^>]*)?>/g)]) {
       const agentId = this.skBots?.agentIdForUser(userId);
       const name = agentId ? this.store.agent(agentId)?.name : await client.userName(userId);
       if (name && !agentId) this.learnPerson("slack", userId, [name]);
       if (name) text = text.split(match).join(`@${name}`);
     }
-    text = text
+    return text
       .replace(/<#[A-Z0-9]+\|([^>]+)>/g, "#$1")
       .replace(/<(https?:\/\/[^|>]+)\|([^>]+)>/g, "$2 ($1)")
       .replace(/<(https?:\/\/[^>]+)>/g, "$1")
-      .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&");
-    if (text.trim()) parts.push(text.trim());
-    for (const file of event.files || []) {
-      parts.push(String(file.mimetype || "").startsWith("image/") ? "[immagine]" : slackAudio(file) ? "[messaggio vocale]" : `[allegato: ${file.name || "file"}]`);
+      .replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&amp;/g, "&")
+      .trim();
+  }
+
+  /**
+   * A forwarded message, or a Slack message link Slack unfolds, has no text of its own:
+   * its words, author and files travel in an attachment.
+   */
+  async slackText(event, client) {
+    const parts = [];
+    const text = await this.slackWords(event.text, client);
+    if (text) parts.push(text);
+    for (const file of event.files || []) parts.push(slackFileLabel(file));
+    for (const shared of slackShares(event)) {
+      const words = await this.slackWords(shared.text, client) || (shared.files?.length ? "" : String(shared.fallback || "").trim());
+      const body = [words, ...(shared.files || []).map(slackFileLabel)].filter(Boolean).join(" ");
+      const author = shared.author_name || shared.author_subname || "";
+      parts.push(`[messaggio inoltrato${author ? ` di ${author}` : ""}: ${body || "senza testo"}]`);
     }
     return parts.join(" ").slice(0, 3000) || "(messaggio vuoto)";
   }
 
-  async slackItem(event, client) {
+  async slackItem(event, client, { images = true } = {}) {
     const bot = Boolean(event.bot_id || event.subtype === "bot_message");
     const item = {
       id: `sl_${event.channel}_${event.ts}`,
@@ -935,11 +1253,16 @@ export class Orchestrator {
       agentId: null,
       content: await this.slackText(event, client),
     };
-    if ((item.kind === "owner" || item.kind === "human") && event.files?.length) {
-      const picture = event.files.find((file) => String(file.mimetype || "").startsWith("image/") && (!file.size || file.size <= IMAGE_LIMIT_BYTES));
-      const data = picture && await client.download(picture, IMAGE_LIMIT_BYTES).catch(() => null);
-      if (data) item.images = [data.toString("base64")];
+    const files = [...(event.files || []), ...slackShares(event).flatMap((shared) => shared.files || [])];
+    // A message heard brings its first picture when a person sent it; a thread being read brings as many as asked, from anyone.
+    const wanted = images === true ? (item.kind === "owner" || item.kind === "human" ? 1 : 0) : Math.max(0, Math.floor(Number(images) || 0));
+    const pictures = files.filter((file) => String(file.mimetype || "").startsWith("image/") && (!file.size || file.size <= IMAGE_LIMIT_BYTES)).slice(0, wanted);
+    const data = [];
+    for (const picture of pictures) {
+      const bytes = await client.download(picture, IMAGE_LIMIT_BYTES).catch(() => null);
+      if (bytes) data.push(bytes.toString("base64"));
     }
+    if (data.length) item.images = data;
     return item;
   }
 
@@ -947,7 +1270,7 @@ export class Orchestrator {
   async hearSlack(state, item, event, client) {
     const audio = (event.files || []).find(slackAudio);
     if (!audio) return;
-    await this.hear(state, item, { placeholder: "[messaggio vocale]", filename: audio.name || "audio.webm", size: audio.size, read: () => client.download(audio, AUDIO_LIMIT_BYTES) });
+    await this.hear(state, item, { placeholder: slackAudioLabel(audio), filename: audio.name || "audio.webm", size: audio.size, file: !slackClip(audio), read: () => client.download(audio, AUDIO_LIMIT_BYTES) });
   }
 
   /**
@@ -967,13 +1290,11 @@ export class Orchestrator {
     if (this.skBots?.isOwnMessage(event) || this.slack?.isOwnMessage(event) || this.skBots?.agentIdForBot(event.bot_id)) return;
     const threadTs = event.thread_ts && event.thread_ts !== event.ts ? event.thread_ts : "";
     const state = this.state(slackChannel(event.channel, threadTs));
-    // Who delivered it is who is in the conversation.
-    if (viaAgentId) state.heardFrom.add(viaAgentId);
     const id = `sl_${event.channel}_${event.ts}`;
     // Every app in the channel hears the same message: the first delivery wins.
     if (state.seen.has(id) || this.store.hasMessage(id)) return;
     await this.arrive(id, async () => {
-      await this.ensureHistory(state);
+      await this.ensureHistory(state, { exclude: id });
       await this.claimSlackOwner(event, client);
       const item = await this.slackItem(event, client);
       await this.hearSlack(state, item, event, client);
@@ -994,7 +1315,7 @@ export class Orchestrator {
     this.dmAgent.set(id, agentId);
     const state = this.state(id);
     if (state.seen.has(`sl_${event.channel}_${event.ts}`) || this.store.hasMessage(`sl_${event.channel}_${event.ts}`)) return;
-    await this.ensureHistory(state);
+    await this.ensureHistory(state, { exclude: `sl_${event.channel}_${event.ts}` });
     const item = await this.slackItem(event, client);
     if (item.kind !== "owner" && item.kind !== "human") return;
     await this.hearSlack(state, item, event, client);
@@ -1027,7 +1348,8 @@ export class Orchestrator {
   async catchUpSlackConversation(id, channelId, events, client) {
     const state = this.state(id);
     if (state.running || state.nextRoundAt) return;
-    await this.ensureHistory(state);
+    // What is being caught up must stay new here, so that someone answers it.
+    await this.ensureHistory(state, { exclude: new Set(events.map((event) => `sl_${channelId}_${event.ts}`)) });
     const missed = [];
     for (const event of events) {
       if (event.subtype && !SLACK_SUBTYPES.has(event.subtype)) continue;
@@ -1043,11 +1365,11 @@ export class Orchestrator {
   }
 
   /** Recent messages of a Slack conversation, read by any app that is in it. */
-  async slackHistory(channelId, limit, threadTs = "") {
+  async slackHistory(channelId, limit, threadTs = "", latest = "") {
     if (this.slack?.user) {
-      try { return await this.slack.fetchMessages(channelId, limit, threadTs); } catch {}
+      try { return await this.slack.fetchMessages(channelId, limit, threadTs, latest); } catch {}
     }
-    return this.skBots?.fetchMessages(channelId, limit, threadTs) || null;
+    return this.skBots?.fetchMessages(channelId, limit, threadTs, latest) || null;
   }
 
   schedule(state, delay) {
@@ -1110,10 +1432,8 @@ export class Orchestrator {
     await this.brain.settleChannel(state.id);
     // An agent still on a task gets new messages through its inbox, never a second turn.
     let eligible = this.agentsFor(state.id);
-    // A channel the main bot cannot see is private: only the agents whose own bot is in it can read or post there.
-    if (state.mainBlind && state.heardFrom.size) eligible = eligible.filter((agent) => state.heardFrom.has(agent.id));
-    if (!isWebRoom(state.id) && !isTelegramChannel(state.id) && !this.dmAgentId(state.id) && this.bots) {
-      const access = await Promise.allSettled(eligible.map((agent) => this.bots.canRead(agent, state.id)));
+    if (transportOf(state.id) === "discord" && !this.dmAgentId(state.id) && this.bots) {
+      const access = await Promise.allSettled(eligible.map((agent) => this.bots.canRead(agent, state.id, { requireOwn: state.mainBlind })));
       eligible = eligible.filter((agent, index) => access[index].status === "fulfilled" && access[index].value);
     }
     // A message that calls nobody is for nobody, except in a room or a DM of one agent.
@@ -1183,6 +1503,9 @@ export class Orchestrator {
           return;
         }
       } else this.brain.clearProgressPause(agent.id, state.id);
+      // The invocation authority must outlive the in-memory queue and reply steering.
+      const origin = mayUseComputer ? queued || snapshot.findLast((item) => item.kind === "owner") : null;
+      const requestOrigin = this.requestOrigin(origin);
       const computer = Boolean(agent.tools && mayUseComputer && !this.threadWork.has(state.id, agent.id));
       this.acknowledge(state, agent.id, [...state.humanQueue.values()].filter((item) => item.id === queued?.id || snapshot.includes(item)).map((item) => item.id));
       const delegationAuthorized = queued ? queued.kind === "owner" || Boolean(queued.delegated) : state.ownerOrigin;
@@ -1198,7 +1521,7 @@ export class Orchestrator {
       try {
         const occupied = await this.withSession(agent, state.id, "chat", () => {
           return this.brain.chatTurn({
-            agent, history: snapshot, channel, forced: isForced, computer, authorized: authorized && computer, requestAuthorized: Boolean(mayUseComputer), belongsTo: this.ownsAgent(queued, agent, state),
+            agent, history: snapshot, channel, forced: isForced, computer, authorized: authorized && computer, requestAuthorized: Boolean(mayUseComputer), requestOrigin, belongsTo: this.ownsAgent(queued, agent, state),
             computerDenied: Boolean(agent.tools && !mayUseComputer),
             replyTo: queued,
             postFile: (file, caption, { replyTo = queued, traceId } = {}) => this.postAs(agent, state, caption, file, traceId, { ...this.replyDelivery(replyTo), delegationAuthorized }),
@@ -1259,20 +1582,24 @@ export class Orchestrator {
    * work belongs, while the call goes on. The thread of the issue it names, when the agent works there,
    * otherwise the conversation the agent was called into the call from. Returns where it went.
    */
-  async fromCall({ agent, from = null, channelId, callChannelId = "", speakerId, speakerName, said = "", task, callName = "" }) {
+  async fromCall({ agent, from = null, channelId, fromOrigin = false, callChannelId = "", speakerId, speakerName, said = "", task, callName = "" }) {
     if (!agent?.id || !task || !speakerId) throw new Error("nothing to hand over");
     const listens = (id) => this.agentsFor(id).some((candidate) => candidate.id === agent.id);
     // Where the agent was called from, else the voice channel's own chat when the agent works there.
     let target = [channelId, callChannelId].find((id) => id && transportOf(id) === "discord" && listens(id)) || "";
     if (!target) throw new Error(`${agent.name} does not work in the conversation of this call`);
     const words = `${task} ${said}`;
-    const keys = issueKeys(words);
     const map = this.brain.threadMap ? this.brain.threadMap(agent, target) : { topic: [], others: new Map() };
+    // Called from a thread, the job stays there: only an issue key the person said aloud sends it elsewhere,
+    // never one the voice model wrote into the task by itself (Seb, 1/12).
+    const called = Boolean(fromOrigin && target === channelId);
+    const keys = called ? spokenKeys(said, map) : issueKeys(words);
     // A thread keeps only its own topic: its issue, or without a key a word of its title. A channel keeps a job no thread claims.
-    const belongs = keys.length ? keys.some((key) => map.topic.includes(key)) : !map.current || sharesTopic(words, map.current.name);
+    // An exact issue key goes to that issue's thread anywhere; a guess from words stays inside the same channel.
+    const belongs = keys.length ? keys.some((key) => map.topic.includes(key)) : called || !map.current || sharesTopic(words, map.current.name);
     if (!belongs || !map.current) {
       const here = this.channelMeta(target);
-      const thread = keys.flatMap((key) => map.others.get(key) || []).find((candidate) => listens(candidate.id))
+      const thread = keys.flatMap((key) => (map.owners || map.others).get(key) || []).find((candidate) => listens(candidate.id))
         || (keys.length ? null : topicPlace(this.channels.listFor(agent).filter((place) => listens(place.id)), here, words));
       if (thread) target = thread.id;
       // Never in another topic's thread: the job gets a thread of its own, beside it.
@@ -1312,6 +1639,111 @@ export class Orchestrator {
     }
   }
 
+  /**
+   * A call's transcript gets a thread of its own («🎙️ Vocale · …») beside the conversation that called the
+   * agent in; without one, the voice channel's own chat. Only words are kept, never the audio.
+   */
+  async callTranscript({ agent, origin = "", callChannelId = "", callName = "", startedAt = Date.now(), agentIds = [] }) {
+    const timeZone = this.brain?.timezone || "Europe/Rome";
+    const when = new Intl.DateTimeFormat("it-IT", { timeZone, day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" }).format(new Date(startedAt));
+    const name = `🎙️ Vocale · ${String(callName || "chiamata").replace(/\s+/g, " ").trim().slice(0, 60)} · ${when}`;
+    // A call is written down in a thread of the panel, never in the chat it came from (Seb, 30/11).
+    try {
+      const ids = [...new Set([agent?.id, ...agentIds].filter((id) => id && this.store.agent(id)))];
+      const ownerId = this.memoryOwner?.(agent) || this.store.panelUsers().find((person) => person?.role === "owner")?.id || "";
+      return this.appThreads.create({ name, agentIds: ids, ownerId, kind: "voice", origin, callChannelId }).id;
+    } catch (error) {
+      this.log({ type: "error", agentId: agent?.id, channelId: origin || callChannelId, text: `voice: no transcript thread (${error.message})` });
+      return "";
+    }
+  }
+
+  /**
+   * Lines of a call, kept in the archive as said by each person or agent: recall and context find them.
+   * In a panel thread they also appear live; in a Discord thread (older calls) they are posted there.
+   */
+  async writeTranscript(channelId, lines, { ended = false, startedAt = 0, endedAt = 0 } = {}) {
+    if (!channelId) return;
+    const timeZone = this.brain?.timezone || "Europe/Rome";
+    const clock = new Intl.DateTimeFormat("it-IT", { timeZone, hour: "2-digit", minute: "2-digit", second: "2-digit" });
+    const inPanel = isAppThread(channelId);
+    const state = inPanel ? this.state(channelId) : null;
+    const rendered = [];
+    for (const line of lines) {
+      const text = String(line.text || "").replace(/\s+/g, " ").trim();
+      if (!text) continue;
+      const at = Number(line.at) || Date.now();
+      rendered.push(`\`${clock.format(new Date(at))}\` **${line.name}**: ${text}`);
+      const item = {
+        id: `voice_${randomBytes(8).toString("hex")}`, at, authorId: line.agentId ? null : line.userId || null, authorName: line.name,
+        kind: line.agentId ? "agent" : this.isOwner(line.userId) ? "owner" : "human", agentId: line.agentId || null, content: text, ...(inPanel ? { passive: true, voice: true } : {}),
+      };
+      try {
+        this.store.appendArchive(channelId, item);
+      } catch (error) {
+        this.log({ type: "error", channelId, text: `voice: transcript not archived (${error.message})` });
+        continue;
+      }
+      if (inPanel) {
+        this.push(state, item);
+        this.emit({ type: "web-message", room: channelId, item });
+      }
+    }
+    const minutes = ended && startedAt ? Math.max(1, Math.round(((endedAt || Date.now()) - startedAt) / 60000)) : 0;
+    const closing = `Fine della chiamata${minutes ? `, ${minutes} min` : ""}. Restano solo le parole: l'audio non viene salvato.`;
+    if (inPanel) {
+      if (ended) await this.notice(channelId, closing);
+      return;
+    }
+    if (ended) rendered.push(`— ${closing}`);
+    const chunks = [];
+    for (const line of rendered) {
+      if (chunks.length && chunks.at(-1).length + line.length + 1 <= 1800) chunks[chunks.length - 1] += `\n${line}`;
+      else chunks.push(line.slice(0, 1900));
+    }
+    for (const chunk of chunks) await this.discord.post(channelId, { username: "Cora", content: chunk });
+  }
+
+  /**
+   * A call's lines in the threads its agents were called from, kept as passive context and never posted:
+   * the agent that works there in writing reads them. When the call ends, one line there says so, with the transcript's link.
+   */
+  async mirrorCall(channelIds, lines, { ended = false, callId = "", callName = "", transcriptId = "", startedAt = 0, endedAt = 0 } = {}) {
+    if (!callId) return;
+    const call = { id: callId, name: String(callName || "") };
+    const en = this.store.settings.language === "en";
+    const label = call.name || (en ? "voice" : "vocale");
+    for (const channelId of new Set(channelIds.filter(Boolean))) {
+      const state = this.state(channelId);
+      for (const line of lines) {
+        const text = String(line.text || "").replace(/\s+/g, " ").trim();
+        if (!text) continue;
+        const item = {
+          id: `vcall_${randomBytes(8).toString("hex")}`, at: Number(line.at) || Date.now(), authorId: line.agentId ? null : line.userId || null,
+          authorName: line.name, kind: line.agentId ? "agent" : this.isOwner(line.userId) ? "owner" : "human", agentId: line.agentId || null,
+          content: `[${en ? "on the call" : "in chiamata"} «${label}»] ${text}`, passive: true, call,
+        };
+        try {
+          this.store.appendArchive(channelId, item);
+        } catch (error) {
+          this.log({ type: "error", channelId, text: `voice: call line not archived (${error.message})` });
+          continue;
+        }
+        this.push(state, item);
+        if (isWebRoom(channelId)) this.emit({ type: "web-message", room: channelId, item });
+      }
+      if (state.loaded) state.history.sort((a, b) => a.at - b.at);
+      if (!ended) continue;
+      const minutes = startedAt ? Math.max(1, Math.round(((endedAt || Date.now()) - startedAt) / 60000)) : 0;
+      const link = transcriptId ? this.panelLink(channelId, `chat/${transcriptId}`) : "";
+      const closing = en
+        ? `🎙️ The call «${label}» is over${minutes ? `, ${minutes} min` : ""}. What was said is in this thread's context for its agents.${link ? ` Transcript: ${link}` : ""}`
+        : `🎙️ Fine della chiamata «${label}»${minutes ? `, ${minutes} min` : ""}. Quello che vi siete detti è nel contesto di questo thread per i suoi agenti.${link ? ` Trascrizione: ${link}` : ""}`;
+      await this.notice(channelId, closing)
+        .catch((error) => this.log({ type: "error", channelId, text: `voice: end of call not noted (${error.message})` }));
+    }
+  }
+
   async notice(channelId, text) {
     const content = String(text || "").slice(0, 1500);
     if (!content || this.dmAgent.has(channelId)) return [];
@@ -1333,9 +1765,11 @@ export class Orchestrator {
   }
 
   /**
-   * An agent called by name where it does not listen: Cora says so. On Discord the owner gets a
-   * button that puts the agent to listen here, and the agent then answers what it was asked;
-   * anywhere else, or if the button cannot be sent, the notice says where to do it in the panel.
+   * An agent called by name where it does not listen: it says so itself, with its own bot when that
+   * bot is in the channel (the main one may not see a private channel), and Cora's bot otherwise.
+   * On Discord the owner of the space or the agent's own owner gets a button that puts it to listen
+   * here, and the agent then answers what it was asked; the notice always says exactly where to do
+   * it in the panel too.
    */
   async offerListening(state, item, now = Date.now()) {
     const english = this.store.settings.language === "en";
@@ -1345,49 +1779,161 @@ export class Orchestrator {
       const key = refused ? `${state.id}:${id}:${item.authorId}` : `${state.id}:${id}`;
       if (!agent || (this.offered.get(key) || 0) > now - 30 * 60000) continue;
       this.offered.set(key, now);
+      const transport = transportOf(state.id);
       if (refused) {
-        await this.notice(state.id, this.permissionNotice(agent, item, english, state.id));
+        // The agent says it itself with its own bot: Cora's bot may not be in a private channel.
+        const own = agent.enabled && transport === "discord" && !this.dmAgentId(state.id) ? await this.ownBotIn(agent, state.id) : null;
+        let told = false;
+        const tgBot = agent.enabled && transport === "telegram" ? this.tgBots?.client(agent.id) : null;
+        if (tgBot) {
+          try {
+            await tgBot.say(telegramChatId(state.id), { content: this.permissionNotice(agent, item, english, state.id, true), markdown: true });
+            told = true;
+          } catch (error) {
+            this.log({ type: "warning", agentId: agent.id, channelId: state.id, text: `avviso permessi non inviato dal bot di ${agent.name}: ${error.message}` });
+          }
+        }
+        if (own) {
+          try {
+            await own.say(state.id, { content: this.permissionNotice(agent, item, english, state.id, true) });
+            told = true;
+          } catch (error) {
+            this.log({ type: "warning", agentId: agent.id, channelId: state.id, text: `avviso permessi non inviato dal bot di ${agent.name}: ${error.message}` });
+          }
+        }
+        if (!told) await this.notice(state.id, this.permissionNotice(agent, item, english, state.id)).catch((error) => {
+          // Not said: the next message from this person tries again instead of waiting half an hour.
+          this.offered.delete(key);
+          this.log({ type: "warning", agentId: agent.id, channelId: state.id, text: `avviso permessi non inviato: ${error.message}` });
+        });
+        await this.tellOwnerRefused(agent, item, state, own, english);
         continue;
       }
-      const transport = transportOf(state.id);
+      const here = this.channelMeta(state.id)?.name;
       const where = agent.channelIds.filter((channelId) => transportOf(channelId) === transport).map((channelId) => this.channelMeta(channelId)?.name).filter(Boolean).map((name) => `#${name}`);
       const link = this.panelLink(state.id, `agent/${agent.id}/impostazioni/ascolto`);
       // Switched off on this whole platform, not just away from this channel.
       const away = agent.enabled && !this.channels.agentOn(agent, transport);
       const platform = TRANSPORT_LABELS[transport] || transport;
+      const own = agent.enabled && transport === "discord" && !this.dmAgentId(state.id) ? await this.ownBotIn(agent, state.id) : null;
+      const owner = this.store.agentOwner(agent)?.name || "";
+      const who = english ? `the owner of the space${owner ? ` or ${owner}` : ""}` : `il proprietario dello spazio${owner ? ` o ${owner}` : ""}`;
+      const channel = here ? `#${here}` : (english ? "this channel" : "questo canale");
+      const answers = where.length ? (english ? `: I answer in ${where.join(", ")}` : `: rispondo in ${where.join(", ")}`) : "";
       const why = !agent.enabled
         ? (english ? `**${agent.name}** is switched off, so it cannot answer.` : `**${agent.name}** è spento, quindi non può rispondere.`)
         : away ? (english ? `**${agent.name}** is not on ${platform}.` : `**${agent.name}** non è su ${platform}.`)
+        : own ? (english ? `I am not listening in ${channel}${answers}.` : `Non sono in ascolto in ${channel}${answers}.`)
         : (english ? `**${agent.name}** is not listening in this channel${where.length ? `: it answers in ${where.join(", ")}` : ""}.` : `**${agent.name}** non è in ascolto in questo canale${where.length ? `: risponde in ${where.join(", ")}` : ""}.`);
+      const steps = english
+        ? `open ${agent.name} in the panel → Listening, ${away ? `turn "On ${platform}" on, ` : ""}select ${channel} under "On ${platform}" and press Save${link ? `: ${link}` : ""}`
+        : `apri ${agent.name} nel pannello → Ascolto, ${away ? `accendi «Su ${platform}», ` : ""}seleziona ${channel} sotto «Su ${platform}» e premi Salva${link ? `: ${link}` : ""}`;
       if (agent.enabled && transport === "discord" && !this.dmAgentId(state.id)) {
-        try {
-          await this.discord.say(state.id, {
-            content: `${why} ${english ? `The owner can put it to listen here with the button${link ? `, or under Listening in the panel: ${link}` : ""}.` : `Il proprietario può metterlo in ascolto qui con il pulsante${link ? `, oppure in Ascolto nel pannello: ${link}` : ""}.`}`,
-            components: [{ type: 1, components: [{ type: 2, style: 1, label: (english ? `Let ${agent.name} listen here` : `Metti ${agent.name} in ascolto qui`).slice(0, 80), custom_id: `cora:listen:${agent.id}:${item.id}` }] }],
-          });
-          continue;
-        } catch (error) {
-          this.log({ type: "warning", channelId: state.id, text: `pulsante di ascolto non inviato: ${error.message}` });
+        const button = (english ? `Let ${agent.name} listen here` : `Metti ${agent.name} in ascolto qui`).slice(0, 80);
+        const content = `${why} ${english ? `To have ${own ? "me" : "it"} answer here, ${who} can press «${button}», or ${steps}.` : `Per far${own ? "mi" : "lo"} rispondere qui ${who} può premere «${button}», oppure ${steps}.`}`;
+        const components = [{ type: 1, components: [{ type: 2, style: 1, label: button, custom_id: `cora:listen:${agent.id}:${item.id}` }] }];
+        let sent = false;
+        for (const client of [own, this.discord].filter(Boolean)) {
+          try {
+            await client.say(state.id, { content, components });
+            sent = true;
+            break;
+          } catch (error) {
+            this.log({ type: "warning", agentId: client === own ? agent.id : undefined, channelId: state.id, text: `pulsante di ascolto non inviato${client === own ? ` dal bot di ${agent.name}` : ""}: ${error.message}` });
+          }
         }
+        if (sent) continue;
       }
       const how = !agent.enabled
         ? (english ? `Switch it on in the panel${link ? `: ${link}` : ""}.` : `Lo riaccendi dal pannello${link ? `: ${link}` : ""}.`)
         : away ? (english ? `To have it answer here, open it in the panel${link ? ` (${link})` : ""} and turn ${platform} on under Listening.` : `Per farlo rispondere qui aprilo nel pannello${link ? ` (${link})` : ""} e accendi ${platform} in Ascolto.`)
-        : (english ? `To have it answer here, open it in the panel${link ? ` (${link})` : ""} and add this channel under Listening.` : `Per farlo rispondere qui aprilo nel pannello${link ? ` (${link})` : ""} e aggiungi questo canale in Ascolto.`);
+        : (english ? `To have it answer here, ${steps}.` : `Per farlo rispondere qui ${steps}.`);
       await this.notice(state.id, `${why} ${how}`);
     }
   }
 
-  /** It listens here, but the person who called it has no permission on it: who can grant it, and where. */
-  permissionNotice(agent, item, english, channelId = "") {
+  /** With its own bot, the agent tells the person it belongs to, in private, who it turned away and where. */
+  async tellOwnerRefused(agent, item, state, own, english) {
+    const match = /^discord:(\d+)$/.exec(String(agent.ownerId || ""));
+    own = own || (agent.enabled ? this.bots?.client?.(agent.id) : null);
+    if (!own || !match || (transportOf(state.id) === "discord" && match[1] === String(item.authorId))) return;
+    const who = item.authorName || (english ? "Someone" : "Qualcuno");
+    const here = this.channelMeta(state.id)?.name || own?.channelInfo?.(state.id)?.name;
+    const where = here ? `#${here}` : (english ? "a channel" : "un canale");
+    const link = this.panelLink(state.id, `agent/${agent.id}/impostazioni/autorizzazioni`);
+    const content = english
+      ? `${who} tried to talk to me in ${where}, but has no permission to work with me, so I did not answer. You can grant it under Permissions in the panel${link ? `: ${link}` : ""}.`
+      : `${who} ha provato a parlarmi in ${where}, ma non ha il permesso di farmi lavorare e non ho risposto. Puoi darglielo in Autorizzazioni nel pannello${link ? `: ${link}` : ""}.`;
+    try {
+      const dm = await own.request("POST", "/users/@me/channels", { body: { recipient_id: match[1] } });
+      await own.say(dm.id, { content });
+    } catch (error) {
+      this.log({ type: "warning", agentId: agent.id, channelId: state.id, text: `avviso privato a chi possiede ${agent.name} non inviato: ${error.message}` });
+    }
+  }
+
+  /** The agent's own Discord bot, when it is connected and can read this channel. */
+  async ownBotIn(agent, channelId) {
+    const client = this.bots?.client?.(agent.id);
+    if (!client) return null;
+    try { return await this.bots.canRead(agent, channelId) ? client : null; }
+    catch { return null; }
+  }
+
+  /**
+   * It listens here, but the person who called it has no permission on it: who can grant it, and
+   * where. `own`: the agent says it itself, in first person.
+   */
+  permissionNotice(agent, item, english, channelId = "", own = false) {
     const ownerId = this.brain.knowledge?.ownerId?.(agent);
     const person = ownerId ? this.store.panelUser(ownerId) : null;
-    const owner = person && !person.blocked ? person.name || person.email : "";
+    const owner = person && !person.blocked ? person.name || person.email : (own ? this.store.agentOwner(agent)?.name || "" : "");
     const who = item.authorName || (english ? "this person" : "questa persona");
     const link = this.panelLink(channelId, `agent/${agent.id}/impostazioni/autorizzazioni`);
+    if (own) {
+      const sorry = english ? `Sorry${item.authorName ? ` ${item.authorName}` : ""}, I cannot answer you` : `Scusa${item.authorName ? ` ${item.authorName}` : ""}, non posso risponderti`;
+      return english
+        ? `${sorry}: ${owner ? `I only work for ${owner} and for whoever has their permission` : "you have no permission to work with me"}. ${owner || "My owner"} can grant it under Permissions in the panel${link ? `: ${link}` : ""}.`
+        : `${sorry}: ${owner ? `lavoro solo per ${owner} e per chi ha il suo permesso` : "non hai il permesso di farmi lavorare"}. ${owner ? `Te lo può dare ${owner}` : "Te lo può dare chi mi gestisce"} in Autorizzazioni nel pannello${link ? `: ${link}` : ""}.`;
+    }
     return english
       ? `**${agent.name}** does not answer ${who}: they have no permission to work with it. ${owner || "Its owner"} can grant it under Permissions in the panel${link ? `: ${link}` : ""}.`
       : `**${agent.name}** non risponde a ${who}: non ha il permesso di farlo lavorare. ${owner ? `Glielo può dare ${owner}` : "Glielo può dare il suo proprietario"} in Autorizzazioni nel pannello${link ? `: ${link}` : ""}.`;
+  }
+
+  /**
+   * One of the answers an agent offered with ask_owner, pressed on Discord: it reaches that agent
+   * as the message of the person who pressed, and the buttons give way to the answer chosen. The owner,
+   * the person the agent belongs to and whoever has permission to work with it may answer.
+   */
+  async onChoice(interaction, client = this.discord) {
+    const match = /^cora:choice:(ag_[a-f0-9]{12}):(\d)$/.exec(String(interaction?.data?.custom_id || ""));
+    if (!match) return;
+    this.pressed ??= new Set();
+    if (interaction.id && this.pressed.has(interaction.id)) return;
+    if (interaction.id) { this.pressed.add(interaction.id); if (this.pressed.size > 500) this.pressed.delete(this.pressed.values().next().value); }
+    const english = this.store.settings.language === "en";
+    const user = interaction.member?.user || interaction.user || {};
+    const channelId = String(interaction.channel_id || "");
+    const agent = this.store.agent(match[1]);
+    if (!agent || !channelId) return client.answerInteraction(interaction, { content: english ? "That agent is no longer here." : "Questo agente non c'è più." });
+    const guildId = interaction.guild_id || this.channels.discordInfo(channelId)?.guildId;
+    if (guildId && !this.allowedGuild(guildId)) return;
+    const raw = { id: String(interaction.id), type: 0, channel_id: channelId, guild_id: guildId, author: user, member: interaction.member, content: "", mentions: [], attachments: [], timestamp: new Date().toISOString() };
+    const state = this.state(channelId);
+    const who = this.classify(raw);
+    if (who.kind !== "owner" && !this.authorized({ kind: who.kind, authorId: user.id }, agent, state)) {
+      return client.answerInteraction(interaction, { content: english ? `Only the owner or someone allowed to work with ${agent.name} can answer.` : `Può rispondere solo il proprietario o chi ha il permesso di far lavorare ${agent.name}.` });
+    }
+    const buttons = (interaction.message?.components || []).flatMap((row) => row.components || []);
+    const label = String(buttons.find((button) => button.custom_id === interaction.data.custom_id)?.label || "").trim();
+    if (!label) return client.answerInteraction(interaction, { content: english ? "That answer is no longer available." : "Questa risposta non è più disponibile." });
+    const question = String(interaction.message?.content || "").trim();
+    await client.answerInteraction(interaction, { update: true, content: `${question}\n→ **${label}**${who.authorName ? ` (${who.authorName})` : ""}`.slice(0, 2000), components: [] });
+    this.closeButtonChoice(agent.id, channelId, "messageId", interaction.message?.id, { answer: label, by: who.authorName, via: "discord" });
+    this.log({ type: "message", agentId: agent.id, channelId, text: `${who.authorName} ha scelto «${label}» per ${agent.name}` });
+    await this.ensureHistory(state);
+    await this.ingest(state, { ...this.toItem({ ...raw, content: label }), choiceFor: agent.id });
   }
 
   /** A link into the panel for a notice: on Discord in angle brackets, so no preview card covers the words. */
@@ -1397,18 +1943,26 @@ export class Orchestrator {
     return transportOf(channelId) === "discord" ? `<${url}>` : url;
   }
 
-  /** A button pressed on one of Cora's messages: only the owner may put an agent to listen. */
-  async onInteraction(interaction) {
+  /**
+   * A button pressed on a message of Cora's bot or of an agent's own bot (answered by the bot it
+   * arrived through): the owner of the space or the agent's own owner may put it to listen.
+   */
+  async onInteraction(interaction, client = this.discord) {
+    if (/^cora:choice:/.test(String(interaction?.data?.custom_id || ""))) return this.onChoice(interaction, client);
     const match = /^cora:listen:(ag_[a-f0-9]{12}):(\d+)$/.exec(String(interaction?.data?.custom_id || ""));
     if (!match) return;
+    // The same press reaches every connection of the bot it was made on: it is handled once.
+    this.pressed ??= new Set();
+    if (interaction.id && this.pressed.has(interaction.id)) return;
+    if (interaction.id) { this.pressed.add(interaction.id); if (this.pressed.size > 500) this.pressed.delete(this.pressed.values().next().value); }
     const english = this.store.settings.language === "en";
     const userId = interaction.member?.user?.id || interaction.user?.id || "";
     const channelId = String(interaction.channel_id || "");
     const agent = this.store.agent(match[1]);
-    if (!this.isOwner(userId)) {
-      return this.discord.answerInteraction(interaction, { content: english ? "Only Cora's owner can do that." : "Lo può fare solo il proprietario di Cora." });
+    if (!this.isOwner(userId) && !(agent && userId && this.store.agentOwnerChats(agent).includes(`discord:${userId}`))) {
+      return client.answerInteraction(interaction, { content: english ? "Only the owner of the space or the agent's owner can do that." : "Lo può fare solo il proprietario dello spazio o dell'agente." });
     }
-    if (!agent || !channelId) return this.discord.answerInteraction(interaction, { content: english ? "That agent is no longer here." : "Questo agente non c'è più." });
+    if (!agent || !channelId) return client.answerInteraction(interaction, { content: english ? "That agent is no longer here." : "Questo agente non c'è più." });
     const chosen = agent.channelIds.filter((id) => transportOf(id) === "discord");
     const listening = {
       // Away from Discord altogether, it comes back for this channel only.
@@ -1418,7 +1972,7 @@ export class Orchestrator {
     if (Object.keys(listening).length) this.store.updateAgent(agent.id, { ...agent, ...listening });
     const who = interaction.member?.user?.global_name || interaction.member?.user?.username || interaction.user?.username || "";
     this.log({ type: "agent", agentId: agent.id, text: `${agent.name} ora ascolta ${this.channelMeta(channelId)?.name || channelId}${who ? ` (da Discord, ${who})` : ""}` });
-    await this.discord.answerInteraction(interaction, { update: true, content: english ? `✅ **${agent.name}** is listening here now.` : `✅ **${agent.name}** ora è in ascolto qui.` });
+    await client.answerInteraction(interaction, { update: true, content: english ? `✅ **${agent.name}** is listening here now.` : `✅ **${agent.name}** ora è in ascolto qui.` });
     // The message that called it gets its answer now.
     const state = this.state(channelId);
     const item = state.history.find((entry) => entry.id === match[2]);
@@ -1494,6 +2048,25 @@ export class Orchestrator {
     return this.store.routines(trace.agentId).find((routine) => routine.channelId === trace.channelId && routine.name === name) || null;
   }
 
+  requestOrigin(item) {
+    if (!item) return {};
+    return { id: item.id, kind: item.kind, authorId: item.authorId, delegated: Boolean(item.delegated) };
+  }
+
+  recoveredRequestAuthorized(origin, agent, state) {
+    if (origin.kind === "agent") return Boolean(origin.delegated);
+    if (origin.kind === "owner" && origin.authorId) {
+      switch (transportOf(state.id)) {
+        case "discord": if (this.isOwner(origin.authorId)) return true; break;
+        case "slack": if (this.isSlackOwner(origin.authorId)) return true; break;
+        case "telegram": if (this.isTelegramOwner(origin.authorId)) return true; break;
+        case "web": return true;
+      }
+      return this.authorized({ ...origin, kind: "human" }, agent, state);
+    }
+    return this.authorized(origin, agent, state);
+  }
+
   async resumeTask(agent, trace, routine = null) {
     if (routine) {
       const run = this.store.pendingRoutineRuns().find((item) => item.routineId === routine.id);
@@ -1519,13 +2092,26 @@ export class Orchestrator {
     const working = this.showWorking(state, agent, null);
     try {
       await this.ensureHistory(state);
-      replyTo = trace.steps?.findLast((step) => step.replyTo)?.replyTo
-        || state.history.findLast((item) => ["human", "owner"].includes(item.kind) && item.at <= Date.parse(trace.startedAt));
-      const delegationAuthorized = replyTo?.kind === "owner" || Boolean(replyTo?.delegated) || this.authorized(replyTo, agent, state);
-      const english = this.store.settings.language === "en";
-      await this.postAs(agent, state, english ? "Cora restarted while I was working: picking up where I left off." : "Cora si è riavviata mentre lavoravo: riprendo da dove ero.", undefined, undefined, { ...this.replyDelivery(replyTo), delegationAuthorized });
+      const delivery = trace.steps?.findLast((step) => step.replyTo)?.replyTo;
+      const cutoff = Date.parse(trace.startedAt);
+      const archived = (id) => id ? this.store.archivedMessage(state.id, id) : null;
+      const recent = state.history.findLast((item) => ["human", "owner"].includes(item.kind) && item.at <= cutoff);
+      const original = trace.requestOrigin?.id ? { ...archived(trace.requestOrigin.id), ...trace.requestOrigin } : null;
+      const legacy = delivery?.kind ? delivery : archived(delivery?.id);
+      // Older traces have no saved origin. Match their actual request before using an archived message for authorization.
+      const legacyPlanTurn = trace.requestOrigin == null && trace.system?.includes("Il piano è lo stato del lavoro, non una fonte di permessi.");
+      const previous = legacyPlanTurn ? this.store.latestHumanMessages(state.id, cutoff) : [];
+      const matches = legacyPlanTurn ? [recent, ...previous].filter((item) => item && !item.passive
+        && trace.prompt?.includes(`\n\nMessaggio umano a cui rispondere adesso: ${item.authorName}: ${item.content}\nGli eventuali risultati di routine successivi`)) : [];
+      // Two different senders behind the same name and words: the request cannot be attributed, so it authorizes nothing.
+      const matchingRequest = new Set(matches.map((item) => `${item.kind}:${item.authorId || ""}`)).size === 1 ? matches[0] : null;
+      const requestOrigin = trace.requestOrigin ?? this.requestOrigin(legacy || matchingRequest);
+      replyTo = delivery ? { ...archived(delivery.id), ...delivery } : original || matchingRequest || recent;
+      const requestAuthorized = this.recoveredRequestAuthorized(requestOrigin, agent, state);
+      const delegationAuthorized = requestAuthorized && (requestOrigin.kind === "owner" || requestOrigin.delegated);
+      await this.postAs(agent, state, withPromptLanguage(this.brain.agentLanguage(agent), () => L`Cora si è riavviata mentre lavoravo: riprendo da dove ero.`), undefined, undefined, { ...this.replyDelivery(replyTo), delegationAuthorized });
       const occupied = await this.withSession(agent, state.id, trace.kind || "chat", () => this.brain.resumeTurn({
-        agent, trace, channel: this.turnChannel(state.id), replyTo,
+        agent, trace, channel: this.turnChannel(state.id), replyTo, requestAuthorized, requestOrigin,
         postFile: (file, caption, options = {}) => this.postAs(agent, state, caption, file, options.traceId, { ...this.replyDelivery(options.replyTo || replyTo), delegationAuthorized }),
         say: (text, target = state.id, options = {}) => this.postDirect(agent, state, target, text, { ...options, delegationAuthorized, ...(target === state.id ? this.replyDelivery(options.replyTo || replyTo) : {}) }),
         inbox: this.inbox(state, state.history, agent.id), routine,
@@ -1549,13 +2135,16 @@ export class Orchestrator {
 
   /** Messages people wrote in the channel after a turn started, each handed out once: how a busy agent gets steered. */
   inbox(state, seenItems, agentId = "") {
+    const agent = agentId ? this.store.agent(agentId) : null;
+    // A person it may not take messages from does not steer the work it is doing for someone else.
+    const refused = (item) => Boolean(agent && this.brain.knowledge && ["owner", "human"].includes(item.kind) && !this.brain.knowledge.acceptsMessage(agent, item, state.id));
     const colleagueReport = (item) => item.kind === "agent" && !item.passive && !item.request
       && item.addressed?.includes(agentId) && !item.handledBy?.includes(agentId) && state.humanQueue.has(item.id);
     const seen = new Set(seenItems.filter((item) => !colleagueReport(item)).map((item) => item.id));
     return () => {
       const fresh = state.history.filter((item) => !seen.has(item.id) && (item.kind === "owner" || item.kind === "human" || colleagueReport(item)));
       for (const item of fresh) seen.add(item.id);
-      return fresh;
+      return fresh.filter((item) => !refused(item));
     };
   }
 
@@ -1634,7 +2223,7 @@ export class Orchestrator {
     let info = this.channels.listFor(agent).find((channel) => channel.id === target);
     // A thread under a channel it may write to counts too, even one opened since the list was made.
     if (!info && transportOf(target) === "discord") info = await this.threadFor(agent, target);
-    const allowed = (!agent.sealed && target === (this.brain.knowledge?.ownerMemory ? ownerRoom(this.brain.knowledge.ownerId(agent)) : SALOTTO)) || target === privateRoom(agent.id) || telegramBotAgent(target) === agent.id || Boolean(info);
+    const allowed = (!agent.sealed && target === (this.brain.knowledge?.ownerMemory ? ownerRoom(this.brain.knowledge.ownerId(agent)) : SALOTTO)) || target === privateRoom(agent.id) || telegramBotAgent(target) === agent.id || this.appThreads.agentIds(target).includes(agent.id) || Boolean(info);
     if (!allowed || !this.channels.isActive(target)) throw new Error("destination not authorized; use list_channels");
     const state = this.state(target);
     if (transportOf(target) === "discord") {
@@ -1655,13 +2244,128 @@ export class Orchestrator {
     const listed = this.channels.listFor(agent);
     const known = listed.find((channel) => channel.id === threadId);
     if (known) return known;
+    const client = this.bots?.client(agent.id) || this.discord;
     let thread = null;
-    try { thread = await this.discord.request("GET", `/channels/${threadId}`); } catch { return null; }
+    try { thread = await client.request("GET", `/channels/${threadId}`); } catch { return null; }
     if (![10, 11, 12].includes(thread?.type)) return null;
     const parent = listed.find((channel) => channel.id === thread.parent_id && !channel.thread);
     if (!parent || !this.allowedGuild(parent.guildId)) return null;
-    this.discord.guilds?.get(parent.guildId)?.threads.set(thread.id, { ...thread, guild_id: parent.guildId });
+    client.guilds?.get(parent.guildId)?.threads.set(thread.id, { ...thread, guild_id: parent.guildId });
     return { id: thread.id, name: thread.name, kind: "discord", guildId: parent.guildId, guildName: parent.guildName, thread: true, parentId: parent.id };
+  }
+
+  /**
+   * A Discord channel or thread an agent may write to, read with its own bot (the main one only when the
+   * agent has none), as say does: by id or link, its latest messages, those before one, or around a linked one.
+   * A Slack conversation or thread is read from Slack, a Telegram chat from the archive.
+   */
+  async readChannel(agent, target, { limit = 30, before = "", around = "", images = 0 } = {}) {
+    const value = String(target || "").trim();
+    const slack = slackLink(value) || (isSlackChannel(value) ? { ...slackIds(value), messageTs: "" } : null);
+    if (slack) return this.readSlack(agent, slack, { limit, before, images });
+    if (isTelegramChannel(value)) return this.readArchived(agent, value, { limit, before });
+    const link = discordLink(target);
+    const channelId = link?.channelId || String(target || "").trim();
+    if (!/^\d{5,30}$/.test(channelId)) throw new Error("give a Discord channel or thread id, or its discord.com/channels link");
+    if (link?.guildId && !this.allowedGuild(link.guildId)) throw new Error("channel not authorized: it is in another Discord server");
+    const info = this.channels.listFor(agent).find((channel) => channel.id === channelId) || await this.threadFor(agent, channelId);
+    if (!info?.guildId || transportOf(channelId) !== "discord" || !this.allowedGuild(info.guildId)) throw new Error("channel not authorized: choose a channel from list_channels or a thread under one");
+    const count = Math.max(1, Math.min(100, Math.round(Number(limit) || 30)));
+    const anchor = String(around || link?.messageId || "");
+    const older = String(before || "");
+    const query = new URLSearchParams({ limit: String(count) });
+    if (/^\d{5,30}$/.test(older)) query.set("before", older);
+    else if (/^\d{5,30}$/.test(anchor)) query.set("around", anchor);
+    const client = this.bots?.client(agent.id) || this.discord;
+    const raw = await client.request("GET", `/channels/${channelId}/messages?${query}`);
+    // A bot without Message Content reads other people's messages as empty: the archive keeps their words.
+    const archived = new Map(this.store.recentMessages(channelId, 500).map((item) => [item.id, item]));
+    const read = await Promise.all((Array.isArray(raw) ? raw : []).map(async (message) =>
+      (!archived.has(message.id) && blankHumanMessage(message) && await this.readAsMentioned(message, channelId)) || message));
+    let budget = Math.max(0, Math.floor(Number(images) || 0));
+    const messages = [];
+    for (const message of read.sort((a, b) => (BigInt(a.id) < BigInt(b.id) ? -1 : 1)).filter((message) => discordConversationMessage(message, archived.get(message.id)))) {
+      const item = this.toItem(message);
+      const kept = archived.get(message.id);
+      const shown = !message.content?.trim() && kept?.content?.trim() ? { ...item, content: kept.content } : item;
+      if (budget > 0) {
+        await this.attachImages(shown, message);
+        if (shown.images) shown.images = shown.images.slice(0, budget);
+        budget -= shown.images?.length || 0;
+      }
+      messages.push(shown);
+    }
+    const parentId = info.thread ? info.parentId || "" : "";
+    return {
+      id: channelId, name: info.name || "", guildId: info.guildId, thread: Boolean(info.thread), parentId,
+      parentName: parentId ? this.channels.listFor(agent).find((channel) => channel.id === parentId)?.name || "" : "",
+      around: query.has("around") ? anchor : "", messages,
+    };
+  }
+
+  /**
+   * A Slack conversation the agent is in, or a thread inside it, read from Slack: the whole thread
+   * from its first message (also what was written before the agent joined), or the channel's latest
+   * messages up to a linked one. The archive answers when Slack cannot.
+   */
+  async readSlack(agent, { channelId, threadTs = "", messageTs = "" }, { limit, before = "", images = 0 } = {}) {
+    if (!this.channels.on("slack")) throw new Error("Slack is not switched on here");
+    const parentId = slackChannel(channelId);
+    const listed = this.channels.listFor(agent);
+    const parent = listed.find((channel) => channel.id === parentId);
+    if (!parent && this.dmAgentId(parentId) !== agent.id) throw new Error("channel not authorized: choose a Slack channel from list_channels or a thread under one");
+    let thread = threadTs;
+    if (!thread && messageTs) {
+      // A link to a thread's first message opens the thread; one to a plain message reads the channel around it.
+      const replies = await this.slackHistory(channelId, 2, messageTs).catch(() => null);
+      if ((replies || []).some((event) => event.ts !== messageTs && event.thread_ts === messageTs)) thread = messageTs;
+    }
+    const id = thread ? slackChannel(channelId, thread) : parentId;
+    const older = /(\d{10}\.\d{1,8})$/.exec(String(before || ""))?.[1] || "";
+    const count = Math.max(1, Math.min(100, Math.round(Number(limit) || (thread ? 100 : 30))));
+    const events = thread
+      ? await this.slackHistory(channelId, 2000, thread).catch(() => null)
+      : await this.slackHistory(channelId, older ? count + 1 : count, "", older || messageTs).catch(() => null);
+    let messages;
+    if (events) {
+      const client = this.skBots?.client(agent.id) || (this.slack?.user ? this.slack : await this.skBots?.clientIn(channelId)) || this.slack;
+      const kept = events
+        .filter((event) => (thread ? event.ts === thread || event.thread_ts === thread : !event.thread_ts || event.thread_ts === event.ts))
+        .filter((event) => !event.subtype || SLACK_SUBTYPES.has(event.subtype))
+        .filter((event) => !older || Number(event.ts) < Number(older))
+        .sort((a, b) => Number(a.ts) - Number(b.ts))
+        .slice(-count);
+      messages = [];
+      // The pictures in what is read come with it, up to the budget asked, with the token of the app that reads.
+      let budget = Math.max(0, Math.floor(Number(images) || 0));
+      for (const event of kept) {
+        const item = await this.slackItem({ ...event, channel: channelId }, client, { images: Math.min(4, budget) });
+        budget -= item.images?.length || 0;
+        const speaker = this.skBots?.agentIdForBot(event.bot_id) || (this.slack?.isOwnMessage(event) ? this.store.agents().find((other) => other.name === event.username)?.id : null);
+        const who = speaker && this.store.agent(speaker);
+        messages.push(who ? { ...item, kind: "agent", agentId: who.id, authorName: who.name } : item);
+      }
+    } else {
+      const archived = this.store.recentMessages(id, 500);
+      const cut = older ? Number(older) * 1000 : Infinity;
+      messages = archived.filter((item) => item.at < cut).slice(-count);
+    }
+    const info = this.channels.info(parentId);
+    return {
+      id, name: info?.name || channelId, thread: Boolean(thread), parentId: thread ? parentId : "",
+      parentName: thread ? info?.name || "" : "", around: messageTs && !thread ? messageTs : "", messages, ...(events ? {} : { source: "archive" }),
+    };
+  }
+
+  /** A Telegram chat the agent is in: bots get no history from Telegram, so it is what Cora heard. */
+  async readArchived(agent, channelId, { limit, before = "" } = {}) {
+    const allowed = this.channels.listFor(agent).some((channel) => channel.id === channelId) || telegramBotAgent(channelId) === agent.id;
+    if (!allowed || !this.channels.isActive(channelId)) throw new Error("channel not authorized: choose a channel from list_channels");
+    const count = Math.max(1, Math.min(100, Math.round(Number(limit) || 30)));
+    const archived = this.store.recentMessages(channelId, 2000);
+    const end = before ? archived.findIndex((item) => item.id === String(before)) : -1;
+    const messages = (end >= 0 ? archived.slice(0, end) : archived).slice(-count);
+    return { id: channelId, name: this.channels.info(channelId)?.name || channelId, thread: false, parentId: "", parentName: "", around: "", messages, source: "archive" };
   }
 
   /**
@@ -1754,7 +2458,8 @@ export class Orchestrator {
   }
 
   replyDelivery(item) {
-    return item?.voice ? { replyMode: ["text", "both"].includes(item.replyMode) ? item.replyMode : "voice", language: item.spokenIn || "" } : {};
+    if (item?.replyMode === "text") return { replyMode: "text" };
+    return item?.voice ? { replyMode: item.replyMode === "both" ? "both" : "voice", language: item.spokenIn || "" } : {};
   }
 
   async postAs(agent, state, text, file, traceId, { voice = false, replyMode, language = "", traceId: deliveryTraceId, ...options } = {}) {
@@ -1830,6 +2535,7 @@ export class Orchestrator {
     // Discord: a real voice message needs the agent's own bot (webhooks cannot send one); otherwise an audio file.
     const own = this.bots?.client(agent.id);
     const shared = () => this.discord.post(state.id, { username: agent.name, avatarUrl: agent.avatarUrl, content: "", file: clip });
+    if (!own && this.bots?.token(agent)) throw new Error("agent Discord bot is not connected");
     if (!own) return shared();
     if (note.ogg) {
       try { return await own.voiceNote(state.id, note); }
@@ -1837,12 +2543,12 @@ export class Orchestrator {
     }
     try { return await own.say(state.id, { content: "", file: clip }); }
     catch (error) {
-      if (this.dmAgent.has(state.id) || state.mainBlind) throw error;
+      if (this.dmAgent.has(state.id) || state.mainBlind || this.channelMeta(state.id).parentId) throw error;
       return shared();
     }
   }
 
-  async deliver(agent, state, text, file, traceId, { ping = "", request, passive = false, delegationAuthorized = false, returnToAgentId = "" } = {}) {
+  async deliver(agent, state, text, file, traceId, { ping = "", tgMention = null, request, components, keyboard, slackButtons, passive = false, delegationAuthorized = false, returnToAgentId = "" } = {}) {
     if (isWebRoom(state.id)) return this.postWeb(agent, state, text, file, traceId, { request, passive, delegationAuthorized, returnToAgentId });
     const chatId = telegramChatId(state.id);
     const slack = slackIds(state.id);
@@ -1860,17 +2566,18 @@ export class Orchestrator {
     const body = chatId ? text || "" : slack ? await this.slackMentions(agent, state, text) : await this.discordMentions(agent, state, text);
     const content = ping && body ? `${ping} ${body}` : body;
     let sent;
-    if (chatId) sent = await this.postTelegram(agent, chatId, content, file, state.id);
-    else if (slack) sent = await this.postSlack(agent, state, content, file);
+    if (chatId) sent = await this.postTelegram(agent, chatId, content, file, state.id, keyboard, tgMention);
+    else if (slack) sent = await this.postSlack(agent, state, content, file, slackButtons);
     else {
       const own = this.bots?.client(agent.id);
-      const shared = () => this.discord.post(state.id, { username: agent.name, avatarUrl: agent.avatarUrl, content, file });
+      const shared = () => this.discord.post(state.id, { username: agent.name, avatarUrl: agent.avatarUrl, content, file, components });
+      if (!own && this.bots?.token(agent)) throw new Error("agent Discord bot is not connected");
       if (!own) sent = await shared();
       else {
-        try { sent = await own.say(state.id, { content, file }); }
+        try { sent = await own.say(state.id, { content, file, components }); }
         catch (error) {
           const channel = this.channelMeta(state.id);
-          if (error.status !== 403 || error.sentCount || state.mainBlind || this.dmAgent.has(state.id) || !channel.guildId || !this.allowedGuild(channel.guildId)) throw error;
+          if (error.status !== 403 || error.sentCount || state.mainBlind || this.dmAgent.has(state.id) || channel.parentId || !channel.guildId || !this.allowedGuild(channel.guildId)) throw error;
           await own.fetchMessages(state.id, 1);
           await this.discord.fetchMessages(state.id, 1);
           this.log({ type: "warning", agentId: agent.id, channelId: state.id, text: "Il bot dell'agente non può scrivere qui; rispondo con la sua identità tramite il bot principale autorizzato." });
@@ -1964,9 +2671,9 @@ export class Orchestrator {
   }
 
   /** As the agent's own Slack app when it is in the conversation, otherwise through the main app with its name and avatar. */
-  async postSlack(agent, state, text, file) {
+  async postSlack(agent, state, text, file, buttons = null) {
     const info = this.channels.info(state.id);
-    const payload = { content: text || "", file, threadTs: info.threadTs };
+    const payload = { content: text || "", file, threadTs: info.threadTs, ...(buttons ? { buttons } : {}) };
     const own = this.skBots?.client(agent.id);
     if (own && (info.direct || await this.skBots.inChannel(agent.id, info.channelId))) {
       try {
@@ -2001,28 +2708,35 @@ export class Orchestrator {
     return privateBot ? this.tgBots?.client(privateBot) || null : null;
   }
 
-  async postTelegram(agent, chatId, text, file, channelId = "") {
+  async postTelegram(agent, chatId, text, file, channelId = "", keyboard = null, mention = null) {
     if (telegramBotAgent(channelId)) {
       const bot = this.telegramClientFor(channelId);
       if (!bot) throw new Error("il bot Telegram di questo agente non è collegato");
-      return bot.say(chatId, { content: text || "", file });
+      return bot.say(chatId, { content: text || "", file, keyboard, mention });
     }
     const own = this.tgBots?.client(agent.id);
     // Without a main bot, an agent's own bot is the only voice there is.
     const main = Boolean(this.telegram.token);
     if (own && (!main || await this.tgBots.inChat(agent.id, chatId))) {
       try {
-        return await own.say(chatId, { content: text || "", file });
+        return await own.say(chatId, { content: text || "", file, keyboard, mention });
       } catch (error) {
         if (!main) throw error;
         this.tgBots.forgetMembership(agent.id);
         this.log({ type: "warning", agentId: agent.id, channelId: telegramChannel(chatId), text: `bot Telegram suo: ${error.message}; scrivo col bot principale` });
       }
     }
-    return this.telegram.say(chatId, { content: text || "", file, name: agent.name });
+    return this.telegram.say(chatId, { content: text || "", file, name: agent.name, keyboard, mention });
   }
 
   /** A message in a panel room: archived like a Discord one and pushed live to the panel. */
+  /** Where the panel shows a room: the salotto, a thread in app, or the agent's private chat. */
+  webRoomUrl(id, agent) {
+    if (isSalotto(id)) return "/#/salotto";
+    if (isAppThread(id)) return `/#/chat/${id}`;
+    return `/#/agent/${agent.id}/chat`;
+  }
+
   postWeb(agent, state, text, file, traceId, { request, passive = false, silent = false, delegationAuthorized = false, voiceOnly = false, continuation = false, returnToAgentId = "" } = {}) {
     const item = {
       id: `web_${randomBytes(8).toString("hex")}`,
@@ -2049,16 +2763,16 @@ export class Orchestrator {
     this.log({ type: "say", agentId: agent.id, channelId: state.id, text: (text || `[file ${file?.name}]`).slice(0, 500), file: file?.name, traceId });
     // Nobody has the panel open: the reply reaches the owner's phone.
     if (this.notifier?.enabled && !this.watching() && !item.request && !silent) {
-      const url = isSalotto(state.id) ? "/#/salotto" : `/#/agent/${agent.id}/chat`;
-      this.notifier.notify({ userId: this.memoryOwner?.(agent) || "", title: agent.name, body: voiceOnly ? `🎙 ${file?.name}` : text || `📎 ${file?.name}`, url, tag: state.id }).catch(() => {});
+      const url = this.webRoomUrl(state.id, agent);
+      this.notifier.notify({ userId: this.appThreads.get(state.id)?.ownerId || this.memoryOwner?.(agent) || "", title: agent.name, body: voiceOnly ? `🎙 ${file?.name}` : text || `📎 ${file?.name}`, url, tag: state.id }).catch(() => {});
     }
     return [item];
   }
 
   /**
    * An agent asking the owner something. The question lands where the
-   * conversation is: in a Discord or Telegram channel it mentions the owner and
-   * lists the answers as text (the app on their phone does the notifying); in a
+   * conversation is: in a Discord, Telegram or Slack channel it mentions the owner and
+   * offers the answers as buttons (as text in voice); in a
    * panel room it shows quick answers and goes out as a push. Without a
    * conversation it goes to the agent's private room. The owner's next message
    * there, typed or tapped, is the answer and goes to this agent.
@@ -2078,13 +2792,13 @@ export class Orchestrator {
     const clean = [...new Set((Array.isArray(choices) ? choices : []).map((choice) => String(choice).trim().slice(0, 40)).filter(Boolean))].slice(0, 4);
     const request = { choices: clean };
     const english = this.store.settings.language === "en";
-    let item;
+    let item, ref = null;
     if (isWebRoom(state.id)) {
       [item] = await this.postAs(agent, state, text, undefined, traceId, { request, ...this.replyDelivery(replyTo) });
       this.emit({ type: "request", agentId: agent.id });
       if (this.notifier?.enabled) {
-        const url = isSalotto(state.id) ? "/#/salotto" : `/#/agent/${agent.id}/chat`;
-        const recipients = this.brain.knowledge?.ownerMemory && state.id === privateRoom(agent.id) ? this.brain.knowledge.proprietorIds(agent).filter(id => { const person = this.store.panelUser(id); return person && !person.blocked && this.store.allowsPanelUser({ ...person, emailVerified: true }); }) : [this.memoryOwner?.(agent) || ""];
+        const url = this.webRoomUrl(state.id, agent);
+        const recipients = isAppThread(state.id) ? [this.appThreads.get(state.id)?.ownerId || ""] : this.brain.knowledge?.ownerMemory && state.id === privateRoom(agent.id) ? this.brain.knowledge.proprietorIds(agent).filter(id => { const person = this.store.panelUser(id); return person && !person.blocked && this.store.allowsPanelUser({ ...person, emailVerified: true }); }) : [this.memoryOwner?.(agent) || ""];
         for (const userId of recipients) this.notifier.notify({ userId, title: english ? `${agent.name} asks you` : `${agent.name} ti chiede`, body: replyTo?.voice && replyTo.replyMode !== "text" && replyTo.replyMode !== "both" ? (english ? "Voice message" : "Messaggio vocale") : text, url, tag: `request-${agent.id}` }).catch(() => {});
       }
     } else {
@@ -2094,13 +2808,128 @@ export class Orchestrator {
       const contacts = this.store.agentOwnerChats(agent).filter(id => id.startsWith(`${transport}:`)).map(id => id.slice(transport.length + 1));
       const own = contacts.includes(replyTo?.authorId) ? replyTo.authorId : contacts[0];
       const owner = own || (slack ? this.store.settings.slackOwnerIds[0] : !telegramChatId(state.id) && this.store.settings.ownerIds[0]);
-      const body = clean.length ? `${text}\n${english ? "Answers" : "Risposte"}: ${clean.join(" · ")}` : text;
-      await this.postAs(agent, state, body, undefined, traceId, { ping: owner ? `<@${owner}>` : "", request, ...this.replyDelivery(replyTo) });
+      // On Discord, Telegram and Slack the answers are buttons: a press is the answer, typed or not. A reply in voice only says them.
+      const delivery = this.replyDelivery(replyTo);
+      const pressable = clean.length && delivery.replyMode !== "voice";
+      const markup = !pressable ? {} : slack ? { slackButtons: choiceSlackButtons(agent, clean) } : telegramChatId(state.id) ? { keyboard: choiceKeyboard(agent, clean) } : { components: choiceButtons(agent, clean) };
+      const body = clean.length && !pressable ? `${text}\n${english ? "Answers" : "Risposte"}: ${clean.join(" · ")}` : text;
+      // Telegram has no <@id> markup: a group gets a real mention of the owner, a private chat is already theirs.
+      const tgChat = telegramChatId(state.id);
+      const tgMention = tgChat && owner && Number(tgChat) < 0 ? { id: owner, name: (replyTo?.authorId === owner && replyTo?.authorName) || this.store.ownerName() || (english ? "Owner" : "Proprietario") } : null;
+      const sent = await this.postAs(agent, state, body, undefined, traceId, { ping: owner && !tgChat ? `<@${owner}>` : "", tgMention, request, ...markup, ...delivery });
       item = state.history.findLast((entry) => entry.agentId === agent.id && entry.request === request);
+      const last = Array.isArray(sent) ? sent.at(-1) : null;
+      ref = slack ? { ts: String(last?.ts || ""), channel: String(last?.channel || "") }
+        : telegramChatId(state.id) ? { messageId: String(last?.message_id || ""), content: String(last?.text ?? last?.caption ?? "") }
+        : { messageId: String(last?.id || ""), webhook: Boolean(last?.webhook_id), botId: String(last?.author?.id || ""), content: String(last?.content || "") };
+    }
+    if (clean.length) {
+      const record = this.choices.add({ agentId: agent.id, channelId: state.id, question: text, choices: clean, ref: ref || { messageId: String(item?.id || "") } });
+      this.emit({ type: "choice", agentId: agent.id, channelId: state.id, id: record.id, status: "open" });
     }
     state.request = { agentId: agent.id, at: Date.now() };
     this.log({ type: "request", agentId: agent.id, channelId: state.id, text: text.slice(0, 300) });
     return { id: item?.id, where: this.channels?.label(state.id) || state.id, here: Boolean(here) };
+  }
+
+  /** A button pressed in the chat: the question it belongs to, found by its message, or else the agent's open one in that thread. */
+  closeButtonChoice(agentId, channelId, key, value, answer) {
+    const ref = String(value || "");
+    const own = ref && this.choices.all().some((record) => record.channelId === channelId && record.ref?.[key] === ref);
+    return this.closeChoice((record) => record.channelId === channelId && (own ? record.ref?.[key] === ref : record.agentId === agentId), answer);
+  }
+
+  closeChoice(match, answer) {
+    const record = this.choices.resolve(match, answer);
+    if (record) this.emit({ type: "choice", agentId: record.agentId, channelId: record.channelId, id: record.id, status: record.status });
+    return record;
+  }
+
+  /** The person sets a question aside in the native app: it leaves every app, and the agent hears nothing. */
+  dismissChoice(id, { user, authorName = "" } = {}) {
+    const english = this.store.settings.language === "en";
+    const by = String(authorName || user?.name || user?.email || this.store.ownerName() || "").slice(0, 80);
+    const record = this.closeChoice((entry) => entry.id === String(id || ""), { by, via: "app", status: "dismissed" });
+    if (!record) throw Object.assign(new Error(english ? "This question is closed." : "Questa domanda è chiusa."), { status: 409 });
+    return { id: record.id, status: record.status };
+  }
+
+  /**
+   * One of the answers an agent offered with ask_owner, pressed in the native app: like a button on Discord,
+   * Telegram or Slack it reaches that agent as the owner's message, and the question in the chat shows the answer
+   * chosen in place of its buttons. In a panel room it is the owner's message there.
+   */
+  async answerChoice(id, index, { user, authorName = "" }) {
+    const fail = (message, status) => Object.assign(new Error(message), { status });
+    const english = this.store.settings.language === "en";
+    const record = this.choices.get(String(id || ""));
+    if (!record) throw fail(english ? "Question not found." : "Domanda non trovata.", 404);
+    if (record.status !== "open") throw fail(record.answer ? (english ? `Already answered: ${record.answer}` : `Già risposta: ${record.answer}`) : (english ? "This question is closed." : "Questa domanda è chiusa."), 409);
+    const label = record.choices[Number(index)];
+    if (!Number.isInteger(Number(index)) || !label) throw fail(english ? "That answer is not among the choices." : "Questa risposta non è tra le scelte.", 400);
+    const agent = this.store.agent(record.agentId);
+    if (!agent) throw fail(english ? "That agent is no longer here." : "Questo agente non c'è più.", 410);
+    const by = String(authorName || user?.name || user?.email || this.store.ownerName() || "").slice(0, 80);
+    if (!this.closeChoice((entry) => entry.id === record.id, { answer: label, by, via: "app" })) throw fail(english ? "This question is closed." : "Questa domanda è chiusa.", 409);
+    this.log({ type: "message", agentId: agent.id, channelId: record.channelId, text: `${by} ha scelto «${label}» per ${agent.name} dall'app` });
+    if (isWebRoom(record.channelId)) {
+      await this.onWebMessage({ room: record.channelId, text: label, user, choiceFor: agent.id });
+      return { id: record.id, answer: label };
+    }
+    await this.showChoice(record, agent, label, by).catch((error) => this.log({ type: "warning", agentId: agent.id, channelId: record.channelId, text: `scelta dall'app: la domanda non si aggiorna (${error.message})` }));
+    const transport = transportOf(record.channelId);
+    const settings = this.store.settings;
+    const authorId = String((transport === "telegram" ? settings.telegramOwnerIds : transport === "slack" ? settings.slackOwnerIds : settings.ownerIds)?.[0] || "app");
+    const state = this.state(record.channelId);
+    await this.ensureHistory(state);
+    await this.ingest(state, { id: `app_${record.id}`, at: Date.now(), authorId, authorName: by, kind: "owner", agentId: null, content: label, choiceFor: agent.id });
+    return { id: record.id, answer: label };
+  }
+
+  /** The question in the chat gives way to the answer chosen in the app, as it does when a button is pressed there. */
+  async showChoice(record, agent, label, by) {
+    const ref = record.ref || {};
+    const question = String(ref.content || record.question);
+    const chatId = telegramChatId(record.channelId);
+    const slack = slackIds(record.channelId);
+    if (chatId) {
+      if (!ref.messageId) return;
+      const text = `${question}\n→ ${label} (${by})`.slice(0, 4096);
+      const entities = [{ type: "bold", offset: question.length + 3, length: label.length }];
+      const clients = [this.telegramClientFor(record.channelId), this.tgBots?.client(agent.id), this.telegram].filter((client, index, all) => client?.request && all.indexOf(client) === index);
+      let last;
+      for (const client of clients) {
+        try { return await client.request("editMessageText", { chat_id: chatId, message_id: Number(ref.messageId), text, entities, link_preview_options: { is_disabled: true } }); }
+        catch (error) { last = error; }
+      }
+      if (last) throw last;
+      return;
+    }
+    if (slack) {
+      if (!ref.ts) return;
+      const chosen = `→ *${escapeSlack(label)}* (${escapeSlack(by)})`;
+      const payload = { channel: ref.channel || slack.channelId, ts: ref.ts, text: `${question}\n${chosen}`.slice(0, 3900),
+        blocks: [{ type: "section", text: { type: "mrkdwn", text: escapeSlack(question).slice(0, 2900) } }, { type: "section", text: { type: "mrkdwn", text: chosen } }] };
+      const clients = [this.skBots?.client(agent.id), this.slack].filter((client, index, all) => client?.request && all.indexOf(client) === index);
+      let last;
+      for (const client of clients) {
+        try { return await client.request("chat.update", payload); }
+        catch (error) { last = error; }
+      }
+      if (last) throw last;
+      return;
+    }
+    if (!ref.messageId) return;
+    const body = { content: `${question}\n→ **${label}** (${by})`.slice(0, 2000), components: [], allowed_mentions: { parse: [] } };
+    if (ref.webhook) {
+      const parentId = this.discord.channelInfo?.(record.channelId)?.parentId;
+      const hook = await this.discord.webhookFor(parentId || record.channelId);
+      if (!hook) throw new Error("no webhook");
+      return this.discord.request("PATCH", `/webhooks/${hook.id}/${hook.token}/messages/${ref.messageId}${parentId ? `?thread_id=${record.channelId}` : ""}`, { body, auth: false });
+    }
+    const own = this.bots?.client(agent.id);
+    const client = own && ref.botId && own.user?.id === ref.botId ? own : this.discord;
+    return client.request("PATCH", `/channels/${record.channelId}/messages/${ref.messageId}`, { body });
   }
 
   saveWebFile(file, agent = null) {
@@ -2114,7 +2943,7 @@ export class Orchestrator {
   }
 
   /** The owner writing from the panel: same flow as a Discord message from the owner. */
-  async onWebMessage({ room, text, user, clientId = null }) {
+  async onWebMessage({ room, text, user, clientId = null, choiceFor = "" }) {
     if (encryptionRequired(this.store)) throw Object.assign(new Error("La cifratura è obbligatoria: apri una sessione cifrata dal pannello."), { status: 409 });
     const content = String(text || "").trim().slice(0, 3000);
     if (!content) return null;
@@ -2122,7 +2951,7 @@ export class Orchestrator {
     // The panel names each message it sends: the same name sent again is the same message, not a second one.
     const sent = clientId ? (state.webClientIds ||= new Map()) : null;
     if (sent?.has(clientId)) return { ...(await sent.get(clientId)), clientId };
-    const posting = this.postWebMessage(state, room, content, user, clientId);
+    const posting = this.postWebMessage(state, room, content, user, clientId, choiceFor);
     if (sent) {
       sent.set(clientId, posting);
       posting.catch(() => sent.delete(clientId));
@@ -2132,7 +2961,7 @@ export class Orchestrator {
     return clientId && item ? { ...item, clientId } : item;
   }
 
-  async postWebMessage(state, room, content, user, clientId) {
+  async postWebMessage(state, room, content, user, clientId, choiceFor = "") {
     await this.ensureHistory(state);
     const item = {
       id: `web_${randomBytes(8).toString("hex")}`,
@@ -2142,6 +2971,7 @@ export class Orchestrator {
       kind: "owner",
       agentId: null,
       content,
+      ...(choiceFor ? { choiceFor } : {}),
     };
     await this.ingest(state, item);
     this.emit({ type: "web-message", room, item: clientId ? { ...item, clientId } : item });
@@ -2301,7 +3131,7 @@ export class Orchestrator {
     return guilds.length === 1 ? guilds[0] : "";
   }
 
-  async threadBoard({ agentIds = null, emptyThreadIds = [] } = {}) {
+  async threadBoard({ agentIds = null, emptyThreadIds = [], usage: sample = true } = {}) {
     const allowed = agentIds ? new Set(agentIds) : null;
     const visibleAgent = (id) => !allowed || allowed.has(id);
     const emptyVisible = new Set(emptyThreadIds.filter((id) => !this.store.threadParticipantIds(id).length && !this.engagements?.[id]?.ids?.length));
@@ -2309,7 +3139,8 @@ export class Orchestrator {
     const closed = new Set(this.store.value("closedThreads", []));
     const known = new Map((this.channels?.known?.() || this.channels?.list?.() || []).map((channel) => [channel.id, channel]));
     const sessions = this.store.threadSessionsByChannel(12, agentIds);
-    const ids = [...new Set([...Object.keys(labels), ...sessions.map((session) => session.channelId)])];
+    const planned = new Map(this.store.plans.channels(agentIds).map(({ id, updatedAt }) => [id, updatedAt]));
+    const ids = [...new Set([...Object.keys(labels), ...sessions.map((session) => session.channelId), ...planned.keys()])];
     const names = this.threadNames(ids, known);
     const groups = new Map();
     const ensure = (id) => {
@@ -2321,11 +3152,12 @@ export class Orchestrator {
       const info = !channel && !saved && (kind === "web" || kind === "telegram") ? this.channels?.info?.(id) : null;
       const guildId = channel?.guildId || saved?.guildId || (saved?.direct ? "@me" : "");
       const parentId = channel?.parentId || saved?.parentId || (slack?.threadTs ? slackChannel(slack.channelId) : "");
+      const app = this.appThreads.get(id);
       const group = {
         id,
-        name: labels[id] || channel?.name || saved?.name || info?.name || id,
+        name: app?.name || labels[id] || channel?.name || saved?.name || info?.name || id,
         kind,
-        thread: Boolean(channel?.thread || channel?.parentId || saved?.thread || slack?.threadTs),
+        thread: Boolean(app || channel?.thread || channel?.parentId || saved?.thread || slack?.threadTs),
         parentId,
         parentName: parentId ? (known.get(parentId)?.name || "") : "",
         guildId,
@@ -2334,14 +3166,22 @@ export class Orchestrator {
         total: 0,
         lastAt: "",
         closed: closed.has(id),
-        open: Boolean(channel) && !closed.has(id),
+        open: Boolean(channel || app) && !closed.has(id),
         flows: [],
+        ...(app ? { app: true, agentIds: app.agentIds, createdAt: app.createdAt, ...(app.kind === "voice" ? { voice: true } : {}) } : {}),
       };
       groups.set(id, group);
       return group;
     };
     for (const channel of known.values()) if (channel.thread || channel.parentId) ensure(channel.id);
     for (const id of Object.keys(labels)) ensure(id);
+    for (const record of this.appThreads.list()) {
+      const group = ensure(record.id);
+      const last = this.store.recentMessages(record.id, 1)[0];
+      const at = last ? new Date(last.at).toISOString() : record.createdAt;
+      if (at > group.lastAt) group.lastAt = at;
+    }
+    for (const [id, updatedAt] of planned) ensure(id).lastAt = updatedAt;
     const engagements = this.engagements || {};
     for (const [id, focus] of Object.entries(engagements)) if (focus?.ids?.length && !closed.has(id) && (slackIds(id)?.threadTs || transportOf(id) === "telegram")) ensure(id);
     const measured = [];
@@ -2381,13 +3221,15 @@ export class Orchestrator {
       if (group.thread && !group.closed && (group.listening.length || (group.kind === "slack" && !group.flows.length))) group.open = true;
       // A Telegram chat has no threads of its own: the chat is the conversation, live while an agent is engaged in it.
       if (group.kind === "telegram") group.open = !group.closed && group.listening.length > 0;
-      if (allowed) group.open = !group.closed && Boolean(group.listening.length || group.flows.some((flow) => flow.status === "active") || (emptyVisible.has(group.id) && group.open));
+      // Without anyone listening or working, a conversation that has had sessions belongs to the history; a new empty one stays live.
+      const fresh = allowed ? emptyVisible.has(group.id) : !group.flows.length;
+      if (!group.app) group.open = !group.closed && Boolean(group.listening.length || group.flows.some((flow) => flow.status === "active") || (fresh && group.open));
     }
-    const usage = await this.processUsage.sample(measured.map(([, pid]) => pid)).catch(() => new Map());
+    const usage = sample ? await this.processUsage.sample(measured.map(([, pid]) => pid)).catch(() => new Map()) : new Map();
     for (const [flow, pid] of measured) if (usage.has(pid)) flow.usage = usage.get(pid);
     const parents = [...known.values()].filter((channel) => !channel.thread && !channel.parentId && (channel.kind === "discord" || channel.kind === "slack"))
       .map((channel) => ({ id: channel.id, name: channel.name, kind: channel.kind }));
-    return { threads: [...groups.values()].filter((group) => !allowed || group.flows.length || group.listening.length || emptyVisible.has(group.id)), parents, machine: this.processUsage.machine() };
+    return { threads: [...groups.values()].filter((group) => !allowed || group.app || group.flows.length || group.listening.length || planned.has(group.id) || emptyVisible.has(group.id)), parents, machine: this.processUsage.machine() };
   }
 
   /** One thread whole: its flows and every turn the agents took in it, with their steps. */
@@ -2403,7 +3245,16 @@ export class Orchestrator {
         const agent = this.store.agent(trace.agentId);
         return { ...trace, agentName: agent?.name || trace.agentId, color: agent?.color || "#f2a93b" };
       });
-    return { thread, traces };
+    const plans = this.store.plans.list(id, scope.agentIds);
+    const tasksByPlan = Map.groupBy(this.store.plans.tasks(plans.map((plan) => plan.id)), (task) => task.planId);
+    const tasksByTrace = Map.groupBy(this.store.plans.traceTasks(traces.map((trace) => trace.id)), (task) => task.traceId);
+    return {
+      thread,
+      traces: traces.map((trace) => ({ ...trace, planTasks: tasksByTrace.get(trace.id) || [] })),
+      plans: plans.map((plan) => ({
+        ...plan, agentName: this.store.agent(plan.agentId)?.name || plan.agentId, tasksWithReasoning: tasksByPlan.get(plan.id) || [],
+      })),
+    };
   }
 
   async createPlatformThread({ parentId, name }) {
@@ -2463,6 +3314,29 @@ export class Orchestrator {
       this.states.get(session.channelId)?.working?.delete(session.agentId);
     }
     return { stopped: sessions.length };
+  }
+
+  /** A thread in app closed: its sessions stop and the agents let go of it; a new message opens it again. */
+  async closeAppThread(id) {
+    if (!this.appThreads.get(id)) throw Object.assign(new Error("thread non trovato"), { status: 404 });
+    this.stopThread(id);
+    const closed = new Set(this.store.value("closedThreads", []));
+    closed.add(id);
+    this.store.setValue("closedThreads", [...closed]);
+    if (this.engagements?.[id]) {
+      delete this.engagements[id];
+      this.store.setValue("conversationEngagements", this.engagements);
+    }
+    const state = this.states.get(id);
+    if (state) state.focus = null;
+    return { id, closed: true };
+  }
+
+  reopenAppThread(id) {
+    if (!this.appThreads.get(id)) throw Object.assign(new Error("thread non trovato"), { status: 404 });
+    const closed = this.store.value("closedThreads", []);
+    if (closed.includes(id)) this.store.setValue("closedThreads", closed.filter((item) => item !== id));
+    return { id, closed: false };
   }
 
   async closePlatformThread(id) {

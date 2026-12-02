@@ -1,3 +1,5 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+import diagnostics from "node:diagnostics_channel";
 import { EventEmitter } from "node:events";
 import { splitMessage } from "./discord.js";
 
@@ -10,6 +12,22 @@ const CODE = "\u0000";
 const MENTION = "\u0002";
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** A socket that never says hello is dropped and opened again. */
+export const SLACK_HELLO_TIMEOUT_MS = 20000;
+/** Slack pings an open socket every few seconds: this long without a ping or an envelope means it is dead. */
+export const SLACK_PING_SILENCE_MS = 120000;
+/** Where pings cannot be seen, a socket quiet this long is replaced anyway, and what it missed is caught up. */
+export const SLACK_QUIET_SILENCE_MS = 30 * 60 * 1000;
+const WATCH_EVERY_MS = 15000;
+
+/**
+ * The built-in WebSocket answers Slack's pings without telling anyone. The
+ * runtime still announces each ping on a diagnostics channel, inside the async
+ * context the socket was opened in, so every socket hears its own.
+ */
+const socketContext = new AsyncLocalStorage();
+diagnostics.subscribe("undici:websocket:ping", () => socketContext.getStore()?.heard());
 
 /** Slack reads &, < and > as markup, so a message that means them says them. */
 export function escapeSlack(text) {
@@ -38,6 +56,20 @@ export function toMrkdwn(text) {
     .replace(new RegExp(`${MENTION}(\\d+)${MENTION}`, "g"), (_, index) => mentions[Number(index)]);
 }
 
+const SECTION_TEXT = 3000;
+
+/**
+ * A message with buttons under it: with blocks Slack shows the blocks, not the text, so the words
+ * go in sections (each holds up to 3000 characters) and the buttons in an actions block below.
+ */
+export function buttonBlocks(mrkdwn, buttons) {
+  const sections = [];
+  for (let rest = String(mrkdwn || ""); rest; rest = rest.slice(SECTION_TEXT)) {
+    sections.push({ type: "section", text: { type: "mrkdwn", text: rest.slice(0, SECTION_TEXT) } });
+  }
+  return [...sections, { type: "actions", elements: buttons }];
+}
+
 /** A direct message conversation (D…) is private to one person and one bot. */
 export function isDirectChannel(id) {
   return /^D[A-Z0-9]+$/i.test(String(id || ""));
@@ -49,8 +81,15 @@ export function isDirectChannel(id) {
  * Every agent has an app of its own; the main one keeps the channel catalog.
  */
 export class Slack extends EventEmitter {
-  constructor({ botToken = "", appToken = "", apiBase = "https://slack.com/api", socketUrl = "" } = {}) {
+  constructor({ botToken = "", appToken = "", apiBase = "https://slack.com/api", socketUrl = "", liveness = {} } = {}) {
     super();
+    this.liveness = {
+      helloMs: SLACK_HELLO_TIMEOUT_MS,
+      pingSilenceMs: SLACK_PING_SILENCE_MS,
+      quietSilenceMs: SLACK_QUIET_SILENCE_MS,
+      everyMs: WATCH_EVERY_MS,
+      ...liveness,
+    };
     this.apiBase = apiBase.replace(/\/$/, "");
     this.socketUrl = socketUrl;
     this.channels = new Map();
@@ -99,8 +138,10 @@ export class Slack extends EventEmitter {
     this.stopped = true;
     this.retries = 0;
     clearTimeout(this.reconnectTimer);
+    clearInterval(this.watchdog);
     try { this.ws?.close(1000); } catch {}
     this.ws = null;
+    this.watch = null;
     if (running) this.setState("stopped");
   }
 
@@ -110,9 +151,22 @@ export class Slack extends EventEmitter {
     if (!this.user) await this.identity();
     const url = this.socketUrl || (await this.request("apps.connections.open", {}, { auth: "app" })).url;
     if (this.stopped) return;
-    const ws = new WebSocket(url);
+    const watch = {
+      opened: Date.now(),
+      seen: Date.now(),
+      pinged: false,
+      heard: () => {
+        watch.seen = Date.now();
+        watch.pinged = true;
+      },
+    };
+    const ws = socketContext.run(watch, () => new WebSocket(url));
     this.ws = ws;
+    this.watch = watch;
+    this.hello = false;
+    this.armWatchdog();
     ws.addEventListener("message", (event) => {
+      watch.seen = Date.now();
       let payload;
       try { payload = JSON.parse(typeof event.data === "string" ? event.data : Buffer.from(event.data).toString("utf8")); } catch { return; }
       this.onEnvelope(ws, payload);
@@ -132,15 +186,19 @@ export class Slack extends EventEmitter {
       try { ws.send(JSON.stringify({ envelope_id: envelope.envelope_id })); } catch {}
     }
     if (envelope.type === "hello") {
+      this.hello = true;
       this.retries = 0;
       this.setState("ready");
       this.emit("ready", this.user);
       return;
     }
     if (envelope.type === "disconnect") {
-      try { ws.close(1000); } catch {}
-      this.ws = null;
-      this.scheduleReconnect(`Slack asked to reconnect (${envelope.reason || "unknown"})`);
+      this.drop(ws, `Slack asked to reconnect (${envelope.reason || "unknown"})`, 1000);
+      return;
+    }
+    // A button pressed on one of this app's messages: the receipt above is all Slack needs back.
+    if (envelope.type === "interactive") {
+      if (envelope.payload?.type === "block_actions") this.emit("interactive", envelope.payload);
       return;
     }
     const event = envelope.payload?.event;
@@ -158,9 +216,37 @@ export class Slack extends EventEmitter {
     if (event.type === "member_joined_channel" && event.user === this.user?.id) this.noteJoined(event.channel).catch(() => {});
   }
 
+  /**
+   * A socket that went silent is let go without waiting for its closing
+   * handshake, which a dead network never completes, and a new one is opened.
+   */
+  armWatchdog() {
+    clearInterval(this.watchdog);
+    this.watchdog = setInterval(() => {
+      const ws = this.ws;
+      const watch = this.watch;
+      if (!ws || !watch || this.stopped) return;
+      const silent = Date.now() - watch.seen;
+      const { helloMs, pingSilenceMs, quietSilenceMs } = this.liveness;
+      if (!this.hello && Date.now() - watch.opened > helloMs) this.drop(ws, "no hello from Slack");
+      else if (watch.pinged && silent > pingSilenceMs) this.drop(ws, `no ping from Slack for ${Math.round(silent / 1000)} s`);
+      else if (silent > quietSilenceMs) this.drop(ws, `socket silent for ${Math.round(silent / 60000)} min`);
+    }, this.liveness.everyMs);
+    this.watchdog.unref?.();
+  }
+
+  drop(ws, reason, code = 4000) {
+    if (ws !== this.ws || this.stopped) return;
+    this.ws = null;
+    this.watch = null;
+    try { ws.close(code); } catch {}
+    this.scheduleReconnect(reason);
+  }
+
   onClose(ws, code) {
     if (ws !== this.ws) return;
     this.ws = null;
+    this.watch = null;
     if (this.stopped) {
       this.setState("stopped");
       return;
@@ -364,25 +450,39 @@ export class Slack extends EventEmitter {
     return this.users.get(userId) || null;
   }
 
-  async fetchMessages(channelId, limit = 30, threadTs = "") {
-    const data = threadTs
-      ? await this.request("conversations.replies", { channel: channelId, ts: threadTs, limit: Math.min(200, limit) })
-      : await this.request("conversations.history", { channel: channelId, limit: Math.min(200, limit) });
-    const messages = data.messages || [];
-    return threadTs ? messages : messages.reverse();
+  /**
+   * A channel's latest messages (up to `latest`, when given), oldest first. A thread is read from its first message on:
+   * page to its end and keep that first message with the latest replies.
+   */
+  async fetchMessages(channelId, limit = 30, threadTs = "", latest = "") {
+    if (!threadTs) {
+      const data = await this.request("conversations.history", { channel: channelId, limit: Math.min(200, limit), ...(latest ? { latest, inclusive: true } : {}) });
+      return (data.messages || []).reverse();
+    }
+    const messages = [];
+    let cursor = "";
+    for (let page = 0; page < 10; page += 1) {
+      const data = await this.request("conversations.replies", { channel: channelId, ts: threadTs, limit: 200, cursor: cursor || undefined });
+      messages.push(...(data.messages || []));
+      cursor = data.response_metadata?.next_cursor || "";
+      if (!data.has_more || !cursor) break;
+    }
+    return messages.length <= limit ? messages : [messages[0], ...messages.slice(-(limit - 1))];
   }
 
   /**
    * Post text, and a file with it. `name` makes the message carry that name
    * and avatar (chat:write.customize), for an agent with no app of its own.
    */
-  async say(channelId, { content = "", file = null, name = "", avatarUrl = "", threadTs = "" } = {}) {
+  async say(channelId, { content = "", file = null, name = "", avatarUrl = "", threadTs = "", buttons = null } = {}) {
     const chunks = splitMessage(String(content || ""), MAX_TEXT);
     if (!chunks.length && !file) return [];
     const sent = [];
-    for (const chunk of chunks) {
+    for (const [index, chunk] of chunks.entries()) {
+      // Buttons go on the last part only, where the message ends.
+      const blocks = buttons?.length && index === chunks.length - 1 ? buttonBlocks(toMrkdwn(chunk), buttons) : null;
       try {
-        sent.push(await this.post(channelId, { text: toMrkdwn(chunk), name, avatarUrl, threadTs }));
+        sent.push(await this.post(channelId, { text: toMrkdwn(chunk), name, avatarUrl, threadTs, blocks }));
       } catch (error) {
         error.sentCount = sent.length;
         throw error;
@@ -399,8 +499,9 @@ export class Slack extends EventEmitter {
     return sent;
   }
 
-  async post(channelId, { text, name = "", avatarUrl = "", threadTs = "" }) {
+  async post(channelId, { text, name = "", avatarUrl = "", threadTs = "", blocks = null }) {
     const params = { channel: channelId, text, mrkdwn: true, unfurl_links: false, unfurl_media: false };
+    if (blocks) params.blocks = blocks;
     if (threadTs) params.thread_ts = threadTs;
     if (name) {
       params.username = name;

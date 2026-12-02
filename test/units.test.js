@@ -361,7 +361,9 @@ test("a whole channel with agents listening stays on the live list between turns
   const card = (thread) => panel.run(`threadCard(${JSON.stringify(thread)})`);
   const listening = card(channel({ listening: [{ id: "li", name: "LinkedIn" }, { id: "db", name: "Dbase" }] }));
   assert.ok(listening, "a channel someone listens in is live even when no turn is running");
-  assert.match(listening.querySelector(".thread-idle").textContent, /LinkedIn, Dbase/);
+  assert.match(listening.querySelector(".thread-meta").textContent, /In ascolto: LinkedIn, Dbase/);
+  assert.equal(listening.querySelector(".thread-flows"), null, "a listening thread without a running turn takes one row");
+  assert.ok(listening.classList.contains("idle"));
   assert.equal(card(channel({ listening: [], open: false })), null, "a channel nobody listens in goes to the history");
   assert.equal(card(channel({ listening: [], open: true })), null, "an open channel without listeners is not live by itself");
   assert.ok(card(channel({ kind: "discord", id: "1572259042540261507", listening: [{ id: "li", name: "LinkedIn" }] })), "the same on Discord");
@@ -386,7 +388,11 @@ test("every turn in the Reasoning list leads with the token box a goal has, and 
 
 test("the top bar ends with your account: a menu with who you are, your access and language, and Esci, which asks first", async () => {
   const calls = [];
-  const panel = panelHarness({ fetch: async (path, options) => { calls.push([options?.method || "GET", path]); return { ok: true, status: 200, json: async () => ({ ok: true }) }; } });
+  const panel = panelHarness({ fetch: async (path, options) => {
+    if (path.startsWith("/api/threads/recent")) return { ok: true, status: 200, json: async () => ({ threads: [] }) };
+    calls.push([options?.method || "GET", path]);
+    return { ok: true, status: 200, json: async () => ({ ok: true }) };
+  } });
   panel.run(`transportInfo = () => ({ icon: "radio", label: "Discord", where: "test", state: "ready" })`);
   panel.run(`S.data = { agents: [], currentUser: { id: "u1", name: "Ada Lovelace", email: "ada@team.example", role: "owner", avatar: "" } }`);
   panel.run(`S.cloud = { login: "https://usecora.test/go/team", logout: "https://usecora.test/logout" }`);
@@ -928,7 +934,7 @@ test("Artefatti, a web page: shown as the site, its source a switch away; a file
   const head = { id: "ac_000000000009", short: "0000000", folderId: "af_000000000001", message: "design", author: { kind: "agent", id: "ag_x", name: "Sarax" }, status: "published", createdAt: at, publishedAt: at, files: 2, bytes: 20, changes: { added: 2, modified: 0, deleted: 0 } };
   const data = {
     folder: { id: "af_000000000001", path: "progetti/design", title: "design", description: "", kind: "files", policy: "review", head: head.id, writers: ["*"], reviewers: [] },
-    canReview: true, canManage: true, shareHosting: true, shareSuffix: "--acme.usecora.space", shares: [], commits: [head], activity: {},
+    canReview: true, canManage: true, canPublish: true, shareHosting: true, shareSuffix: "--acme.usecora.space", shares: [], commits: [head], activity: {},
     tree: [{ path: "landing/index.html", sha: "a".repeat(64), size: 10 }, { path: "landing/style.css", sha: "b".repeat(64), size: 10 }],
   };
   const posted = [];
@@ -1123,7 +1129,9 @@ describe("discord hidden channels", () => {
     assert.equal(channels.discordInfo("C2").name, "strategy");
     assert.equal(channels.discordInfo("C3").name, "ragusapass");
     assert.equal(channels.discordInfo("T1").name, "Oauth google");
-    assert.equal(channels.label("T1"), "#Oauth google");
+    assert.equal(channels.label("T1"), "#strategy › Oauth google", "a thread always shows the channel it lives in");
+    assert.equal(channels.info("T1").where, "in #Oauth google, thread del canale #strategy");
+    assert.equal(channels.info("T1").parentName, "strategy");
     assert.equal(channels.info("C3").where, "in #ragusapass");
     assert.deepEqual(channels.list().map((channel) => channel.id), ["C1"], "the main bot lists only what it sees");
     const known = new Map(channels.known().map((channel) => [channel.id, channel.name]));

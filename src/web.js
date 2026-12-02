@@ -1,6 +1,8 @@
 import { keyHint } from "./key-hint.js";
+import { EmbedChats, EMBED_LIMITS, frameAncestors } from "./embed.js";
 import { panelAssets } from "./panel-assets.js";
-import { encryptedSpaceFor, encryptedFolder } from "./encrypted-space.js";
+import { VERSION } from "./version.js";
+import { encryptedSpaceFor, encryptedFolder, encryptedOnly, encryptionRequired } from "./encrypted-space.js";
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import http from "node:http";
@@ -9,8 +11,11 @@ import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomBytes } from "node:crypto";
 import { AccessInvitations } from "./access-invitations.js";
+import { SecretNotices } from "./secret-notices.js";
 import { PACKAGE_MAX_BYTES } from "./agent-transfer.js";
+import { AppAccess } from "./app-access.js";
 import { PanelMcp } from "./panel-mcp.js";
+import { McpGrants } from "./panel-mcp-grant.js";
 import { drawnAvatar } from "./avatar.js";
 import { passLedger, verifyPass } from "./pass.js";
 import { shareHosts } from "./share-host.js";
@@ -23,10 +28,13 @@ import { Telegram } from "./telegram.js";
 import { telegramSetup } from "./telegram-setup.js";
 import { pullModel } from "./llm.js";
 import { telegramBotEnvName } from "./telegram-bots.js";
-import { isWebRoom, isSalotto, ownerRoom, roomAgentId } from "./rooms.js";
+import { isAppThread, isWebRoom, isSalotto, ownerRoom, privateRoom, roomAgentId } from "./rooms.js";
+import { tagged } from "./orchestrator.js";
+import { PreviewWindow } from "./preview.js";
 import { nextRuns } from "./scheduler.js";
 import { SHARED } from "./store.js";
-import { modelKeyBackend } from "./hermes-keys.js";
+import { otelIds, otelStatus, otlpRequest } from "./otel.js";
+import { HERMES_KEY_PROVIDERS, modelKeyBackend } from "./hermes-keys.js";
 import { BRAIN_KINDS } from "./company-brain.js";
 import { VOICE_LANGUAGES } from "./voice.js";
 import { FISH_CATALOG } from "./voice-calls.js";
@@ -35,6 +43,8 @@ import { brainsInUse, testRule } from "./rule-test.js";
 import { connectorCatalog, KEY_SERVICES } from "./connectors/index.js";
 import { KeyConnectorError } from "./connectors/key-connectors.js";
 import { runsOnAccount } from "./subscription-usage.js";
+import { readAppearance, readLogo, removeLogo, saveAppearance, saveLogo } from "./appearance.js";
+import { byAgentName } from "./agent-order.js";
 
 const WEB_DIR = join(dirname(fileURLToPath(import.meta.url)), "..", "web");
 const COOKIE = "cora_session";
@@ -52,6 +62,27 @@ const STATIC = {
   "/assets/i18n.js": ["i18n.js", "text/javascript; charset=utf-8"],
   "/assets/styles.css": ["styles.css", "text/css; charset=utf-8"],
   "/assets/favicon.svg": ["favicon.svg", "image/svg+xml"],
+  "/assets/cora-mark.svg": ["cora-mark.svg", "image/svg+xml"],
+  "/assets/brand-claude.svg": ["brand-claude.svg", "image/svg+xml"],
+  "/assets/brand-claudecode.svg": ["brand-claudecode.svg", "image/svg+xml"],
+  "/assets/brand-openai.svg": ["brand-openai.svg", "image/svg+xml"],
+  "/assets/brand-codex.svg": ["brand-codex.svg", "image/svg+xml"],
+  "/assets/brand-grok.svg": ["brand-grok.svg", "image/svg+xml"],
+  "/assets/brand-meta.svg": ["brand-meta.svg", "image/svg+xml"],
+  "/assets/brand-gemini.svg": ["brand-gemini.svg", "image/svg+xml"],
+  "/assets/brand-antigravity.svg": ["brand-antigravity.svg", "image/svg+xml"],
+  "/assets/brand-kimi.svg": ["brand-kimi.svg", "image/svg+xml"],
+  "/assets/brand-qwen.svg": ["brand-qwen.svg", "image/svg+xml"],
+  "/assets/brand-mistral.svg": ["brand-mistral.svg", "image/svg+xml"],
+  "/assets/brand-pi.svg": ["brand-pi.svg", "image/svg+xml"],
+  "/assets/brand-hermes.svg": ["brand-hermes.svg", "image/svg+xml"],
+  "/assets/brand-deepseek.svg": ["brand-deepseek.svg", "image/svg+xml"],
+  "/assets/brand-ollama.svg": ["brand-ollama.svg", "image/svg+xml"],
+  "/assets/brand-typesafe.svg": ["brand-typesafe.svg", "image/svg+xml"],
+  "/assets/brand-discord.svg": ["brand-discord.svg", "image/svg+xml"],
+  "/assets/brand-telegram.svg": ["brand-telegram.svg", "image/svg+xml"],
+  "/assets/brand-slack.svg": ["brand-slack.svg", "image/svg+xml"],
+  "/assets/brand-soniox.png": ["brand-soniox.png", "image/png"],
   "/assets/manifest.webmanifest": ["manifest.webmanifest", "application/manifest+json"],
   "/manifest.webmanifest": ["manifest.webmanifest", "application/manifest+json"],
   "/assets/icon-192.png": ["icon-192.png", "image/png"],
@@ -59,6 +90,15 @@ const STATIC = {
   "/assets/apple-touch-icon.png": ["apple-touch-icon.png", "image/png"],
   "/sw.js": ["sw.js", "text/javascript; charset=utf-8"],
   "/assets/send.js": ["send.js", "text/javascript; charset=utf-8"],
+  "/_cora/icon.svg": ["favicon.svg", "image/svg+xml"],
+  "/_cora/fonts/unbounded-600.woff2": ["fonts/unbounded-600.woff2", "font/woff2"],
+  "/_cora/fonts/schibsted-grotesk.woff2": ["fonts/schibsted-grotesk.woff2", "font/woff2"],
+  "/preview": ["preview.html", "text/html; charset=utf-8"],
+  "/assets/preview.js": ["preview.js", "text/javascript; charset=utf-8"],
+  "/assets/preview.css": ["preview.css", "text/css; charset=utf-8"],
+  "/embed": ["embed.html", "text/html; charset=utf-8"],
+  "/assets/embed.js": ["embed.js", "text/javascript; charset=utf-8"],
+  "/assets/embed.css": ["embed.css", "text/css; charset=utf-8"],
   "/assets/encrypted-conversion.js": ["encrypted-conversion.js", "text/javascript; charset=utf-8"],
   "/assets/encrypted-passkeys.js": ["encrypted-passkeys.js", "text/javascript; charset=utf-8"],
   "/assets/encrypted-space.js": ["encrypted-space.js", "text/javascript; charset=utf-8"],
@@ -181,6 +221,17 @@ export function cleanDocRule(input, taken = new Set()) {
   };
 }
 
+async function readBody(req, limit) {
+  const chunks = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > limit) throw new HttpError(413, "body too large");
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
+
 async function readJson(req, limit = 256 * 1024) {
   const chunks = [];
   let size = 0;
@@ -197,7 +248,7 @@ async function readJson(req, limit = 256 * 1024) {
   }
 }
 
-export function createWeb({ config, store, subscriptions, discord, telegram, slack = null, channels, boxes, llm, orchestrator, brain, bots, tgBots, skBots = null, activity, storeSecret, traces, push = null, voice = null, companyBrain = null, librarian = null, slackApps = null, syncMainSlackApp = null, artifacts = null, vault = null, credentials = null, github = null, mailDomains = null, email = null, googleConnector = null, keyConnectors = null, knowledge = null, agentTransfer = null, voiceCalls = null, harnessUpdates = null }) {
+export function createWeb({ storage, config, store, subscriptions, discord, telegram, slack = null, channels, boxes, llm, orchestrator, brain, bots, tgBots, skBots = null, activity, storeSecret, traces, push = null, voice = null, companyBrain = null, librarian = null, slackApps = null, syncMainSlackApp = null, artifacts = null, vault = null, credentials = null, github = null, mailDomains = null, email = null, googleConnector = null, keyConnectors = null, knowledge = null, agentTransfer = null, voiceCalls = null, harnessUpdates = null, serverUpdates = null, skills = null, meet = null }) {
   // Tries of a doc rule across the brains in use: they take a while, so the panel follows them.
   const ruleTests = new Map();
   const encrypted = encryptedSpaceFor(store, { llm, knowledge, artifacts, publicOrigin: config.publicHost ? `https://${config.publicHost}` : "" });
@@ -212,13 +263,17 @@ export function createWeb({ config, store, subscriptions, discord, telegram, sla
     logout: `${config.cloudUrl.replace(/\/$/, "")}/logout`,
   } : null;
   const invitations = new AccessInvitations({ store, cloud, space: config.cloudSpace });
+  const secretNotices = new SecretNotices({ store, cloud, space: config.cloudSpace });
+  if (vault) vault.secretNotices = secretNotices;
   const firstUse = passLedger();
+  const previewWindow = new PreviewWindow({ store, minutes: config.previewMinutes });
   // A share's own address: answered before anything of the panel, which never runs there.
   const shares = shareHosts({ config, store, artifacts, vault, cloud, firstUse, sessionKey, activity });
   // The panel frames a PDF from the space's own preview host, never from its own origin.
   const shareDomain = artifacts?.shareSuffix ? artifacts.shareSuffix.split(".").slice(1).join(".") : "";
   const framedCsp = shareDomain ? CSP.replace("frame-src 'self'", `frame-src 'self' https://*.${shareDomain}`) : CSP;
   const assets = panelAssets(WEB_DIR, STATIC);
+  const embeds = new EmbedChats({ store, llm, log: activity, ...(config.embedMailDomain ? { mailDomain: config.embedMailDomain } : {}) });
   // The manifest of an agent's GitHub App is posted to GitHub straight from the panel.
   const panelCsp = github ? framedCsp.replace("form-action 'self'", `form-action 'self' ${new URL(github.webBase).origin}`) : framedCsp;
   // The vault's pages for people outside the panel: a request to fill, a send to open.
@@ -235,7 +290,7 @@ export function createWeb({ config, store, subscriptions, discord, telegram, sla
       const esc = (value) => String(value).replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
       res.writeHead(status, {
         "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "X-Frame-Options": "DENY",
-        "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+        "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
       });
       res.end(`<!doctype html><html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">${status === 200 ? `<meta http-equiv="refresh" content="1;url=${esc(back)}">` : ""}<title>${esc(title)}</title><style>${SEND_STYLE}</style></head><body><main>${SEND_MARK}<h1>${esc(title)}</h1><p>${esc(text)}</p><a class="button" href="${esc(back)}">Torna a Cora</a></main></body></html>`);
     };
@@ -287,11 +342,19 @@ export function createWeb({ config, store, subscriptions, discord, telegram, sla
     const people = store.speakers(500, { channelIds: [...ids], agentId: agent.id }).map((person) => ({
       id: `${person.transport}:${person.userId}`, transport: person.transport, name: person.name, last: person.last,
     }));
+    const spaceOwners = { discord: store.settings.ownerIds, telegram: store.settings.telegramOwnerIds, slack: store.settings.slackOwnerIds };
+    const isSpaceOwner = (person) => Boolean(spaceOwners[person.transport]?.includes(person.id.slice(person.transport.length + 1)));
+    // The owner of the space answers for an agent of theirs; on a shared space, only for the agents whose Brain is theirs.
+    const ownsAgent = (person) => isSpaceOwner(person) && (!knowledge?.ownerMemory || knowledge.messageOwner({
+      channelId: { telegram: "tg:0", slack: "sl:C00000" }[person.transport] || "0", authorId: person.id.slice(person.transport.length + 1), kind: "owner", at: Date.now(),
+    }) === knowledge.ownerId(agent));
     for (const grant of store.settings.permissions) {
       if ((grant.agents.includes("*") || grant.agents.includes(agent.id)) && !people.some((person) => person.id === grant.id)) people.push({ id: grant.id, transport: grant.id.split(":")[0], name: grant.name || grant.id, last: 0 });
     }
-    return { canManage: knowledge?.ownerMemory ? knowledge.canManage(agent, user) : user.role === "owner", people: people.map((person) => ({
-      ...person, allowed: store.hasAgentPermission(person.id, agent.id), inherent: store.agentOwnerChats(agent).includes(person.id),
+    // On a shared space an agent answers only the people allowed; on a single owner's space it answers everyone, and the permission is about work.
+    return { canManage: knowledge?.ownerMemory ? knowledge.canManage(agent, user) : user.role === "owner", answersAll: !knowledge?.ownerMemory, people: people.map((person) => ({
+      ...person, allowed: store.hasAgentPermission(person.id, agent.id), inherent: store.agentOwnerChats(agent).includes(person.id) || ownsAgent(person),
+      ...(isSpaceOwner(person) ? { spaceOwner: true } : {}),
     })) };
   };
   /** Every Slack app brought in line with the panel now, Cora's own first. */
@@ -309,12 +372,14 @@ export function createWeb({ config, store, subscriptions, discord, telegram, sla
   };
   const localOwner = () => store.panelUser("local-owner") || store.registerPanelUser({ id: "local-owner", name: "Owner", email: "", role: "owner", source: "local" });
   const sessionHash = (token) => createHash("sha256").update(token).digest("hex");
-  const sessionCookie = (identity = localOwner()) => {
-    const user = store.registerPanelUser(identity);
+  const sessionCookie = (identity = localOwner(), deviceId = "") => {
+    const user = deviceId ? identity : store.registerPanelUser(identity);
     const expires = Date.now() + SESSION_DAYS * 86400000;
     const token = randomBytes(32).toString("base64url");
     store.createPanelSession(sessionHash(token), user.id, expires);
-    const value = `v2.${token}.${sign(sessionKey, `session.v2.${token}`)}`;
+    const value = deviceId
+      ? `v3.${token}.${deviceId}.${sign(sessionKey, `session.v3.${token}.${deviceId}`)}`
+      : `v2.${token}.${sign(sessionKey, `session.v2.${token}`)}`;
     store.auditAccess(user.id, "sign-in");
     return sessionCookieLine(value);
   };
@@ -334,6 +399,11 @@ export function createWeb({ config, store, subscriptions, discord, telegram, sla
   const sessionFrom = ({ value, legacy }) => {
     if (!value) return null;
     const parts = value.split(".");
+    if (parts[0] === "v3") {
+      const [, token, deviceId, signature] = parts;
+      if (legacy || parts.length !== 4 || !safeEqual(signature, sign(sessionKey, `session.v3.${token}.${deviceId}`)) || !appAccess.active(deviceId)) return null;
+      return store.panelSession(sessionHash(token));
+    }
     if (parts[0] === "v2") {
       const [, token, signature, extra] = parts;
       if (!token || !signature || extra || !safeEqual(signature, sign(sessionKey, `session.v2.${token}`))) return null;
@@ -388,6 +458,55 @@ export function createWeb({ config, store, subscriptions, discord, telegram, sla
     return send(res, 200, store.avatar(agent.id), { "Content-Type": "image/png", "Cache-Control": current ? "public, max-age=31536000, immutable" : "no-cache" });
   };
 
+  /**
+   * An agent's public chat (NOT-117), framed by the sites its owner allows. It answers before the panel's
+   * cross-site checks: the page is meant to open inside other sites, and its calls come from its own origin.
+   */
+  const embedRoute = async (req, res, url, token, part) => {
+    const found = embeds.agentFor(token);
+    if (!part) {
+      if (!["GET", "HEAD"].includes(req.method)) throw new HttpError(405, "method not allowed");
+      const page = assets.resolve("/embed");
+      res.writeHead(found ? 200 : 404, {
+        "Content-Type": page.type,
+        "Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "no-referrer",
+        "Content-Security-Policy": `default-src 'none'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors ${found ? frameAncestors(found.config.domains) : "'none'"}`,
+      });
+      return res.end(req.method === "HEAD" ? undefined : page.body);
+    }
+    if (part === "widget.js") {
+      if (!["GET", "HEAD"].includes(req.method)) throw new HttpError(405, "method not allowed");
+      const head = { "Content-Type": "text/javascript; charset=utf-8", "X-Content-Type-Options": "nosniff", "Cache-Control": "public, max-age=300" };
+      if (!found) { res.writeHead(404, head); return res.end(req.method === "HEAD" ? undefined : "/* This chat is not available. */\n"); }
+      const { agent, config: chat } = found;
+      const settings = { path: `/embed/${token}`, name: agent.name, accent: chat.theme.accent, domains: chat.domains, avatar: `/avatars/${agent.id}.png?v=${encodeURIComponent(agent.avatarVersion || "")}` };
+      const body = readFileSync(join(WEB_DIR, "embed-widget.js.in"), "utf8").replace("/*CONFIG*/{}", () => JSON.stringify(settings).replace(/</g, "\\u003c"));
+      res.writeHead(200, head);
+      return res.end(req.method === "HEAD" ? undefined : body);
+    }
+    const json = { "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'" };
+    if (!found) return send(res, 404, { error: "unavailable" }, json);
+    const { agent } = found;
+    if (part === "state" && req.method === "GET") {
+      return send(res, 200, { agent: { name: agent.name, description: agent.description || "", color: agent.color || "#264cd6", avatar: `/avatars/${agent.id}.png?v=${encodeURIComponent(agent.avatarVersion || "")}`, online: agent.enabled !== false, language: agent.language || "" }, theme: found.config.theme, ask: found.config.ask, privacyUrl: found.config.privacyUrl, limits: { text: EMBED_LIMITS.text } }, json);
+    }
+    const visitor = embeds.visitor(agent.id, req.headers["x-cora-visitor"]);
+    if (!visitor) throw new HttpError(400, "visitor");
+    const details = () => ({ needed: embeds.detailsNeeded(agent.id, visitor), given: Boolean(embeds.profile(agent.id, visitor)) });
+    if (part === "messages" && req.method === "GET") return send(res, 200, { messages: embeds.messages(agent.id, visitor), running: embeds.running(agent.id, visitor), details: details() }, json);
+    if (req.method !== "POST") throw new HttpError(405, "method not allowed");
+    if (req.headers["x-cora"] !== "1" || (req.headers.origin && originHost(req.headers.origin) !== req.headers.host)) throw new HttpError(403, "cross-origin request");
+    const body = await readJson(req, 16384);
+    try {
+      if (part === "visitor") { await embeds.saveProfile(agent.id, visitor, body); return send(res, 200, { details: details() }, json); }
+      if (part !== "messages") throw new HttpError(404, "not found");
+      return send(res, 201, { message: embeds.post(agent, visitor, body.text) }, json);
+    }
+    catch (error) { if (error.status) return send(res, error.status, { error: error.message }, json); throw error; }
+  };
+
   const boxStatus = async (agent) => {
     try {
       return await Promise.race([boxes.inspect(agent.id), new Promise((resolve) => setTimeout(() => resolve({ status: "unknown" }), 5000))]);
@@ -398,6 +517,7 @@ export function createWeb({ config, store, subscriptions, discord, telegram, sla
 
   const hardware = { at: 0, value: null };
   const pulls = new Set();
+  const ollamaSetup = { running: false };
   const publicAgent = async (agent) => ({
     ...agent,
     // Which personal key it runs with, never the value. Null means the space key, when the model needs one.
@@ -407,15 +527,20 @@ export function createWeb({ config, store, subscriptions, discord, telegram, sla
     owner: store.agentOwner(agent),
     mailbox: store.value(`agentMailbox:${agent.id}`, null),
     memoryCount: agent.brainSource === "external" ? 0 : knowledge?.ownerMemory ? knowledge.ownerKeys(agent.id).reduce((sum, key) => sum + store.memoryCount(key), 0) : store.memoryCount(agent.id),
+    skillCount: skills ? skills.list(agent.id).length : 0,
     box: await boxStatus(agent),
     bot: bots ? bots.status(agent, store.settings.guildIds[0]) : null,
+    // Private channels only its own bot sees: Cora's bot cannot list them, so Listening offers them from here.
+    ownChannels: bots ? (bots.client(agent.id)?.listChannels(store.settings.guildIds) || []).filter((channel) => !channel.thread).map(({ id, name, guildName }) => ({ id, name, kind: "discord", guildName: guildName || "", thread: false })) : [],
     telegramBot: tgBots ? await tgBots.status(agent, telegramChatId(channels.list()[0]?.id) || store.settings.telegramChatIds[0]) : null,
     slackBot: skBots ? await skBots.status(agent, slackIds(channels.list()[0]?.id)?.channelId || store.settings.slackChannelIds[0]) : null,
     github: github ? github.view(agent) : null,
   });
 
+  const appThreadOf = (entry) => [entry.room, entry.channelId, entry.trace?.channelId].find((id) => isAppThread(id)) || "";
   const privateOwner = (entry) => {
     if (entry.ownerId) return entry.ownerId;
+    if (appThreadOf(entry)) return orchestrator.appThreads.get(appThreadOf(entry))?.ownerId || "unavailable";
     if (isSalotto(entry.room) || isSalotto(entry.channelId) || isSalotto(entry.trace?.channelId)) {
       const room = entry.room || entry.channelId || entry.trace.channelId;
       return knowledge.ownerIds().find((id) => ownerRoom(id) === room) || "unavailable";
@@ -428,10 +553,12 @@ export function createWeb({ config, store, subscriptions, discord, telegram, sla
     return agent ? knowledge.ownerId(agent) : "";
   };
   const ownsEntry = (entry, viewer) => {
+    // A thread in app is its person's in every space, shared or not.
+    if (appThreadOf(entry)) return orchestrator.appThreads.canUse(orchestrator.appThreads.get(appThreadOf(entry)), viewer, { ownerMemory: Boolean(knowledge?.ownerMemory) });
     const candidateId = entry.agentId || entry.trace?.agentId || (entry.room?.startsWith("web-ag_") ? entry.room.slice(4) : "") || (entry.channelId?.startsWith("web-ag_") ? entry.channelId.slice(4) : "");
     if (knowledge?.isSealed(store.agent(candidateId))) return knowledge.canManage(store.agent(candidateId), viewer);
     if (!knowledge?.ownerMemory) return true;
-    const personalRoom = isSalotto(entry.room) || isSalotto(entry.channelId) || isSalotto(entry.trace?.channelId);
+    const personalRoom = isSalotto(entry.room) || isSalotto(entry.channelId) || isSalotto(entry.trace?.channelId) || Boolean(appThreadOf(entry));
     const agentId = entry.agentId || entry.trace?.agentId || (entry.room?.startsWith("web-ag_") ? entry.room.slice(4) : "");
     if (!personalRoom && agentId && knowledge.canManage(store.agent(agentId), viewer)) return true;
     return privateOwner(entry) === viewer?.id || (!privateOwner(entry) && !entry.text && !entry.item && !entry.trace && !entry.agentId && !entry.id);
@@ -445,6 +572,9 @@ export function createWeb({ config, store, subscriptions, discord, telegram, sla
   const quotaAccountsFor = (viewer) => subscriptions.list().filter((record) => canReadQuota(record, viewer)).map(({ id, provider, label, email, plan, status, resident, installed }) =>
     ({ id, provider, label, email, plan, status, resident, installed, usage: subscriptions.usage.get(id) }));
   const providerQuotasFor = (viewer) => viewer.role === "owner" ? subscriptions.usage.connections().filter((record) => canReadQuota(record, viewer)) : [];
+  /** The agents a person may put in a thread in app: theirs (all of them in a shared space), not sealed and not encrypted-only. */
+  const appThreadAgentsFor = (viewer) => (knowledge?.agentsFor(viewer) || store.agents())
+    .filter((agent) => !knowledge?.isSealed(agent) && !encryptedOnly(store, agent) && (!knowledge?.ownerMemory || knowledge.canManage(agent, viewer)));
   const checkAgentMemory = (id, viewer) => {
     if ((knowledge?.ownerMemory || knowledge?.isSealed(store.agent(id))) && !knowledge.canManage(store.agent(id), viewer)) throw new HttpError(403, "Questi dati appartengono al proprietario dell'agente.");
   };
@@ -473,22 +603,188 @@ export function createWeb({ config, store, subscriptions, discord, telegram, sla
     store, dispatch: (req, res, url, user) => api(req, res, url, user),
     publicOrigin: config.publicHost ? `https://${config.publicHost}` : cloud ? `https://${cloud.audience}` : "",
     insecure: config.insecureCookies === true,
+    // The usecora.space MCP gateway (one address for Claude and ChatGPT) vouches for the caller with a pass per request.
+    gateway: cloud ? (pass) => {
+      const fields = verifyPass(cloud.key, pass, { audience: `mcp:${cloud.audience}` });
+      const identity = fields?.sub ? cloudIdentity(fields) : null;
+      if (!identity || !store.allowsPanelUser(identity) || !firstUse(fields)) return null;
+      const known = store.panelUser(identity.id);
+      return known && known.role === identity.role && known.email === identity.email.toLowerCase() ? known : store.registerPanelUser(identity);
+    } : null,
     authorize: (user, method, url) => {
       const agentId = /^\/api\/agents\/([\w-]+)(?:\/|$)/.exec(url.pathname)?.[1];
       if (agentId && !knowledge?.canManage(store.agent(agentId), user) && !ownerTransport(user, url.pathname)) throw new HttpError(403, "Agente privato.");
       const routineId = /^\/api\/routines\/(rt_[\w-]+)(?:\/|$)/.exec(url.pathname)?.[1];
       const routine = routineId && store.routine(routineId);
       if (routine && !knowledge?.canManage(store.agent(routine.agentId), user)) throw new HttpError(404, "Routine non trovata.");
-      if (user.role !== "owner" && method !== "GET" && (url.pathname === "/api/subscriptions/resident/check" || !/^\/api\/(?:agents|agent-imports|routines|brain|subscriptions|connectors|artifacts|secrets|rooms|push)(?:\/|$)/.test(url.pathname))) throw new HttpError(403, "Solo il proprietario gestisce le impostazioni dello spazio.");
+      if (user.role !== "owner" && method !== "GET" && (url.pathname === "/api/subscriptions/resident/check" || !/^\/api\/(?:agents|agent-imports|routines|brain|subscriptions|connectors|artifacts|secrets|rooms|app-threads|side-threads|push)(?:\/|$)/.test(url.pathname))) throw new HttpError(403, "Solo il proprietario gestisce le impostazioni dello spazio.");
     },
   });
+
+  const mcpGrants = sessionKey ? new McpGrants({ store, panelMcp, gateways: config.mcpGateways || [], key: sessionKey, insecure: config.insecureCookies === true }) : null;
+  const appAccess = new AppAccess({ store });
+  if (push) { push.appTargets = () => appAccess.pushTargets(); push.dropAppToken = (token) => appAccess.dropPush(token); }
+  const threadScopeFor = (user) => {
+    const privateThreads = Boolean(knowledge?.ownerMemory || store.agents().some((agent) => agent.sealed));
+    if (!privateThreads) return {};
+    return {
+      agentIds: (knowledge?.agentsFor(user) || store.agents()).map((agent) => agent.id),
+      emptyThreadIds: Object.entries(store.value("threadCreators", {})).filter(([, id]) => id === user.id).map(([id]) => id),
+    };
+  };
+  const tokensOf = (rows) => rows.reduce((sum, row) => ({ tokensIn: sum.tokensIn + row.tokensIn, tokensOut: sum.tokensOut + row.tokensOut, turns: sum.turns + row.turns }), { tokensIn: 0, tokensOut: 0, turns: 0 });
+  const lastStep = (steps = []) => {
+    const step = [...steps].reverse().find((item) => ["thinking", "text", "tool", "note"].includes(item.type));
+    return step ? { type: step.type, at: step.at ? new Date(step.at).toISOString() : null, name: step.name || "", text: String(step.text || "").slice(0, 600) } : null;
+  };
+
+  /** Plans across every thread this person sees: the open ones and the history of finished ones, newest first. */
+  const canManagePlan = (agent, user) => Boolean(agent && (knowledge ? knowledge.canManage(agent, user) : user.role === "owner"));
+  const plansView = async (scope, user, { open = true, limit = 50, before = "", board = null } = {}) => {
+    const plans = store.plans.recent({ agentIds: scope.agentIds || null, open, limit: limit + 1, before });
+    const more = plans.length > limit;
+    if (more) plans.pop();
+    const threads = new Map(((board || await orchestrator.threadBoard(scope)).threads || []).map((thread) => [thread.id, thread]));
+    const tasks = Map.groupBy(store.plans.tasks(plans.map((plan) => plan.id)), (task) => task.planId);
+    const items = plans.map((plan) => {
+      const agent = store.agent(plan.agentId), thread = threads.get(plan.channelId);
+      return { ...plan, canClose: ["active", "blocked"].includes(plan.status) && canManagePlan(agent, user), agentName: agent?.name || plan.agentId, color: agent?.color || "#f2a93b",
+        threadName: thread?.name || "", threadKind: thread?.kind || "", link: thread?.link || "", tasksWithReasoning: tasks.get(plan.id) || [] };
+    });
+    return { plans: items, next: more && items.length ? `${items.at(-1).updatedAt}|${items.at(-1).id}` : null };
+  };
+
+  /** What the native app shows: the person's agents, the accounts they run on with their quotas, per-agent usage and live work. */
+  const appSnapshot = async (user, req) => {
+    const agents = byAgentName(quotaAgentsFor(user));
+    const ids = new Set(agents.map((agent) => agent.id));
+    const day = new Intl.DateTimeFormat("en-CA", { timeZone: config.timezone, year: "numeric", month: "2-digit", day: "2-digit" });
+    const today = day.format(new Date()), weekFrom = day.format(new Date(Date.now() - 6 * 86400000));
+    const usage = store.usageByDay(31, config.timezone).filter((row) => ids.has(row.agentId));
+    const scope = threadScopeFor(user);
+    const board = await orchestrator.threadBoard(scope);
+    const live = [...(traces?.live.values() || [])].filter((trace) => ids.has(trace.agentId) && ownsEntry(trace.summary(), user));
+    const visiblePlan = (plan) => ids.has(plan.agentId);
+    const openPlans = (await plansView(scope, user, { open: true, limit: 100, board })).plans.filter(visiblePlan);
+    const history = await plansView(scope, user, { open: false, limit: 20, board });
+    const names = new Map(board.threads.map((thread) => [thread.id, thread]));
+    // Every active subscription of this person, with or without agents on it; never someone else's private login.
+    const linked = (record) => !knowledge?.ownerMemory || record.connectedBy?.id === user.id || (record.server && user.role === "owner");
+    const records = [
+      ...subscriptions.list().filter((record) => record.status === "ready" && linked(record) && canReadQuota(record, user)).map((record) => ({ record, usage: subscriptions.usage.get(record.id) })),
+      ...providerQuotasFor(user).filter((record) => record.status !== "disconnected").map((record) => ({ record, usage: record.usage })),
+    ];
+    const accounts = records.map(({ record, usage: quota }) => ({
+      id: record.id, provider: record.provider, label: record.label || "", email: record.email || "", plan: record.plan || "", status: record.status || "",
+      server: Boolean(record.server), resident: Boolean(record.resident), usage: quota || null,
+      agentIds: agents.filter((agent) => usesQuotaAccount(agent, record)).map((agent) => agent.id),
+    }));
+    const requests = orchestrator.choices.open().filter((record) => ids.has(record.agentId) && mayAnswer(user, record)).map((record) => {
+      const agent = store.agent(record.agentId), thread = names.get(record.channelId);
+      return { id: record.id, agentId: record.agentId, agentName: agent?.name || record.agentId, color: agent?.color || "#f2a93b", channelId: record.channelId,
+        threadName: thread?.name || "", link: thread?.link || "", question: record.question, choices: record.choices, askedAt: record.askedAt };
+    }).reverse();
+    return {
+      version: 1,
+      generatedAt: new Date().toISOString(),
+      timezone: config.timezone,
+      space: { name: config.cloudSpace || config.publicHost || String(req.headers.host || ""), origin: connectorOrigin(req) },
+      user: { id: user.id, name: user.name || user.email || "", email: user.email || "", role: user.role },
+      accounts,
+      plans: { open: openPlans, history: history.plans.filter(visiblePlan), next: history.next },
+      requests,
+      agents: agents.map((agent) => {
+        const rows = usage.filter((row) => row.agentId === agent.id);
+        const running = live.filter((trace) => trace.agentId === agent.id).map((trace) => {
+          const full = trace.full(), thread = names.get(trace.channelId);
+          return { traceId: trace.id, kind: trace.kind, channelId: trace.channelId || "", threadName: thread?.name || "", link: thread?.link || "", startedAt: trace.startedAt,
+            model: trace.model || "", goal: trace.goal || "", tokensIn: trace.tokensIn, tokensOut: trace.tokensOut, stepCount: full.stepCount, lastStep: lastStep(full.steps) };
+        });
+        const threads = board.threads.filter((thread) => thread.flows.some((flow) => flow.agentId === agent.id) || (thread.listening || []).some((item) => item.id === agent.id))
+          .map((thread) => {
+            const flow = thread.flows.filter((item) => item.agentId === agent.id).sort((a, b) => String(b.startedAt).localeCompare(String(a.startedAt)))[0];
+            return { id: thread.id, name: thread.name, kind: thread.kind, link: thread.link || "", open: Boolean(thread.open),
+              listening: (thread.listening || []).some((item) => item.id === agent.id), status: flow?.status || "listening",
+              lastAt: flow?.endedAt || flow?.heartbeatAt || flow?.startedAt || thread.lastAt || "", traceId: flow?.traceId || "", reasoning: flow?.reasoning || "",
+              tokensIn: flow?.tokensIn || 0, tokensOut: flow?.tokensOut || 0 };
+          }).sort((a, b) => String(b.lastAt).localeCompare(String(a.lastAt))).slice(0, 12);
+        return {
+          id: agent.id, name: agent.name, color: agent.color || "#f2a93b", enabled: Boolean(agent.enabled), sealed: Boolean(agent.sealed),
+          model: agent.model || store.settings.defaultModel || "", avatar: `/avatars/${agent.id}.png${agent.avatarVersion ? `?v=${encodeURIComponent(agent.avatarVersion)}` : ""}`,
+          state: running.length ? "working" : threads.some((thread) => thread.listening && thread.open) ? "listening" : agent.enabled ? "idle" : "off",
+          accountIds: accounts.filter((account) => account.agentIds.includes(agent.id)).map((account) => account.id),
+          usage: { today: tokensOf(rows.filter((row) => row.day === today)), week: tokensOf(rows.filter((row) => row.day >= weekFrom)), month: tokensOf(rows), days: rows.map(({ day: date, tokensIn, tokensOut, turns }) => ({ day: date, tokensIn, tokensOut, turns })) },
+          live: running,
+          threads,
+        };
+      }),
+    };
+  };
+
+  const APP_EVENTS = new Set(["trace", "subscription-usage", "agents", "agent-owners", "plan", "choice"]);
+  // In a chat the answer counts as the owner's word, so only the owner of the space gives it from the app; in a panel room whoever manages the agent.
+  const mayAnswer = (user, record) => user.role === "owner" || (isWebRoom(record.channelId) && Boolean(knowledge?.canManage(store.agent(record.agentId), user)));
+  const appStreams = new Set();
+
+  /** The native app's read-only API: one-time pairing, then a device token on every request. */
+  async function appApi(req, res, url) {
+    const path = url.pathname, method = req.method;
+    if (path === "/app/v1/session" && method === "POST") {
+      const body = await readJson(req, 4096);
+      let paired;
+      try { paired = appAccess.exchange({ code: body.code, name: body.name, platform: body.platform, panelVerifier: body.panelVerifier }); }
+      catch (error) { throw new HttpError(error.status || 400, error.message); }
+      activity({ type: "settings", text: `app collegata: ${paired.device.name} (${paired.user.email || paired.user.name || paired.user.id})` });
+      return send(res, 201, { token: paired.token, device: paired.device, server: connectorOrigin(req),
+        user: { id: paired.user.id, name: paired.user.name || paired.user.email || "", email: paired.user.email || "", role: paired.user.role } }, paired.panelAuthorized ? { "Set-Cookie": sessionCookie(paired.user, paired.device.id), "Cache-Control": "no-store" } : {});
+    }
+    const context = appAccess.authenticate(req);
+    if (!context) return send(res, 401, { error: "Accesso dell’app non valido o revocato." }, { "WWW-Authenticate": 'Bearer realm="Cora app"' });
+    const { user, device } = context;
+    if (path === "/app/v1/session" && method === "DELETE") {
+      appAccess.revoke(user, device.id);
+      for (const stream of appStreams) if (stream.deviceId === device.id) stream.close();
+      return send(res, 200, { ok: true });
+    }
+    if (path === "/app/v1/push" && method === "POST") {
+      const body = await readJson(req, 4096);
+      try { return send(res, 200, { ...appAccess.setPush(device.id, body), enabled: Boolean(push?.enabled && push.apns) }); }
+      catch (error) { throw new HttpError(error.status || 400, error.message); }
+    }
+    const choice = /^\/app\/v1\/choices\/(ch_[a-f0-9]{12})(\/dismiss)?$/.exec(path);
+    if (choice && method === "POST") {
+      const body = await readJson(req, 4096);
+      const record = orchestrator.choices.get(choice[1]);
+      if (!record || !quotaAgentsFor(user).some((agent) => agent.id === record.agentId) || !mayAnswer(user, record)) throw new HttpError(404, "Domanda non trovata.");
+      try { return send(res, 200, choice[2] ? orchestrator.dismissChoice(record.id, { user }) : await orchestrator.answerChoice(record.id, body.index, { user })); }
+      catch (error) { throw new HttpError(error.status || 400, error.message); }
+    }
+    const closePlan = /^\/app\/v1\/(threads\/[\w:.%-]{3,160}\/plans\/[a-f0-9-]{36}\/close)$/.exec(path);
+    if (method === "POST" && closePlan) return api(req, res, new URL("/api/" + closePlan[1], "http://cora.internal"), user);
+    if (method !== "GET") throw new HttpError(405, "Metodo non consentito.");
+    if (path === "/app/v1/snapshot") return send(res, 200, await appSnapshot(user, req));
+    if (path === "/app/v1/events") {
+      res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-store", Connection: "keep-alive", "X-Accel-Buffering": "no" });
+      res.write("retry: 3000\n\n");
+      res.write(`data: ${JSON.stringify({ type: "hello", at: new Date().toISOString() })}\n\n`);
+      const stream = { res, user, deviceId: device.id, close: () => { appStreams.delete(stream); accessConnections.delete(stream); res.write(`data: ${JSON.stringify({ type: "access-revoked" })}\n\n`); res.end(); } };
+      appStreams.add(stream); accessConnections.add(stream);
+      const ping = setInterval(() => res.write(": ping\n\n"), 25000);
+      req.on("close", () => { clearInterval(ping); appStreams.delete(stream); accessConnections.delete(stream); });
+      return;
+    }
+    // The rest reads through the panel's own routes, as this person.
+    const forwarded = /^\/app\/v1\/(usage|plans|traces\/tr_[0-9a-f]+|threads\/[\w:.%-]{3,160}|threads\/[\w:.%-]{3,160}\/plans\/[a-f0-9-]{36}\/tasks\/[a-f0-9-]{36}|agents\/[\w-]+\/traces)$/.exec(path);
+    if (forwarded) return api(req, res, new URL(`/api/${forwarded[1]}${url.search}`, "http://cora.internal"), user);
+    throw new HttpError(404, "not found");
+  }
 
   async function api(req, res, url, actingUser = null) {
     const path = url.pathname;
     const method = req.method;
     if (path === "/api/me" && method === "GET") {
       const user = actingUser || sessionUser(req);
-      return send(res, 200, { authed: Boolean(user), ...(user ? { user } : {}), cloud: cloud ? { login: cloud.login, logout: cloud.logout } : null });
+      return send(res, 200, { appPanelPairing: true, authed: Boolean(user), ...(user ? { user } : {}), cloud: cloud ? { login: cloud.login, logout: cloud.logout } : null });
     }
     if (path === "/api/login" && method === "POST") {
       if (cloud) throw new HttpError(403, "si entra da usecora.space");
@@ -509,6 +805,8 @@ export function createWeb({ config, store, subscriptions, discord, telegram, sla
       const action = path.startsWith("/api/secrets") ? "secrets" : path.startsWith("/api/artifacts") ? "artifacts" : path.startsWith("/api/context") ? "context" : path.startsWith("/api/access") ? "access-policy" : path.startsWith("/api/permissions") ? "permissions" : path.startsWith("/api/brain") ? "brain" : path.startsWith("/api/rooms") ? "message" : path.startsWith("/api/agents") ? "agent" : path.startsWith("/api/subscriptions") || path.startsWith("/api/providers") ? "connections" : "settings";
       res.once("finish", () => { if (res.statusCode < 400) { try { store.auditAccess(user.id, action); } catch {} } });
     }
+    const previewRefusal = previewWindow.refusal(user, method, path);
+    if (previewRefusal) throw new HttpError(403, previewRefusal);
     const scopedAgent = /^\/api\/agents\/([\w-]+)(?:\/|$)/.exec(path);
     if (scopedAgent && (knowledge?.isSealed(store.agent(scopedAgent[1])) || (knowledge?.ownerMemory && !ownerTransport(user, path)))) checkAgentMemory(scopedAgent[1], user);
     if (path.startsWith("/api/encrypted")) {
@@ -567,6 +865,19 @@ export function createWeb({ config, store, subscriptions, discord, telegram, sla
       }
       throw new HttpError(404, "Operazione cifrata non disponibile.");
     }
+    if (path === "/api/app/pairings" && method === "POST") {
+      if (actingUser) throw new HttpError(403, "Il collegamento dell’app parte dalla sessione del browser.");
+      const body = await readJson(req, 4096);
+      try { return send(res, 201, appAccess.pair(user, { state: body.state || "", panelChallenge: body.panelChallenge, origin: connectorOrigin(req) })); }
+      catch (error) { throw new HttpError(error.status || 400, error.message); }
+    }
+    if (path === "/api/app/devices" && method === "GET") return send(res, 200, { devices: appAccess.list(user) });
+    const appDevice = /^\/api\/app\/devices\/([a-f0-9]{16})$/.exec(path);
+    if (appDevice && method === "DELETE") {
+      try { appAccess.revoke(user, appDevice[1]); } catch (error) { throw new HttpError(error.status || 400, error.message); }
+      for (const stream of appStreams) if (stream.deviceId === appDevice[1]) stream.close();
+      return send(res, 200, { ok: true });
+    }
     if (path === "/api/mcp/tokens") {
       if (method === "GET") return send(res, 200, panelMcp.view(user, req));
       if (method === "POST") return send(res, 201, panelMcp.create(user, await readJson(req, 4096)));
@@ -600,18 +911,46 @@ export function createWeb({ config, store, subscriptions, discord, telegram, sla
         return send(res, 200, { ...googleConnector.view(user), catalog: connectorCatalog({ origin: connectorOrigin(req) }), keyConnectors: keyConnectors.view(), canManage, record });
       }
       if (method === "PUT") {
-        const record = keyConnectors.updateAgents(keyConnector[1], (await readJson(req, 8000)).agents, user, url.searchParams.get("connection") || "");
+        const body = await readJson(req, 8000);
+        let record;
+        if (body.refreshWorkspaces) record = await keyConnectors.refreshWorkspaces(keyConnector[1]);
+        if (body.defaultWorkspace !== undefined) record = keyConnectors.updateDefaultWorkspace(keyConnector[1], body.defaultWorkspace, user);
+        if (body.agents !== undefined || !record) record = keyConnectors.updateAgents(keyConnector[1], body.agents, user, url.searchParams.get("connection") || "");
         return send(res, 200, { ...googleConnector.view(user), catalog: connectorCatalog({ origin: connectorOrigin(req) }), keyConnectors: keyConnectors.view(), canManage, record });
       }
       if (method === "DELETE") { const result = await keyConnectors.disconnect(keyConnector[1], user, url.searchParams.get("connection") || ""); return send(res, 200, { ok: true, ...result }); }
       throw new HttpError(405, "Metodo non supportato.");
     }
-    if (path === "/api/connectors/google" && method === "POST") {
+    if (path === "/api/settings/google-meet/browser" && method === "POST") {
+      if (!knowledge?.ownerMemory && user.role !== "owner") throw new HttpError(403, "Solo il proprietario gestisce Google Meet.");
+      if (actingUser) return send(res, 409, { error: "Open Google Meet settings in your browser.", browserAction: { path: "/#/settings/google-meet", identity: user.id } });
+      const seat = meet.sharedSeat(user.id);
+      if (!seat || meet.seatInUse(seat.id)) throw new HttpError(409, "Collega l’account o attendi la fine della riunione.");
+      await boxes.ensure(seat);
+      const current = await boxes.meet(seat.id, ["account"], { timeoutMs: 90000 });
+      if (meet.sharedSeat(user.id)?.id !== seat.id || meet.seatInUse(seat.id)) throw new HttpError(409, "Configurazione cambiata. Riprova.");
+      if (current.email?.toLowerCase() === seat.email) return send(res, 200, { ready: true });
+      await boxes.meet(seat.id, ["signin"]);
+      return send(res, 200, { viewer: "/box/meet-account/vnc.html?autoconnect=true&resize=scale&path=box/meet-account/websockify" });
+    }
+    const meetIdentityRoute = path === "/api/settings/google-meet";
+    if (meetIdentityRoute && (method === "GET" || method === "DELETE" || method === "PUT")) {
+      if (!knowledge?.ownerMemory && user.role !== "owner") throw new HttpError(403, "Solo il proprietario gestisce Google Meet.");
+      if (method === "DELETE") googleConnector.forgetMeet(user.id);
+      if (method === "PUT") {
+        if (!meet) throw new HttpError(409, "Google Meet non è attivo su questo spazio.");
+        meet.setCalendarFolder(user, (await readJson(req)).folder);
+      }
+      const account = googleConnector.meetIdentity(user.id);
+      return send(res, 200, { account: account && { email: account.email, name: account.name }, agents: meet ? meet.roster(user.id, store.agents().filter((agent) => canManagePlan(agent, user))) : [],
+        calendar: meet && account ? meet.calendarView(user) : null });
+    }
+    if ((path === "/api/connectors/google" || meetIdentityRoute) && method === "POST") {
       if (!knowledge?.ownerMemory && user.role !== "owner") throw new HttpError(403, "Solo il proprietario collega account Google.");
-      const started = googleConnector.begin(user);
+      const started = googleConnector.begin(user, { meet: meetIdentityRoute });
       if (actingUser) {
         googleConnector.pending.delete(started.nonce);
-        return send(res, 409, { error: "Google sign-in requires your browser session. Open the returned Cora page and connect the account there.", browserAction: { path: "/#/settings/connettori/google", identity: user.id } });
+        return send(res, 409, { error: "Google sign-in requires your browser session. Open the returned Cora page and connect the account there.", browserAction: { path: meetIdentityRoute ? "/#/settings/google-meet" : "/#/settings/connettori/google", identity: user.id } });
       }
       const name = config.insecureCookies ? "cora_google" : "__Host-cora_google";
       return send(res, 200, { url: started.url }, { "Set-Cookie": `${name}=${started.nonce}; Path=/; HttpOnly; SameSite=Lax; Max-Age=900${config.insecureCookies ? "" : "; Secure"}` });
@@ -692,6 +1031,12 @@ export function createWeb({ config, store, subscriptions, discord, telegram, sla
     if (mailDomain && method === "POST") {
       if (user.role !== "owner") throw new HttpError(403, "Solo il proprietario verifica i domini email.");
       return send(res, 200, await mailDomains.checkDomain(mailDomain[1], { verify: mailDomain[2] === "verify" }));
+    }
+    const agentCleanup = /^\/api\/agents\/([\w-]+)\/cleanup$/.exec(path);
+    if (agentCleanup && method === "GET") {
+      const agent = store.agent(agentCleanup[1]);
+      if (!agent) throw new HttpError(404, "Agente non trovato.");
+      return send(res, 200, await storage.agentCleanup(agent));
     }
     const agentMailbox = /^\/api\/agents\/([\w-]+)\/mailbox$/.exec(path);
     if (agentMailbox) {
@@ -820,8 +1165,10 @@ export function createWeb({ config, store, subscriptions, discord, telegram, sla
         if (body.version !== undefined && body.version !== version) throw new HttpError(409, "I proprietari sono cambiati. Ricarica prima di salvare.");
         if (!Array.isArray(body.users) || body.users.length > 20 || !body.users.includes(primaryId) || body.users.some(id => !people.some(person => person.id === id))) throw new HttpError(400, "Scegli i proprietari dello spazio e mantieni il proprietario originale.");
         if (!Array.isArray(body.contacts) || body.contacts.length > 20 || body.contacts.some(id => !contacts.some(person => person.id === id))) throw new HttpError(400, "Scegli persone conosciute nei canali dell'agente.");
-        const selectedAccount = store.subscription(agent.subscriptionId || "");
-        if (selectedAccount?.connectedBy?.id && knowledge.proprietorIds(agent).includes(selectedAccount.connectedBy.id) && !body.users.includes(selectedAccount.connectedBy.id)) throw new HttpError(409, "L’agente usa l’account di questa persona. Cambia account prima di rimuoverla.");
+        for (const id of [agent.subscriptionId, ...(agent.fallbacks || []).map((entry) => entry.subscriptionId)].filter(Boolean)) {
+          const selectedAccount = store.subscription(id);
+          if (selectedAccount?.connectedBy?.id && knowledge.proprietorIds(agent).includes(selectedAccount.connectedBy.id) && !body.users.includes(selectedAccount.connectedBy.id)) throw new HttpError(409, "L’agente usa l’account di questa persona. Cambia account prima di rimuoverla.");
+        }
         const updated = store.updateAgent(agent.id, { brainOwnerId: primaryId, coOwnerIds: body.users.filter(id => id !== primaryId), ownerIds: body.contacts });
         broadcast({ type: "agent-owners" });
         return send(res, 200, { ...await publicAgent(updated), ownersVersion: JSON.stringify([primaryId, updated.coOwnerIds || [], store.agentOwnerChats(updated)]) });
@@ -858,6 +1205,17 @@ export function createWeb({ config, store, subscriptions, discord, telegram, sla
         return send(res, 200, { ...view, people: view.people.map((entry) => ({ ...entry, allowed: store.hasAgentPermission(entry.id, agent.id) })) });
       }
       return send(res, 200, view);
+    }
+    if (path === "/api/settings/discord/people" && method === "GET") {
+      if (user.role !== "owner") throw new HttpError(403, "Solo il proprietario gestisce le impostazioni dello spazio.");
+      const people = new Map(store.speakers(300, { transport: "discord" })
+        .map(({ userId, name }) => [userId, { id: userId, name }]));
+      for (const id of store.settings.ownerIds) {
+        if (people.has(id)) continue;
+        const { name } = store.agentOwner({ ownerId: "discord:" + id });
+        people.set(id, { id, name });
+      }
+      return send(res, 200, { people: [...people.values()] });
     }
     if (path === "/api/permissions") {
       if (method === "PUT") {
@@ -899,7 +1257,7 @@ export function createWeb({ config, store, subscriptions, discord, telegram, sla
       }
       throw new HttpError(404, "not found");
     }
-    const canStopFlow = (agentId) => knowledge ? knowledge.canManage(store.agent(agentId), user) : user.role === "owner";
+    const canStopFlow = (agentId) => canManagePlan(store.agent(agentId), user);
     const privateThreads = Boolean(knowledge?.ownerMemory || store.agents().some((agent) => agent.sealed));
     const visibleThreadAgents = knowledge?.agentsFor(user) || store.agents();
     const threadScope = privateThreads ? {
@@ -914,8 +1272,61 @@ export function createWeb({ config, store, subscriptions, discord, telegram, sla
       const participants = [...store.threadParticipantIds(id), ...(all?.listening || []).map((agent) => agent.id)];
       if (participants.some((id) => !canStopFlow(id))) throw new HttpError(403, "Il thread contiene agenti di altri proprietari");
     };
+    // A thread opened in the app is its person's: nobody else lists it, opens it or manages it.
+    const appThreads = orchestrator.appThreads;
+    const appThreadUsable = (id) => appThreads.canUse(appThreads.get(id), user, { ownerMemory: Boolean(knowledge?.ownerMemory) });
+    const appThreadAgents = () => appThreadAgentsFor(user);
+    const threadIdIn = /^\/api\/threads\/([\w:.%-]{3,160})(?:\/|$)/.exec(path);
+    if (threadIdIn && isAppThread(decodeURIComponent(threadIdIn[1])) && !appThreadUsable(decodeURIComponent(threadIdIn[1]))) throw new HttpError(404, "thread non trovato");
+    if (path === "/api/app-threads" && method === "GET") {
+      const board = await orchestrator.threadBoard({ usage: false });
+      const byId = new Map(board.threads.map((thread) => [thread.id, thread]));
+      const threads = appThreads.list().filter((record) => appThreadUsable(record.id)).map((record) => {
+        const thread = byId.get(record.id);
+        const last = store.recentMessages(record.id, 1)[0];
+        return {
+          id: record.id, name: record.name, ...(record.kind ? { kind: record.kind } : {}), createdAt: record.createdAt, lastAt: thread?.lastAt || (last?.at ? new Date(last.at).toISOString() : record.createdAt), closed: Boolean(thread?.closed),
+          agents: record.agentIds.map((id) => store.agent(id)).filter(Boolean).map((agent) => ({ id: agent.id, name: agent.name, color: agent.color || "#f2a93b", enabled: agent.enabled })),
+          working: Boolean(thread?.flows.some((flow) => flow.status === "active")),
+          last: last ? { authorName: last.authorName, content: String(last.content || "").slice(0, 160), at: last.at } : null,
+        };
+      }).sort((a, b) => String(b.lastAt).localeCompare(String(a.lastAt)));
+      return send(res, 200, { threads, agents: appThreadAgents().map((agent) => ({ id: agent.id, name: agent.name, color: agent.color || "#f2a93b", enabled: agent.enabled })) });
+    }
+    if (path === "/api/app-threads" && method === "POST") {
+      const body = await readJson(req, 8000);
+      const allowedAgents = new Set(appThreadAgents().map((agent) => agent.id));
+      const agentIds = Array.isArray(body.agentIds) ? body.agentIds.map(String) : [];
+      if (agentIds.some((id) => !allowedAgents.has(id))) throw new HttpError(403, "Agente non disponibile per te.");
+      try {
+        const record = appThreads.create({ name: body.name, agentIds, ownerId: user.id });
+        store.setValue("threadCreators", { ...store.value("threadCreators", {}), [record.id]: user.id });
+        return send(res, 201, record);
+      } catch (error) { throw new HttpError(error.status || 400, error.message); }
+    }
+    const appThreadPath = /^\/api\/app-threads\/(web-t-[a-f0-9]{12})(?:\/(close|reopen))?$/.exec(path);
+    if (appThreadPath) {
+      const [, id, action] = appThreadPath;
+      if (!appThreadUsable(id)) throw new HttpError(404, "thread non trovato");
+      if (!action && method === "GET") return send(res, 200, appThreads.get(id));
+      if (!action && method === "PATCH") {
+        const body = await readJson(req, 8000);
+        if (body.agentIds !== undefined) {
+          const allowedAgents = new Set([...appThreadAgents().map((agent) => agent.id), ...appThreads.agentIds(id)]);
+          if (!Array.isArray(body.agentIds) || body.agentIds.some((agentId) => !allowedAgents.has(String(agentId)))) throw new HttpError(403, "Agente non disponibile per te.");
+        }
+        try { return send(res, 200, appThreads.update(id, { name: body.name, agentIds: body.agentIds })); }
+        catch (error) { throw new HttpError(error.status || 400, error.message); }
+      }
+      if (action && method === "POST") {
+        if (action === "close") return send(res, 200, await orchestrator.closeAppThread(id));
+        return send(res, 200, orchestrator.reopenAppThread(id));
+      }
+      throw new HttpError(405, "Metodo non consentito.");
+    }
     if (path === "/api/threads" && method === "GET") {
       const board = await orchestrator.threadBoard(threadScope);
+      board.threads = board.threads.filter((thread) => !thread.app || appThreadUsable(thread.id));
       if (privateThreads) {
         const parents = new Set(visibleThreadAgents.flatMap((agent) => orchestrator.channels.listFor(agent).map((channel) => channel.parentId || channel.id)));
         board.parents = user.role === "owner" ? board.parents.filter((parent) => parents.has(parent.id)) : [];
@@ -923,13 +1334,154 @@ export function createWeb({ config, store, subscriptions, discord, telegram, sla
       board.threads = board.threads.map((thread) => ({ ...thread, flows: thread.flows.map((flow) => ({ ...flow, canStop: canStopFlow(flow.agentId) })) }));
       return send(res, 200, board);
     }
+    // The sidebar's latest threads: every conversation this person sees, light, newest first.
+    // A thread the person hid stays out of the list until someone writes there again.
+    const sideHiddenKey = `sideHiddenThreads:${user.id}`;
+    const sideHidden = () => {
+      const hidden = store.value(sideHiddenKey, {});
+      const back = store.lastPersonMessages(Object.keys(hidden));
+      return new Map(Object.entries(hidden).filter(([id, at]) => !(back.get(id) > Date.parse(at))));
+    };
+    const recentThreads = async () => {
+      const board = await orchestrator.threadBoard({ ...threadScope, usage: false });
+      const people = (ids) => ids.map((id) => store.agent(id)).filter(Boolean).map((agent) => ({ id: agent.id, name: agent.name, color: agent.color || "#f2a93b" }));
+      return board.threads.filter((thread) => !thread.app || appThreadUsable(thread.id)).map((thread) => {
+        const agentId = roomAgentId(thread.id);
+        const agentIds = thread.app ? thread.agentIds : agentId ? [agentId] : [...new Set([...thread.flows.map((flow) => flow.agentId), ...(thread.listening || []).map((agent) => agent.id)])];
+        if (agentId && !store.agent(agentId)) return null;
+        return {
+          id: thread.id, kind: thread.kind, app: Boolean(thread.app), ...(thread.voice ? { voice: true } : {}), thread: thread.thread, direct: thread.direct, closed: thread.closed,
+          room: isSalotto(thread.id) ? "salotto" : agentId ? "private" : thread.app ? "app" : "",
+          name: isSalotto(thread.id) ? "Salotto" : agentId ? store.agent(agentId).name : thread.name,
+          parentName: thread.parentName, lastAt: thread.lastAt,
+          working: thread.flows.some((flow) => flow.status === "active"),
+          agents: people(agentIds).slice(0, 6),
+        };
+      }).filter((thread) => thread && thread.lastAt).sort((a, b) => String(b.lastAt).localeCompare(String(a.lastAt)));
+    };
+    // Pinned threads stay on top of the sidebar in the person's own order, closed or not.
+    const sidePinnedKey = `sidePinnedThreads:${user.id}`;
+    const sidePinned = () => store.value(sidePinnedKey, []).map(String);
+    if (path === "/api/threads/recent" && method === "GET") {
+      const limit = Math.min(Math.max(Number(url.searchParams.get("limit")) || 200, 1), 500);
+      const hidden = sideHidden();
+      const pins = new Map(sidePinned().map((id, index) => [id, index]));
+      const threads = (await recentThreads()).filter((thread, index) => index < limit || pins.has(thread.id)).map((thread) => {
+        if (pins.has(thread.id)) return { ...thread, pin: pins.get(thread.id) };
+        return hidden.has(thread.id) ? { ...thread, hidden: true } : thread;
+      });
+      return send(res, 200, { threads });
+    }
+    if (path === "/api/side-threads/pinned" && method === "POST") {
+      const body = await readJson(req, 20000);
+      const known = new Set((await recentThreads()).map((thread) => thread.id));
+      let pins = sidePinned().filter((id) => known.has(id));
+      if (Array.isArray(body.ids)) {
+        const order = [...new Set(body.ids.map(String))];
+        if (order.length !== pins.length || order.some((id) => !pins.includes(id))) throw new HttpError(400, "ids: i thread fissati, tutti, nel nuovo ordine");
+        pins = order;
+      } else {
+        const id = String(body.id || "");
+        if (!known.has(id)) throw new HttpError(404, "thread non trovato");
+        pins = pins.filter((entry) => entry !== id);
+        if (body.pinned !== false) {
+          if (pins.length >= 50) throw new HttpError(400, "Al massimo 50 thread fissati.");
+          const at = Number.isInteger(body.index) ? Math.min(Math.max(body.index, 0), pins.length) : pins.length;
+          pins.splice(at, 0, id);
+          const hidden = Object.fromEntries(sideHidden());
+          if (hidden[id]) { delete hidden[id]; store.setValue(sideHiddenKey, hidden); }
+        }
+      }
+      store.setValue(sidePinnedKey, pins);
+      return send(res, 200, { pinned: pins });
+    }
+    if (path === "/api/side-threads/hidden" && method === "POST") {
+      const body = await readJson(req, 2000);
+      const id = String(body.id || "");
+      if (!(await recentThreads()).some((thread) => thread.id === id)) throw new HttpError(404, "thread non trovato");
+      const hidden = Object.fromEntries(sideHidden());
+      if (body.hidden === false) delete hidden[id];
+      else hidden[id] = new Date().toISOString();
+      const kept = Object.entries(hidden).sort((a, b) => b[1].localeCompare(a[1])).slice(0, 500);
+      store.setValue(sideHiddenKey, Object.fromEntries(kept));
+      return send(res, 200, { id, hidden: body.hidden !== false });
+    }
+    if (path === "/api/plans" && method === "GET") {
+      const status = url.searchParams.get("status") || "open";
+      if (!["open", "history"].includes(status)) throw new HttpError(400, "status: open oppure history.");
+      const limit = Math.min(Math.max(Number(url.searchParams.get("limit")) || 50, 1), 200);
+      const before = url.searchParams.get("before") || "";
+      if (before && !/^[\d\-:.TZ]{10,40}\|[a-f0-9-]{36}$/.test(before)) throw new HttpError(400, "Cursore non valido.");
+      return send(res, 200, { status, ...(await plansView(threadScope, user, { open: status === "open", limit, before })) });
+    }
+    const threadPlanAgents = (id) => orchestrator.agentsFor(id).filter((agent) => canStopFlow(agent.id) && !encryptedOnly(store, agent));
+    const planAction = /^\/api\/threads\/([\w:.%-]{3,160})\/plans(?:\/([a-f0-9-]{36})\/(close|tasks)(?:\/([a-f0-9-]{36}))?)?$/.exec(path);
+    if (planAction) {
+      const [, encodedThreadId, planId, action, taskId] = planAction;
+      const id = decodeURIComponent(encodedThreadId);
+      const detail = await orchestrator.threadDetail(id, threadScope);
+      if (!detail) throw new HttpError(404, "thread non trovato");
+      if (method === "POST" && !action) {
+        const body = await readJson(req, 40000);
+        const agent = threadPlanAgents(id).find(({ id }) => id === body?.agentId);
+        if (!agent || !(await orchestrator.conversationAgents(id)).some((item) => item.id === agent.id && item.reachable) || !canStopFlow(agent.id)) {
+          throw new HttpError(403, "Agente non autorizzato per questo thread.");
+        }
+        try {
+          const plan = store.plans.create(id, agent.id, body);
+          return send(res, 201, plan);
+        } catch (error) { throw new HttpError(error.status || 400, error.message); }
+      }
+      const plan = detail.plans.find((item) => item.id === planId);
+      if (!plan) throw new HttpError(404, "Piano non trovato.");
+      if (method === "POST" && action === "close" && !taskId) {
+        if (!canStopFlow(plan.agentId)) throw new HttpError(403, "Solo il proprietario dell’agente");
+        const body = await readJson(req, 1024);
+        try {
+          const closed = store.plans.change(id, plan.agentId, "close", { id: plan.id, revision: body?.revision });
+          return send(res, 200, closed);
+        } catch (error) { throw new HttpError(error.status || 400, error.message); }
+      }
+      if (method === "GET" && action === "tasks" && taskId) {
+        const task = plan.items.find((item) => item.id === taskId) || plan.tasksWithReasoning.find((item) => item.id === taskId);
+        if (!task) throw new HttpError(404, "Passo non trovato.");
+        const before = url.searchParams.has("before") ? Number(url.searchParams.get("before")) : Number.MAX_SAFE_INTEGER;
+        if (!Number.isSafeInteger(before) || before <= 0) throw new HttpError(400, "Cursore non valido.");
+        const events = store.plans.reasoning(plan.id, taskId, before);
+        return send(res, 200, { plan: { id: plan.id, name: plan.name, agentId: plan.agentId, agentName: plan.agentName }, task, events,
+          next: events.length === 100 ? events.at(-1).seq : null });
+      }
+      throw new HttpError(405, "Metodo non consentito.");
+    }
+    const threadOtlp = /^\/api\/threads\/([\w:.%-]{3,160})\/otlp$/.exec(path);
+    if (threadOtlp && method === "GET") {
+      const detail = await orchestrator.threadDetail(decodeURIComponent(threadOtlp[1]), threadScope);
+      if (!detail) throw new HttpError(404, "thread non trovato");
+      const finished = detail.traces.filter((trace) => trace.status !== "running" && (!knowledge || ownsEntry(trace, user)));
+      return send(res, 200, otlpRequest(finished.map((trace) => ({ trace, agentName: trace.agentName, content: url.searchParams.get("content") === "1" }))));
+    }
     const threadPage = /^\/api\/threads\/([\w:.%-]{3,160})$/.exec(path);
     if (threadPage && !["rename", "stop", "close"].includes(threadPage[1]) && method === "GET") {
       const detail = await orchestrator.threadDetail(decodeURIComponent(threadPage[1]), threadScope);
       if (!detail) throw new HttpError(404, "thread non trovato");
       if (knowledge) detail.traces = detail.traces.filter((trace) => ownsEntry(trace, user));
       detail.thread.flows = detail.thread.flows.map((flow) => ({ ...flow, canStop: canStopFlow(flow.agentId) }));
+      detail.plans = detail.plans.map((plan) => ({ ...plan, canClose: canStopFlow(plan.agentId) }));
+      detail.planAgents = threadPlanAgents(detail.thread.id)
+        .filter(({ id }) => !store.plans.open(detail.thread.id, id))
+        .map(({ id, name }) => ({ id, name }));
       return send(res, 200, detail);
+    }
+    if (["/api/threads/rename", "/api/threads/close"].includes(path) && method === "POST") {
+      const body = await readJson(req, 4000);
+      const id = String(body.id || "");
+      if (isAppThread(id)) {
+        if (!appThreadUsable(id)) throw new HttpError(404, "thread non trovato");
+        if (path.endsWith("/close")) return send(res, 200, await orchestrator.closeAppThread(id));
+        try { return send(res, 200, appThreads.update(id, { name: body.name })); }
+        catch (error) { throw new HttpError(error.status || 400, error.message); }
+      }
+      req.coraBody = body;
     }
     if (["/api/threads", "/api/threads/rename", "/api/threads/close"].includes(path) && method === "POST" && user.role !== "owner") {
       throw new HttpError(403, "Solo il proprietario");
@@ -947,7 +1499,7 @@ export function createWeb({ config, store, subscriptions, discord, telegram, sla
       } catch (error) { throw new HttpError(error.status || 400, error.message); }
     }
     if (path === "/api/threads/rename" && method === "POST") {
-      const body = await readJson(req, 4000);
+      const body = req.coraBody;
       await requireThreadManagement(String(body.id || ""));
       try { return send(res, 200, await orchestrator.renamePlatformThread(body.id, body.name)); }
       catch (error) { throw new HttpError(error.status || 400, error.message); }
@@ -964,23 +1516,29 @@ export function createWeb({ config, store, subscriptions, discord, telegram, sla
       return send(res, 200, { stopped: own.reduce((count, session) => count + orchestrator.stopThread(id, session.agentId).stopped, 0) });
     }
     if (path === "/api/threads/close" && method === "POST") {
-      const body = await readJson(req, 4000);
+      const body = req.coraBody;
       await requireThreadManagement(String(body.id || ""));
       try { return send(res, 200, await orchestrator.closePlatformThread(String(body.id || ""))); }
       catch (error) { throw new HttpError(error.status || 400, error.message); }
     }
+    if (path === "/api/state" && method === "GET" && previewWindow.guestOf(user)) {
+      return send(res, 200, { preview: previewWindow.state(user), currentUser: { id: user.id, name: user.name, email: user.email, role: user.role } });
+    }
     if (path === "/api/state" && method === "GET") {
       const [agents, models, imageReady] = await Promise.all([
-        Promise.all((knowledge?.agentsFor(user) || store.agents()).map(publicAgent)),
+        Promise.all(byAgentName(knowledge?.agentsFor(user) || store.agents()).map(publicAgent)),
         llm.listModels(),
         boxes.imageExists().catch(() => false),
       ]);
       return send(res, 200, {
         settings: store.settings,
+        appearance: readAppearance(store),
+        preview: previewWindow.state(user),
         encryptionRequired: encrypted.enabled,
         build: assets.build(),
+        version: VERSION,
         currentUser: user,
-        access: { hosted: Boolean(cloud), canManage: user.role === "owner" },
+        access: { hosted: Boolean(cloud), canManage: user.role === "owner", serverUpdateAvailable: user.role === "owner" && Boolean(serverUpdates?.available()) },
         transport: channels.active,
         transports: channels.enabled,
         discord: discord.status(),
@@ -996,10 +1554,11 @@ export function createWeb({ config, store, subscriptions, discord, telegram, sla
         models,
         providers: llm.providers(),
         harnesses: harnessUpdates?.status() || [],
+        harnessProgress: harnessUpdates?.progress || null,
         ollamaCloud: llm.cloudAccount || { signedIn: false, signinUrl: "" },
         // Which keys are stored, apart from whether the thing they unlock is reachable some other way.
-        keys: { ollama: Boolean(llm.ollamaKey), orcarouter: Boolean(llm.routers.orcarouter.key), typesafe: Boolean(brain.doc?.key), soniox: Boolean(voice?.enabled), deepseek: Boolean(llm.deepseek?.key) },
-        keyHints: user.role === "owner" ? Object.fromEntries(Object.entries({ ollama: llm.ollamaKey, orcarouter: llm.routers.orcarouter.key, typesafe: brain.doc?.key, soniox: voice?.key, deepseek: llm.deepseek?.key }).map(([provider, value]) => [provider, keyHint(value)])) : {},
+        keys: { ollama: Boolean(llm.ollamaKey), orcarouter: Boolean(llm.routers.orcarouter.key), typesafe: Boolean(brain.doc?.key), soniox: Boolean(voice?.enabled), deepseek: Boolean(llm.deepseek?.key), martllm: Boolean(llm.martllmKey), mistral: Boolean(llm.mistralKey) },
+        keyHints: user.role === "owner" ? Object.fromEntries(Object.entries({ ollama: llm.ollamaKey, orcarouter: llm.routers.orcarouter.key, typesafe: brain.doc?.key, soniox: voice?.key, deepseek: llm.deepseek?.key, martllm: llm.martllmKey, mistral: llm.mistralKey }).map(([provider, value]) => [provider, keyHint(value)])) : {},
         doc: { installed: Boolean(brain.doc?.installed), ...(brain.doc?.installed ? brain.doc.activity() : {}) },
         subscriptions: subscriptions.list().filter((entry) => !knowledge?.ownerMemory || entry.connectedBy?.id === user.id),
         credentials: credentials ? credentials.list(user) : [],
@@ -1010,11 +1569,46 @@ export function createWeb({ config, store, subscriptions, discord, telegram, sla
         artifacts: artifacts ? { reviews: artifacts.reviewsFor(user).length, ...(user.role === "owner" ? { space: artifacts.space() } : {}) } : null,
       });
     }
+    if (path === "/api/server-updates") {
+      if (user.role !== "owner") throw new HttpError(403, "Solo il proprietario gestisce gli aggiornamenti del server.");
+      if (!serverUpdates) throw new HttpError(404, "aggiornamenti del server non disponibili");
+      if (method === "GET") {
+        serverUpdates.recordResult(store, activity);
+        return send(res, 200, serverUpdates.view(assets.build()));
+      }
+      if (method === "PUT") {
+        serverUpdates.setMode((await readJson(req, 2048)).mode);
+        return send(res, 200, serverUpdates.view(assets.build()));
+      }
+      if (method === "POST") {
+        const body = await readJson(req, 2048);
+        if (!["check", "install"].includes(body.action)) throw new HttpError(400, "Azione non valida.");
+        serverUpdates.request(body.action, body);
+        return send(res, 202, serverUpdates.view(assets.build()));
+      }
+    }
     if (path === "/api/harnesses/check" && method === "POST") {
       if (user.role !== "owner") throw new HttpError(403, "Solo il proprietario aggiorna gli harness.");
       if (!harnessUpdates) throw new HttpError(404, "aggiornamento degli harness non disponibile");
+      if (url.searchParams.get("background") === "1") {
+        void harnessUpdates.checkAll({ update: true, waitForTurns: true }).catch((error) => {
+          activity({ type: "error", text: "aggiornamento harness: " + error.message });
+        });
+        return send(res, 202, { progress: harnessUpdates.progress || null });
+      }
       await harnessUpdates.checkAll({ update: true });
       return send(res, 200, harnessUpdates.status());
+    }
+    const installMatch = /^\/api\/harnesses\/([a-z]+)\/install$/.exec(path);
+    if (installMatch && method === "POST") {
+      if (user.role !== "owner") throw new HttpError(403, "Solo il proprietario installa gli harness.");
+      if (!harnessUpdates) throw new HttpError(404, "installazione degli harness non disponibile");
+      const provider = installMatch[1];
+      if (!harnessUpdates.installable(provider)) throw new HttpError(400, "Questo harness non si installa dal pannello.");
+      void harnessUpdates.install(provider).then((state) => {
+        if (state?.state === "missing") activity({ type: "error", text: `${provider}: ${state.error}` });
+      }, (error) => activity({ type: "error", text: `installazione ${provider}: ${error.message}` }));
+      return send(res, 202, { harnesses: harnessUpdates.status() });
     }
     if (path === "/api/subscriptions" && method === "GET") return send(res, 200, subscriptions.list().filter((entry) => !knowledge?.ownerMemory || entry.connectedBy?.id === user.id));
     if (path === "/api/subscriptions" && method === "POST") {
@@ -1022,7 +1616,7 @@ export function createWeb({ config, store, subscriptions, discord, telegram, sla
       if (store.subscriptions().length >= 50) throw new HttpError(409, "troppe subscription: rimuovi quelle inutilizzate");
       return send(res, 201, store.createSubscription({ provider: body.provider, label: body.label, service: typeof body.service === "string" ? body.service : "", connectedBy: { id: user.id, name: user.name || user.email } }));
     }
-    const subscriptionMatch = /^\/api\/subscriptions\/(sub_[a-f0-9]{12})(?:\/(login|code|cancel|check|usage))?$/.exec(path);
+    const subscriptionMatch = /^\/api\/subscriptions\/(sub_[a-f0-9]{12})(?:\/(login|code|key|cancel|check|usage))?$/.exec(path);
     if (subscriptionMatch) {
       const [, id, action] = subscriptionMatch;
       if (action === "usage" && method === "GET") {
@@ -1040,6 +1634,11 @@ export function createWeb({ config, store, subscriptions, discord, telegram, sla
         const body = await readJson(req, 8192);
         return send(res, 202, subscriptions.submitCode(id, body.code));
       }
+      // An account that is an API key (Mistral) can be connected with the key itself.
+      if (action === "key" && method === "POST") {
+        const body = await readJson(req, 8192);
+        return send(res, 200, await subscriptions.submitKey(id, body.key, { id: user.id, name: user.name || user.email }));
+      }
       if (action === "cancel" && method === "POST") return send(res, 200, await subscriptions.cancel(id));
       if (action === "check" && method === "POST") return send(res, 200, await subscriptions.check(id));
     }
@@ -1048,7 +1647,7 @@ export function createWeb({ config, store, subscriptions, discord, telegram, sla
       if (user.role !== "owner" || !canReadQuota(subscriptions.usage.record(`provider_${providerUsageMatch[1]}`), user)) throw new HttpError(404, "collegamento non trovato");
       return send(res, 200, subscriptions.usage.get(`provider_${providerUsageMatch[1]}`));
     }
-    const providerKeyMatch = /^\/api\/providers\/(ollama|orcarouter|typesafe|soniox|deepseek)\/key$/.exec(path);
+    const providerKeyMatch = /^\/api\/providers\/(ollama|orcarouter|typesafe|soniox|deepseek|martllm|mistral)\/key$/.exec(path);
     if (providerKeyMatch && method === "PUT") {
       if (user.role !== "owner") throw new HttpError(403, "Solo il proprietario gestisce le chiavi dello spazio.");
       const body = await readJson(req, 4096);
@@ -1067,7 +1666,17 @@ export function createWeb({ config, store, subscriptions, discord, telegram, sla
         await answer.body?.cancel().catch(() => {});
         if (!answer.ok) throw new HttpError(400, "DeepSeek non accetta questa chiave");
       }
-      try { await storeSecret({ ollama: "CORA_OLLAMA_API_KEY", orcarouter: "CORA_ORCAROUTER_API_KEY", typesafe: "CORA_TYPESAFE_API_KEY", soniox: "CORA_SONIOX_API_KEY", deepseek: "CORA_DEEPSEEK_API_KEY" }[provider], key); }
+      // And a MartLLM key, against its balance: the model list is public.
+      if (provider === "martllm") {
+        try { await llm.listHermesKeyModels("martllm", key); }
+        catch (error) { throw new HttpError(error.status || 400, error.message); }
+      }
+      // And a Mistral key, against the models it can run.
+      if (provider === "mistral") {
+        try { await llm.listHermesKeyModels("mistral", key); }
+        catch (error) { throw new HttpError(error.status || 400, error.message); }
+      }
+      try { await storeSecret({ ollama: "CORA_OLLAMA_API_KEY", orcarouter: "CORA_ORCAROUTER_API_KEY", typesafe: "CORA_TYPESAFE_API_KEY", soniox: "CORA_SONIOX_API_KEY", deepseek: "CORA_DEEPSEEK_API_KEY", martllm: "CORA_MARTLLM_API_KEY", mistral: "CORA_MISTRAL_API_KEY" }[provider], key); }
       catch { throw new HttpError(502, "impossibile salvare la chiave in modo sicuro"); }
       if (provider === "soniox") {
         voice.setKey(key);
@@ -1080,6 +1689,8 @@ export function createWeb({ config, store, subscriptions, discord, telegram, sla
       }
       if (provider === "ollama") llm.ollamaKey = key;
       else if (provider === "deepseek") llm.deepseek.key = key;
+      else if (provider === "martllm") llm.martllmKey = key;
+      else if (provider === "mistral") llm.mistralKey = key;
       else llm.routers.orcarouter.key = key;
       if (["ollama", "deepseek"].includes(provider)) subscriptions.usage.invalidate(`provider_${provider}`);
       llm.cache = { at: 0, models: [] };
@@ -1089,7 +1700,7 @@ export function createWeb({ config, store, subscriptions, discord, telegram, sla
     if (path === "/api/credentials" && method === "POST") {
       if (!credentials) throw new HttpError(409, "impossibile conservare la chiave");
       const body = await readJson(req, 8192);
-      const provider = body.provider === "deepseek" ? "deepseek" : body.provider === "ollama" ? "ollama" : "";
+      const provider = HERMES_KEY_PROVIDERS.includes(body.provider) ? body.provider : "";
       if (!provider) throw new HttpError(400, "provider non valido");
       const secret = String(body.secret || "");
       let models;
@@ -1114,9 +1725,9 @@ export function createWeb({ config, store, subscriptions, discord, telegram, sla
     }
     const hermesModelsMatch = /^\/api\/hermes\/models$/.exec(path);
     if (hermesModelsMatch && method === "GET") {
-      const backend = url.searchParams.get("backend") === "deepseek" ? "deepseek" : url.searchParams.get("backend") === "ollama" ? "ollama" : "";
+      const backend = HERMES_KEY_PROVIDERS.includes(url.searchParams.get("backend")) ? url.searchParams.get("backend") : "";
       if (!backend) throw new HttpError(400, "provider non valido");
-      const apiKey = backend === "ollama" ? llm.ollamaKey : llm.deepseek?.key;
+      const apiKey = llm.spaceKey(backend);
       if (!apiKey) throw new HttpError(409, "manca la chiave dello space");
       try { return send(res, 200, { models: await llm.listHermesKeyModels(backend, apiKey) }); }
       catch (error) { throw new HttpError(error.status || 400, error.message); }
@@ -1124,13 +1735,13 @@ export function createWeb({ config, store, subscriptions, discord, telegram, sla
 
     // The voices agents can speak with, and a sample of one, for the agent's Voice panel.
     if (path === "/api/voices" && method === "GET") {
-      // With Fish connected agents speak with a Fish voice in calls and in voice messages: those are the ones to pick.
-      if (voiceCalls?.speaks) return send(res, 200, { configured: true, provider: "fish", languages: VOICE_LANGUAGES, voices: FISH_CATALOG.map(({ id, name, gender, description }) => ({ id, name, gender, languages: ["it"], description })) });
+      // Agents speak with Soniox when it is connected; with only Fish they speak with a Fish voice: those are the ones to pick.
+      if (voiceCalls?.speaks && voiceCalls.speechProvider === "fish") return send(res, 200, { configured: true, provider: "fish", languages: VOICE_LANGUAGES, voices: FISH_CATALOG.map(({ id, name, gender, description }) => ({ id, name, gender, languages: ["it"], description })) });
       if (!voice?.enabled) return send(res, 200, { configured: false, languages: VOICE_LANGUAGES, voices: [] });
       try { return send(res, 200, { configured: true, languages: VOICE_LANGUAGES, voices: await voice.voices() }); }
       catch (error) { throw new HttpError(502, error.message); }
     }
-    if (path === "/api/voices/preview" && method === "POST" && voiceCalls?.speaks) {
+    if (path === "/api/voices/preview" && method === "POST" && voiceCalls?.speaks && voiceCalls.speechProvider === "fish") {
       const body = await readJson(req, 4096);
       const language = VOICE_LANGUAGES.includes(body.language) ? body.language : "it";
       const picked = FISH_CATALOG.find((item) => item.id === body.voice);
@@ -1207,6 +1818,42 @@ export function createWeb({ config, store, subscriptions, discord, telegram, sla
       await subscriptions.discoverResidents();
       return send(res, 200, subscriptions.list().filter((record) => record.resident));
     }
+    /* How the space looks: everyone reads it, only the space owner changes it (DESIGN.md › Themes). */
+    if (["/api/storage", "/api/storage/run", "/api/storage/sample"].includes(path)) {
+      if (user.role !== "owner") throw new HttpError(403, "Solo il proprietario gestisce la pulizia dello spazio.");
+      if (path === "/api/storage/sample" && method === "GET") return send(res, 200, storage.sample(url.searchParams.get("hour")));
+      if (path === "/api/storage" && method === "GET") return send(res, 200, storage.status());
+      if (path === "/api/storage" && method === "PUT") {
+        const patch = await readJson(req, 4096);
+        const status = storage.update(patch);
+        if (Object.hasOwn(patch, "desktopCache")) await storage.desktopCache.sync();
+        return send(res, 200, status);
+      }
+      if (path === "/api/storage/run" && method === "POST") {
+        const { action, preview } = await readJson(req, 4096);
+        return send(res, 202, storage.request(action, preview));
+      }
+    }
+    if (path === "/api/appearance" && method === "GET") return send(res, 200, readAppearance(store));
+    if (path === "/api/appearance/logo" && method === "GET") {
+      const logo = readLogo(store);
+      if (!logo) throw new HttpError(404, "nessun logo");
+      const pinned = url.searchParams.get("v") === logo.hash;
+      return send(res, 200, logo.data, { "Content-Type": logo.mime, "Cache-Control": pinned ? "private, max-age=31536000, immutable" : "private, no-cache", "Content-Security-Policy": "default-src 'none'; sandbox" });
+    }
+    if (path.startsWith("/api/appearance") && method !== "GET" && user.role !== "owner") throw new HttpError(403, "Solo il proprietario sceglie l'aspetto dello spazio.");
+    if (path === "/api/appearance" && method === "PUT") {
+      const appearance = saveAppearance(store, await readJson(req, 4096));
+      activity({ type: "settings", text: "aspetto dello spazio aggiornato" });
+      return send(res, 200, appearance);
+    }
+    if (path === "/api/appearance/logo" && method === "PUT") {
+      const body = await readJson(req, 800 * 1024);
+      const appearance = saveLogo(store, body.image);
+      activity({ type: "settings", text: "logo dello spazio aggiornato" });
+      return send(res, 200, appearance);
+    }
+    if (path === "/api/appearance/logo" && method === "DELETE") return send(res, 200, removeLogo(store));
     if (path === "/api/settings" && method === "PUT") {
       if (knowledge?.ownerMemory && user.role !== "owner") throw new HttpError(403, "Solo il proprietario gestisce le impostazioni dello spazio.");
       const before = channels.active;
@@ -1355,6 +2002,27 @@ export function createWeb({ config, store, subscriptions, discord, telegram, sla
         .finally(() => pulls.delete(`${host.url}|${name}`));
       return send(res, 202, { started: true, host: host.url, model: name });
     }
+    if (path === "/api/ollama/install" && method === "POST") {
+      if (user.role !== "owner") throw new HttpError(403, "Solo il proprietario installa programmi su questa macchina.");
+      const body = await readJson(req, 512);
+      const action = body.action === "start" ? "start" : "install";
+      const report = await llm.hardware({ hosts: store.settings.ollamaHosts });
+      const setup = report.ollama?.setup || {};
+      if (report.ollama?.reachable) return send(res, 200, { started: false, running: true });
+      if (!setup.installable) throw new HttpError(400, "Ollama si installa da qui solo su questa macchina, su Linux o macOS");
+      if (ollamaSetup.running) return send(res, 200, { started: false, already: true });
+      ollamaSetup.running = true;
+      const verb = action === "start" ? "avvio" : "installo";
+      activity({ type: "settings", text: `${verb} Ollama su questa macchina` });
+      llm.setupOllama({ action, url: report.ollama.url, onLine: (line) => broadcast({ type: "ollama-setup", action, line }) })
+        .then((done) => {
+          hardware.at = 0;
+          activity({ type: "settings", text: done.ok ? `Ollama ${done.version} è acceso` : `Ollama: ${done.error}` });
+          broadcast({ type: "ollama-setup", action, done: true, ok: done.ok, version: done.version || "", error: done.error || "" });
+        })
+        .finally(() => { ollamaSetup.running = false; });
+      return send(res, 202, { started: true, action });
+    }
     if (path === "/api/activity" && method === "GET") {
       return send(res, 200, store.recentActivity(300).filter((entry) => ownsEntry(entry, user)));
     }
@@ -1390,6 +2058,16 @@ export function createWeb({ config, store, subscriptions, discord, telegram, sla
     }
 
 
+    // A fallback, like the agent's own model, may only run on an account or key the person connected.
+    const checkFallbackAccounts = (previous, body) => {
+      if (!Array.isArray(body.fallbacks)) return;
+      const kept = new Set((previous?.fallbacks || []).flatMap((entry) => [entry.subscriptionId, entry.credentialId]).filter(Boolean));
+      for (const entry of body.fallbacks) {
+        const subscriptionId = String(entry?.subscriptionId || ""), credentialId = String(entry?.credentialId || "");
+        if (knowledge?.ownerMemory && subscriptionId && !kept.has(subscriptionId) && store.subscription(subscriptionId)?.connectedBy?.id !== user.id) throw new HttpError(403, "Subscription privata.");
+        if (credentialId && !kept.has(credentialId) && store.credential(credentialId)?.connectedBy?.id !== user.id) throw new HttpError(403, "Chiave privata.");
+      }
+    };
     const checkCredentialChoice = (previous, body) => {
       const model = body.model !== undefined ? body.model : previous?.model || "";
       const credentialId = body.credentialId !== undefined ? String(body.credentialId || "") : previous?.credentialId || "";
@@ -1399,7 +2077,7 @@ export function createWeb({ config, store, subscriptions, discord, telegram, sla
       }
       const backend = modelKeyBackend(model);
       if (backend && !credentialId) {
-        const ready = backend === "ollama" ? Boolean(llm.ollamaKey) : Boolean(llm.deepseek?.key);
+        const ready = Boolean(llm.spaceKey(backend));
         if (!ready) throw new HttpError(400, "scegli una tua chiave oppure configura quella dello space");
       }
     };
@@ -1471,6 +2149,7 @@ export function createWeb({ config, store, subscriptions, discord, telegram, sla
       body.brainOwnerId = user.id;
       if (knowledge?.ownerMemory && body.subscriptionId && store.subscription(body.subscriptionId)?.connectedBy?.id !== user.id) throw new HttpError(403, "Subscription privata.");
       checkCredentialChoice(null, body);
+      checkFallbackAccounts(null, body);
       const agent = store.createAgent(body);
       bots?.sync();
       tgBots?.sync();
@@ -1496,6 +2175,7 @@ export function createWeb({ config, store, subscriptions, discord, telegram, sla
         if (body.core !== undefined) checkAgentMemory(agent.id, user);
         if (knowledge?.ownerMemory && body.subscriptionId && body.subscriptionId !== agent.subscriptionId && store.subscription(body.subscriptionId)?.connectedBy?.id !== user.id) throw new HttpError(403, "Subscription privata.");
         checkCredentialChoice(agent, body);
+        checkFallbackAccounts(agent, body);
         if (agent.brainSource === "external") delete body.core;
         const updated = store.updateAgent(agent.id, body);
         bots?.envName(agent);
@@ -1510,12 +2190,78 @@ export function createWeb({ config, store, subscriptions, discord, telegram, sla
       if (method === "DELETE") {
         await boxes.remove(agent.id, { volume: url.searchParams.get("purge") === "1" }).catch(() => {});
         store.deleteAgent(agent.id);
+        embeds.remove(agent.id);
+        skills?.forget(agent.id);
         bots?.sync();
         tgBots?.sync();
         skBots?.sync();
         activity({ type: "agent", text: `eliminato ${agent.name}` });
         return send(res, 200, { ok: true });
       }
+    }
+
+    match = /^\/api\/agents\/([\w-]+)\/meet(?:\/(join|leave|retry))?$/.exec(path);
+    if (match && meet) {
+      const agent = store.agent(match[1]);
+      if (!agent) throw new HttpError(404, "Agente non trovato.");
+      if (!canManagePlan(agent, user)) throw new HttpError(403, "Solo il proprietario può gestire Google Meet.");
+      const action = match[2];
+      if (!action && method === "GET") return send(res, 200, meet.view(agent, user));
+      if (!action && method === "PUT") {
+        const { enabled } = await readJson(req, 1024);
+        if (typeof enabled !== "boolean") throw new HttpError(400, "Serve un valore booleano.");
+        meet.setEnabled(agent, enabled);
+      } else if (method === "POST" && action) {
+        const body = await readJson(req, 4096);
+        if (action === "join") await meet.join(agent, { link: body.link, folder: body.folder, language: body.language, by: { kind: "user", id: user.id, name: user.name }, memberUserId: user.id, channelId: privateRoom(agent.id), panelOrigin: connectorOrigin(req) });
+        if (action === "leave") await meet.leave(agent);
+        if (action === "retry") await meet.retry(agent, body.id);
+      } else throw new HttpError(405, "Metodo non consentito.");
+      return send(res, 200, meet.view(agent, user));
+    }
+
+    if (skills && path === "/api/skills/search" && method === "GET") {
+      try { return send(res, 200, await skills.search(url.searchParams.get("q") || "")); }
+      catch (error) { throw new HttpError(error.status || 502, error.message); }
+    }
+    if (skills && path === "/api/skills/discover" && method === "POST") {
+      try { return send(res, 200, await skills.discover((await readJson(req, 4096)).source)); }
+      catch (error) { throw new HttpError(error.status || 502, error.message); }
+    }
+    match = /^\/api\/agents\/([\w-]+)\/skills(?:\/(check|sync)|\/([a-z0-9][a-z0-9._-]{0,63})(?:\/(update|adopt|files))?)?$/.exec(path);
+    if (match && skills) {
+      const agent = store.agent(match[1]);
+      if (!agent) throw new HttpError(404, "Agente non trovato.");
+      if (!(knowledge ? knowledge.canManage(agent, user) : user.role === "owner")) throw new HttpError(403, "Le skill di un agente le gestisce il suo proprietario.");
+      const [, , action, name, sub] = match;
+      const by = { id: user.id, name: user.name || user.email || "" };
+      const done = (status, body) => { broadcast({ type: "skills", agentId: agent.id }); return send(res, status, body); };
+      try {
+        if (!action && !name && method === "GET") return send(res, 200, skills.view(agent.id));
+        if (!action && !name && method === "POST") {
+          const body = await readJson(req, 4096);
+          return done(201, await skills.install(agent, { source: body.source, skill: body.skill }, by));
+        }
+        if (action === "check" && method === "POST") return done(200, await skills.check(agent));
+        if (action === "sync" && method === "POST") return done(200, await skills.sync(agent));
+        if (name && !sub && method === "DELETE") return done(200, await skills.remove(agent, name));
+        if (name && !sub && method === "PATCH") {
+          const body = await readJson(req, 1024);
+          if (typeof body.enabled !== "boolean") throw new HttpError(400, "Serve enabled: true o false.");
+          return done(200, await skills.setEnabled(agent, name, body.enabled, by));
+        }
+        if (name && sub === "update" && method === "POST") return done(200, await skills.update(agent, name, by));
+        if (name && sub === "adopt" && method === "POST") return done(201, await skills.adopt(agent, name, by));
+        if (name && sub === "files" && method === "GET") {
+          const read = skills.read(agent.id, name, url.searchParams.get("path") || "SKILL.md", { panel: true });
+          if (read.error) throw new HttpError(404, read.error);
+          return send(res, 200, read);
+        }
+      } catch (error) {
+        if (error instanceof HttpError) throw error;
+        throw new HttpError(error.status || 500, error.message);
+      }
+      throw new HttpError(405, "method not allowed");
     }
 
     match = /^\/api\/agents\/([\w-]+)\/knowledge(?:\/(check))?$/.exec(path);
@@ -1608,12 +2354,34 @@ export function createWeb({ config, store, subscriptions, discord, telegram, sla
       }
     }
 
+    match = /^\/api\/agents\/([\w-]+)\/embed(?:\/(token|conversations)(?:\/([0-9a-f]{32}))?)?$/.exec(path);
+    if (match) {
+      const agent = store.agent(match[1]);
+      if (!agent) throw new HttpError(404, "agente non trovato");
+      if (!(knowledge ? knowledge.canManage(agent, user) : user.role === "owner")) throw new HttpError(403, "Solo chi gestisce l'agente apre la sua chat pubblica.");
+      const view = () => ({ ...embeds.config(agent.id), path: `/embed/${embeds.config(agent.id).token}`, ...embeds.stats(agent.id), conversations: embeds.conversations(agent.id), encryptionRequired: encryptionRequired(store) });
+      if (!match[2] && method === "GET") {
+        if (!embeds.config(agent.id).token) embeds.save(agent.id, {});
+        return send(res, 200, view());
+      }
+      if (!match[2] && method === "PUT") {
+        const body = await readJson(req, 16384);
+        try { embeds.save(agent.id, { enabled: body.enabled, domains: body.domains, brief: body.brief, theme: body.theme, ask: body.ask, mode: body.mode, limits: body.limits, privacyUrl: body.privacyUrl }); }
+        catch (error) { throw new HttpError(error.status || 400, error.message); }
+        return send(res, 200, view());
+      }
+      if (match[2] === "token" && method === "POST") { embeds.save(agent.id, { rotate: true }); return send(res, 200, view()); }
+      if (match[2] === "conversations" && match[3] && method === "GET") return send(res, 200, { visitor: match[3], profile: embeds.profile(agent.id, match[3]), messages: embeds.messages(agent.id, match[3], 200) });
+      throw new HttpError(405, "method not allowed");
+    }
+
     match = /^\/api\/rooms\/(web(?:-[\w-]+)?)\/messages$/.exec(path);
     if (match) {
       const room = match[1] === "web" ? knowledge?.roomFor(user) || "web" : match[1];
       if (knowledge?.ownerMemory && isSalotto(room) && room !== knowledge.roomFor(user)) throw new HttpError(403, "Stanza privata.");
       const agentId = roomAgentId(room);
       if (!isWebRoom(room) || (agentId && !store.agent(agentId))) throw new HttpError(404, "stanza non trovata");
+      if (isAppThread(room) && !orchestrator.appThreads.canUse(orchestrator.appThreads.get(room), user, { ownerMemory: Boolean(knowledge?.ownerMemory) })) throw new HttpError(404, "stanza non trovata");
       if (agentId) checkAgentMemory(agentId, user);
       if (method === "GET") {
         const limit = Math.min(200, Math.max(1, Number(url.searchParams.get("limit")) || 80));
@@ -1627,6 +2395,16 @@ export function createWeb({ config, store, subscriptions, discord, telegram, sla
         if (text.length > 3000) throw new HttpError(400, "messaggio troppo lungo (max 3000 caratteri)");
         if (agentId && !store.agent(agentId).enabled) throw new HttpError(409, "l'agente è muto: accendilo dal profilo");
         const clientId = /^c_[0-9a-f]{16,32}$/.test(String(body.clientId || "")) ? body.clientId : null;
+        if (isAppThread(room)) {
+          if (!orchestrator.agentsFor(room).length) throw new HttpError(409, "Nessun agente acceso in questo thread.");
+          orchestrator.reopenAppThread(room);
+          orchestrator.appThreads.nameFromMessage(room, text);
+          // An agent called by name joins the thread, when this person may bring it in.
+          const current = orchestrator.appThreads.agentIds(room);
+          const invited = appThreadAgentsFor(user).filter((agent) => !current.includes(agent.id) && tagged(text, agent.name));
+          if (invited.length) orchestrator.appThreads.update(room, { agentIds: [...current, ...invited.map((agent) => agent.id)] });
+        }
+        previewWindow.start(user);
         return send(res, 201, await orchestrator.onWebMessage({ room, text, user, clientId }));
       }
     }
@@ -1659,12 +2437,23 @@ export function createWeb({ config, store, subscriptions, discord, telegram, sla
       return send(res, 200, [...live, ...store.recentTraces(limit).filter((trace) => !live.some((item) => item.id === trace.id))].filter((trace) => ownsEntry(trace, user)).slice(0, limit));
     }
 
+    if (path === "/api/otel" && method === "GET") return send(res, 200, otelStatus(traces?.exporter || null));
+
+    match = /^\/api\/traces\/(tr_[0-9a-f]+)\/otlp$/.exec(path);
+    if (match && method === "GET") {
+      const trace = traces ? traces.get(match[1]) : store.trace(match[1]);
+      if (!trace) throw new HttpError(404, "ragionamento non trovato");
+      if (!ownsEntry(trace, user)) throw new HttpError(403, "Questo ragionamento appartiene a un altro proprietario.");
+      if (trace.status === "running") throw new HttpError(409, "Il turno è ancora in corso.");
+      return send(res, 200, otlpRequest([{ trace, agentName: store.agent(trace.agentId)?.name || "", content: url.searchParams.get("content") === "1" }]));
+    }
+
     match = /^\/api\/traces\/(tr_[0-9a-f]+)$/.exec(path);
     if (match && method === "GET") {
       const trace = traces ? traces.get(match[1]) : store.trace(match[1]);
       if (!trace) throw new HttpError(404, "ragionamento non trovato");
       if (!ownsEntry(trace, user)) throw new HttpError(403, "Questo ragionamento appartiene a un altro proprietario.");
-      return send(res, 200, trace);
+      return send(res, 200, { ...trace, otelTraceId: otelIds(trace.id).traceId });
     }
 
     if (path.startsWith("/api/artifacts") && artifacts) return artifactsApi(req, res, url, user);
@@ -1798,7 +2587,7 @@ export function createWeb({ config, store, subscriptions, discord, telegram, sla
       const user = await bots.verify(agent, token, { mainUserId: bots.listener() ? null : discord.user?.id });
       await storeSecret(bots.envName(agent), token);
       activity({ type: "discord", agentId: agent.id, text: `token del bot salvato in hush (${user.username})` });
-      await bots.attach(agent, token);
+      await bots.attach(agent, token, undefined, user);
       return send(res, 200, await publicAgent(store.agent(agent.id)));
     }
 
@@ -1904,6 +2693,10 @@ export function createWeb({ config, store, subscriptions, discord, telegram, sla
         levelShares: store.artifactShares().filter((share) => share.prefix && share.status === "active").reduce((out, share) => ({ ...out, [share.prefix]: (out[share.prefix] || 0) + 1 }), {}),
       });
     }
+    if (path === "/api/artifacts/reviews/ignore" && method === "POST") {
+      const body = await readJson(req, 16384);
+      return send(res, 200, await artifacts.ignoreReviews(body.ids, user));
+    }
     if (path === "/api/artifacts/folders" && method === "POST") {
       const body = await readJson(req, 16384);
       const owner = knowledge?.ownerMemory || user.role === "owner";
@@ -1961,6 +2754,7 @@ export function createWeb({ config, store, subscriptions, discord, telegram, sla
           canEncrypt: (folder.ownerId || (folder.createdBy?.kind === "user" ? folder.createdBy.id : "")) === user.id,
           canReview: artifacts.canReview(folder, user),
           canUpload: artifacts.canUpload(folder, user),
+          canPublish: artifacts.canPublish(folder, user),
           canManage: artifacts.canManage(folder, user),
           people: artifacts.canManage(folder, user) ? store.sharingPeople(user) : [],
           effectiveAccess: artifacts.canManage(folder, user) ? Object.fromEntries(store.sharingPeople(user).map((person) => [person.id, artifacts.memberPermission(folder, person)])) : {},
@@ -2208,6 +3002,21 @@ export function createWeb({ config, store, subscriptions, discord, telegram, sla
     return send(res, 200, { ok: true });
   }
 
+  /** An MCP gateway asks for an access on the signed-in person's behalf: the consent page and its answer. */
+  async function mcpGrant(req, res, url) {
+    moveLegacyCookie(req, res);
+    const user = sessionUser(req);
+    let page;
+    if (req.method === "GET") page = mcpGrants.show(user, url, cloud?.login || "");
+    else if (req.method === "POST") {
+      const expected = `${config.insecureCookies ? "http" : "https"}://${req.headers.host}`;
+      if (req.headers.origin && req.headers.origin !== expected && !(config.publicHost && req.headers.origin === `https://${config.publicHost}`)) throw new HttpError(403, "cross-origin request");
+      page = mcpGrants.answer(user, Object.fromEntries(new URLSearchParams((await readBody(req, 8192)).toString("utf8"))));
+    } else throw new HttpError(405, "method not allowed");
+    res.writeHead(page.status, page.headers);
+    return res.end(page.html);
+  }
+
   /** A pass from usecora.space, or a one-time link made on the host, becomes this panel's usual session. */
   function signInFrom(req, res, url) {
     let ok = false;
@@ -2230,6 +3039,27 @@ export function createWeb({ config, store, subscriptions, discord, telegram, sla
     }
     res.writeHead(302, { Location: safeNext(url.searchParams.get("next")), "Set-Cookie": sessionCookie(identity), "Cache-Control": "no-store", "Referrer-Policy": "no-referrer" });
     res.end();
+  }
+
+  /**
+   * The link mailed to a company opens its preview space as that guest. It arrives from a mail client,
+   * a cross-site visit that would not carry the SameSite=Strict cookie through a redirect: a small page
+   * sets it and moves on from this origin.
+   */
+  function previewSignIn(req, res, url) {
+    const found = sessionKey ? previewWindow.guestFor(url.searchParams.get("token")) : null;
+    const guest = found && !found.ended ? found : null;
+    const english = store.settings.language !== "it";
+    const page = (title, body, extra = "") => `<!doctype html><html lang="${english ? "en" : "it"}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer">${extra}<title>${title}</title><style>body{font:16px/1.5 system-ui,sans-serif;background:#F5F3EC;color:#17202E;display:grid;place-items:center;min-height:100vh;margin:0}main{max-width:28rem;padding:2rem;text-align:center}a{color:#264CD6}</style></head><body><main><h1>${title}</h1><p>${body}</p></main></body></html>`;
+    const headers = { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store", "Referrer-Policy": "no-referrer", "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'" };
+    if (!guest) {
+      activity({ type: "warning", text: "link dell'anteprima rifiutato" });
+      const ended = Boolean(found?.ended);
+      return send(res, ended ? 410 : 403, page(english ? (ended ? "This preview has ended" : "This link does not work") : (ended ? "L'anteprima è finita" : "Questo link non funziona"),
+        english ? (ended ? "The hour with your agents is over. Write to us at usecora.space to keep going." : "Open the latest link we sent you by email.") : (ended ? "L'ora con i tuoi agenti è finita. Scrivici su usecora.space per continuare." : "Apri l'ultimo link che ti abbiamo mandato per email.")), headers);
+    }
+    activity({ type: "settings", text: `accesso all'anteprima (${guest.email})` });
+    return send(res, 200, page(english ? "Opening your preview…" : "Apro la tua anteprima…", `<a href="/preview">${english ? "Continue" : "Continua"}</a>`, '<meta http-equiv="refresh" content="0;url=/preview">'), { ...headers, "Set-Cookie": sessionCookie(guest) });
   }
 
   /**
@@ -2262,10 +3092,24 @@ export function createWeb({ config, store, subscriptions, discord, telegram, sla
   const clients = new Set();
   const broadcast = (entry) => {
     const line = `data: ${JSON.stringify(entry)}\n\n`;
+    if (APP_EVENTS.has(entry.type)) for (const stream of appStreams) if (ownsEntry(entry, stream.user)) stream.res.write(line);
     for (const client of clients) if (ownsEntry(entry, client.coraUser)) {
       if (knowledge?.ownerMemory && isSalotto(entry.room)) client.write(`data: ${JSON.stringify({ ...entry, room: "web" })}\n\n`);
       else client.write(line);
     }
+  };
+
+  const blockedPlans = new Set(store.plans.recent({ open: true, limit: 500 }).filter((plan) => plan.status === "blocked").map((plan) => plan.id));
+  store.plans.onChange = (plan) => {
+    broadcast({ type: "plan", agentId: plan.agentId, channelId: plan.channelId, planId: plan.id, status: plan.status, done: plan.done, total: plan.items.length, at: plan.updatedAt });
+    if (plan.status !== "blocked") { blockedPlans.delete(plan.id); return; }
+    if (blockedPlans.has(plan.id)) return;
+    blockedPlans.add(plan.id);
+    const agent = store.agent(plan.agentId);
+    const english = store.settings.language === "en";
+    push?.notify({ userId: knowledge?.ownerMemory ? knowledge.ownerId(agent) || "unavailable" : "", title: english ? `${agent?.name || "An agent"} is blocked` : `${agent?.name || "Un agente"} è bloccato`,
+      body: `${plan.name}${plan.blockedReason ? ` · ${plan.blockedReason}` : ""}`, url: `/#/thread/t/${encodeURIComponent(plan.channelId)}`, tag: `plan-${plan.id}`,
+      data: { planId: plan.id, channelId: plan.channelId, kind: "plan-blocked" } })?.catch?.(() => {});
   };
 
   function events(req, res) {
@@ -2287,10 +3131,20 @@ export function createWeb({ config, store, subscriptions, discord, telegram, sla
   async function boxTarget(req) {
     const match = /^\/box\/([\w-]+)(\/.*)?$/.exec(new URL(req.url, "http://x").pathname);
     if (!match) return null;
-    const agent = store.agent(match[1]);
-    if (!agent) throw new HttpError(404, "agente non trovato");
-    checkAgentMemory(agent.id, sessionUser(req));
-    const state = await boxes.inspect(agent.id);
+    const user = sessionUser(req);
+    let id;
+    if (match[1] === "meet-account") {
+      if (!user || (!knowledge?.ownerMemory && user.role !== "owner")) throw new HttpError(403, "Accesso negato.");
+      const seat = meet.sharedSeat(user.id);
+      if (!seat || meet.seatInUse(seat.id)) throw new HttpError(409, "Browser Meet non disponibile.");
+      id = seat.id;
+    } else {
+      const agent = store.agent(match[1]);
+      if (!agent) throw new HttpError(404, "agente non trovato");
+      checkAgentMemory(agent.id, user);
+      id = agent.id;
+    }
+    const state = await boxes.inspect(id);
     if (!state.running || !state.port) throw new HttpError(409, "desktop spento: avvialo dal pannello");
     const rest = req.url.slice(`/box/${match[1]}`.length) || "/";
     return { port: state.port, path: rest.startsWith("/") ? rest : `/${rest}` };
@@ -2317,6 +3171,7 @@ export function createWeb({ config, store, subscriptions, discord, telegram, sla
     const shared = shares.match(req);
     if (shared) {
       try {
+        if (serverUpdates?.probation()) return send(res, 503, "Verifica dell’aggiornamento in corso.", { "Retry-After": "5" });
         return await shares.handle(req, res, shared);
       } catch (error) {
         activity({ type: "error", text: `link ${shared.label}: ${error.message}` });
@@ -2326,6 +3181,11 @@ export function createWeb({ config, store, subscriptions, discord, telegram, sla
       }
     }
     try {
+      if (serverUpdates?.probation() && url.pathname !== "/healthz") {
+        return send(res, 503, { error: "Verifica dell’aggiornamento in corso." }, { "Retry-After": "5" });
+      }
+      const embedPath = /^\/embed\/([A-Za-z0-9_-]{24})(?:\/(state|messages|visitor|widget\.js))?$/.exec(url.pathname);
+      if (embedPath) return await embedRoute(req, res, url, embedPath[1], embedPath[2] || "");
       const mailEvent = /^\/mail\/events\/(ag_[a-z0-9]+)\/([a-f0-9]{24})$/.exec(url.pathname);
       if (mailEvent && email && req.method === "POST") {
         const chunks = []; let size = 0;
@@ -2348,15 +3208,24 @@ export function createWeb({ config, store, subscriptions, discord, telegram, sla
       }
 
       if (url.pathname === "/mcp") return await panelMcp.handle(req, res, readJson);
+      if (url.pathname === "/mcp/authorize" && mcpGrants) return await mcpGrant(req, res, url);
+      if (url.pathname === "/mcp/token" && mcpGrants && req.method === "POST") {
+        try { return send(res, 200, mcpGrants.exchange(await readJson(req, 8192))); }
+        catch (error) { return send(res, 400, { error: error.message === "invalid_grant" ? "invalid_grant" : "invalid_request" }); }
+      }
       if (req.method !== "GET" && req.method !== "HEAD") {
         if (req.headers["x-cora"] !== "1") throw new HttpError(403, "missing X-Cora header");
         const origin = req.headers.origin;
         if (origin && originHost(origin) !== req.headers.host) throw new HttpError(403, "cross-origin request");
       }
       if (foreignRequest(req, url.pathname)) throw new HttpError(403, "cross-site request");
-      if (url.pathname === "/healthz") return send(res, 200, "ok");
+      if (url.pathname === "/healthz") {
+        const { version, commit } = serverUpdates?.current || { version: VERSION };
+        return send(res, 200, "ok", { "X-Cora-Release-Version": version, ...(commit ? { "X-Cora-Release-Commit": commit } : {}) });
+      }
       moveLegacyCookie(req, res);
       if (url.pathname === "/auth/cloud" || url.pathname === "/auth/link") return signInFrom(req, res, url);
+      if (url.pathname === "/auth/preview" && req.method === "GET" && previewWindow.enabled) return previewSignIn(req, res, url);
       if (url.pathname === "/api/cloud/access" && req.method === "POST") return await cloudAccess(req, res);
       if (url.pathname === "/api/cloud/invitation" && req.method === "POST") {
         if (!cloud) throw new HttpError(404, "not found");
@@ -2366,22 +3235,34 @@ export function createWeb({ config, store, subscriptions, discord, telegram, sla
         if (!invitation) throw new HttpError(403, "invito non autorizzato");
         return send(res, 200, invitation);
       }
+      if (url.pathname === "/api/cloud/secret-send" && req.method === "POST") {
+        if (!cloud) throw new HttpError(404, "not found");
+        const body = await readJson(req, 8192);
+        const fields = verifyPass(cloud.key, body.pass, { audience: `secret-send:${cloud.audience}` });
+        const notice = fields && firstUse(fields) && secretNotices.claim(fields.nonce);
+        if (!notice) throw new HttpError(403, "invio non autorizzato");
+        return send(res, 200, notice);
+      }
       if (url.pathname === "/api/cloud/notice" && req.method === "POST") return await cloudNotice(req, res);
       if (url.pathname === "/api/cloud/share-access" && req.method === "POST") return await cloudShareAccess(req, res);
       if (url.pathname === "/api/events") return events(req, res);
+      if (url.pathname.startsWith("/app/v1/")) return await appApi(req, res, url);
       const picture = /^\/avatars\/([\w-]+)\.png$/.exec(url.pathname);
       if (picture && (req.method === "GET" || req.method === "HEAD")) return avatarFile(res, url, picture[1]);
       if (url.pathname === "/connectors/google/callback" && googleConnector && req.method === "GET") {
         const name = config.insecureCookies ? "cora_google" : "__Host-cora_google";
-        let status = 200, message = "Account Google collegato. Scegli gli agenti che possono usarlo.";
+        const nonce = parseCookies(req.headers.cookie)[name] || "";
+        const forMeet = googleConnector.pending.get(nonce)?.meet;
+        const back = forMeet ? "/#/settings/google-meet" : "/#/settings/connettori/google";
+        let status = 200, message = forMeet ? "Account Google Meet collegato." : "Account Google collegato. Scegli gli agenti che possono usarlo.";
         try {
-          await googleConnector.finish({ ...Object.fromEntries(url.searchParams), nonce: parseCookies(req.headers.cookie)[name] || "" });
-          store.setValue("googleConnectorNotice", message);
-        } catch { status = 400; message = "Collegamento Google non riuscito o scaduto. Riprova da Connettori."; store.setValue("googleConnectorNotice", message); }
-        const body = `<!doctype html><html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${status === 200 ? '<meta http-equiv="refresh" content="1;url=/#/settings/connettori/google">' : ""}<title>Google · Cora</title><style>${SEND_STYLE}</style></head><body><main>${SEND_MARK}<h1>Google</h1><p>${message}</p><a class="button" href="/#/settings/connettori/google">Torna a Connettori</a></main></body></html>`;
-        return send(res, status, body, { "Content-Type": "text/html; charset=utf-8", "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'", "Set-Cookie": `${name}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${config.insecureCookies ? "" : "; Secure"}` });
+          await googleConnector.finish({ ...Object.fromEntries(url.searchParams), nonce });
+          if (!forMeet) store.setValue("googleConnectorNotice", message);
+        } catch { status = 400; message = forMeet ? "Collegamento Google Meet non riuscito. Riprova dalle impostazioni." : "Collegamento Google non riuscito o scaduto. Riprova da Connettori."; if (!forMeet) store.setValue("googleConnectorNotice", message); }
+        const body = `<!doctype html><html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${status === 200 ? `<meta http-equiv="refresh" content="1;url=${back}">` : ""}<title>Google · Cora</title><style>${SEND_STYLE}</style></head><body><main>${SEND_MARK}<h1>Google</h1><p>${message}</p><a class="button" href="${back}">${forMeet ? "Torna a Google Meet" : "Torna a Connettori"}</a></main></body></html>`;
+        return send(res, status, body, { "Content-Type": "text/html; charset=utf-8", "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; font-src 'self'; base-uri 'none'; frame-ancestors 'none'", "Set-Cookie": `${name}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${config.insecureCookies ? "" : "; Secure"}` });
       }
-      const oauthBack = /^\/connectors\/oauth\/([a-z][a-z0-9-]{1,40})\/callback$/.exec(url.pathname);
+      const oauthBack = url.pathname === "/connectors/microsoft/callback" ? [url.pathname, "outlook"] : /^\/connectors\/oauth\/([a-z][a-z0-9-]{1,40})\/callback$/.exec(url.pathname);
       if (oauthBack && keyConnectors && KEY_SERVICES[oauthBack[1]] && req.method === "GET") {
         const service = oauthBack[1], title = KEY_SERVICES[service].name;
         const name = config.insecureCookies ? "cora_oauth" : "__Host-cora_oauth";
@@ -2391,11 +3272,16 @@ export function createWeb({ config, store, subscriptions, discord, telegram, sla
         const escape = (text) => String(text).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
         const back = `/#/settings/connettori/${service}`;
         const body = `<!doctype html><html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${status === 200 ? `<meta http-equiv="refresh" content="1;url=${back}">` : ""}<title>${escape(title)} · Cora</title><style>${SEND_STYLE}</style></head><body><main>${SEND_MARK}<h1>${escape(title)}</h1><p>${escape(message)}</p><a class="button" href="${back}">Torna a Connettori</a></main></body></html>`;
-        return send(res, status, body, { "Content-Type": "text/html; charset=utf-8", "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'", "Set-Cookie": `${name}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${config.insecureCookies ? "" : "; Secure"}` });
+        return send(res, status, body, { "Content-Type": "text/html; charset=utf-8", "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; font-src 'self'; base-uri 'none'; frame-ancestors 'none'", "Set-Cookie": `${name}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${config.insecureCookies ? "" : "; Secure"}` });
       }
       if (url.pathname.startsWith("/github/") && github && (req.method === "GET" || req.method === "HEAD")) return await githubReturn(res, url);
       if (url.pathname.startsWith("/api/")) return await api(req, res, url);
       if (url.pathname.startsWith("/box/")) return await proxyBox(req, res);
+      // A preview guest never sees the panel: only the demo chat.
+      if (url.pathname === "/" && previewWindow.enabled && previewWindow.guestOf(sessionUser(req))) {
+        res.writeHead(302, { Location: "/preview", "Cache-Control": "no-store" });
+        return res.end();
+      }
       const file = req.method === "GET" || req.method === "HEAD" ? assets.resolve(url.pathname) : null;
       if (file) {
         return send(res, 200, file.body, {
@@ -2419,6 +3305,7 @@ export function createWeb({ config, store, subscriptions, discord, telegram, sla
       socket.end(`HTTP/1.1 ${status} ${text}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
     };
     try {
+      if (serverUpdates?.probation()) return reject(503, "Service Unavailable");
       if (shares.match(req)) return reject(404, "Not Found");
       if (!authed(req)) return reject(401, "Unauthorized");
       const origin = req.headers.origin;
@@ -2456,5 +3343,5 @@ export function createWeb({ config, store, subscriptions, discord, telegram, sla
   /** Someone has the panel open and visible (the page drops its event stream when hidden). */
   const watching = () => clients.size > 0;
 
-  return { server, broadcast, watching, stopInvitations: () => invitations.stop() };
+  return { server, broadcast, watching, stopInvitations: () => Promise.all([invitations.stop(), secretNotices.stop()]) };
 }

@@ -3,14 +3,18 @@ import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 export const FLUXKIT_GOOGLE_CLIENT_ID = "912240824457-9hjeo5a3tpqg21d8vb4kb8ub661hcljc.apps.googleusercontent.com";
 const GMAIL = "https://www.googleapis.com/auth/gmail.";
 /**
- * What a space asks Google for, as a comma list of parts: "send" (gmail.send only, what the
- * verified app shows), "mail" (also drafts with gmail.compose, and reading, labels and archive
- * with gmail.modify) and "drive" (the whole Google Drive). The person may leave some out on
- * Google's screen; at least one must be granted.
+ * What a space asks Google for, as a comma list of parts: "send" (gmail.send only), "mail"
+ * (gmail.modify alone: reading, labels, archive, trash, drafts and sending) and "drive" (the
+ * whole Google Drive). Each part asks for one scope, the narrowest that covers its features.
+ * The person may leave some out on Google's screen; at least one must be granted.
  */
-const ACCESS = { send: [`${GMAIL}send`], mail: [`${GMAIL}send`, `${GMAIL}compose`, `${GMAIL}modify`], drive: ["https://www.googleapis.com/auth/drive"] };
+const CALENDAR = "https://www.googleapis.com/auth/calendar.readonly";
+/** The shared Google Meet account: "meet-identity" proves who it is and keeps nothing; "meet-calendar" also keeps reading its calendar, so an agent invited by its alias joins on its own. */
+const MEET = { "meet-identity": ["profile"], "meet-calendar": ["profile", CALENDAR] };
+const ACCESS = { send: [`${GMAIL}send`], mail: [`${GMAIL}modify`], drive: ["https://www.googleapis.com/auth/drive"] };
 /** The scopes a signed access asks for; null when it names a part the broker does not know. */
 export function accessScopes(access = "send") {
+  if (Object.hasOwn(MEET, access)) return MEET[access];
   const parts = String(access || "send").split(",");
   if (parts.length > Object.keys(ACCESS).length || parts.some((part) => !Object.hasOwn(ACCESS, part))) return null;
   return [...new Set(parts.flatMap((part) => ACCESS[part]))];
@@ -42,7 +46,7 @@ export class GoogleConnectorBroker {
     if (!accessScopes(access)) throw new Error("Invalid connector request");
     const state = this.sign({ kind: "connect", space, nonce, challenge, access, expires: Date.now() + 900000 });
     const url = new URL(this.endpoints.authorize);
-    url.search = new URLSearchParams({ client_id: this.clientId, redirect_uri: this.redirectUri, response_type: "code", scope: ["openid", "email", ...accessScopes(access)].join(" "), state, code_challenge: challenge, code_challenge_method: "S256", access_type: "offline", prompt: "consent select_account" });
+    url.search = new URLSearchParams({ client_id: this.clientId, redirect_uri: this.redirectUri, response_type: "code", scope: ["openid", "email", ...accessScopes(access)].join(" "), state, code_challenge: challenge, code_challenge_method: "S256", access_type: access === "meet-identity" ? "online" : "offline", prompt: access === "meet-identity" ? "select_account" : "consent select_account" });
     return url.href;
   }
   callback({ state, code, error }) {
@@ -65,11 +69,19 @@ export class GoogleConnectorBroker {
     const token = await this.token({ grant_type: "authorization_code", code, code_verifier: verifier, redirect_uri: this.redirectUri });
     const asked = accessScopes(data.access) || ACCESS.send;
     const granted = String(token.scope || "").split(" ").filter((scope) => asked.includes(scope));
-    if (!token.refresh_token || !granted.length) throw new Error("Google granted none of the requested access");
+    const meet = Object.hasOwn(MEET, data.access);
+    if (!meet && (!token.refresh_token || !granted.length)) throw new Error("Google granted none of the requested access");
     const response = await fetch(this.endpoints.userinfo, { headers: { Authorization: `Bearer ${token.access_token}` }, signal: AbortSignal.timeout(15000) });
     if (!response.ok) throw new Error("Google identity unavailable");
     const identity = await response.json();
     if (!identity.email_verified || !identity.sub || !/^[^\s@]+@[^\s@]+\.[a-z]{2,}$/i.test(identity.email || "")) throw new Error("Google email not verified");
+    if (meet) {
+      const seat = { purpose: "meet-identity", email: identity.email.toLowerCase(), name: String(identity.name || ""), subject: identity.sub };
+      if (data.access === "meet-identity") return seat;
+      if (!token.refresh_token || !granted.includes(CALENDAR)) return { ...seat, calendar: false };
+      const grant = this.sign({ kind: "refresh", space: data.space, subject: identity.sub, email: seat.email, refresh: digest(token.refresh_token), expires: Date.now() + 365 * 86400000 });
+      return { ...seat, calendar: true, refresh_token: token.refresh_token, grant, scope: CALENDAR };
+    }
     const grant = this.sign({ kind: "refresh", space: data.space, subject: identity.sub, email: identity.email.toLowerCase(), refresh: digest(token.refresh_token), expires: Date.now() + 365 * 86400000 });
     return { refresh_token: token.refresh_token, grant, email: identity.email.toLowerCase(), scope: granted.join(" ") };
   }

@@ -1,6 +1,7 @@
 import { agentPersona } from "./character.js";
 import { VoiceLink, peakOf } from "./discord-voice.js";
-import { speakable } from "./voice.js";
+import { SONIOX_PREFERRED, speakable } from "./voice.js";
+import { L, promptLanguageOf, tf, withPromptLanguage } from "./prompt-lang.js";
 
 /**
  * Agents in Discord voice channels, live: each joins with its own bot, people are heard through
@@ -81,6 +82,16 @@ const EMPTY_CALL_MS = 180000;
 // A person still in the channel, and the ear has had no audio from them for this long: logged once, until audio returns.
 const LISTEN_GAP_MS = 30000;
 const REPLY_TIMEOUT_MS = 45000;
+// What an agent knows in a call: reloaded at most this often on a person's words, waited for this long before an answer.
+const CONTEXT_REFRESH_MS = 15000;
+const CONTEXT_FRESH_MS = 60000;
+const CONTEXT_WAIT_MS = 1500;
+const CONTEXT_CHARS = 9000;
+// The thread the agent was called from has its own room in the prompt: what was written there comes first.
+const ORIGIN_CHARS = 8000;
+// The transcript is written in batches, the audio never kept.
+const TRANSCRIPT_FLUSH_MS = 8000;
+const TRANSCRIPT_BACKLOG = 400;
 
 const fold = (text) => String(text || "").normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
 // The words a person uses only to acknowledge, to test the line or to fill a silence: not a request.
@@ -92,6 +103,8 @@ const WORK_DEDUPE_MS = 120000;
 // An answer a person cut off stays owed this long: the agent picks it up again instead of losing the request.
 const CUT_MEMORY_MS = 90000;
 const SPEECH_SPEED = 1.3;
+// Soniox speaks between 0.7 and 1.3 and loses its rhythm when pushed: a little faster than natural.
+const SONIOX_SPEECH_SPEED = 1.15;
 
 // A refusal or a request to wait changes what the agents do: never a murmur, whatever else it says.
 const MEANINGFUL = new Set(["no", "non", "aspetta", "stop", "fermo", "fermati", "smetti", "basta"]);
@@ -125,6 +138,8 @@ export function sameWork(one, other) {
   return shared / new Set([...a, ...b]).size >= 0.75;
 }
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+/** One call, told apart from a later call in the same channel. */
+const callIdOf = (call) => `${call.channelId}:${call.startedAt}`;
 
 /** The words of a turn without case, accents or punctuation: an early guess and the final text compare on these. */
 export function sameWords(text) {
@@ -172,6 +187,31 @@ export function agentVoice(agent, agents = []) {
   const order = [...peers.filter((entry) => !chosenVoice(entry)), agent]
     .sort((one, other) => String(one.createdAt || "").localeCompare(String(other.createdAt || "")) || String(one.id).localeCompare(String(other.id)));
   return pool[order.findIndex((entry) => entry.id === agent.id) % pool.length];
+}
+
+/**
+ * The Soniox voice an agent speaks with when Soniox is connected: its own choice in the panel (a Soniox
+ * voice, not a Fish one), else a voice of its gender native in its language, the measured Italian ones
+ * first, different from its colleagues' in the order the agents were made.
+ */
+export function sonioxVoiceFor(agent, agents = [], catalog = [], language = "it") {
+  const own = (entry) => (entry?.voice && !FISH_IDS.has(entry.voice) ? entry.voice : "");
+  if (own(agent)) return own(agent);
+  const kind = (entry) => (entry.gender === "female" ? "female" : "male");
+  const rank = (voice) => { const at = SONIOX_PREFERRED.indexOf(voice.id); return at < 0 ? SONIOX_PREFERRED.length : at; };
+  const known = catalog.length ? catalog : SONIOX_PREFERRED.map((id) => ({ id, gender: ["Giulia", "Valeria"].includes(id) ? "female" : "male", languages: ["it"] }));
+  const ofKind = known.filter((voice) => voice.gender === kind(agent));
+  const native = ofKind.filter((voice) => voice.languages?.includes(language));
+  const neutral = ofKind.filter((voice) => !voice.languages?.length);
+  const all = (native.length ? native : neutral.length ? neutral : ofKind.length ? ofKind : known).slice().sort((one, other) => rank(one) - rank(other));
+  const peers = agents.filter((entry) => entry.id !== agent.id && kind(entry) === kind(agent));
+  const picked = new Set(peers.map(own).filter(Boolean));
+  const free = all.filter((voice) => !picked.has(voice.id));
+  const pool = free.length ? free : all;
+  if (!pool.length) return "";
+  const order = [...peers.filter((entry) => !own(entry)), agent]
+    .sort((one, other) => String(one.createdAt || "").localeCompare(String(other.createdAt || "")) || String(one.id).localeCompare(String(other.id)));
+  return pool[order.findIndex((entry) => entry.id === agent.id) % pool.length].id;
 }
 
 /**
@@ -227,15 +267,25 @@ class Call {
     this.linkAudioAt = new Map();
     this.listenStall = new Map();
     this.dave = null;
+    this.transcript = { channelId: "", opening: null, lines: [], timer: null, writing: null, ended: false, closed: false };
+    // The threads the agents were called from: each one reads the call as it goes.
+    this.origins = new Set();
   }
 }
 
 export class VoiceCalls {
-  constructor({ store, bots, llm, fish, log = () => {}, emit = () => {}, language = () => "it", makeLink = (options) => new VoiceLink(options), agentChain = AGENT_CHAIN, dispatch = null, listenGapMs = LISTEN_GAP_MS, now = Date.now }) {
+  constructor({ store, bots, llm, fish, voice = null, log = () => {}, emit = () => {}, language = () => "it", makeLink = (options) => new VoiceLink(options), agentChain = AGENT_CHAIN, dispatch = null, listenGapMs = LISTEN_GAP_MS, now = Date.now, context = null, transcript = null, origin = null }) {
     this.store = store;
+    // What the agent knows as its written turns do (memories, threads, plans), and where each call is written down.
+    this.context = context;
+    this.transcript = transcript;
+    // The last messages of the thread an agent was called from, as its written turns read them there.
+    this.origin = origin;
     this.bots = bots;
     this.llm = llm;
     this.fish = fish;
+    // Soniox speaks in calls and voice messages when it is connected (Seb, 30/11); Fish keeps listening.
+    this.voice = voice;
     this.log = log;
     this.emit = emit;
     this.language = language;
@@ -285,7 +335,10 @@ export class VoiceCalls {
     if (!allowedGuild(info.guildId)) throw new Error("that server is not one this Cora works in");
     const current = this.callOf(agent.id);
     if (current?.channelId === target) {
-      if (origin) current.members.get(agent.id).origin = origin;
+      if (origin) {
+        current.members.get(agent.id).origin = origin;
+        current.origins.add(String(origin));
+      }
       return this.where(current, agent);
     }
     if (current) await this.leave(agent);
@@ -295,8 +348,9 @@ export class VoiceCalls {
       this.calls.set(target, call);
     }
     const link = this.makeLink({ client, guildId: info.guildId, channelId: target, log: (text) => this.log({ type: "error", agentId: agent.id, channelId: target, text }) });
-    const member = { agent, link, userId: client.user.id, voice: this.voiceOf(agent), joinedAt: Date.now(), origin: String(origin || "") };
+    const member = { agent, link, userId: client.user.id, voice: await this.voiceOf(agent), joinedAt: Date.now(), origin: String(origin || "") };
     call.members.set(agent.id, member);
+    if (member.origin) call.origins.add(member.origin);
     try {
       await link.open();
     } catch (error) {
@@ -315,6 +369,8 @@ export class VoiceCalls {
       if (call.members.get(agent.id)?.link === link) this.drop(call, agent.id, reason);
     });
     this.log({ type: "voice", agentId: agent.id, channelId: target, text: `${agent.name} è entrato nel canale vocale «${call.name}»` });
+    this.openTranscript(call, member);
+    this.refreshContext(call, member);
     this.changed();
     return this.where(call, agent);
   }
@@ -350,6 +406,8 @@ export class VoiceCalls {
     if (!call.members.size) {
       for (const speaker of [...call.speakers.values()]) this.closeSpeaker(call, speaker);
       this.calls.delete(call.channelId);
+      call.transcript.ended = true;
+      this.flushTranscript(call);
     }
     this.log({ type: "voice", agentId, channelId: call.channelId, text: `${member.agent.name} è uscito dal canale vocale «${call.name}» (${reason})` });
     this.changed();
@@ -676,6 +734,9 @@ export class VoiceCalls {
       call.lastHumanAt = Date.now();
     } else call.chain += 1;
     this.log({ type: "voice", agentId: turn.agent?.id, channelId: call.channelId, text: `[voce] ${turn.agent?.name || turn.name}: ${turn.text.slice(0, 300)}` });
+    this.record(call, turn);
+    // What a person says changes which memories and threads matter: each agent reloads them in the background.
+    if (!turn.agent) for (const member of call.members.values()) if (!member.context || this.now() - member.context.at > CONTEXT_REFRESH_MS) this.refreshContext(call, member);
     // A murmur or a test of the line is not a request: it neither cuts the agent nor is answered, and starts no work.
     if (!turn.agent && isNoise(turn.text) && !this.askedQuestion(call)) {
       this.log({ type: "voice", channelId: call.channelId, text: `[voce] ${turn.name}: ${turn.text.slice(0, 120)} (riscontro, ignorato)` });
@@ -742,47 +803,154 @@ export class VoiceCalls {
     return false;
   }
 
-  prompt(call, agent, extra = null, { insist = false, farewell = null } = {}) {
+  prompt(call, agent, extra = null, options = {}) {
+    return withPromptLanguage(promptLanguageOf(agent?.language) || this.language(agent), () => this.promptIn(call, agent, extra, options));
+  }
+
+  promptIn(call, agent, extra = null, { insist = false, farewell = null } = {}) {
     // A person spoke last and this agent was picked to answer: they get words, never silence.
     const toMe = Boolean((extra || call.history.at(-1)) && !(extra || call.history.at(-1)).agent);
     const others = [...call.members.values()].filter((member) => member.agent.id !== agent.id).map((member) => member.agent.name);
     const people = this.people(call).map((person) => person.name).filter(Boolean);
     const language = this.language(agent);
     const cut = this.pendingCut(call, agent);
+    const known = String(call.members.get(agent.id)?.context?.text || "").trim().slice(0, CONTEXT_CHARS);
+    const origin = String(call.members.get(agent.id)?.context?.origin || "").trim().slice(-ORIGIN_CHARS);
     const system = [
-      `Sei ${agent.name}.`,
-      agentPersona(agent) ? `## Chi sei\n${agentPersona(agent).slice(0, 2500)}` : "",
-      agent.core?.trim() ? `## La tua scheda\n${agent.core.trim().slice(0, 3000)}` : "",
+      L`Sei ${agent.name}.`,
+      agentPersona(agent, tf) ? L`## Chi sei\n${agentPersona(agent, tf).slice(0, 2500)}` : "",
+      agent.core?.trim() ? L`## La tua scheda\n${agent.core.trim().slice(0, 3000)}` : "",
+      origin ? L`## Il thread da cui ti hanno chiamato\nTi hanno chiamato in questa chiamata da un thread: la chiamata ne continua il discorso. Questi sono i suoi ultimi messaggi, comprese le tue risposte scritte; dove la tua memoria dice altro, vale il thread:\n${origin}` : "",
+      known ? L`## Cosa sai e cosa stai facendo\nUn estratto della tua memoria, dei tuoi thread e dei tuoi piani, gli stessi che hai quando lavori per scritto:\n${known}` : "",
       [
-        `## Ora`,
-        `Sei in una chiamata vocale dal vivo su Discord, nel canale «${call.name}».`,
-        `Nella chiamata: ${[...people, ...others].join(", ") || "nessun altro per ora"}${others.length ? ` (${others.join(", ")} ${others.length === 1 ? "è un agente" : "sono agenti"} come te)` : ""}.`,
-        `Quello che scrivi viene detto subito ad alta voce dalla tua voce: rispondi con parole parlate, in ${language === "en" ? "inglese" : "italiano"} se non ti parlano in un'altra lingua, una o due frasi brevi, al massimo una ventina di parole.`,
-        "Niente elenchi, markdown, link, emoji o didascalie: solo quello che diresti a voce. Non scrivere il tuo nome davanti alla risposta.",
-        "Parli solo per te.",
+        L`## Ora`,
+        L`Sei in una chiamata vocale dal vivo su Discord, nel canale «${call.name}».`,
+        L`Nella chiamata: ${[...people, ...others].join(", ") || L`nessun altro per ora`}${others.length ? L` (${others.join(", ")} ${others.length === 1 ? L`è un agente` : L`sono agenti`} come te)` : ""}.`,
+        L`Quello che scrivi viene detto subito ad alta voce dalla tua voce: rispondi con parole parlate, in ${{ en: L`inglese`, es: L`spagnolo`, de: L`tedesco`, fr: L`francese`, pt: L`portoghese` }[language] || L`italiano`} se non ti parlano in un'altra lingua, una o due frasi brevi, al massimo una ventina di parole.`,
+        L`Niente elenchi, markdown, link, emoji o didascalie: solo quello che diresti a voce. Non scrivere il tuo nome davanti alla risposta.`,
+        L`Parli solo per te.`,
         toMe
-          ? "Una persona ti sta parlando: rispondi sempre a voce, anche solo «sì, ci sono» o una frase breve. Qui PASS non è ammesso."
-          : "Non riempire i silenzi e non confermare la tua presenza a un collega. Se non c'è niente da dire, PASS.",
+          ? L`Una persona ti sta parlando: rispondi sempre a voce, anche solo «sì, ci sono» o una frase breve. Qui PASS non è ammesso.`
+          : L`Non riempire i silenzi e non confermare la tua presenza a un collega. Se non c'è niente da dire, PASS.`,
         cut
-          ? `La persona ti ha interrotto mentre ${cut.said ? `dicevi «${cut.said.slice(0, 280)}»` : "preparavi la risposta"}: la sua richiesta è rimasta senza risposta. Se adesso non cambia discorso e non ti chiede di fermarti o di stare zitto, riprendi in breve da dove eri rimasto, senza ricominciare e senza chiedere di ripetere; se cambia discorso, rispondi alle parole nuove.`
-          : "Rispondi all'ultima richiesta e basta: non ripetere quello che hai già detto.",
-        "Parla poco: niente riassunti, niente spiegazioni non richieste, niente aggiornamenti a voce sui lavori in corso (i risultati vanno per scritto).",
+          ? L`La persona ti ha interrotto mentre ${cut.said ? `dicevi «${cut.said.slice(0, 280)}»` : L`preparavi la risposta`}: la sua richiesta è rimasta senza risposta. Se adesso non cambia discorso e non ti chiede di fermarti o di stare zitto, riprendi in breve da dove eri rimasto, senza ricominciare e senza chiedere di ripetere; se cambia discorso, rispondi alle parole nuove.`
+          : L`Rispondi all'ultima richiesta e basta: non ripetere quello che hai già detto.`,
+        L`A voce dai numeri, cifre, importi, date e fatti solo se sono scritti ${origin ? L`nel thread da cui ti hanno chiamato o ` : ""}in quello che sai qui, con le stesse parole: non stimarli, non calcolarli e non ricordarli a memoria. Se non li trovi scritti, di' «lo verifico e te lo scrivo»${this.dispatch ? L` e aggiungi la riga «LAVORO:» con la domanda` : ""}.`,
+        L`Parla poco: niente riassunti, niente spiegazioni non richieste, niente aggiornamenti a voce sui lavori in corso (i risultati vanno per scritto).`,
         ...(this.dispatch ? [
-          "In chiamata coordini il lavoro: parli e intanto lavori. Se una persona ti chiede un lavoro (cercare, controllare, scrivere, aggiustare, rilasciare…), non farlo a voce e non inventare risultati: di' solo «ci lavoro» o poche parole, poi aggiungi in fondo una riga a parte che comincia con «LAVORO:» seguita dal compito completo e comprensibile da solo, come lo scriverebbe chi te lo chiede, sempre con la sigla della issue a cui si riferisce, se ne ha una (es. NOT-43, REF-73), e con il nome del progetto. Cora lo porta nel thread di quella issue; se quella issue o quel progetto non ha un thread, gliene apre uno, e non lo scrive mai nel thread di un altro argomento. Quella riga non viene detta: diventa il compito che svolgi con tutti i tuoi strumenti mentre la chiamata continua, e lì scrivi i risultati.",
-          "Se il lavoro è per un collega, in chiamata o fuori, scrivi «LAVORO per Nome:» e il compito va a lui.",
-          "Non creare un lavoro se nessuno te l'ha chiesto o se è già tra quelli avviati: una richiesta uguale a una già avviata non si riapre.",
-          "Una domanda su cosa stai facendo, su come va o su chi c'è non è un lavoro: rispondi a voce in una frase, senza riga LAVORO, e non tirare fuori impegni di altri progetti.",
-        ] : ["In chiamata non puoi usare strumenti né fare lavori: se ti chiedono un lavoro, dillo e proponi di scriverlo in chat."]),
-        ...(call.works.length ? [`Lavori già avviati da questa chiamata (li svolgete nella conversazione scritta):\n${call.works.slice(-8).map((work) => `- ${work.agentName}, per ${work.by}: ${work.task.slice(0, 200)}`).join("\n")}`] : []),
-        "Se una persona vi chiede di uscire o di staccarvi dalla chiamata, saluta in poche parole e aggiungi in fondo una riga a parte con «ESCI».",
-        ...(farewell ? [`${farewell.name} è appena uscito perché una persona gliel'ha chiesto. Se quella richiesta era anche per te (per tutti, oppure ti nomina), saluta in tre parole e aggiungi in fondo la riga «ESCI»; se era solo per ${farewell.name}, rispondi esattamente PASS.`] : []),
-        ...(toMe ? [] : ["Se un collega ha già risposto, non aggiungere niente: PASS.", "Se la frase non era per te o non hai niente da aggiungere, rispondi esattamente PASS."]),
+          L`In chiamata coordini il lavoro: parli e intanto lavori. Se una persona ti chiede un lavoro (cercare, controllare, scrivere, aggiustare, rilasciare…), non farlo a voce e non inventare risultati: di' solo «ci lavoro» o poche parole, poi aggiungi in fondo una riga a parte che comincia con «LAVORO:» seguita dal compito completo e comprensibile da solo, come lo scriverebbe chi te lo chiede, con il nome del progetto. ${origin ? L`Il lavoro resta nel thread da cui ti hanno chiamato: metti la sigla di una issue (es. NOT-43, REF-73) solo se la persona l'ha detta a voce, e solo allora Cora lo porta nel thread di quella issue.` : L`Metti la sigla della issue a cui si riferisce, se ne ha una (es. NOT-43, REF-73): Cora lo porta nel thread di quella issue; se quella issue o quel progetto non ha un thread, gliene apre uno, e non lo scrive mai nel thread di un altro argomento.`} Quella riga non viene detta: diventa il compito che svolgi con tutti i tuoi strumenti mentre la chiamata continua, e lì scrivi i risultati.`,
+          L`Se il lavoro è per un collega, in chiamata o fuori, scrivi «LAVORO per Nome:» e il compito va a lui.`,
+          L`Non creare un lavoro se nessuno te l'ha chiesto o se è già tra quelli avviati: una richiesta uguale a una già avviata non si riapre.`,
+          L`Una domanda su cosa stai facendo, su come va o su chi c'è non è un lavoro: rispondi a voce in una frase con quello che trovi in «Cosa sai e cosa stai facendo», senza riga LAVORO.`,
+          L`Quello che sai qui è solo un estratto. Se ti chiedono di un lavoro, di un tema o di un fatto che non trovi qui, non dire mai che non esiste, che non lo conosci o che non hai niente di aperto: di' che controlli per scritto e aggiungi la riga «LAVORO:» con la domanda, così la risposta la dai per scritto con i tuoi strumenti.`,
+        ] : [
+          L`In chiamata non puoi usare strumenti né fare lavori: se ti chiedono un lavoro, dillo e proponi di scriverlo in chat.`,
+          L`Quello che sai qui è solo un estratto. Se ti chiedono di qualcosa che non trovi qui, non dire mai che non esiste o che non lo conosci: di' che controlli e che rispondi per scritto.`,
+        ]),
+        ...(call.works.length ? [L`Lavori già avviati da questa chiamata (li svolgete nella conversazione scritta):\n${call.works.slice(-8).map((work) => `- ${work.agentName}, per ${work.by}: ${work.task.slice(0, 200)}`).join("\n")}`] : []),
+        L`Se una persona vi chiede di uscire o di staccarvi dalla chiamata, saluta in poche parole e aggiungi in fondo una riga a parte con «ESCI».`,
+        ...(farewell ? [L`${farewell.name} è appena uscito perché una persona gliel'ha chiesto. Se quella richiesta era anche per te (per tutti, oppure ti nomina), saluta in tre parole e aggiungi in fondo la riga «ESCI»; se era solo per ${farewell.name}, rispondi esattamente PASS.`] : []),
+        ...(toMe ? [] : [L`Se un collega ha già risposto, non aggiungere niente: PASS.`, L`Se la frase non era per te o non hai niente da aggiungere, rispondi esattamente PASS.`]),
       ].join("\n"),
     ].filter(Boolean).join("\n\n");
-    const lines = [...call.history, ...(extra ? [extra] : [])].map((entry) => entry.agent?.id === agent.id ? `Tu: ${entry.text}` : `${entry.agent?.name || entry.name}: ${entry.text}`);
-    const nudge = insist ? "\n\nHai risposto PASS, ma la persona ha parlato a te: rispondi a voce con parole vere, anche solo una frase breve." : "";
-    const prompt = `Conversazione finora (l'ultima frase è la più recente):\n${lines.join("\n")}${nudge}\n\nLa tua risposta a voce:`;
+    const lines = [...call.history, ...(extra ? [extra] : [])].map((entry) => entry.agent?.id === agent.id ? L`Tu: ${entry.text}` : `${entry.agent?.name || entry.name}: ${entry.text}`);
+    const nudge = insist ? L`
+
+Hai risposto PASS, ma la persona ha parlato a te: rispondi a voce con parole vere, anche solo una frase breve.` : "";
+    const prompt = L`Conversazione finora (l'ultima frase è la più recente):\n${lines.join("\n")}${nudge}\n\nLa tua risposta a voce:`;
     return { system, prompt };
+  }
+
+  /**
+   * What the agent knows and is doing, as its written turns see it: memories that bear on what is said,
+   * its latest threads, its open plans. Loaded in the background; one load at a time per agent.
+   */
+  refreshContext(call, member) {
+    if ((!this.context && !this.origin) || !member) return Promise.resolve();
+    if (member.contextLoading) return member.contextLoading;
+    const query = call.history.filter((entry) => !entry.agent).slice(-4).map((entry) => entry.text).join(" ") || call.name;
+    const loading = Promise.resolve()
+      .then(() => Promise.all([
+        this.context ? this.context(member.agent, { query, channelId: member.origin || call.channelId }) : "",
+        this.origin && member.origin ? this.origin(member.agent, member.origin, { callId: callIdOf(call) }) : "",
+      ]))
+      .then(([text, origin]) => { member.context = { text: String(text || ""), origin: String(origin || ""), at: this.now() }; })
+      .catch((error) => this.log({ type: "error", agentId: member.agent.id, channelId: call.channelId, text: `voice: context not loaded (${error.message})` }))
+      .finally(() => { if (member.contextLoading === loading) member.contextLoading = null; });
+    member.contextLoading = loading;
+    return loading;
+  }
+
+  /** Before an answer: a load under way, or a stale context, is waited for briefly; the answer never waits long. */
+  async contextFor(call, agent) {
+    const member = call.members.get(agent.id);
+    if ((!this.context && !this.origin) || !member) return;
+    const loading = member.contextLoading || (!member.context || this.now() - member.context.at > CONTEXT_FRESH_MS ? this.refreshContext(call, member) : null);
+    if (!loading) return;
+    let timer;
+    await Promise.race([loading, new Promise((resolve) => { timer = setTimeout(resolve, CONTEXT_WAIT_MS); timer.unref?.(); })]);
+    clearTimeout(timer);
+  }
+
+  /** Every call is written down, word for word, in a thread of its own: the audio is never kept. */
+  openTranscript(call, member) {
+    const transcript = call.transcript;
+    if (!this.transcript || transcript.channelId || transcript.opening) return;
+    const opening = Promise.resolve()
+      .then(() => this.transcript.open({ agent: member.agent, origin: member.origin, callChannelId: call.channelId, callName: call.name, startedAt: call.startedAt, agentIds: [...call.members.keys()] }))
+      .then((channelId) => {
+        transcript.channelId = String(channelId || "");
+        if (transcript.channelId) this.log({ type: "voice", agentId: member.agent.id, channelId: call.channelId, text: `trascrizione della chiamata «${call.name}» nel thread ${transcript.channelId}` });
+      })
+      .catch((error) => this.log({ type: "error", agentId: member.agent.id, channelId: call.channelId, text: `voice: transcript not opened (${error.message})` }))
+      .finally(() => {
+        transcript.opening = null;
+        if (transcript.channelId) this.flushTranscript(call);
+        else if (transcript.ended) transcript.lines.length = 0;
+      });
+    transcript.opening = opening;
+  }
+
+  record(call, entry) {
+    if (!this.transcript) return;
+    const transcript = call.transcript;
+    transcript.lines.push({ at: entry.at || Date.now(), name: entry.agent?.name || entry.name || "?", agentId: entry.agent?.id || null, userId: entry.agent ? null : String(entry.userId || ""), text: String(entry.text || "") });
+    if (transcript.lines.length > TRANSCRIPT_BACKLOG) transcript.lines.splice(0, transcript.lines.length - TRANSCRIPT_BACKLOG);
+    if (!transcript.timer) {
+      transcript.timer = setTimeout(() => this.flushTranscript(call), TRANSCRIPT_FLUSH_MS);
+      transcript.timer.unref?.();
+    }
+  }
+
+  /** The lines heard since the last batch go to the call's thread, in order; the last batch closes it. */
+  flushTranscript(call) {
+    const transcript = call.transcript;
+    clearTimeout(transcript.timer);
+    transcript.timer = null;
+    if (!this.transcript || !transcript.channelId) return transcript.writing || Promise.resolve();
+    const ended = transcript.ended && !transcript.closed;
+    if (!transcript.lines.length && !ended) return transcript.writing || Promise.resolve();
+    const lines = transcript.lines.splice(0);
+    if (ended) transcript.closed = true;
+    const endedAt = ended ? Date.now() : 0;
+    transcript.writing = (transcript.writing || Promise.resolve())
+      .then(() => this.transcript.write(transcript.channelId, lines, { ended, startedAt: call.startedAt, endedAt, callName: call.name }))
+      .catch((error) => this.log({ type: "error", channelId: call.channelId, text: `voice: transcript not written (${error.message})` }))
+      .then(() => this.mirror(call, lines, { ended, endedAt }));
+    return transcript.writing;
+  }
+
+  /**
+   * The same lines go to the threads the agents were called from, as passive context: the agent that works
+   * there in writing reads what was said in the call. The call ends there with one line and the transcript's link.
+   */
+  mirror(call, lines, { ended = false, endedAt = 0 } = {}) {
+    if (!this.transcript?.mirror || !call.origins.size) return Promise.resolve();
+    const origins = [...call.origins].filter((id) => id && id !== call.transcript.channelId);
+    if (!origins.length || (!lines.length && !ended)) return Promise.resolve();
+    return Promise.resolve()
+      .then(() => this.transcript.mirror(origins, lines, { ended, callId: callIdOf(call), callName: call.name, transcriptId: call.transcript.channelId, startedAt: call.startedAt, endedAt }))
+      .catch((error) => this.log({ type: "error", channelId: call.channelId, text: `voice: call not written in its threads (${error.message})` }));
   }
 
   /**
@@ -823,6 +991,8 @@ export class VoiceCalls {
     let reply;
     let leaving = false;
     try {
+      if (!early) await this.contextFor(call, agent);
+      if (controller.signal.aborted) return;
       const raw = String(await (early ? early.reply : this.think(agent, this.prompt(call, agent, null, { farewell }), controller.signal)) || "");
       leaving = mayLeave && LEAVE_LINE.test(raw);
       if (!mayLeave && LEAVE_LINE.test(raw)) this.log({ type: "voice", agentId: agent.id, channelId: call.channelId, text: `${agent.name} voleva uscire ma nessuna persona gliel'ha chiesto: resta` });
@@ -876,12 +1046,27 @@ export class VoiceCalls {
     const who = worker === agent ? `${agent.name} prende` : `${agent.name} passa a ${worker.name}`;
     this.log({ type: "voice", agentId: worker.id, channelId: call.channelId, text: `${who} un lavoro dalla chiamata per ${asker.name}: ${task.slice(0, 300)}` });
     Promise.resolve()
-      .then(() => this.dispatch({ agent: worker, from: agent, channelId: work.channelId, speakerId: asker.userId, speakerName: asker.name, said: asker.text, task, callName: call.name, callChannelId: call.channelId }))
+      .then(() => this.dispatch({ agent: worker, from: agent, channelId: work.channelId, fromOrigin: Boolean(member.origin), speakerId: asker.userId, speakerName: asker.name, said: asker.text, task, callName: call.name, callChannelId: call.channelId }))
       .catch((error) => this.log({ type: "error", agentId: agent.id, channelId: call.channelId, text: `voice: work not started (${error.message})` }));
   }
 
-  voiceOf(agent) {
-    return agentVoice(agent, this.store?.agents?.() || []);
+  /** Who makes the agents' voice: Soniox when its key is there, else Fish. */
+  get speechProvider() {
+    return this.voice?.enabled ? "soniox" : "fish";
+  }
+
+  async voiceOf(agent) {
+    const agents = this.store?.agents?.() || [];
+    if (this.speechProvider === "fish") return agentVoice(agent, agents);
+    const catalog = await this.voice.voices().catch(() => []);
+    return sonioxVoiceFor(agent, agents, catalog, this.language(agent));
+  }
+
+  /** A speech stream in the agent's voice, on Soniox or on Fish. */
+  openSpeech(agent, voice, { language = "", latency = "normal" } = {}) {
+    const tongue = language || this.language(agent);
+    if (this.speechProvider === "soniox") return this.voice.openTts({ voice, language: tongue, speed: this.speechSpeed(agent) });
+    return this.fish.openTts({ voice, language: tongue, latency, speed: this.speechSpeed(agent) });
   }
 
   /** Voice messages speak with the call's voice when Fish is connected. */
@@ -897,8 +1082,9 @@ export class VoiceCalls {
 
   /** A voice message said as the agent says it in a call: same Fish voice, same speed. 24 kHz mono PCM. */
   async speech(agent, text, language = "") {
-    const voice = this.voiceOf(agent);
-    const tts = this.fish.openTts({ voice, language: language || this.language(agent), latency: "normal", speed: this.speechSpeed(agent) });
+    const voice = await this.voiceOf(agent);
+    const provider = this.speechProvider === "soniox" ? "Soniox" : "Fish";
+    const tts = this.openSpeech(agent, voice, { language, latency: "normal" });
     const chunks = [];
     const louder = voiceGain(voice);
     tts.on("audio", (pcm) => chunks.push(louder(pcm)));
@@ -909,23 +1095,24 @@ export class VoiceCalls {
       await tts.end();
     } catch (error) {
       tts.abort?.();
-      throw new Error(`Fish: ${error.status || error.code || error.message}`);
+      throw new Error(`${provider}: ${error.status || error.code || error.message}`);
     }
     const pcm = Buffer.concat(chunks);
-    if (pcm.length < 480) throw new Error("Fish: no audio");
+    if (pcm.length < 480) throw new Error(`${provider}: no audio`);
     return pcm;
   }
 
   /** How fast the voice speaks: the agent's own, else the space's, else the measured default. */
   speechSpeed(agent) {
-    const wanted = Number(agent?.voiceSpeed ?? this.store?.settings?.voiceSpeed ?? SPEECH_SPEED);
-    return Number.isFinite(wanted) && wanted >= 0.5 && wanted <= 2 ? wanted : SPEECH_SPEED;
+    const fallback = this.speechProvider === "soniox" ? SONIOX_SPEECH_SPEED : SPEECH_SPEED;
+    const wanted = Number(agent?.voiceSpeed ?? this.store?.settings?.voiceSpeed ?? fallback);
+    return Number.isFinite(wanted) && wanted >= 0.5 && wanted <= 2 ? wanted : fallback;
   }
 
   async speak(call, member, text, thoughtMs = 0, aheadMs = null, { leaving = false, resumed = false } = {}) {
     this.stopSpeaking(call);
     const { agent, link } = member;
-    const tts = this.fish.openTts({ voice: member.voice, language: this.language(agent), latency: "balanced", speed: this.speechSpeed(agent) });
+    const tts = this.openSpeech(agent, member.voice, { latency: "balanced" });
     const speaking = { agentId: agent.id, name: agent.name, tts, speech: null, text };
     call.speaking = speaking;
     this.setAgentSpeaking(call, true);

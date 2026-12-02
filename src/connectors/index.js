@@ -2,15 +2,19 @@ import { asana } from "./asana.js";
 import { canva } from "./canva.js";
 import { google } from "./google.js";
 import { linear } from "./linear.js";
+import { earendil } from "./earendil.js";
 import { firecrawl } from "./firecrawl/index.js";
+import { higgsfield } from "./higgsfield.js";
 import { lovable } from "./lovable.js";
+import { outlook } from "./outlook.js";
+import { ubercal } from "./ubercal.js";
 
 /**
  * Every connector, in the order the panel's catalogue shows them. The panel draws
  * each card and each form from what the module declares: to add a connector, write
  * its module next to these and list it here (see README.md).
  */
-export const CONNECTORS = [google, linear, asana, canva, lovable, firecrawl];
+export const CONNECTORS = [google, outlook, ubercal, linear, asana, canva, lovable, firecrawl, earendil, higgsfield];
 
 /** The connectors that a person connects with a key or an app's credentials. */
 export const KEY_SERVICES = Object.fromEntries(CONNECTORS.filter((connector) => (connector.kind || "key") === "key")
@@ -44,8 +48,9 @@ export function summarizeTool(name, args = {}) {
 
 /** What the panel needs to draw the catalogue: names, cards, forms and tool names, never a value. */
 export function connectorCatalog({ origin = "" } = {}) {
-  return CONNECTORS.map(({ id, name, kind = "key", secret = "", appSecrets = [], tools = [], oauth = null, card }) => ({
+  return CONNECTORS.map(({ id, name, kind = "key", secret = "", appSecrets = [], tools = [], oauth = null, multi = null, card }) => ({
     id, name, kind, secret, appSecrets, tools: tools.map((tool) => tool.name), ...card,
+    ...(multi ? { multi: { param: multi.param, noun: multi.noun } } : {}),
     ...(oauth ? { oauth: true, redirect: origin ? `${origin}/connectors/oauth/${id}/callback` : "" } : {}),
   }));
 }

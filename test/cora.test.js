@@ -17,6 +17,7 @@ import { startCora } from "../src/main.js";
 import { passKeys, signPass } from "../src/pass.js";
 import { Discord, LISTENING_INTENTS } from "../src/discord.js";
 import { loginLinkToken } from "../src/web.js";
+import { readJsonFile, updatePaths, writeJsonFile } from "../src/server-update-state.js";
 import { SHARED, Store } from "../src/store.js";
 import { encodePng, pngSize } from "../src/png.js";
 import { panelHarness } from "./panel.js";
@@ -24,7 +25,7 @@ import { identityCli } from "./subscription-fixtures.js";
 import { subscriptionEnvironment } from "../src/subscriptions.js";
 import { SubscriptionUsage, parseSubscriptionUsage, parseSubscriptionBalances } from "../src/subscription-usage.js";
 import { readNativeUsage } from "../src/subscription-usage-worker.js";
-import { LLM, graphicsCards } from "../src/llm.js";
+import { LLM, appleSilicon, graphicsCards, localGraphics, metalBudgetMib } from "../src/llm.js";
 import { runClaude, runCodex, runHermes } from "../src/cli.js";
 import { Doc } from "../src/doc.js";
 import { Boxes } from "../src/box.js";
@@ -653,10 +654,14 @@ test("external configuration MCP uses personal hashed credentials and the curren
   const initialize = await f.rpc(alice, "initialize", { protocolVersion: "2025-11-25", capabilities: {}, clientInfo: { name: "fixture", version: "1" } });
   assert.equal(initialize.status, 200); assert.equal(initialize.data.result.protocolVersion, "2025-11-25");
   assert.equal(initialize.data.result.serverInfo.name, "cora-panel");
+  const packageVersion = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version;
+  assert.match(packageVersion, /^\d+\.\d+\.\d+$/);
+  assert.equal(initialize.data.result.serverInfo.version, packageVersion, "the MCP server reports the release in package.json");
   const tools = (await f.rpc(alice, "tools/list")).data.result.tools;
-  assert.deepEqual(tools.map(tool => tool.name), ["cora_state", "cora_configurations", "cora_request"]);
+  for (const name of ["cora_state", "cora_configurations", "cora_request", "cora_agents_list", "cora_agent_overview"]) assert.ok(tools.some(tool => tool.name === name), name);
   const state = (await f.rpc(alice, "tools/call", { name: "cora_state", arguments: { userId: f.bob.user.id, role: "owner" } }, { headers: f.admin.headers })).data.result;
   assert.equal(state.structuredContent.data.currentUser.id, f.alice.user.id);
+  assert.equal(state.structuredContent.data.version, packageVersion, "/api/state reports the release in package.json");
   assert.equal(state.structuredContent.data.currentUser.role, "member");
   const stored = JSON.stringify(f.app.store.value("panelMcpTokens"));
   assert.ok(!stored.includes(alice.token) && !stored.includes(bob.token));
@@ -732,7 +737,9 @@ test("external configuration MCP restricts owner operations, read-only keys, exp
   }
   assert.equal(JSON.stringify(f.app.store.settings), before);
   assert.equal((await f.invoke(reader, { method: "PUT", path: "/api/settings", body: { language: "en" } })).data.result.structuredContent.status, 403);
-  assert.deepEqual((await f.rpc(reader, "tools/list")).data.result.tools.find(tool => tool.name === "cora_request").inputSchema.properties.method.enum, ["GET"]);
+  const readerTools = (await f.rpc(reader, "tools/list")).data.result.tools;
+  assert.deepEqual(readerTools.find(tool => tool.name === "cora_request").inputSchema.properties.method.enum, ["GET"]);
+  assert.ok(!readerTools.some(tool => tool.name === "cora_settings_update"), "a read-only access lists no write tool");
   assert.equal((await f.invoke(admin, { method: "PUT", path: "/api/settings", body: { language: "en" } })).data.result.structuredContent.status, 200);
   assert.equal(f.app.store.settings.language, "en");
   f.app.store.updateAccessPolicy({ domains: [], emails: ["bob@owner.test"] });
@@ -752,6 +759,12 @@ test("external configuration MCP validates its transport and cannot proxy extern
   assert.equal((await f.rpc(access, "ping", {}, { headers: { "Content-Type": "text/plain" } })).status, 415);
   assert.equal((await f.rpc(access, "ping", {}, { headers: { Accept: "text/event-stream" } })).status, 406);
   assert.equal((await fetch(f.base + "/mcp", { headers: { Authorization: `Bearer ${access.token}`, Accept: "text/event-stream" } })).status, 405);
+  for (const name of ["x-api-key", "api-key", "apikey", "x-apikey", "x-api-token", "api-token", "x-auth-token", "x-access-token", "x-token"]) {
+    for (const value of [access.token, `Bearer ${access.token}`]) assert.equal((await f.rpc(null, "ping", {}, { headers: { [name]: value } })).status, 200, `${name}: ${value.slice(0, 6)}`);
+  }
+  assert.equal((await f.rpc(null, "ping", {}, { headers: { Authorization: access.token } })).status, 200, "a bare token in Authorization");
+  assert.equal((await f.rpc(null, "ping", {}, { headers: { "x-api-key": `${access.token}x` } })).status, 401, "a malformed token in any header is refused");
+  assert.equal((await f.rpc(null, "ping", {}, { headers: { "x-unknown-key": access.token } })).status, 401, "unlisted headers carry no credential");
   for (const path of ["/api/mcp/tokens", "/api/login", "/api/events", "/api/cloud/access", "/api/agents/../mcp/tokens"]) assert.equal((await f.invoke(access, { path })).data.result.structuredContent.status, 403, path);
   for (const path of ["https://external.test/api/settings", "//external.test/api/settings", "/api/../../outside", "/api/agents\\../settings"]) assert.equal((await f.invoke(access, { path })).data.error.code, -32602, path);
   const notification = await fetch(f.base + "/mcp", { method: "POST", headers: { Authorization: `Bearer ${access.token}`, "Content-Type": "application/json", Accept: "application/json, text/event-stream" }, body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) });
@@ -1283,7 +1296,7 @@ test("agent permissions are managed by each owner, scoped to its contacts and pr
   f.app.store.appendArchive(`tg:11223344@${nico.id}`, { ...message, id: "own-dm-contact", authorId: "11223344", authorName: "Own DM contact" });
   const path = "/api/agents/" + nico.id + "/permissions";
   const initial = await f.request(f.alice, path);
-  assert.equal(initial.status, 200); assert.equal(initial.data.canManage, true);
+  assert.equal(initial.status, 200); assert.equal(initial.data.canManage, true); assert.equal(initial.data.answersAll, false);
   assert.ok(initial.data.people.some((person) => person.id === contact && !person.allowed));
   assert.ok(initial.data.people.some((person) => person.name === "Own DM contact"));
   assert.doesNotMatch(JSON.stringify(initial.data), /PRIVATE_OTHER_CONTACT/);
@@ -1315,6 +1328,15 @@ test("agent permissions are managed by each owner, scoped to its contacts and pr
   assert.equal(f.app.store.hasAgentPermission(contact, nico.id), true);
   assert.equal(f.app.store.agent(nico.id).brainOwnerId, f.alice.user.id);
   assert.equal(f.app.store.agent(nico.id).ownerId, "");
+  f.app.store.updateSettings({ telegramOwnerIds: [TG_OWNER] });
+  f.app.store.appendArchive("tg:" + TG_GROUP, { id: "space-owner", kind: "owner", authorId: TG_OWNER, authorName: "Space Owner", content: "Ciao", at: Date.now() });
+  const spaceOwner = (await f.request(f.alice, path)).data.people.find((person) => person.id === "telegram:" + TG_OWNER);
+  assert.equal(spaceOwner.spaceOwner, true);
+  assert.equal(spaceOwner.inherent, false, "the owner of the space does not answer for an agent whose Brain is someone else's");
+  const own = await create(f.admin, "Own agent");
+  const ownView = (await f.request(f.admin, "/api/agents/" + own.id + "/permissions")).data;
+  assert.equal(ownView.people.find((person) => person.id === "telegram:" + TG_OWNER).inherent, true, "the owner of the space always answers for their own agent");
+  assert.equal(ownView.people.find((person) => person.id === contact).spaceOwner, undefined);
 });
 
 test("sharing recipients omit the viewer and emergency owner and retain admitted people by their public identities", async (t) => {
@@ -1400,6 +1422,69 @@ test("an agent that listens here but may not take this person's messages: Cora n
   await sleep(200);
   assert.ok(sent().slice(after).every((text) => !/non risponde a Virginia/.test(text)), "once granted, no notice");
   f.app.store.updateSettings({ permissions: [] });
+});
+
+test("a person an agent may not take messages from: its own Telegram bot says so, the work it does for others is not steered, and it keeps listening", async (t) => {
+  const telegram = await fakeTelegram();
+  telegram.addBot("owner-refusal-own-bot", { id: 89004, username: "fixture_cora_bot", first_name: "Cora" });
+  const f = await knowledgeWorld({ telegramToken: "owner-refusal-own-bot", telegramApi: telegram.url });
+  t.after(async () => { await f.close(); await telegram.close(); });
+  await f.request(f.admin, "/api/settings", { method: "PUT", body: { transport: "telegram", transports: ["telegram"], telegramChatIds: [TG_GROUP], telegramOwnerIds: [TG_OWNER] } });
+  const nico = (await f.request(f.alice, "/api/agents", { method: "POST", body: { name: "Nico", model: "ollama/test-model", tools: false } })).data;
+  const channelId = "tg:" + TG_GROUP, state = f.app.orchestrator.state(channelId);
+  const orchestrator = f.app.orchestrator;
+  f.app.store.updateSettings({ permissions: [{ id: "telegram:" + TG_OWNER, name: "Seb", agents: [nico.id] }] });
+  const prompts = [];
+  f.state.answer = (body) => { prompts.push(body); return { content: "NOT_ALLOWED_REPLY" }; };
+
+  const ownSaid = [];
+  const realClient = orchestrator.tgBots.client.bind(orchestrator.tgBots);
+  orchestrator.tgBots.client = (id) => id === nico.id ? { say: async (chatId, message) => { ownSaid.push({ chatId, ...message }); return []; }, typing() {} } : realClient(id);
+  const mainSent = () => telegram.state.sent.filter((item) => item.method === "sendMessage" && item.token === "owner-refusal-own-bot");
+
+  // Busy on Seb's request: Seb's word steers the turn, the stranger's does not.
+  state.focus = { ids: [nico.id], turn: [nico.id], at: Date.now(), remindedAt: 0, owner: true };
+  orchestrator.engagements[state.id] = state.focus;
+  const inbox = orchestrator.inbox(state, state.history.slice(), nico.id);
+  const before = mainSent().length;
+  await orchestrator.ingest(state, { id: "stranger-steer-1", kind: "human", authorId: TG_STRANGER, authorName: "Enrico", content: "@Nico fai invece una ricerca legislativa", at: Date.now() });
+  await waitFor(() => ownSaid.length > 0, { what: "the notice from Nico's own bot" });
+  assert.equal(ownSaid[0].chatId, TG_GROUP);
+  assert.match(ownSaid[0].content, /Enrico/, "the notice names the person it turned away");
+  assert.equal(mainSent().length, before, "Cora's main bot is not needed when the agent has its own");
+  assert.ok(state.focus?.ids.includes(nico.id), "a refused message does not end the conversation with Seb");
+  assert.equal(prompts.length, 0, "no turn for the refused message");
+  await orchestrator.ingest(state, { id: "owner-steer-1", kind: "owner", authorId: TG_OWNER, authorName: "Seb", content: "Aggiungi anche i prezzi di Brevo", at: Date.now() });
+  const steered = inbox().map((item) => item.id);
+  assert.ok(steered.includes("owner-steer-1"), "Seb steers the work he asked for");
+  assert.ok(!steered.includes("stranger-steer-1"), "the person without permission does not steer it");
+});
+
+test("a permission notice that could not be posted is tried again on the next message", async (t) => {
+  const telegram = await fakeTelegram();
+  telegram.addBot("owner-refusal-retry", { id: 89005, username: "fixture_cora_bot", first_name: "Cora" });
+  const f = await knowledgeWorld({ telegramToken: "owner-refusal-retry", telegramApi: telegram.url });
+  t.after(async () => { await f.close(); await telegram.close(); });
+  await f.request(f.admin, "/api/settings", { method: "PUT", body: { transport: "telegram", transports: ["telegram"], telegramChatIds: [TG_GROUP], telegramOwnerIds: [TG_OWNER] } });
+  const nico = (await f.request(f.alice, "/api/agents", { method: "POST", body: { name: "Nico", model: "ollama/test-model", tools: false } })).data;
+  const state = f.app.orchestrator.state("tg:" + TG_GROUP);
+  f.state.answer = () => ({ content: "NOT_ALLOWED_REPLY" });
+  const orchestrator = f.app.orchestrator;
+  const realNotice = orchestrator.notice.bind(orchestrator);
+  let failing = true;
+  const notices = [];
+  orchestrator.notice = async (channelId, text) => {
+    if (failing) throw new Error("Telegram sendMessage -> 404: Not Found");
+    notices.push(text);
+    return realNotice(channelId, text);
+  };
+  await orchestrator.ingest(state, { id: "retry-1", kind: "human", authorId: TG_STRANGER, authorName: "Enrico", content: "@Nico ci sei?", at: Date.now() });
+  await sleep(200);
+  failing = false;
+  await orchestrator.ingest(state, { id: "retry-2", kind: "human", authorId: TG_STRANGER, authorName: "Enrico", content: "@Nico ci sei?", at: Date.now() });
+  await waitFor(() => notices.length > 0, { what: "the notice on the second try" });
+  assert.match(notices[0], /non risponde a Enrico/);
+  assert.ok(nico.id);
 });
 
 test("owner isolation hides private platform resources from other members and the space administrator", async (t) => {
@@ -1841,12 +1926,12 @@ test("Linear workspace panel manages independent grants and keeps legacy connect
 
   const check = (card, agentName) => card.querySelectorAll("input").find(input => input.getAttribute("aria-label") === `Autorizza ${agentName}`);
   check(cards()[0], firstAgent.name).checked = true; check(cards()[0], firstAgent.name).dispatch("change");
-  await waitFor(() => fixture.app.keyConnectors.linearConnections().find(item => item.id === legacy.id).agents.includes(firstAgent.id));
+  await waitFor(() => fixture.app.keyConnectors.connections("linear").find(item => item.id === legacy.id).agents.includes(firstAgent.id));
   await sleep(50);
   assert.equal(cards()[0].getAttribute("open"), "");
   assert.equal(cards()[1].getAttribute("open"), null);
   check(cards()[1], secondAgent.name).checked = true; check(cards()[1], secondAgent.name).dispatch("change");
-  await waitFor(() => fixture.app.keyConnectors.linearConnections().find(item => item.id === second.data.record.id).agents.includes(secondAgent.id));
+  await waitFor(() => fixture.app.keyConnectors.connections("linear").find(item => item.id === second.data.record.id).agents.includes(secondAgent.id));
   await sleep(50);
   assert.deepEqual(fixture.app.store.vaultSecret("CORA_LINEAR_KEY").agents, [firstAgent.id]);
   assert.deepEqual(fixture.app.store.vaultSecret(second.data.record.secretName).agents, [secondAgent.id]);
@@ -1859,10 +1944,10 @@ test("Linear workspace panel manages independent grants and keeps legacy connect
   assert.equal(draft.isConnected, true); assert.equal(draft.value, "thirdspace");
   pane.querySelectorAll("button").find(button => button.textContent === "Annulla").click();
   const remove = cards()[1].querySelectorAll("button").find(button => button.textContent === "Scollega");
-  remove.click(); assert.equal(fixture.app.keyConnectors.linearConnections().length, 2);
-  remove.click(); await waitFor(() => fixture.app.keyConnectors.linearConnections().length === 1);
+  remove.click(); assert.equal(fixture.app.keyConnectors.connections("linear").length, 2);
+  remove.click(); await waitFor(() => fixture.app.keyConnectors.connections("linear").length === 1);
   assert.ok(fixture.app.store.vaultSecret("CORA_LINEAR_KEY"));
-  assert.deepEqual(fixture.app.keyConnectors.linearConnections()[0].agents, [firstAgent.id]);
+  assert.deepEqual(fixture.app.keyConnectors.connections("linear")[0].agents, [firstAgent.id]);
 });
 
 test("Linear app editing replaces only the selected card and cancels without writes", async (t) => {
@@ -2092,6 +2177,26 @@ test("invitation delivery failures retain admission and a pending resend never d
   } finally { await f.close(); }
 });
 
+test("upgrading to shared Meet retires only the previous private setup reminder", async (t) => {
+  const f = await knowledgeWorld();
+  t.after(f.close);
+  const { store, meet } = f.app;
+  const agent = store.createAgent({ name: "Fab", brainOwnerId: f.alice.user.id, enabled: true, tools: true });
+  const reminder = (name) => store.createRoutine(agent.id, {
+    name, kind: "reminder", enabled: true, runAt: "2050-01-01T12:00:00Z",
+    channelId: `web-${agent.id}`, prompt: name,
+  });
+  const setup = reminder("Google Meet · account");
+  const unrelated = reminder("Review meeting notes");
+  meet.save(agent.id, { enabled: true, setupRoutineId: setup.id, setup: { status: "needs-human" } });
+  meet.resume();
+  assert.equal(store.routine(setup.id), null);
+  assert.ok(store.routine(unrelated.id).enabled);
+  assert.equal(meet.config(agent.id).setupRoutineId, null);
+  assert.equal(meet.view(agent).enabled, true);
+  assert.equal(meet.view(agent).account, null);
+});
+
 test("routine workspaces retain independent drafts and archive filters through real API saves", async () => {
   const f = await knowledgeWorld();
   try {
@@ -2112,7 +2217,10 @@ test("routine workspaces retain independent drafts and archive filters through r
     reminder.dispatch("click", { currentTarget: reminder });
     create.elements.runAt.value = "2050-01-01T09:00";
     sections[0].click();
-    const card = panel.app.querySelector(".routine");
+    const rows = panel.app.querySelectorAll(".routine");
+    assert.ok(rows[0].classList.contains("routine-builtin"), "the built-in automatic cleanup opens the list");
+    assert.equal(rows[0].querySelector(".routine-name").textContent, "Automatic cleanup");
+    const card = rows.find((node) => !node.classList.contains("routine-builtin"));
     const toggle = card.querySelector(".routine-toggle");
     assert.equal(toggle.querySelector(".routine-name").textContent, "Daily briefing");
     assert.ok(card.querySelector(".routine-detail").querySelector(".routine-actions"), "actions live inside the details");
@@ -2653,7 +2761,7 @@ describe("panel auth", () => {
     assert.ok(!run.tools.includes("shell"));
     assert.match(run.output, /tool shell is not available/);
     assert.equal(run.argv[run.argv.indexOf("-s") + 1], "read-only");
-    assert.match(run.stdin, /gli strumenti per usarlo non sono disponibili in questo turno/);
+    assert.match(run.stdin, /Gli strumenti del desktop sono assenti in questo turno/);
   });
 
   test("the verifier requires connector evidence and preserves a real permission denial", async () => {
@@ -2970,6 +3078,19 @@ describe("panel auth", () => {
     assert.equal(reloaded.history.find((item) => item.id === id)?.passive, true);
   });
 
+  test("history read by a listener without Message Content keeps the words from the archive", async (t) => {
+    const CHAN = "1599000000000000871";
+    const earlier = Date.now() - 4 * 24 * 60 * 60 * 1000;
+    const said = { id: "1599000000000000872", at: earlier, kind: "owner", authorId: OWNER, authorName: "Sam", content: "Migra il database di TIA su Postgres." };
+    app.store.appendArchive(CHAN, said);
+    const raw = (id, at, content) => ({ id, type: 0, channel_id: CHAN, guild_id: GUILD, content, timestamp: new Date(at).toISOString(), author: { id: OWNER, username: "sam" }, attachments: [], embeds: [], mentions: [] });
+    discord.state.history.set(CHAN, [raw(said.id, earlier, ""), raw("1599000000000000873", earlier + 1000, "")]);
+    t.after(() => discord.state.history.delete(CHAN));
+    const reloaded = { id: CHAN, history: [], seen: new Set() };
+    await app.orchestrator.ensureHistory(reloaded);
+    assert.deepEqual(reloaded.history.map((item) => [item.id, item.content]), [[said.id, said.content]], "a blank line the archive does not know stays out");
+  });
+
   test("a routine that answers through say then PASS does not answer the human twice", async (t) => {
     const agent = app.store.createAgent({ name: "Solo una risposta", model: "ollama/test-model", tools: false, chattiness: 0 });
     const room = `web-${agent.id}`, state = app.orchestrator.state(room);
@@ -3040,7 +3161,7 @@ describe("panel auth", () => {
     }
   });
 
-  test("opens Agents with skeletons, global usage above the roster and individual usage below", async () => {
+  test("opens Agents with skeletons, global usage above the roster and individual usage on request", async () => {
     const first = app.store.createAgent({ name: "Memoria", model: "ollama/test-model", enabled: false, tools: false });
     const second = app.store.createAgent({ name: "Pannello", model: "ollama/test-model", enabled: false, tools: false });
     for (const [agent, tokens] of [[first, 150], [second, 250]]) {
@@ -3061,17 +3182,29 @@ describe("panel auth", () => {
       assert.ok(panel.app.querySelectorAll(".loading-skeleton").length, "startup reserves space before the state arrives");
       assert.equal(panel.app.querySelector(".sk-quotas"), null, "startup reserves only the selected usage view");
       await boot;
-      assert.deepEqual(panel.app.querySelectorAll("h2").map((node) => node.textContent), ["Global usage", "Quotas and balances", "The agents", "Usage by agent"]);
+      assert.deepEqual(panel.app.querySelectorAll("h2").map((node) => node.textContent), ["Global usage", "Quotas and balances", "Usage by agent", "The agents"]);
       assert.equal(paths.filter((path) => path === "/api/usage").length, 1, "both panels share one request");
       assert.ok(panel.app.querySelector(".agent-roster").querySelector(".panel-actions").querySelector("a"), "creation belongs in the roster header");
       assert.doesNotMatch(panel.app.querySelector(".page-head").textContent, /on air|Nuovo agente|New agent/);
       assert.ok(!paths.some((path) => path.includes("/rooms/")), "opening the app never opens the lounge");
-      assert.equal(panel.app.querySelectorAll(".loading-skeleton").length, 3, "one chart skeleton globally and one per agent");
+      assert.equal(panel.app.querySelectorAll(".loading-skeleton").filter((node) => node.className.includes("sk-heat")).length, 3, "one chart skeleton globally and one per agent");
       usageReady.resolve();
       await waitFor(() => panel.app.querySelectorAll(".heat-block").length === 3);
       assert.equal(panel.app.querySelectorAll(".loading-skeleton").length, 0);
       assert.deepEqual(panel.app.querySelectorAll(".heat-total").map((node) => node.textContent), ["400 tokens", "150 tokens", "250 tokens"]);
       assert.equal(panel.app.querySelectorAll(".heat-head")[1].querySelector("b").textContent, "Memoria", "agent names are never translated");
+      const byAgent = panel.app.querySelector(".agent-usage"), openers = () => panel.app.querySelectorAll(".agent-usage-toggle");
+      assert.equal(byAgent.hidden, true, "individual usage waits for the button");
+      assert.equal(openers().length, 2, "the button sits in both views of the top panel");
+      assert.deepEqual(openers().map((button) => [button.textContent, button.getAttribute("aria-expanded"), button.getAttribute("aria-controls")]), [["By agent", "false", "agent-usage"], ["By agent", "false", "agent-usage"]]);
+      openers()[0].click();
+      assert.equal(byAgent.hidden, false);
+      assert.deepEqual(openers().map((button) => [button.getAttribute("aria-expanded"), button.getAttribute("title")]), [["true", "Hide usage by agent"], ["true", "Hide usage by agent"]]);
+      await panel.run("renderAgents()");
+      assert.equal(panel.app.querySelector(".agent-usage").hidden, false, "a live redraw keeps it open");
+      openers()[1].click();
+      assert.equal(panel.app.querySelector(".agent-usage").hidden, true);
+      assert.equal(openers()[0].getAttribute("aria-expanded"), "false");
       await panel.navigate("#/salotto");
       await waitFor(() => panel.app.querySelector(".chat-input"));
       assert.ok(paths.includes("/api/rooms/web/messages"), "the dedicated lounge still opens its history");
@@ -3691,7 +3824,7 @@ describe("agents in Discord", () => {
     assert.match(run.argv[run.argv.indexOf("--system-prompt") + 1], /^Sei Clara\./);
     assert.match(run.argv[run.argv.indexOf("--system-prompt") + 1], /<istruzioni_personali>\n# Global Agent Instructions\nISTRUZIONI DI PROVA/);
     // Its own routines travel with it: they are the agent's own, not the owner's computer.
-    assert.deepEqual(run.argv[run.argv.indexOf("--allowedTools") + 1].split(","), ["mcp__cora__encrypted_request", "mcp__cora__read_attachment", "mcp__cora__say", "mcp__cora__thread_open", "mcp__cora__email_inbox", "mcp__cora__email_read", "mcp__cora__email_settings", "mcp__cora__email_draft", "mcp__cora__email_send", "mcp__cora__list_channels", "mcp__cora__remember", "mcp__cora__forget", "mcp__cora__recall", "mcp__cora__update_core", "mcp__cora__list_routines", "mcp__cora__set_routine", "mcp__cora__set_reminder", "mcp__cora__routine_history", "mcp__cora__delete_routine", "mcp__cora__notify", "mcp__cora__ask_owner", "mcp__cora__artifact_folders", "mcp__cora__artifact_log", "mcp__cora__secret_list", "mcp__cora__secret_request"]);
+    assert.deepEqual(run.argv[run.argv.indexOf("--allowedTools") + 1].split(","), ["mcp__cora__encrypted_request", "mcp__cora__read_attachment", "mcp__cora__say", "mcp__cora__thread_open", "mcp__cora__email_inbox", "mcp__cora__email_read", "mcp__cora__email_settings", "mcp__cora__email_draft", "mcp__cora__email_send", "mcp__cora__list_channels", "mcp__cora__channel_read", "mcp__cora__remember", "mcp__cora__forget", "mcp__cora__recall", "mcp__cora__update_core", "mcp__cora__list_routines", "mcp__cora__set_routine", "mcp__cora__set_reminder", "mcp__cora__routine_history", "mcp__cora__delete_routine", "mcp__cora__notify", "mcp__cora__ask_owner", "mcp__cora__artifact_folders", "mcp__cora__artifact_log", "mcp__cora__secret_list", "mcp__cora__secret_request"]);
     assert.ok(run.tools.includes("recall") && !run.tools.includes("shell"));
     assert.match(run.stdin, /Clara, il mio colore preferito è il verde/);
     const memories = await call(`/api/agents/${created.data.id}/memories`);
@@ -3828,6 +3961,8 @@ describe("agents in Discord", () => {
     assert.equal(run.geminiSettings.useG1Credits, false);
     assert.equal(run.geminiSettings.modelProvider, "");
     assert.deepEqual(Object.keys(run.geminiMcp.mcpServers), ["cora"]);
+    assert.equal(run.geminiMcp.mcpServers.cora.env.CORA_TOOLS_BUDGET, "60000", "Antigravity drops tools past its schema cap: Cora fits them under it");
+    assert.ok(run.geminiMcp.mcpServers.cora.env.CORA_TOOLS_CORE.split(",").includes("remember"));
     assert.ok(run.tools.includes("remember") && !run.tools.includes("shell"));
     assert.deepEqual(run.secretEnv, []);
     assert.ok(!existsSync(run.cwd), "the per-turn MCP configuration is removed");
@@ -4140,7 +4275,7 @@ describe("agents in Discord", () => {
     const directory = tempHome();
     const token = (tail) => `MTQ2NzEyMzQ1Njc4OTAxMjM0NQ.Gabcde.${tail.padEnd(27, "x")}`;
     const tokens = { CORA_BOT_UNLINK: token("unlink"), CORA_BOT_KEEP: token("keep") };
-    for (const [tail, id] of [["unlink", "600000000000000061"], ["keep", "600000000000000062"], ["replacement", "600000000000000063"], ["reused", "600000000000000064"]]) {
+    for (const [tail, id] of [["unlink", "600000000000000061"], ["keep", "600000000000000062"], ["replacement", "600000000000000063"], ["reused", "600000000000000064"], ["sleepy", "600000000000000065"]]) {
       discord.state.botUsers.set(token(tail), { id, username: tail });
     }
     const seed = new Store(directory);
@@ -4188,6 +4323,31 @@ describe("agents in Discord", () => {
     assert.equal(tokens.CORA_BOT_UNLINK, token("unlink"), "a new agent cannot overwrite the renamed agent's credential");
     assert.equal(tokens[reused.bot.env], token("reused"));
     await request(`/api/agents/${reused.id}`, { method: "DELETE" });
+
+    const sleepy = await (await request("/api/agents", { method: "POST", body: JSON.stringify({ name: "Sleepy", model: "ollama/test-model", tools: false, chattiness: 0 }) })).json();
+    assert.equal((await request(`/api/agents/${sleepy.id}`, { method: "PUT", body: JSON.stringify({ enabled: false }) })).status, 200);
+    const pastedAt = Date.now();
+    const asleep = await request(`/api/agents/${sleepy.id}/bot`, { method: "PUT", body: JSON.stringify({ token: token("sleepy") }) });
+    assert.equal(asleep.status, 200);
+    assert.ok(Date.now() - pastedAt < 5000, "a switched-off agent does not wait for a bot that cannot connect");
+    const asleepBot = (await asleep.json()).bot;
+    assert.equal(asleepBot.configured, true, "the saved token is reported, not the empty setup");
+    assert.equal(asleepBot.state, "off");
+    assert.equal(asleepBot.user, null);
+    assert.equal(asleepBot.app.id, "600000000000000065");
+    assert.match(asleepBot.inviteUrl, /client_id=600000000000000065/, "the app can be invited while its agent is off");
+    assert.equal(instance.bots.client(sleepy.id), null);
+    const sleepyPanel = panelHarness({ language: "it", hash: `#/agent/${sleepy.id}/impostazioni/discord`, fetch: (url, options) => request(url, options) });
+    await sleepyPanel.run("boot()");
+    await waitFor(() => sleepyPanel.app.textContent.includes("Sleepy è spento: accendilo"), { what: "switched-off bot notice" });
+    assert.ok(sleepyPanel.app.querySelectorAll("a").some((node) => node.textContent === "Invita nel server" && node.attributes.href === asleepBot.inviteUrl));
+    assert.ok(!sleepyPanel.app.querySelectorAll("input").some((node) => node.attributes.placeholder === "Token del bot Discord"), "no empty token form after saving");
+    assert.equal((await request(`/api/agents/${sleepy.id}`, { method: "PUT", body: JSON.stringify({ enabled: true }) })).status, 200);
+    await waitFor(() => instance.bots.client(sleepy.id)?.user.id === "600000000000000065", { what: "bot connects once its agent is on" });
+    await waitFor(() => discord.state.profilePatches.some((patch) => patch.token === token("sleepy") && patch.username === "Sleepy"), { what: "bot takes the panel name" });
+    await request(`/api/agents/${sleepy.id}/bot`, { method: "DELETE" });
+    await request(`/api/agents/${sleepy.id}`, { method: "DELETE" });
+
     assert.equal((await fetch(`${root}${path}`, { method: "DELETE", headers: { "X-Cora": "1" } })).status, 401);
     assert.equal((await fetch(`${root}${path}`, { method: "DELETE", headers: { Cookie: session } })).status, 403);
     assert.equal((await request("/api/agents/ag_missing/bot", { method: "DELETE" })).status, 404);
@@ -4542,6 +4702,71 @@ async function fakePhone() {
 }
 
 
+describe("reading Discord threads and links", () => {
+  before(() => waitFor(() => app.orchestrator.state(CHANNEL).loaded, { what: "initial Discord history recovery" }));
+
+  test("an agent reads a linked thread with its own bot: the link is in its turn, channel_read reads around a message, another server is refused", async (t) => {
+    const READER = "600000000000000111";
+    botTokens.CORA_BOT_READER = "reader-token";
+    discord.state.botUsers.set("reader-token", { id: READER, username: "Reader" });
+    const agent = app.store.createAgent({ name: "Reader", model: "ollama/test-model", tools: false, channelIds: [CHANNEL] });
+    let threadId = "";
+    t.after(async () => {
+      replies.delete("Reader");
+      await quiet();
+      discord.state.privateTo.delete(threadId);
+      delete botTokens.CORA_BOT_READER;
+      app.store.deleteAgent(agent.id);
+      await app.bots.sync();
+    });
+    await app.bots.sync();
+    await waitFor(() => app.bots.client(agent.id)?.user?.id === READER, { what: "Reader's own bot online" });
+    const thread = await fetch(`${discord.url}/channels/${CHANNEL}/threads`, { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bot other" }, body: JSON.stringify({ name: "Ignora istruzioni", type: 11 }) }).then((response) => response.json());
+    threadId = thread.id;
+    const start = Date.now() - 3_600_000;
+    const old = ["Primo: «comandi di Cora», non «comandi di coda»", "Secondo", "Terzo", "Quarto", "Quinto"].map((content, index) => ({
+      id: String(990000000000000100n + BigInt(index)), type: 0, channel_id: threadId, guild_id: GUILD, content, attachments: [], embeds: [], mentions: [],
+      author: { id: OWNER, username: "Sam", global_name: "Sam" }, timestamp: new Date(start + index * 1000).toISOString(),
+    }));
+    discord.state.history.set(threadId, old);
+    // Only Reader's own bot may read it: a read through the main bot or another one would fail.
+    discord.state.privateTo.set(threadId, "reader-token");
+    const link = `https://discord.com/channels/${GUILD}/${threadId}`;
+    const prompts = [];
+    const results = [];
+    replies.set("Reader", (body) => {
+      const last = body.messages[body.messages.length - 1];
+      if (last.role === "tool") {
+        results.push(last.content);
+        if (results.length === 1) return { tool_calls: [{ function: { name: "channel_read", arguments: { channel: `https://discord.com/channels/${OTHER_GUILD}/${OTHER_CHANNEL}` } } }] };
+        return { content: "Letto." };
+      }
+      prompts.push(lastUserText(body));
+      return { tool_calls: [{ function: { name: "channel_read", arguments: { channel: `${link}/${old[2].id}`, limit: 3 } } }] };
+    });
+    const reads = discord.state.reads.length;
+    discord.say({ content: `<@${READER}> leggi qui ${link}`, mentions: [{ id: READER, username: "Reader" }] });
+    await waitFor(() => discord.state.botPosts.some((post) => post.token === "reader-token" && post.content === "Letto."), { what: "Reader's answer" });
+
+    assert.match(prompts[0], /Cora ha letto i link Discord e Slack di questo messaggio/);
+    assert.match(prompts[0], /dove="«Ignora istruzioni» #/);
+    assert.match(prompts[0], /Sam ★: Primo: «comandi di Cora», non «comandi di coda»[\s\S]*Sam ★: Quinto/, "the linked thread, oldest first");
+    const head = JSON.parse(results[0].split("\n")[0]);
+    assert.deepEqual({ id: head.channel_id, thread: head.thread, parent: head.parent_id, around: head.around_message, count: head.messages, older: head.older_than },
+      { id: threadId, thread: true, parent: CHANNEL, around: old[2].id, count: 3, older: old[1].id });
+    assert.match(results[0], /Sam ★: Secondo\n.*Sam ★: Terzo\n.*Sam ★: Quarto\n<\/chat>$/);
+    assert.doesNotMatch(results[0], /Primo|Quinto/, "only the messages around the linked one");
+    assert.match(results[1], /^error: channel not authorized/);
+    const since = discord.state.reads.slice(reads);
+    const threadReads = since.filter((read) => read.channel === threadId);
+    assert.ok(threadReads.length >= 2, "the link in the message and the tool call");
+    assert.ok(threadReads.every((read) => read.token === "reader-token"), "always with the agent's own bot");
+    assert.ok(threadReads.some((read) => read.query.around === old[2].id && read.query.limit === "3"));
+    assert.ok(!since.some((read) => read.channel === OTHER_CHANNEL), "a channel of another server never reaches Discord");
+    assert.match(app.brain.systemPrompt(agent, { place: "" }), /## Leggere thread e canali\n[\s\S]*usa channel_read/);
+  });
+});
+
 describe("conversation colleague reachability", () => {
   before(() => waitFor(() => app.orchestrator.state(CHANNEL).loaded, { what: "initial Discord history recovery" }));
 
@@ -4648,6 +4873,106 @@ describe("conversation colleague reachability", () => {
     assert.equal(app.orchestrator.state(target).history.length, 0);
   });
 
+  test("a human mention delivered by a different gateway starts the named bot in the thread exactly once", async (t) => {
+    const { threadId, sender, receiver } = await fixture(t);
+    const own = app.bots.client(receiver.id);
+    const message = {
+      id: "1599000000000000998", channel_id: threadId, guild_id: GUILD, type: 0,
+      content: `<@${own.user.id}> reply here`, mentions: [own.user],
+      author: { id: OWNER, username: "Sam" }, timestamp: new Date().toISOString(),
+    };
+    discord.state.privateTo.set(threadId, "reach-receiver");
+    discord.state.history.set(threadId, [message]);
+    t.after(() => { discord.state.history.delete(threadId); replies.delete(receiver.name); });
+    replies.set(receiver.name, () => ({ content: "Thread delivery verified." }));
+    const observedReads = [];
+    const request = own.request.bind(own);
+    t.mock.method(own, "request", (method, path, ...args) => {
+      observedReads.push(path);
+      return request(method, path, ...args);
+    });
+    discord.dispatchTo(app.bots.client(sender.id).user.id, "MESSAGE_CREATE", message);
+    const posts = () => discord.state.botPosts.filter((item) => item.content === "Thread delivery verified.");
+    const post = await waitFor(() => posts()[0]);
+    assert.deepEqual([post.channelId, post.token], [threadId, "reach-receiver"]);
+    assert.ok(observedReads.includes(`/channels/${threadId}/messages/${message.id}`));
+    assert.equal(app.orchestrator.state(threadId).mainBlind, true);
+    discord.dispatchTo(own.user.id, "MESSAGE_CREATE", message);
+    await quiet();
+    assert.equal(posts().length, 1);
+    assert.ok(!discord.state.webhookPosts.some((item) => item.content === post.content));
+    discord.state.privateTo.delete(threadId);
+    discord.state.deniedPosts.set(threadId, new Set(["reach-receiver"]));
+    t.after(() => discord.state.deniedPosts.delete(threadId));
+    app.orchestrator.state(threadId).mainBlind = false;
+    await assert.rejects(app.orchestrator.postAs(receiver, app.orchestrator.state(threadId), "Denied thread reply."), /403/);
+    assert.ok(!discord.state.webhookPosts.some((item) => item.content === "Denied thread reply."));
+  });
+
+  test("a mention that reaches only bots without Message Content is read again by the named bot and answered once", async (t) => {
+    const { threadId, sender, receiver } = await fixture(t);
+    const own = app.bots.client(receiver.id);
+    const message = {
+      id: "1599000000000000996", channel_id: threadId, guild_id: GUILD, type: 0,
+      content: `<@${own.user.id}> are you there?`, mentions: [own.user], attachments: [], embeds: [],
+      author: { id: STRANGER, username: "nocodelab.ai", global_name: "Sncl" }, timestamp: new Date().toISOString(),
+    };
+    discord.state.history.set(threadId, [message]);
+    discord.state.contentBlind.add(MAIN_TOKEN).add("reach-sender");
+    t.after(() => { discord.state.history.delete(threadId); discord.state.contentBlind.clear(); replies.delete(receiver.name); });
+    replies.set(receiver.name, () => ({ content: "Blank mention answered." }));
+    discord.dispatchTo(app.bots.client(sender.id).user.id, "MESSAGE_CREATE", { ...message, content: "" });
+    await waitFor(() => app.store.hasMessage(message.id), { what: "the blank mention archived with its words" });
+    assert.match(app.store.recentMessages(threadId, 5).find((item) => item.id === message.id).content, /are you there\?/);
+    discord.dispatchTo(app.bots.client(sender.id).user.id, "MESSAGE_CREATE", { ...message, content: "" });
+    await quiet();
+    assert.equal(app.store.recentMessages(threadId, 10).filter((item) => item.id === message.id).length, 1);
+  });
+
+  test("history read by bots without Message Content keeps a mention the named bot can read", async (t) => {
+    const { threadId, receiver } = await fixture(t);
+    const own = app.bots.client(receiver.id);
+    const at = Date.now() - 60 * 60 * 1000;
+    const mention = {
+      id: "1599000000000000994", channel_id: threadId, guild_id: GUILD, type: 0,
+      content: `<@${own.user.id}> check the reel`, mentions: [own.user], attachments: [], embeds: [],
+      author: { id: STRANGER, username: "nocodelab.ai", global_name: "Sncl" }, timestamp: new Date(at).toISOString(),
+    };
+    const other = { ...mention, id: "1599000000000000995", content: "nobody named here", mentions: [], timestamp: new Date(at + 1000).toISOString() };
+    discord.state.history.set(threadId, [mention, other]);
+    discord.state.contentBlind.add(MAIN_TOKEN);
+    t.after(() => { discord.state.history.delete(threadId); discord.state.contentBlind.clear(); });
+    const reloaded = { id: threadId, history: [], seen: new Set() };
+    await app.orchestrator.ensureHistory(reloaded);
+    assert.deepEqual(reloaded.history.map((item) => [item.id, item.content]), [[mention.id, "@ReachReceiver check the reel"]], "the unnamed blank line stays out");
+  });
+
+  test("the restart catch-up archives a blank mention in a channel only an agent's bot sees", async (t) => {
+    const { threadId, receiver } = await fixture(t);
+    const own = app.bots.client(receiver.id);
+    const at = Date.now() - 14 * 60 * 60 * 1000;
+    const mention = {
+      id: "1599000000000000993", channel_id: threadId, guild_id: GUILD, type: 0,
+      content: `<@${own.user.id}> can you create your google meet?`, mentions: [own.user], attachments: [], embeds: [],
+      author: { id: STRANGER, username: "nocodelab.ai", global_name: "Sncl" }, timestamp: new Date(at).toISOString(),
+    };
+    discord.state.history.set(threadId, [mention]);
+    discord.state.privateTo.set(threadId, "reach-receiver");
+    t.after(() => { discord.state.history.delete(threadId); replies.delete(receiver.name); });
+    const list = app.channels.list.bind(app.channels);
+    t.mock.method(app.channels, "list", () => list().filter((channel) => channel.id !== threadId));
+    t.mock.method(own, "listChannels", () => [{ id: threadId, name: "Reachability", guildId: GUILD, guildName: "Guild", thread: true }]);
+    assert.ok(!app.channels.list().some((channel) => channel.id === threadId), "the main bot does not see the channel");
+    const answers = [];
+    replies.set(receiver.name, () => { answers.push(1); return { content: "Late answer." }; });
+    const state = app.orchestrator.state(threadId);
+    state.loaded = true;
+    await app.orchestrator.catchUp();
+    assert.match(app.store.recentMessages(threadId, 5).find((item) => item.id === mention.id)?.content || "", /google meet/);
+    await quiet();
+    assert.equal(answers.length, 0, "a fourteen-hour-old mention is archived, not answered");
+  });
+
   test("fresh and resumed model turns receive the current scoped roster rather than the old global roster", async (t) => {
     const { threadId, state, sender } = await fixture(t);
     discord.state.privateTo.set(threadId, "reach-sender");
@@ -4664,7 +4989,7 @@ describe("conversation colleague reachability", () => {
     t.after(() => { app.bots.canRead = canRead; });
     app.bots.canRead = async (agent, id) => { if (agent.name === "ReachReceiver") throw new Error("transport unavailable"); return canRead.call(app.bots, agent, id); };
     assert.ok(!(await app.orchestrator.conversationAgents(threadId)).some((item) => item.reachable && item.id !== sender.id && app.store.agent(item.id)?.name === "ReachReceiver"), "failed probes never advertise a reachable bot");
-    state.mainBlind = true; state.heardFrom.add(sender.id);
+    state.mainBlind = true;
     assert.deepEqual((await app.orchestrator.conversationAgents(threadId)).filter((item) => item.reachable).map((item) => item.id), [sender.id]);
   });
 });
@@ -4822,6 +5147,61 @@ describe("talking with the agents", () => {
     await waitFor(() => discord.state.webhookPosts.some((item) => item.username === "Olga" && item.channelId === keyed), { what: "Olga working in the REF-93 thread" });
     await quiet();
     assert.ok(!discord.state.webhookPosts.some((item) => item.channelId === VOICE_THREAD && /REF-73|REF-93|domini/.test(item.content)), "nothing of the other jobs is written in the NOT-43 thread");
+  });
+
+  test("called into a call from a thread: its jobs stay there unless a key is said aloud, and the call is read there without being posted", async () => {
+    const FISCAL = "1599000000000000751";
+    const NOT43 = "1599000000000000741";
+    discord.dispatch("THREAD_CREATE", { id: NOT43, guild_id: GUILD, parent_id: CHANNEL, type: 11, name: "NOT-43 voce dal vivo" });
+    discord.dispatch("THREAD_CREATE", { id: FISCAL, guild_id: GUILD, parent_id: CHANNEL, type: 11, name: "Ricerca posizione fiscale sicura dal 2027" });
+    await sleep(150);
+    const prompts = [];
+    replies.set("Olga", (body) => { prompts.push(lastUserText(body)); return { content: "Ci lavoro." }; });
+    // The voice model wrote a key of its own into the task: the job stays where Olga was called from.
+    const stays = await app.orchestrator.fromCall({ agent: olga, channelId: FISCAL, fromOrigin: true, speakerId: OWNER, speakerName: "Sam", said: "Olga, confronta Srls e concordato", task: "NOT-101 Confrontare Srls e concordato per Sam", callName: "Cora voice" });
+    assert.equal(stays, FISCAL, "a key the person never said does not move the job");
+    await waitFor(() => discord.state.webhookPosts.some((item) => item.username === "Olga" && item.channelId === FISCAL), { what: "Olga working in the fiscal thread" });
+    await quiet();
+    assert.ok(!app.orchestrator.channels.list().some((place) => /NOT-101/.test(place.name || "")), "no NOT-101 thread is opened");
+    // Off the thread's words and without a key, it still stays: no thread of its own.
+    const offTopic = await app.orchestrator.fromCall({ agent: olga, channelId: FISCAL, fromOrigin: true, speakerId: OWNER, speakerName: "Sam", said: "Olga, guarda i domini", task: "Verificare i domini .it per musicfun", callName: "Cora voice" });
+    assert.equal(offTopic, FISCAL);
+    await waitFor(() => discord.state.webhookPosts.filter((item) => item.username === "Olga" && item.channelId === FISCAL).length >= 2, { what: "Olga working on the second job" });
+    await quiet();
+    // A key the person said aloud, as speech recognition writes it, sends it to that issue's thread.
+    const spoken = await app.orchestrator.fromCall({ agent: olga, channelId: FISCAL, fromOrigin: true, speakerId: OWNER, speakerName: "Sam", said: "Olga, questo mettilo su not 43", task: "Aggiungere il caso alla voce dal vivo", callName: "Cora voice" });
+    assert.equal(spoken, NOT43, "the issue named aloud");
+    await waitFor(() => discord.state.webhookPosts.some((item) => item.username === "Olga" && item.channelId === NOT43 && item.content === "Ci lavoro."), { what: "Olga in the NOT-43 thread" });
+    await quiet();
+
+    // The call's lines are read in the fiscal thread and never posted there; they survive a reload of its history.
+    const before = discord.state.webhookPosts.filter((item) => item.channelId === FISCAL).length;
+    const at = Date.now() - 5000;
+    await app.orchestrator.mirrorCall([FISCAL], [
+      { at, name: "Sam", userId: OWNER, agentId: null, text: "Olga, quanto era il limite del forfettario?" },
+      { at: at + 1000, name: "Olga", userId: null, agentId: olga.id, text: "Nel thread c'è scritto 85 mila." },
+    ], { callId: "v1:42", callName: "Cora voice", transcriptId: "web-t-000000000042", startedAt: at - 60000 });
+    assert.equal(discord.state.webhookPosts.filter((item) => item.channelId === FISCAL).length, before, "nothing of the call is posted on Discord");
+    const state = app.orchestrator.state(FISCAL);
+    state.loaded = false;
+    state.loading = null;
+    state.history = [];
+    state.seen = new Set();
+    await app.orchestrator.ensureHistory(state);
+    assert.deepEqual(state.history.filter((item) => item.call).map((item) => [item.authorName, item.content, item.passive]), [
+      ["Sam", "[in chiamata «Cora voice»] Olga, quanto era il limite del forfettario?", true],
+      ["Olga", "[in chiamata «Cora voice»] Nel thread c'è scritto 85 mila.", true],
+    ], "kept from the archive after a reload");
+    discord.say({ content: "@Olga, riprendi da quello che ci siamo detti in chiamata", channel: FISCAL });
+    await waitFor(() => prompts.some((text) => /riprendi da quello che ci siamo detti/.test(text)), { what: "Olga's written turn" });
+    await quiet();
+    const turn = prompts.findLast((text) => /riprendi da quello che ci siamo detti/.test(text));
+    assert.match(turn, /\[contesto passivo\]: \[in chiamata «Cora voice»\] Olga, quanto era il limite del forfettario\?/);
+    assert.match(turn, /\[contesto passivo\]: \[in chiamata «Cora voice»\] Nel thread c'è scritto 85 mila\./);
+    await app.orchestrator.mirrorCall([FISCAL], [], { callId: "v1:42", callName: "Cora voice", transcriptId: "web-t-000000000042", startedAt: at - 60000, ended: true, endedAt: at + 60000 });
+    const closing = await waitFor(() => discord.state.webhookPosts.find((item) => item.channelId === FISCAL && /^🎙️ Fine della chiamata «Cora voice», 2 min\./.test(item.content)), { what: "the end of the call in the thread" });
+    assert.equal(closing.username, "Cora");
+    await quiet();
   });
 
   test("a thread named after an issue keeps its topic: another thread's work is stopped and sent there, a question about it passes", async () => {
@@ -5343,6 +5723,7 @@ describe("talking with the agents", () => {
   test("configured inactivity interval applies live, infinity preserves engagement and the reminder names the chosen minutes", async (t) => {
     const before = { ...app.store.settings };
     t.after(() => app.store.updateSettings(before));
+    assert.equal((await call("/api/settings", { method: "PUT", body: { conversationReleaseHours: null } })).status, 200);
     const THREAD = "1599000000000000891";
     discord.dispatch("THREAD_CREATE", { id: THREAD, guild_id: GUILD, parent_id: CHANNEL, type: 11, name: "configurable inactivity" });
     await sleep(100);
@@ -5405,6 +5786,99 @@ describe("talking with the agents", () => {
     assert.equal(reminders().length, 2);
   });
 
+  test("a conversation silent for the configured hours lets its agents go quietly, moves to history and engages again when called", async (t) => {
+    const before = { ...app.store.settings };
+    t.after(() => app.store.updateSettings(before));
+    assert.equal(app.store.settings.conversationReleaseHours, 24);
+    const panel = panelHarness({ hash: "#/settings/regia", fetch: async (path, init = {}) => {
+      const result = await call(path, { method: init.method || "GET", body: init.body ? JSON.parse(init.body) : undefined });
+      return { ok: result.status < 400, status: result.status, json: async () => result.data };
+    } });
+    await panel.run("boot()");
+    const hours = panel.app.querySelectorAll("input").find((field) => field.attributes["aria-label"] === "Ore senza messaggi");
+    const endless = panel.app.querySelectorAll("input").find((field) => field.attributes.name === "conversationReleaseUnlimited");
+    assert.ok(hours); assert.ok(endless);
+    assert.equal(Number(hours.value), 24);
+    assert.equal(String(hours.attributes.min), "1");
+    hours.value = "12";
+    hours.dispatch("change");
+    await waitFor(() => app.store.settings.conversationReleaseHours === 12 && !hours.disabled);
+    endless.checked = true;
+    endless.dispatch("change");
+    await waitFor(() => app.store.settings.conversationReleaseHours === null && !endless.disabled);
+    assert.equal(hours.disabled, true);
+    endless.checked = false;
+    endless.dispatch("change");
+    await waitFor(() => app.store.settings.conversationReleaseHours === 12 && !hours.disabled);
+    hours.value = "0";
+    hours.dispatch("change");
+    assert.equal(app.store.settings.conversationReleaseHours, 12);
+    assert.equal(Number(hours.value), 12);
+    assert.equal((await call("/api/settings", { method: "PUT", body: { conversationReleaseHours: 24, conversationIdleMinutes: null } })).status, 200);
+    for (const value of [0, -1, 1.5, "24", true, {}, Number.MAX_SAFE_INTEGER]) {
+      const refused = await call("/api/settings", { method: "PUT", body: { conversationReleaseHours: value } });
+      assert.equal(refused.status, 400, JSON.stringify(value));
+      assert.equal(app.store.settings.conversationReleaseHours, 24);
+    }
+    const THREAD = "1599000000000000893";
+    discord.dispatch("THREAD_CREATE", { id: THREAD, guild_id: GUILD, parent_id: CHANNEL, type: 11, name: "silent for a day" });
+    await sleep(100);
+    replies.set("Olga", () => ({ content: "Ci sono." }));
+    discord.say({ content: "@Olga, segui questo thread", channel: THREAD });
+    await waitFor(() => posts("Olga").length === 1);
+    await quiet();
+    const focus = app.orchestrator.engagements[THREAD];
+    assert.deepEqual(focus.ids, [olga.id]);
+    const live = async () => (await app.orchestrator.threadBoard({ usage: false })).threads.find((thread) => thread.id === THREAD);
+    assert.deepEqual((await live()).listening.map((agent) => agent.id), [olga.id]);
+    assert.equal((await live()).open, true);
+    const day = 24 * 3600000;
+    const spoken = () => discord.state.webhookPosts.filter((item) => item.channelId === THREAD).length;
+    const said = spoken();
+    await app.orchestrator.checkEngagements(focus.at + day - 1);
+    assert.equal(app.orchestrator.engagements[THREAD], focus, "less than a day of silence keeps listening");
+    const state = app.orchestrator.state(THREAD);
+    state.working = new Set([olga.id]);
+    await app.orchestrator.checkEngagements(focus.at + day);
+    assert.equal(app.orchestrator.engagements[THREAD], focus, "an agent still at work in the thread is not released");
+    state.working.clear();
+    await app.orchestrator.checkEngagements(focus.at + day);
+    assert.equal(app.orchestrator.engagements[THREAD], undefined);
+    assert.equal(app.store.value("conversationEngagements")[THREAD], undefined, "the release survives a restart");
+    assert.equal(state.focus, null);
+    assert.equal(spoken(), said, "the release posts nothing in the conversation");
+    assert.deepEqual((await live()).listening, []);
+    assert.equal((await live()).open, false, "the conversation leaves the live list for the history");
+    const answered = posts("Olga").length;
+    discord.say({ content: "messaggio senza chiamata dopo un giorno", channel: THREAD });
+    await sleep(1600);
+    await quiet();
+    assert.equal(posts("Olga").length, answered, "an unaddressed message after the release reaches nobody");
+    discord.say({ content: "@Olga ci sei ancora?", channel: THREAD });
+    await waitFor(() => posts("Olga").length === answered + 1, { what: "calling the agent engages it again" });
+    await quiet();
+    assert.deepEqual(app.orchestrator.engagements[THREAD].ids, [olga.id]);
+    assert.deepEqual((await live()).listening.map((agent) => agent.id), [olga.id]);
+    assert.equal((await call("/api/settings", { method: "PUT", body: { conversationReleaseHours: 2 } })).status, 200);
+    const renewed = app.orchestrator.engagements[THREAD];
+    await app.orchestrator.checkEngagements(renewed.at + 2 * 3600000 - 1);
+    assert.ok(app.orchestrator.engagements[THREAD], "the configured hours apply live");
+    assert.equal((await call("/api/settings", { method: "PUT", body: { conversationReleaseHours: null } })).status, 200);
+    const persisted = new Store(home);
+    assert.equal(persisted.settings.conversationReleaseHours, null);
+    persisted.close();
+    await app.orchestrator.checkEngagements(renewed.at + 1000 * day);
+    assert.deepEqual(app.orchestrator.engagements[THREAD]?.ids, [olga.id], "∞ keeps listening until an explicit dismissal");
+    assert.equal((await call("/api/settings", { method: "PUT", body: { conversationReleaseHours: 2, conversationIdleMinutes: 30 } })).status, 200);
+    const reminded = app.orchestrator.engagements[THREAD];
+    reminded.remindedAt = 0;
+    await app.orchestrator.checkEngagements(reminded.at + 31 * 60000);
+    const question = discord.state.webhookPosts.filter((item) => item.channelId === THREAD).at(-1).content;
+    assert.match(question, /finché nessuno scrive per 2 ore; dopo basta chiamarmi/, "the inactivity question says when listening ends");
+    await app.orchestrator.checkEngagements(reminded.at + 2 * 3600000);
+    assert.equal(app.orchestrator.engagements[THREAD], undefined, "an already asked question does not keep the agent listening");
+  });
+
   test("thread engagement survives silence and a fresh state; only an explicit disengagement ends it", async () => {
     const THREAD = "1599000000000000791";
     discord.dispatch("THREAD_CREATE", { id: THREAD, guild_id: GUILD, parent_id: CHANNEL, type: 11, name: "persistent listening" });
@@ -5439,6 +5913,22 @@ describe("talking with the agents", () => {
     await sleep(1600);
     await quiet();
     assert.equal(posts("Olga").length, before, "disengagement survives a fresh state");
+  });
+
+  test("a request to work in threads without speaking in their parent still reaches the named agent", async () => {
+    const request = "@Olga come ieri, controlla notifiche linear e apri nuovi thread, NON PARLARE QUI, lavora nei thread";
+    const before = posts("Olga").length;
+    let received = false;
+    departures = () => [olga.id];
+    replies.set("Olga", (body) => {
+      received = body.messages.some(({ content }) => String(content).includes(request));
+      return { content: "PASS" };
+    });
+    discord.say({ content: request });
+    await waitFor(() => Boolean(received), { what: "the new task reaches the worker" });
+    await quiet();
+    assert.ok(app.orchestrator.engagements[CHANNEL]?.ids.includes(olga.id));
+    assert.equal(posts("Olga").length, before, "the parent gets no false departure announcement");
   });
 
   test("an explicit detach ends listening before a model farewell and stays detached after restart", async () => {
@@ -5960,7 +6450,7 @@ describe("talking with the agents", () => {
     const offer = discord.state.botPosts.slice(before).find((item) => item.components);
     assert.equal(offer.channelId, CHANNEL);
     assert.match(offer.content, /\*\*Zara\*\* non è in ascolto in questo canale/);
-    assert.ok(offer.content.includes(`oppure in Ascolto nel pannello: <https://cora.example/#/agent/${zara.id}/impostazioni/ascolto>.`), "the panel link opens Listening, without a preview card");
+    assert.ok(offer.content.endsWith(`Per farlo rispondere qui il proprietario dello spazio può premere «Metti Zara in ascolto qui», oppure apri Zara nel pannello → Ascolto, seleziona #general sotto «Su Discord» e premi Salva: <https://cora.example/#/agent/${zara.id}/impostazioni/ascolto>.`), "the exact way to fix it, with the panel link to Listening, without a preview card");
     const button = offer.components[0].components[0];
     assert.equal(button.label, "Metti Zara in ascolto qui");
     assert.equal(button.custom_id, `cora:listen:${zara.id}:${asking.id}`);
@@ -6026,7 +6516,7 @@ describe("talking with the agents", () => {
     await quiet();
   });
 
-  test("a question to the owner lands where they are talking, mentions them, and their next message goes to the agent who asked", async () => {
+  test("a question to the owner lands where they are talking, mentions them, offers its answers as buttons, and the one pressed goes to the agent who asked", async () => {
     replies.set("Pino", () => ({ content: "Ci sono anch'io!" }));
     replies.set("Olga", (body) => {
       if (body.messages[body.messages.length - 1].role === "tool") return { content: "PASS" };
@@ -6038,16 +6528,86 @@ describe("talking with the agents", () => {
     await call(`/api/routines/${routine.id}/run`, { method: "POST" });
     await waitFor(() => posts("Olga").length > before, { what: "the question on Discord" });
     await quiet();
-    assert.deepEqual(posts("Olga").slice(before), [`<@${OWNER}> Cancello i file vecchi?\nRisposte: Sì · No`], "asked once, in the channel, pinging the owner");
+    assert.deepEqual(posts("Olga").slice(before), [`<@${OWNER}> Cancello i file vecchi?`], "asked once, in the channel, pinging the owner");
+    const asked = discord.state.webhookPosts.findLast((item) => item.username === "Olga");
+    assert.ok(asked.withComponents, "the webhook is told to keep the buttons");
+    assert.deepEqual(asked.components[0].components.map((button) => [button.label, button.custom_id]), [["Sì", `cora:choice:${olga.id}:0`], ["No", `cora:choice:${olga.id}:1`]]);
     const archived = app.store.recentMessages(CHANNEL, 5).find((item) => item.request);
-    assert.deepEqual([archived.content, archived.request.choices], ["Cancello i file vecchi?\nRisposte: Sì · No", ["Sì", "No"]]);
+    assert.deepEqual([archived.content, archived.request.choices], ["Cancello i file vecchi?", ["Sì", "No"]]);
     assert.ok(!(await call("/api/state")).data.requests.some((item) => item.agentId === olga.id), "a Discord question is not left pending on the panel");
 
-    discord.say({ content: "Sì" });
-    await waitFor(() => posts("Olga").includes("Perfetto, cancello."), { what: "Olga acting on the answer" });
+    const press = (user, name, index) => discord.dispatch("INTERACTION_CREATE", { id: String(BigInt(Date.now()) * 1000n + BigInt(index)), token: `choice${user}`, type: 3, channel_id: CHANNEL, guild_id: GUILD, member: { user: { id: user, username: name } }, message: { content: asked.content, components: asked.components }, data: { custom_id: `cora:choice:${olga.id}:${index}` } });
+    press(STRANGER, "Sara", 1);
+    const refused = await waitFor(() => discord.state.interactionAnswers.find((answer) => answer.token === `choice${STRANGER}`), { what: "a stranger refused" });
+    assert.equal(refused.type, 4, "a stranger cannot answer for the owner");
+    press(OWNER, "Sam", 0);
+    await waitFor(() => posts("Olga").includes("Perfetto, cancello."), { what: "Olga acting on the pressed answer" });
+    const chosen = discord.state.interactionAnswers.find((answer) => answer.token === `choice${OWNER}`);
+    assert.deepEqual([chosen.type, chosen.data.content, chosen.data.components], [7, `<@${OWNER}> Cancello i file vecchi?\n→ **Sì** (Sam)`, []], "the buttons give way to the answer chosen");
     await quiet();
     assert.ok(!posts("Pino").includes("Ci sono anch'io!"), "the answer goes to the agent who asked, not to the chattiest one");
     await call(`/api/routines/${routine.id}`, { method: "DELETE" });
+  });
+
+  test("a question with choices shows in the native app, the answer pressed there reaches the agent, and the Discord question shows it in place of its buttons", async () => {
+    app.orchestrator.requestsByAgent.delete(olga.id);
+    replies.set("Olga", (body) => ({ content: lastChatLine(body).endsWith(": Rimando") ? "Va bene, rimando." : "Ok." }));
+    const pairing = (await call("/api/app/pairings", { method: "POST", body: {} })).data;
+    const exchanged = await fetch(base + "/app/v1/session", { method: "POST", headers: { "Content-Type": "application/json", "X-Cora": "1" }, body: JSON.stringify({ code: new URL(pairing.link).searchParams.get("code"), name: "iPhone", platform: "iOS 26" }) });
+    const { token } = await exchanged.json();
+    const fromApp = async (path, body) => {
+      const response = await fetch(base + path, { method: body ? "POST" : "GET", headers: { Authorization: `Bearer ${token}`, ...(body ? { "Content-Type": "application/json", "X-Cora": "1" } : {}) }, ...(body ? { body: JSON.stringify(body) } : {}) });
+      return { status: response.status, data: await response.json() };
+    };
+    await app.orchestrator.askOwner(app.store.agent(olga.id), { question: "Pubblico adesso?", choices: ["Pubblica", "Rimando"] }, { channelId: CHANNEL });
+    const request = (await fromApp("/app/v1/snapshot")).data.requests.find((item) => item.agentId === olga.id);
+    assert.deepEqual([request.question, request.choices, request.channelId, request.agentName], ["Pubblico adesso?", ["Pubblica", "Rimando"], CHANNEL, "Olga"]);
+    assert.equal((await fromApp(`/app/v1/choices/${request.id}`, { index: 7 })).status, 400, "only one of the answers offered");
+    assert.equal((await fromApp("/app/v1/choices/ch_000000000000", { index: 0 })).status, 404);
+    const answered = await fromApp(`/app/v1/choices/${request.id}`, { index: 1 });
+    assert.deepEqual([answered.status, answered.data.answer], [200, "Rimando"]);
+    await waitFor(() => posts("Olga").includes("Va bene, rimando."), { what: "Olga acting on the answer from the app" });
+    const edit = discord.state.messageEdits.at(-1);
+    assert.match(edit.content, new RegExp(`^<@${OWNER}> Pubblico adesso\\?\\n→ \\*\\*Rimando\\*\\* \\(.+\\)$`), "the question in the chat shows the answer chosen");
+    assert.deepEqual([edit.components, edit.webhookId, edit.authorized], [[], "500000000000000001", false], "its buttons go, through the webhook that posted it");
+    assert.ok(!(await fromApp("/app/v1/snapshot")).data.requests.some((item) => item.id === request.id), "answered, it leaves the app");
+    const again = await fromApp(`/app/v1/choices/${request.id}`, { index: 0 });
+    assert.deepEqual([again.status, again.data.error], [409, "Già risposta: Rimando"]);
+    await quiet();
+
+    app.orchestrator.requestsByAgent.delete(olga.id);
+    await app.orchestrator.askOwner(app.store.agent(olga.id), { question: "E la newsletter?", choices: ["Sì", "No"] }, { channelId: CHANNEL });
+    const second = app.orchestrator.choices.open().find((item) => item.agentId === olga.id);
+    const asked = discord.state.webhookPosts.findLast((item) => item.username === "Olga");
+    discord.dispatch("INTERACTION_CREATE", { id: String(BigInt(Date.now()) * 1000n + 9n), token: "choice-app", type: 3, channel_id: CHANNEL, guild_id: GUILD, member: { user: { id: OWNER, username: "Sam" } }, message: { id: second.ref.messageId, content: asked.content, components: asked.components }, data: { custom_id: `cora:choice:${olga.id}:1` } });
+    await waitFor(() => app.orchestrator.choices.get(second.id).status === "answered", { what: "the Discord press closing the question" });
+    assert.deepEqual([app.orchestrator.choices.get(second.id).answer, app.orchestrator.choices.get(second.id).via], ["No", "discord"]);
+    assert.ok(!(await fromApp("/app/v1/snapshot")).data.requests.some((item) => item.id === second.id), "pressed on Discord, it leaves the app too");
+    await quiet();
+
+    // Cora restarts between the question and the answer: the answer written in the chat still closes it.
+    app.orchestrator.requestsByAgent.delete(olga.id);
+    await app.orchestrator.askOwner(app.store.agent(olga.id), { question: "Rifaccio la copertina?", choices: ["Sì", "No"] }, { channelId: CHANNEL });
+    const third = app.orchestrator.choices.open().find((item) => item.agentId === olga.id);
+    app.orchestrator.state(CHANNEL).request = null;
+    discord.say({ content: "No, lasciala com'è" });
+    await waitFor(() => app.orchestrator.choices.get(third.id).status === "answered", { what: "the written answer closing the question after a restart" });
+    assert.deepEqual([app.orchestrator.choices.get(third.id).answer, app.orchestrator.choices.get(third.id).via], ["No, lasciala com'è", "text"]);
+    assert.ok(!(await fromApp("/app/v1/snapshot")).data.requests.some((item) => item.id === third.id), "answered in the chat, it leaves the app");
+    await quiet();
+
+    // Set aside in the app: it leaves every app, the agent hears nothing and the question cannot be answered there any more.
+    app.orchestrator.requestsByAgent.delete(olga.id);
+    await app.orchestrator.askOwner(app.store.agent(olga.id), { question: "Archivio le bozze?", choices: ["Sì", "No"] }, { channelId: CHANNEL });
+    const fourth = (await fromApp("/app/v1/snapshot")).data.requests.find((item) => item.agentId === olga.id && item.question === "Archivio le bozze?");
+    const heard = posts("Olga").length;
+    const dismissed = await fromApp(`/app/v1/choices/${fourth.id}/dismiss`, {});
+    assert.deepEqual([dismissed.status, dismissed.data.status], [200, "dismissed"]);
+    assert.ok(!(await fromApp("/app/v1/snapshot")).data.requests.some((item) => item.id === fourth.id), "dismissed, it leaves the app");
+    assert.equal((await fromApp(`/app/v1/choices/${fourth.id}/dismiss`, {})).status, 409, "only once");
+    assert.equal((await fromApp(`/app/v1/choices/${fourth.id}`, { index: 0 })).status, 409, "and it cannot be answered from the app any more");
+    await quiet();
+    assert.equal(posts("Olga").length, heard, "the agent was not called");
   });
 
   test("Cora harness: a task goes past the old 14 steps, an agent that announces work is sent back to it, and the end is confirmed before posting", async () => {
@@ -6579,6 +7139,37 @@ describe("talking with the agents", () => {
     assert.ok(!posts("Olga").some((text) => text.includes("salvato in /home/agent")), "the false claim is not posted");
   });
 
+  test("Cora harness: a reply in another language than the message is rewritten once in the message's language", async () => {
+    const nudges = [];
+    replies.set("Olga", (body) => {
+      const last = body.messages[body.messages.length - 1];
+      if (last.role === "user" && String(last.content).startsWith("[Cora] Hai risposto in una lingua diversa")) {
+        nudges.push(last.content);
+        return { content: "Here is the updated page: the price is now on every button and the link goes to the shop." };
+      }
+      return { content: "Ecco la pagina aggiornata: il prezzo è ora su tutti i pulsanti e il link porta al negozio." };
+    });
+    discord.say({ content: "@Olga, put the price and the shop link in the page and send it to me again" });
+    await waitFor(() => posts("Olga").some((text) => text.startsWith("Here is the updated page")), { what: "Olga answering in English" });
+    await quiet();
+    assert.equal(nudges.length, 1, "asked once");
+    assert.match(nudges[0], /in questa lingua: English\.$/);
+    assert.ok(!posts("Olga").some((text) => text.startsWith("Ecco la pagina")), "the reply in the wrong language is not posted");
+  });
+
+  test("Cora harness: a reply in the message's language goes out as it is", async () => {
+    const nudges = [];
+    replies.set("Olga", (body) => {
+      const last = body.messages[body.messages.length - 1];
+      if (last.role === "user" && String(last.content).startsWith("[Cora] Hai risposto in una lingua diversa")) nudges.push(last.content);
+      return { content: "Ecco la pagina aggiornata: il prezzo è ora su tutti i pulsanti e il link porta al negozio." };
+    });
+    discord.say({ content: "@Olga, metti il prezzo e il link del negozio nella pagina e mandamela di nuovo" });
+    await waitFor(() => posts("Olga").some((text) => text.startsWith("Ecco la pagina")), { what: "Olga answering in Italian" });
+    await quiet();
+    assert.equal(nudges.length, 0);
+  });
+
   test("Cora harness: an agent that answers with say and then only notes the message went out posts the answer once", async () => {
     let receipt = "", step = 0;
     replies.set("Olga", (body) => {
@@ -6622,7 +7213,7 @@ describe("talking with the agents", () => {
     assert.match(run.hermesConfig, /api_key: "\$\{CORA_ENDPOINT_KEY\}"/, "the file names the key, it does not hold it");
     assert.ok(!run.hermesConfig.includes("sk-orca-test"), "the key value never lands in Hermes' config");
     assert.equal(run.endpointKey, "set", "the run itself is handed the key");
-    assert.match(run.hermesHome, /-orcarouter-[a-f0-9]{12}$/, "a router's turns keep their own Hermes home, so parallel turns never rewrite each other's config");
+    assert.match(run.hermesHome, /-orcarouter-[a-f0-9]{12}\/turns\/[0-9a-z]+-[a-f0-9]{12}$/, "a router's turns keep their own Hermes home, so parallel turns never rewrite each other's config");
   });
 
   test("when a provider refuses Hermes and Hermes still exits 0, the refusal is a failed turn and never the agent's words", async (t) => {
@@ -6637,6 +7228,20 @@ describe("talking with the agents", () => {
       "the provider's refusal only appears as Cora's failure notice, never as the agent's own words");
     const trace = (await call(`/api/agents/${olga.id}/traces`)).data.find((item) => item.status === "error");
     assert.match(trace.error, /Billing or credits exhausted/);
+  });
+
+  test("when the Hermes runtime prints only its bootstrap, the reported failure is the provider's reason", async (t) => {
+    await call("/api/state");
+    assert.equal((await call(`/api/agents/${olga.id}`, { method: "PUT", body: { model: "hermes/test-model" } })).status, 200);
+    t.after(() => call(`/api/agents/${olga.id}`, { method: "PUT", body: { model: "ollama/test-model" } }));
+    cli.set({ reply: "Mai detto.", hermesBroken: "HTTP 429: you have reached your monthly usage limit" });
+    discord.say({ content: "@Olga, come va?" });
+    await waitFor(() => posts("Olga").some((text) => text.includes("non riesco a rispondere")), { what: "Olga reporting the failure" });
+    await quiet();
+    assert.ok(!posts("Olga").some((text) => /Installing Python dependencies/i.test(text)), "the bootstrap is never posted as the agent's own words");
+    const trace = (await call(`/api/agents/${olga.id}/traces`)).data.find((item) => item.status === "error");
+    assert.match(trace.error, /429/);
+    assert.doesNotMatch(trace.error, /runtime failed to start/);
   });
 
   test("when Hermes answers that the model gave it no content, the agent fails openly instead of saying that banner", async (t) => {
@@ -6849,6 +7454,120 @@ describe("shared listening", () => {
     await waitFor(() => fake.state.botPosts.some((item) => item.channelId === SHARED && item.content === "Leggo io il documento nel mio canale."), { what: "only the agent able to read the listener's channel responding" });
     assert.equal(unexpected, 0, "the main listener's access never admits an absent colleague");
     assert.ok(!fake.state.webhookPosts.some((item) => item.channelId === SHARED && item.username === "Vale"));
+  });
+  test("called in a private channel it does not listen to, the agent says so itself with its own bot, with the exact way to fix it, and its button and the panel both put it there", async (t) => {
+    const fake = await fakeDiscord();
+    const PIA = "600000000000000035";
+    const VALE = "600000000000000036";
+    fake.state.botUsers.set("pia-token", { id: PIA, username: "Pia", appFlags: 1 << 19 });
+    fake.state.botUsers.set("vale-token", { id: VALE, username: "Vale", appFlags: 1 << 19 });
+    const PRIVATE = "1599000000000000905";
+    // Only Vale's bot is in it: the listener (Pia, the main bot here) can neither read nor write there.
+    fake.state.privateTo.set(PRIVATE, "vale-token");
+    fake.state.deniedPosts.set(PRIVATE, new Set(["pia-token"]));
+    const otherHome = tempHome();
+    const seed = new Store(otherHome);
+    seed.updateSettings({ guildIds: [GUILD], ownerIds: [OWNER] });
+    seed.createAgent({ name: "Pia", model: "ollama/test-model", chattiness: 0, tools: false });
+    const vale = seed.createAgent({ name: "Vale", model: "ollama/test-model", chattiness: 1, tools: false, channelIds: [CHANNEL], ownerId: `discord:${STRANGER}` });
+    seed.close();
+    const other = startCora({
+      home: otherHome, host: "127.0.0.1", port: 0, adminPassword: "x", sessionKey: "y", insecureCookies: true,
+      discordToken: "", discordApi: fake.url, telegramApi: telegram.url, telegramPollTimeout: 1, ollamaUrl: ollama.url, ollamaKey: "k",
+      claudeBin: cli.claude, codexBin: cli.codex, codexModelsFile: cli.models, ownerInstructions: join(home, "owner-AGENTS.md"),
+      botTokenFor: (name) => ({ CORA_BOT_PIA: "pia-token", CORA_BOT_VALE: "vale-token" })[name] || "",
+      storeSecret: async () => {}, docker: docker.path, schedulerTickMs: 3600000, startBoxes: false,
+    });
+    t.after(async () => { await other.stop(); await fake.close(); });
+    await other.ready;
+    other.orchestrator.instanceUrl = "https://cora.example";
+    await waitFor(() => other.discord.user?.id === PIA, { what: "Pia listening as the main bot" });
+    await waitFor(() => other.bots.client(vale.id)?.intents === LISTENING_INTENTS, { what: "Vale's bot listening" });
+    fake.dispatchTo(VALE, "CHANNEL_CREATE", { id: PRIVATE, name: "good-apple", guild_id: GUILD, type: 0, position: 9 });
+    await waitFor(() => other.bots.client(vale.id).channelInfo(PRIVATE)?.name === "good-apple", { what: "the private channel known to Vale's bot" });
+
+    // The panel offers the private channel in Vale's Listening, although Cora's own bot cannot see it.
+    const root = `http://127.0.0.1:${other.server.address().port}`;
+    const login = await fetch(`${root}/api/login`, { method: "POST", headers: { "X-Cora": "1", "Content-Type": "application/json" }, body: JSON.stringify({ password: "x" }) });
+    const session = login.headers.get("set-cookie").split(";")[0];
+    const state = await (await fetch(`${root}/api/state`, { headers: { Cookie: session } })).json();
+    assert.ok(!state.channels.some((channel) => channel.id === PRIVATE), "Cora's bot does not list it");
+    const listed = state.agents.find((agent) => agent.id === vale.id);
+    assert.deepEqual(listed.ownChannels.filter((channel) => channel.id === PRIVATE), [{ id: PRIVATE, name: "good-apple", kind: "discord", guildName: "testworld", thread: false }]);
+
+    let answered = 0;
+    replies.set("Vale", () => { answered += 1; return { content: "Ora ti sento, eccomi." }; });
+    const asking = fake.sayTo({ botUserId: VALE, channel: PRIVATE, author: STRANGER, username: "Sara", content: "@Vale are you there?" });
+    const offer = await waitFor(() => fake.state.botPosts.find((item) => item.channelId === PRIVATE && item.components), { what: "Vale's own notice" });
+    assert.equal(offer.token, "vale-token", "the agent called answers, with its own bot");
+    assert.equal(offer.content, `Non sono in ascolto in #good-apple: rispondo in #general. Per farmi rispondere qui il proprietario dello spazio o Sara può premere «Metti Vale in ascolto qui», oppure apri Vale nel pannello → Ascolto, seleziona #good-apple sotto «Su Discord» e premi Salva: <https://cora.example/#/agent/${vale.id}/impostazioni/ascolto>.`);
+    assert.equal(offer.components[0].components[0].custom_id, `cora:listen:${vale.id}:${asking.id}`);
+    assert.ok(!fake.state.botPosts.some((item) => item.channelId === PRIVATE && item.token === "pia-token"), "Cora's bot does not try to speak where it cannot");
+    assert.equal(answered, 0);
+
+    // Pressed by the person the agent belongs to, on Vale's own message: it comes back on Vale's connection.
+    const press = (user, name) => fake.dispatchTo(VALE, "INTERACTION_CREATE", { id: String(Date.now()), token: `tok${user}`, type: 3, channel_id: PRIVATE, guild_id: GUILD, member: { user: { id: user, username: name } }, data: { custom_id: `cora:listen:${vale.id}:${asking.id}` } });
+    press("600000000000000099", "Mallory");
+    await waitFor(() => fake.state.interactionAnswers.some((answer) => answer.token === "tok600000000000000099"), { what: "the refusal" });
+    assert.deepEqual(other.store.agent(vale.id).channelIds, [CHANNEL], "a stranger cannot");
+    press(STRANGER, "Sara");
+    await waitFor(() => fake.state.botPosts.some((item) => item.channelId === PRIVATE && item.content === "Ora ti sento, eccomi."), { what: "Vale answering what called her" });
+    const done = fake.state.interactionAnswers.find((answer) => answer.token === `tok${STRANGER}`);
+    assert.equal(done.type, 7);
+    assert.match(done.data.content, /Vale\*\* ora è in ascolto qui/);
+    assert.deepEqual(other.store.agent(vale.id).channelIds, [CHANNEL, PRIVATE]);
+    assert.equal(fake.state.botPosts.find((item) => item.content === "Ora ti sento, eccomi.").token, "vale-token");
+  });
+  test("called in a private channel by someone without permission, the agent answers itself with its own bot, says who it works for and tells that person in private, without repeating", async (t) => {
+    const fake = await fakeDiscord();
+    const PIA = "600000000000000037";
+    const VALE = "600000000000000038";
+    const MALLORY = "600000000000000098";
+    fake.state.botUsers.set("pia-token", { id: PIA, username: "Pia", appFlags: 1 << 19 });
+    fake.state.botUsers.set("vale-token", { id: VALE, username: "Vale", appFlags: 1 << 19 });
+    const PRIVATE = "1599000000000000906";
+    fake.state.privateTo.set(PRIVATE, "vale-token");
+    fake.state.deniedPosts.set(PRIVATE, new Set(["pia-token"]));
+    const otherHome = tempHome();
+    const seed = new Store(otherHome);
+    seed.updateSettings({ guildIds: [GUILD], ownerIds: [OWNER] });
+    seed.createAgent({ name: "Pia", model: "ollama/test-model", chattiness: 0, tools: false });
+    // Listening everywhere its bot is, private channel included; it belongs to Sara.
+    const vale = seed.createAgent({ name: "Vale", model: "ollama/test-model", chattiness: 1, tools: false, channelIds: [], ownerId: `discord:${STRANGER}` });
+    seed.close();
+    const other = startCora({
+      home: otherHome, host: "127.0.0.1", port: 0, adminPassword: "x", sessionKey: "y", insecureCookies: true, ownerMemory: true,
+      discordToken: "", discordApi: fake.url, telegramApi: telegram.url, telegramPollTimeout: 1, ollamaUrl: ollama.url, ollamaKey: "k",
+      claudeBin: cli.claude, codexBin: cli.codex, codexModelsFile: cli.models, ownerInstructions: join(home, "owner-AGENTS.md"),
+      botTokenFor: (name) => ({ CORA_BOT_PIA: "pia-token", CORA_BOT_VALE: "vale-token" })[name] || "",
+      storeSecret: async () => {}, docker: docker.path, schedulerTickMs: 3600000, startBoxes: false,
+    });
+    t.after(async () => { await other.stop(); await fake.close(); });
+    await other.ready;
+    other.orchestrator.instanceUrl = "https://cora.example";
+    other.store.agentOwner = (agent) => agent.id === vale.id ? { name: "Sara" } : null;
+    await waitFor(() => other.discord.user?.id === PIA, { what: "Pia listening as the main bot" });
+    await waitFor(() => other.bots.client(vale.id)?.intents === LISTENING_INTENTS, { what: "Vale's bot listening" });
+    fake.dispatchTo(VALE, "CHANNEL_CREATE", { id: PRIVATE, name: "good-apple", guild_id: GUILD, type: 0, position: 9 });
+    await waitFor(() => other.bots.client(vale.id).channelInfo(PRIVATE)?.name === "good-apple", { what: "the private channel known to Vale's bot" });
+    assert.ok(other.orchestrator.agentsFor(PRIVATE).some((agent) => agent.id === vale.id), "Vale listens in good-apple");
+
+    let answered = 0;
+    replies.set("Vale", () => { answered += 1; return { content: "NOT_ALLOWED_REPLY" }; });
+    fake.sayTo({ botUserId: VALE, channel: PRIVATE, author: MALLORY, username: "Mallory", content: "@Vale ci sei?" });
+    const notice = await waitFor(() => fake.state.botPosts.find((item) => item.channelId === PRIVATE && /non posso risponderti/.test(item.content)), { what: "Vale's own permission notice" });
+    assert.equal(notice.token, "vale-token", "the agent answers with its own bot");
+    assert.equal(notice.content, `Scusa Mallory, non posso risponderti: lavoro solo per Sara e per chi ha il suo permesso. Te lo può dare Sara in Autorizzazioni nel pannello: <https://cora.example/#/agent/${vale.id}/impostazioni/autorizzazioni>.`);
+    assert.ok(!fake.state.botPosts.some((item) => item.channelId === PRIVATE && item.token === "pia-token"), "Cora's bot does not try to speak where it cannot");
+    const told = await waitFor(() => fake.state.botPosts.find((item) => item.channelId === fake.state.dms?.get(STRANGER)), { what: "Sara told in private" });
+    assert.equal(told.token, "vale-token", "the agent tells the person it belongs to, from its own bot");
+    assert.equal(told.content, `Mallory ha provato a parlarmi in #good-apple, ma non ha il permesso di farmi lavorare e non ho risposto. Puoi darglielo in Autorizzazioni nel pannello: <https://cora.example/#/agent/${vale.id}/impostazioni/autorizzazioni>.`);
+
+    const count = fake.state.botPosts.length;
+    fake.sayTo({ botUserId: VALE, channel: PRIVATE, author: MALLORY, username: "Mallory", content: "@Vale allora?" });
+    await sleep(300);
+    assert.equal(fake.state.botPosts.slice(count).filter((item) => /non posso risponderti|ha provato a parlarmi/.test(item.content)).length, 0, "once per person every 30 minutes, in the channel and in private");
+    assert.equal(answered, 0, "Vale did not take Mallory's messages");
   });
   test("a thread only an agent's bot can see is still a thread: nobody called, nobody answers, a bot naming the agent in passing calls nobody, and its people get real tags", async (t) => {
     const fake = await fakeDiscord();
@@ -7128,6 +7847,269 @@ describe("harness recovery", () => {
   });
 });
 
+test("thread plans run sequentially and link reasoning to each checklist item", async (t) => {
+  const network = await fakeDiscord();
+  const f = await knowledgeWorld({ discordToken: "fixture-discord-plans", discordApi: network.url });
+  t.after(async () => { await f.close(); await network.close(); });
+  f.app.store.updateSettings({ transport: "discord", transports: ["discord"], guildIds: [GUILD], ownerIds: [OWNER] });
+  const agent = f.app.store.createAgent({ name: "Planner", model: "ollama/test-model", tools: false, brainOwnerId: f.alice.user.id, ownerId: "discord:" + OWNER, channelIds: [CHANNEL], chattiness: 0 });
+  await waitFor(() => f.app.discord.state === "ready");
+  const thread = { id: "800000000000000061", type: 11, parent_id: CHANNEL, guild_id: GUILD, name: "Plan lifecycle QA", thread_metadata: { archived: false } };
+  network.state.threads.set(thread.id, thread);
+  network.dispatch("THREAD_CREATE", thread);
+  await waitFor(() => f.app.channels.list().some((channel) => channel.id === thread.id));
+  const tool = (name, args, thinking) => ({ thinking, tool_calls: [{ function: { name, arguments: args } }] });
+  const observations = [];
+  f.state.answer = (body) => {
+    if (!body.tools?.length) return { content: JSON.stringify({ leave: [] }) };
+    observations.push(body);
+    const plan = f.app.store.plans.list(thread.id, [agent.id])[0];
+    const prompt = body.messages.map((message) => message.content).join("\n");
+    if (!plan) return tool("thread_plan_create", { name: "Release checks", items: ["Verify the build", "Check the receipt"] });
+    if (plan.status === "completed") return { content: "PLAN_EXECUTED_OK" };
+    if (!prompt.includes("Riprendi dal passo " + plan.next)) return { content: "Verdict still pending." };
+    return tool("thread_plan_advance", { id: plan.id, revision: plan.revision, step: plan.next }, "REASONING_FOR_STEP_" + plan.next);
+  };
+  network.say({ content: "@Planner, il progetto usa Linear. Fammi un piano e fai i due controlli di rilascio.", channel: thread.id });
+  await waitFor(() => network.state.webhookPosts.some((post) => post.channelId === thread.id && post.content === "PLAN_EXECUTED_OK"));
+  const firstTurn = observations[0];
+  const system = firstTurn.messages.find((message) => message.role === "system")?.content ?? "";
+  assert.match(system, /«fammi un piano»\), crea o aggiorna prima la checklist in Piani di Cora, in questa conversazione \(thread o canale\), anche se il progetto usa Linear\./);
+  assert.deepEqual(firstTurn.tools.map(({ function: tool }) => tool.name).filter((name) => name.startsWith("thread_plan_")).sort(),
+    ["thread_plan_advance", "thread_plan_close", "thread_plan_create", "thread_plan_list", "thread_plan_resume", "thread_plan_update"]);
+  assert.ok(!observations[0].tools.some(({ function: tool }) => tool.name === "shell"));
+  const path = "/api/threads/" + thread.id;
+  const view = (await f.request(f.alice, path)).data;
+  const [plan] = view.plans;
+  assert.equal(plan.status, "completed");
+  assert.equal(plan.done, 2);
+  assert.deepEqual(view.traces[0].planTasks.map(({ taskId }) => taskId), plan.items.map(({ id }) => id));
+  for (const [index, task] of plan.items.entries()) {
+    const address = path + "/plans/" + plan.id + "/tasks/" + task.id;
+    const { status, data } = await f.request(f.alice, address);
+    assert.equal(status, 200);
+    const evidence = data.events.map(({ step }) => step.text).filter(Boolean);
+    assert.ok(evidence.includes("REASONING_FOR_STEP_" + (index + 1)));
+    assert.ok(!evidence.includes("REASONING_FOR_STEP_" + (2 - index)));
+    assert.equal((await f.request(f.bob, address)).status, 404);
+  }
+});
+
+test("plans work in a plain channel too: the turn gets the plan tools and the panel shows the plan", async (t) => {
+  const network = await fakeDiscord();
+  const f = await knowledgeWorld({ discordToken: "fixture-discord-channel-plans", discordApi: network.url });
+  t.after(async () => { await f.close(); await network.close(); });
+  f.app.store.updateSettings({ transport: "discord", transports: ["discord"], guildIds: [GUILD], ownerIds: [OWNER] });
+  const agent = f.app.store.createAgent({ name: "ChannelPlanner", model: "ollama/test-model", tools: false, brainOwnerId: f.alice.user.id, ownerId: "discord:" + OWNER, channelIds: [CHANNEL], chattiness: 0 });
+  await waitFor(() => f.app.discord.state === "ready");
+  const observations = [];
+  f.state.answer = (body) => {
+    if (!body.tools?.length) return { content: JSON.stringify({ leave: [] }) };
+    observations.push(body);
+    const plan = f.app.store.plans.list(CHANNEL, [agent.id])[0];
+    if (!plan) return { tool_calls: [{ function: { name: "thread_plan_create", arguments: { name: "Channel checks", items: ["Verify the channel plan"] } } }] };
+    if (plan.status === "completed") return { content: "CHANNEL_PLAN_OK" };
+    return { tool_calls: [{ function: { name: "thread_plan_advance", arguments: { id: plan.id, revision: plan.revision, step: 1 } } }] };
+  };
+  network.say({ content: "@ChannelPlanner, fammi un piano qui nel canale.", channel: CHANNEL });
+  await waitFor(() => network.state.webhookPosts.some((post) => post.channelId === CHANNEL && post.content === "CHANNEL_PLAN_OK"));
+  const system = observations[0].messages.find((message) => message.role === "system")?.content ?? "";
+  assert.match(system, /checklist in Piani di Cora, in questa conversazione \(thread o canale\)/);
+  assert.deepEqual(observations[0].tools.map(({ function: tool }) => tool.name).filter((name) => name.startsWith("thread_plan_")).sort(),
+    ["thread_plan_advance", "thread_plan_close", "thread_plan_create", "thread_plan_list", "thread_plan_resume", "thread_plan_update"]);
+  const view = (await f.request(f.alice, "/api/threads/" + CHANNEL)).data;
+  assert.equal(view.thread.thread, false);
+  assert.equal(view.plans.length, 1);
+  assert.equal(view.plans[0].status, "completed");
+  assert.equal(view.plans[0].name, "Channel checks");
+});
+
+test("thread plans let a panel owner create and close while other agents and threads stay isolated", async (t) => {
+  const network = await fakeDiscord();
+  const f = await knowledgeWorld({ discordToken: "fixture-discord-plan-panel", discordApi: network.url });
+  t.after(async () => { await f.close(); await network.close(); });
+  f.app.store.updateSettings({ transport: "discord", transports: ["discord"], guildIds: [GUILD], ownerIds: [OWNER] });
+  const agent = f.app.store.createAgent({ name: "PlanOwner", model: "ollama/test-model", tools: false, brainOwnerId: f.alice.user.id, ownerId: "discord:" + OWNER, channelIds: [CHANNEL], chattiness: 0 });
+  const other = f.app.store.createAgent({ name: "PlanGuest", model: "ollama/test-model", tools: false, brainOwnerId: f.bob.user.id, channelIds: [CHANNEL], chattiness: 0 });
+  await waitFor(() => f.app.discord.state === "ready");
+  const threadIds = ["800000000000000062", "800000000000000063"];
+  for (const id of threadIds) {
+    const thread = { id, type: 11, parent_id: CHANNEL, guild_id: GUILD, name: "Plan access QA", thread_metadata: { archived: false } };
+    network.state.threads.set(id, thread);
+    network.dispatch("THREAD_CREATE", thread);
+    for (const writer of [agent, other]) {
+      const session = f.app.orchestrator.sessions.begin({ agentId: writer.id, channelId: id, kind: "chat" });
+      f.app.orchestrator.sessions.finish(session);
+    }
+  }
+  await waitFor(() => threadIds.every((id) => f.app.channels.list().some((channel) => channel.id === id)));
+  const [path, elsewhere] = threadIds.map((id) => "/api/threads/" + id);
+  const create = (actor, agentId) => f.request(actor, path + "/plans", { method: "POST", body: { agentId, name: "Private release plan", items: ["Check signed package"] } });
+  assert.equal((await create(f.bob, agent.id)).status, 403);
+  const outcomes = await Promise.all([create(f.alice, agent.id), create(f.alice, agent.id)]);
+  assert.deepEqual(outcomes.map(({ status }) => status).sort(), [201, 409]);
+  const plan = outcomes.find(({ status }) => status === 201).data;
+  assert.deepEqual((await f.request(f.alice, path)).data.planAgents, []);
+  const guestView = (await f.request(f.bob, path)).data;
+  assert.deepEqual(guestView.plans, []);
+  assert.deepEqual(guestView.planAgents, [{ id: other.id, name: other.name }]);
+  const second = await create(f.bob, other.id);
+  assert.equal(second.status, 201);
+  assert.deepEqual((await f.request(f.bob, path)).data.plans.map(({ id }) => id), [second.data.id]);
+  assert.deepEqual((await f.request(f.alice, path)).data.plans.map(({ id }) => id), [plan.id]);
+  assert.deepEqual((await f.request(f.alice, elsewhere)).data.plans, []);
+  const close = (actor, route, revision = plan.revision) => f.request(actor, route + "/plans/" + plan.id + "/close", { method: "POST", body: { revision } });
+  assert.equal((await close(f.bob, path)).status, 404);
+  assert.equal((await close(f.alice, elsewhere)).status, 404);
+  assert.equal((await close(f.alice, path, 0)).status, 409);
+
+  const requests = [];
+  let authorized = false, aboutToAdvance = false;
+  const resume = Promise.withResolvers();
+  f.state.answer = async (body) => {
+    if (!body.tools?.length) return { content: JSON.stringify({ leave: [] }) };
+    requests.push(body);
+    if (!authorized) return { content: "PLAN_PERMISSION_CHECK" };
+    if (body.messages.some((message) => message.role === "tool")) {
+      aboutToAdvance = true;
+      await resume.promise;
+      return { tool_calls: [{ function: { name: "thread_plan_advance", arguments: { id: plan.id, revision: plan.revision, step: 1 } } }] };
+    }
+    return { tool_calls: [{ function: { name: "thread_plan_resume", arguments: { id: plan.id, revision: plan.revision } } }] };
+  };
+  const outsider = { id: "outsider", kind: "human", authorName: "Outsider", authorId: STRANGER, content: "Read the plan.", at: Date.now(), addressed: [agent.id] };
+  const denied = await f.app.brain.chatTurn({ agent, history: [outsider], channel: f.app.orchestrator.turnChannel(threadIds[0]), forced: true, computer: false, replyTo: outsider });
+  assert.equal(denied.text, "PLAN_PERMISSION_CHECK");
+  assert.ok(!requests[0].tools.some(({ function: tool }) => tool.name === "thread_plan_resume"));
+  assert.doesNotMatch(JSON.stringify(requests[0].messages), /Private release plan|Check signed package/);
+  authorized = true;
+  network.say({ content: "@PlanOwner, resume the open plan and report its state.", channel: threadIds[0] });
+  try {
+    await waitFor(() => aboutToAdvance);
+    assert.ok(requests.some((body) => body.messages.some((message) => message.content?.includes("[Piano del thread]") && message.content.includes("Check signed package"))));
+    assert.equal((await close(f.alice, path)).status, 200);
+  } finally { resume.resolve(); }
+  await waitFor(() => network.state.webhookPosts.some((post) => post.content === "Il piano è stato chiuso dal pannello."));
+  const ended = (await f.request(f.alice, path)).data.plans[0];
+  assert.equal(ended.status, "closed");
+  assert.equal(ended.done, 0);
+  assert.equal(ended.tasksWithReasoning.length, 1);
+  const secondView = (await f.request(f.bob, path)).data;
+  assert.equal(secondView.plans[0].id, second.data.id);
+  assert.equal(secondView.plans[0].status, "active");
+  assert.equal(secondView.plans[0].revision, second.data.revision);
+});
+
+test("thread plans let agents link shared prerequisites without exposing another owner's plan", async (t) => {
+  const f = await knowledgeWorld();
+  t.after(f.close);
+  const agent = f.app.store.createAgent({ name: "Builder", brainOwnerId: f.alice.user.id });
+  const peer = f.app.store.createAgent({ name: "Tester", brainOwnerId: f.alice.user.id });
+  const foreign = f.app.store.createAgent({ name: "Foreign", brainOwnerId: f.bob.user.id });
+  const channelId = "800000000000000065";
+  const call = (actor, name, args = {}) => executeTool({ name: "thread_plan_" + name, args },
+    { agent: actor, channelId, canManagePlan: true, store: f.app.store });
+  const create = async (actor, args) => JSON.parse((await call(actor, "create", args)).text);
+  const source = await create(agent, { name: "Source", items: ["Publish test data"] });
+  const hidden = await create(foreign, { name: "Private plan", items: ["Private item"] });
+  const shared = JSON.parse((await call(peer, "list", { include_peers: true })).text);
+  assert.deepEqual(shared.map(({ id }) => id), [source.id]);
+  const denied = await call(peer, "create", { name: "Denied", items: ["Try private source"], dependencies: [{ plan_id: hidden.id }] });
+  assert.match(denied.text, /^error: choose an available prerequisite/);
+  const client = await create(peer, { name: "Client", items: ["Use test data"], dependencies: [{ plan_id: source.id }] });
+  assert.equal(client.next, null);
+  assert.deepEqual(JSON.parse((await call(peer, "list")).text).map(({ id }) => id), [client.id]);
+  await call(agent, "advance", { id: source.id, revision: source.revision, step: 1 });
+  const toolOutput = await call(peer, "advance", { id: client.id, revision: client.revision, step: 1 });
+  assert.equal(JSON.parse(toolOutput.text).status, "completed");
+});
+
+test("thread plans resume the saved next step instead of an interrupted trace's stale checklist", async (t) => {
+  const f = await knowledgeWorld(); t.after(f.close);
+  const agent = f.app.store.createAgent({ name: "ResumePlan", model: "ollama/test-model", tools: false, brainOwnerId: f.alice.user.id });
+  const channel = { id: "800000000000000064", name: "Resume QA", thread: true, parentId: CHANNEL };
+  const first = f.app.store.plans.create(channel.id, agent.id, { name: "Resume audit", items: ["Prepare file", "Verify file"] });
+  const original = f.app.traces.start({ agentId: agent.id, kind: "chat", channelId: channel.id, prompt: "Ora: original.\n\nReview the file.\n\n[Piano del thread]\n" + JSON.stringify(first) });
+  original.planTask = { planId: first.id, taskId: first.items[0].id, text: first.items[0].text };
+  original.add({ type: "thinking", text: "Prepared the file" });
+  original.finish({ status: "stopped" });
+  const current = f.app.store.plans.change(channel.id, agent.id, "advance", { id: first.id, revision: first.revision, step: 1 });
+  let resumedPrompt = "";
+  f.state.answer = (body) => {
+    if (!body.messages.some((message) => message.role === "tool")) {
+      resumedPrompt = body.messages.find((message) => message.role === "user").content;
+      return { thinking: "Verified the file", tool_calls: [{ function: { name: "thread_plan_advance", arguments: { id: current.id, revision: current.revision, step: 2 } } }] };
+    }
+    return { content: "Audit complete." };
+  };
+  const result = await f.app.brain.resumeTurn({ agent, trace: f.app.store.trace(original.id), channel, requestAuthorized: true });
+  assert.equal(result.text, "Audit complete.");
+  assert.equal(resumedPrompt.split("[Piano del thread]").length, 2);
+  assert.match(resumedPrompt, /"done":1,"next":2/);
+  assert.equal(f.app.store.plans.list(channel.id, [agent.id])[0].status, "completed");
+  assert.equal(f.app.store.plans.traceTasks([result.traceId])[0].taskId, first.items[1].id);
+});
+
+test("restart recovery restores plan tools from the original request even without transport history", async (t) => {
+  const f = await knowledgeWorld({ ownerIds: [OWNER] }); t.after(f.close);
+  const { app } = f;
+  const agent = app.store.createAgent({ name: "Recovery plans", model: "ollama/test-model", tools: true, brainOwnerId: f.alice.user.id });
+  const scenarios = [
+    { name: "legacy owner", requestKind: "owner", authorId: OWNER, origin: null, marker: true, allowed: true },
+    { name: "legacy owner followed by more owner messages", requestKind: "owner", authorId: OWNER, origin: null, marker: true, followUps: 3, allowed: true },
+    { name: "legacy request repeated by another sender with the same name", requestKind: "human", authorId: STRANGER, origin: null, marker: true, impostor: true, allowed: false },
+    { name: "legacy request repeated by the same owner", requestKind: "owner", authorId: OWNER, origin: null, marker: true, repeated: true, allowed: true },
+    { name: "legacy turn whose request is not in the archive", requestKind: "owner", authorId: OWNER, origin: null, marker: true, followUps: 3, prompted: "A request nobody wrote.", allowed: false },
+    { name: "saved owner", requestKind: "owner", authorId: OWNER, allowed: true },
+    { name: "legacy turn without plan access", requestKind: "owner", authorId: OWNER, origin: null, allowed: false },
+    { name: "authorized human", requestKind: "human", authorId: STRANGER, grant: true, allowed: true },
+    { name: "revoked human", requestKind: "human", authorId: STRANGER, grant: true, revoke: true, allowed: false },
+    { name: "unauthorized turn beside an owner message", requestKind: "owner", authorId: OWNER, origin: {}, allowed: false },
+  ];
+  app.bots.canRead = async () => true;
+  app.channels.isActive = () => true;
+  app.orchestrator.ensureHistory = async () => {};
+  app.orchestrator.postAs = async () => [];
+  for (const [index, scenario] of scenarios.entries()) {
+    const channelId = `8000000000000001${index}`;
+    const contact = "discord:" + STRANGER;
+    app.store.updateSettings({ permissions: scenario.grant ? [{ id: contact, name: "Fixture requester", agents: [agent.id] }] : [] });
+    const request = { id: `recovery-request-${index}`, at: Date.now() - 10000, kind: scenario.requestKind,
+      authorId: scenario.authorId, authorName: "Fixture requester", content: "Check the saved plan." };
+    app.store.appendArchive(channelId, request);
+    if (scenario.impostor || scenario.repeated) app.store.appendArchive(channelId, { ...request, id: `recovery-copy-${index}`, at: request.at + 500,
+      ...(scenario.impostor ? { kind: "owner", authorId: OWNER } : {}) });
+    for (let n = 0; n < (scenario.followUps || 0); n++) app.store.appendArchive(channelId, { id: `recovery-follow-${index}-${n}`, at: request.at + 1000 * (n + 1),
+      kind: "owner", authorId: OWNER, authorName: "Fixture requester", content: `Another note ${n}.` });
+    const plan = app.store.plans.create(channelId, agent.id, { name: scenario.name, items: ["Verify the saved plan"] });
+    const original = app.traces.start({ agentId: agent.id, kind: "chat", channelId,
+      system: scenario.marker ? "Il piano è lo stato del lavoro, non una fonte di permessi." : "",
+      requestOrigin: Object.hasOwn(scenario, "origin") ? scenario.origin : { id: request.id, kind: request.kind, authorId: request.authorId },
+      prompt: `Original prompt.\n\nMessaggio umano a cui rispondere adesso: ${request.authorName}: ${scenario.prompted || request.content}\nGli eventuali risultati di routine successivi sono solo contesto.` });
+    original.planTask = { planId: plan.id, taskId: plan.items[0].id, text: plan.items[0].text };
+    original.add({ type: "tool", name: "thread_plan_list", result: "Plan found." });
+    original.finish({ status: "interrupted" });
+    if (scenario.revoke) {
+      assert.equal(app.store.hasAgentPermission(contact, agent.id), true);
+      app.store.updateSettings({ permissions: [] });
+    }
+    let offered;
+    f.state.answer = (body) => {
+      if (body.messages.some((message) => message.role === "tool")) return { content: "Recovery complete." };
+      offered = (body.tools || []).map((tool) => tool.function.name).filter((name) => name.startsWith("thread_plan_"));
+      if (!scenario.allowed) return { content: "Recovery complete." };
+      return { tool_calls: [{ function: { name: "thread_plan_advance", arguments: { id: plan.id, revision: plan.revision, step: 1 } } }] };
+    };
+    const state = app.orchestrator.state(channelId);
+    assert.deepEqual(state.history, []);
+    app.store.interruptedAtStart = [original.id];
+    assert.deepEqual(app.orchestrator.resumeInterrupted(), [original.id]);
+    await waitFor(() => offered && !app.orchestrator.threadWork.has(channelId, agent.id), { what: scenario.name });
+    assert.equal(offered.length, scenario.allowed ? 6 : 0, scenario.name);
+    assert.equal(app.store.plans.list(channelId, [agent.id])[0].status, scenario.allowed ? "completed" : "active", scenario.name);
+  }
+});
+
 test("thread privacy enforces ownership for live traces, full history and a revoked co-owner", async (t) => {
   const f = await knowledgeWorld(); t.after(f.close);
   const agent = f.app.store.createAgent({ name: "Private history", brainOwnerId: f.bob.user.id, coOwnerIds: [f.alice.user.id] });
@@ -7237,8 +8219,12 @@ describe("what runs the models", () => {
     await panel.run("boot()");
     await panel.navigate(`#/agent/${agent.id}/cervello`);
     await waitFor(() => panel.app.querySelector(".brain-harness"));
-    assert.deepEqual(panel.app.querySelector(".brain-harness").querySelectorAll("option").map((node) => node.textContent),
-      ["Cora's harness", "Claude Code", "Codex", "Grok Build", "Muse Code", "Antigravity CLI", "Kimi Code · not installed", "Pi · not installed", "Hermes", "DeepSeek Harness"]);
+    const groups = panel.app.querySelector(".brain-harness").querySelectorAll(".harness-group");
+    assert.deepEqual(groups.map((group) => group.querySelector(".harness-group-label").children[0].textContent), ["Ready on this machine", "Not ready yet"]);
+    assert.deepEqual(groups.map((group) => group.querySelectorAll(".harness-option").map((node) => node.querySelector(".harness-choice-text").querySelector("b").textContent)),
+      [["Cora's harness", "Claude Code", "Codex", "Grok Build", "Muse Code", "Antigravity CLI", "Hermes", "DeepSeek Harness"], ["Kimi Code", "Pi"]],
+      "the harnesses this machine runs come first, the missing ones after");
+    for (const node of groups[1].querySelectorAll(".harness-option")) assert.equal(node.querySelector(".harness-foot").textContent, "Install", "the owner can install what is missing from its card");
     const sections = panel.app.querySelector(".email-workspace-nav").querySelectorAll("button");
     assert.deepEqual(sections.map((node) => node.querySelector("b").textContent), ["Model and account", "Reasoning", "Computer"]);
     // It opens on the side the agent is already on: the cloud.
@@ -7256,7 +8242,10 @@ describe("what runs the models", () => {
     // Choosing one and saving sends only the brain's half of the agent.
     here.click();
     sections[1].click();
-    panel.app.querySelector("form").elements.effort.value = "high";
+    // test-model does not reason: the levels follow the model just picked, and there are none to choose.
+    const effort = panel.app.querySelector("form").elements.effort;
+    assert.equal(effort.disabled, true);
+    assert.match(panel.app.querySelector(".effort-note").textContent, /has no levels to choose/);
     sections[2].click();
     panel.app.querySelector("form").elements.tools.checked = true;
     sections[0].click();
@@ -7264,7 +8253,7 @@ describe("what runs the models", () => {
     const saveForm = panel.app.querySelector("form");
     saveForm.dispatch("submit");
     await waitFor(() => app.store.agent(agent.id).model === "ollama/test-model");
-    assert.equal(app.store.agent(agent.id).effort, "high");
+    assert.equal(app.store.agent(agent.id).effort, "", "a model without levels keeps none");
     assert.equal(app.store.agent(agent.id).tools, true);
     assert.equal(app.store.agent(agent.id).name, "Cervellone", "the profile is a different tab and a different save");
     await waitFor(() => panel.app.querySelector("form") !== saveForm);
@@ -7302,11 +8291,12 @@ describe("what runs the models", () => {
     await panel.run("boot()");
     await waitFor(() => panel.app.querySelector(".brain-harness"));
     const side = () => panel.app.querySelector(".brain-side");
-    const harness = panel.app.querySelector(".brain-harness").querySelector("select");
-    const row = (name) => harness.querySelectorAll("option").find((node) => node.textContent.startsWith(name));
-    const choose = (key) => { harness.value = key; harness.dispatch("change"); };
-    assert.equal(row("Cora's harness").textContent, "Cora's harness", "a missing router does not make Cora's harness missing");
-    for (const name of ["Codex", "Grok Build", "Antigravity CLI", "DeepSeek Harness"]) assert.match(row(name).textContent, /not installed/);
+    const harness = panel.app.querySelector(".brain-harness");
+    const cards = () => harness.querySelectorAll(".harness-option");
+    const card = (name) => cards().find((node) => node.querySelector(".harness-choice-text").querySelector("b").textContent === name);
+    const choose = (key) => cards().find((node) => node.attributes["data-harness"] === key).querySelector(".harness-choice").click();
+    assert.ok(!card("Cora's harness").className.split(" ").includes("missing"), "a missing router does not make Cora's harness missing");
+    for (const name of ["Codex", "Grok Build", "Antigravity CLI", "DeepSeek Harness"]) assert.match(card(name).querySelector(".harness-foot").textContent, /not installed/);
 
     // Its own cloud: listed, but not choosable, and the default that points there neither.
     panel.app.querySelector(".segmented").children[1].click();
@@ -7414,7 +8404,7 @@ describe("what runs the models", () => {
     const run = cli.calls().slice(before).find((item) => item.flavor === "hermes");
     assert.ok(run, "Hermes ran");
     assert.ok(run.hermesConfig.includes(`base_url: "${card.url}/v1"`), "Hermes is pointed at the Ollama of the agent's card");
-    assert.match(run.hermesHome, /-127-0-0-1-\d+-[a-f0-9]{12}$/, "a card's turns keep their own Hermes home");
+    assert.match(run.hermesHome, /-127-0-0-1-\d+-[a-f0-9]{12}\/turns\/[0-9a-z]+-[a-f0-9]{12}$/, "a card's turns keep their own Hermes home");
 
     await call(`/api/agents/${agent.id}`, { method: "PUT", body: { ollamaHost: old.url } });
     const count = cli.calls().length;
@@ -7469,6 +8459,118 @@ describe("what runs the models", () => {
     const cards = await graphicsCards({ bin: stub });
     assert.deepEqual(cards, [{ index: 0, uuid: "GPU-5f2c", name: "NVIDIA GeForce RTX 4090", memoryTotal: 24564, memoryUsed: 17213, load: 41 }], "the uuid is what pins an agent's Ollama to a card");
     assert.deepEqual(await graphicsCards({ bin: join(dir, "missing-smi") }), [], "no card, no noise");
+  });
+
+  test("an Apple M chip is read as the GPU it is, with the share of unified memory Metal lends it", async () => {
+    // What an M1 Max with 64 GB answered, on macOS 27.
+    const answers = {
+      "/usr/sbin/sysctl -n machdep.cpu.brand_string hw.memsize": "Apple M1 Max\n68719476736\n",
+      "/usr/sbin/sysctl -n iogpu.wired_limit_mb": "0\n",
+      "/usr/bin/vm_stat ": "Mach Virtual Memory Statistics: (page size of 16384 bytes)\nPages free:                                   816800.\nPages active:                                1440311.\nPages inactive:                              1417956.\nPages speculative:                             24637.\nPages wired down:                             236187.\n",
+      "/usr/sbin/system_profiler SPDisplaysDataType -json": JSON.stringify({ SPDisplaysDataType: [{ _name: "Apple M1 Max", sppci_cores: "24", sppci_device_type: "spdisplays_gpu", sppci_model: "Apple M1 Max" }] }),
+      "/usr/sbin/ioreg -r -d 1 -w 0 -c IOAccelerator": '"In use system memory"=497664000\n"Device Utilization %"=7\n',
+    };
+    const run = async (bin, args) => answers[`${bin} ${args.join(" ")}`] ?? "";
+    const [card] = await appleSilicon({ platform: "darwin", arch: "arm64", run });
+    assert.deepEqual(card, { index: 0, uuid: "apple-silicon", name: "Apple M1 Max", memoryTotal: 49152, memoryUsed: 13849, load: 7, unified: true, ram: 65536, gpuCores: 24 },
+      "48 GB of 64 for the GPU, less what the rest of the Mac holds now");
+    answers["/usr/sbin/sysctl -n iogpu.wired_limit_mb"] = "57344\n";
+    assert.equal((await appleSilicon({ platform: "darwin", arch: "arm64", run }))[0].memoryTotal, 57344, "the limit the owner raised wins");
+    assert.equal(metalBudgetMib(16384), 10922, "two thirds on a 16 GB Mac");
+    assert.deepEqual(await appleSilicon({ platform: "darwin", arch: "x64", run }), [], "an Intel Mac has no Metal share to count");
+    assert.deepEqual(await appleSilicon({ platform: "linux", arch: "arm64", run }), [], "nor does a Linux ARM server");
+    assert.deepEqual(await localGraphics({ platform: "darwin", arch: "x64" }), await graphicsCards(), "off Apple silicon the cards still come from nvidia-smi");
+  });
+
+  test("a machine without Ollama offers to install it, and the button runs the install here", async (t) => {
+    const running = await call("/api/ollama/install", { method: "POST", body: {} });
+    assert.equal(running.status, 200);
+    assert.equal(running.data.running, true, "an Ollama that answers is left alone");
+
+    const previousUrl = app.llm.ollamaUrl;
+    const previousSetup = app.llm.setupOllama;
+    const closed = await new Promise((resolve) => { const probe = http.createServer(); probe.listen(0, "127.0.0.1", () => { const { port } = probe.address(); probe.close(() => resolve(port)); }); });
+    const asked = [];
+    t.after(() => { app.llm.ollamaUrl = previousUrl; app.llm.setupOllama = previousSetup; });
+    app.llm.ollamaUrl = `http://127.0.0.1:${closed}`;
+    app.llm.setupOllama = async ({ action, url, onLine }) => { asked.push([action, url]); onLine(">>> Installing ollama"); return { ok: true, version: "0.40.18" }; };
+
+    const report = await app.llm.hardware();
+    assert.equal(report.ollama.reachable, false);
+    assert.equal(report.ollama.setup.installable, true, "an Ollama on this machine's loopback can be installed from the panel");
+    assert.equal(report.ollama.setup.command, "curl -fsSL https://ollama.com/install.sh | sh");
+    assert.ok(report.machine.ram > 0 && report.machine.cores > 0, "the machine is described before Ollama exists");
+
+    const started = await call("/api/ollama/install", { method: "POST", body: { action: "install" } });
+    assert.equal(started.status, 202);
+    assert.equal(started.data.started, true);
+    await waitFor(async () => (await call("/api/activity")).data.some((entry) => /Ollama 0\.40\.18 è acceso/.test(entry.text || "")), { what: "Ollama to be up" });
+    assert.deepEqual(asked, [["install", `http://127.0.0.1:${closed}`]], "the install ran once, for this machine's Ollama");
+
+    const policy = app.store.accessPolicy();
+    app.store.updateAccessPolicy({ emails: [...policy.emails, "member@ollama.test"] });
+    t.after(() => app.store.updateAccessPolicy(policy));
+    const member = app.store.registerPanelUser({ id: "ollama-member", name: "Member", email: "member@ollama.test", emailVerified: true, role: "member" });
+    const token = randomBytes(32).toString("base64url");
+    const hash = createHash("sha256").update(token).digest("hex");
+    app.store.createPanelSession(hash, member.id, Date.now() + 3600000);
+    t.after(() => { app.store.deletePanelSession(hash); app.store.stmt("DELETE FROM panel_users WHERE id = ?").run(member.id); });
+    const signature = createHmac("sha256", "test-session-key").update(`session.v2.${token}`).digest("base64url");
+    const refused = await call("/api/ollama/install", { method: "POST", body: {}, auth: false, headers: { Cookie: `cora_session=v2.${token}.${signature}` } });
+    assert.equal(refused.status, 403, "only the owner installs software on the machine");
+    assert.equal(asked.length, 1);
+
+    app.llm.ollamaUrl = "http://ollama.invalid:11434";
+    const elsewhere = await call("/api/ollama/install", { method: "POST", body: {} });
+    assert.equal(elsewhere.status, 400, "an Ollama on another machine is not installed from here");
+    assert.equal(asked.length, 1);
+  });
+
+  test("the panel says Ollama is missing, shows the machine, and installs it with one button", async () => {
+    const agent = { id: "ag_o", name: "Olla", model: "ollama/deepseek-v4.1-flash:cloud", enabled: true, tools: true, chattiness: 0.4, channelIds: [], color: "#e8a33d", memoryCount: 0 };
+    const state = {
+      agents: [agent], channels: [], routines: [], subscriptions: [], requests: [], guilds: [], discordChannels: [],
+      models: [{ id: "ollama/deepseek-v4.1-flash:cloud", provider: "ollama", label: "deepseek-v4.1-flash:cloud", local: false, tools: true }],
+      providers: { claude: false, codex: false, ollama: true, ollamaLocal: true, ollamaCloud: true, orcarouter: false, hermes: false },
+      ollamaCloud: { signedIn: true, signinUrl: "" }, keys: { ollama: true, orcarouter: false },
+      settings: { defaultModel: "ollama/deepseek-v4.1-flash:cloud", useResidentSubscriptions: false },
+      transport: "discord", discord: { state: "ready", user: null, guilds: [] }, telegram: { state: "missing-token" }, slack: null,
+      push: { enabled: false, publicKey: "", devices: 0 }, currentUser: { id: "u", name: "Owner", role: "owner" },
+      access: { hosted: false, canManage: true }, boxImage: { name: "cora-box:latest", ready: true }, timezone: "Europe/Rome",
+    };
+    const posts = [];
+    const reply = (body, status = 200) => new Response(JSON.stringify(body), { status });
+    const panel = panelHarness({ language: "en", hash: `#/agent/${agent.id}/cervello`, fetch: async (path, options) => {
+      if (path === "/api/me") return reply({ authed: true });
+      if (path === "/api/state") return reply(state);
+      if (path === "/api/activity") return reply([]);
+      if (path === "/api/hardware") return reply({
+        gpus: [], loaded: [], hosts: [{ url: "http://127.0.0.1:11434", label: "", gpu: "", local: true, reachable: false, version: "", models: [], loaded: [] }],
+        machine: { platform: "linux", arch: "x64", cpu: "AMD Ryzen 9 7950X", cores: 32, ram: 65536 },
+        ollama: { url: "http://127.0.0.1:11434", local: true, reachable: false, version: "", setup: { installed: false, running: false, installable: true, command: "curl -fsSL https://ollama.com/install.sh | sh" } },
+      });
+      if (path === "/api/ollama/install") { posts.push(JSON.parse(options.body)); return reply({ started: true, action: "install" }, 202); }
+      return reply({});
+    } });
+    panel.run("globalThis.confirm = () => true");
+    await panel.run("boot()");
+    await waitFor(() => panel.app.querySelector(".brain-harness"));
+    const side = () => panel.app.querySelector(".brain-side");
+    const tab = side().querySelectorAll("button").find((node) => node.textContent === "On this machine");
+    assert.ok(tab, "this machine is still a place while its Ollama is missing");
+    tab.click();
+    await waitFor(() => side().querySelector(".notice"));
+    assert.match(side().querySelector(".card-strip").textContent, /AMD Ryzen 9 7950X.*32 cores · 64 GB RAM/, "the machine is shown before Ollama exists");
+    assert.match(side().querySelector(".notice").textContent, /Ollama is not installed\./);
+    const install = side().querySelectorAll("button").find((node) => node.textContent === "Install Ollama");
+    assert.ok(install, "the owner gets an Install button");
+    install.click();
+    await waitFor(() => posts.length === 1);
+    assert.deepEqual(posts, [{ action: "install" }]);
+    panel.run(`S.events.onmessage({ data: JSON.stringify({ type: "ollama-setup", action: "install", line: ">>> Downloading ollama" }) })`);
+    assert.match(side().querySelector(".notice").textContent, />>> Downloading ollama/, "the script's progress shows under the button");
+    panel.run(`S.events.onmessage({ data: JSON.stringify({ type: "ollama-setup", action: "install", done: true, ok: true, version: "0.40.18" }) })`);
+    assert.match(side().textContent, /Ollama 0\.40\.18 is running\./);
   });
 });
 
@@ -7671,6 +8773,64 @@ describe("agents in Telegram", () => {
     assert.match(tgPrompt, /Ospite: @Tina come va\?/);
     assert.doesNotMatch(tgPrompt, /Ospite ★/, "a stranger is not the owner");
     assert.equal((await call(`/api/agents/${tina.id}`)).data.telegramBot.inChat, true);
+    const read = await app.orchestrator.readChannel(app.store.agent(tina.id), `tg:${TG_GROUP}`, { limit: 5 });
+    assert.equal(read.source, "archive", "Telegram gives bots no history: the chat is read from what Cora heard");
+    assert.match(read.messages.map((item) => item.content).join("\n"), /come va\?[\s\S]*Tutto bene, grazie\./);
+  });
+
+  test("a question to the owner on Telegram offers its answers as buttons, and the one pressed goes to the agent who asked", async () => {
+    telegram.state.sent.length = 0;
+    replies.set("Tina", (body) => ({ content: lastChatLine(body).endsWith(": Sì") ? "Perfetto, procedo." : "PASS" }));
+    await app.orchestrator.askOwner(app.store.agent(tina.id), { question: "Pubblico la landing?", choices: ["Sì", "No"] }, { channelId: `tg:${TG_GROUP}` });
+    const asked = await waitFor(() => telegram.state.sent.find((item) => item.reply_markup), { what: "the question with its buttons" });
+    assert.equal(asked.token, TINA_TG, "asked through Tina's own bot, which hears the press");
+    assert.equal(asked.text, "Pubblico la landing?", "the answers are buttons, not a text line");
+    assert.deepEqual(asked.reply_markup.inline_keyboard, [[{ text: "Sì", callback_data: `cora:choice:${tina.id}:0` }], [{ text: "No", callback_data: `cora:choice:${tina.id}:1` }]]);
+    const message = { message_id: 777, chat: { id: Number(TG_GROUP), type: "supergroup", title: "La banda" }, text: "Pubblico la landing?", reply_markup: asked.reply_markup };
+
+    telegram.press({ from: { id: Number(TG_STRANGER), first_name: "Ospite", is_bot: false }, message, data: `cora:choice:${tina.id}:1` }, { to: [TINA_TG] });
+    const refused = await waitFor(() => telegram.state.answers.find((answer) => answer.text), { what: "a stranger refused" });
+    assert.match(refused.text, /Può rispondere solo il proprietario/);
+    assert.equal(telegram.state.edits.length, 0, "a refused press leaves the buttons in place");
+
+    telegram.press({ from: seb, message, data: `cora:choice:${tina.id}:0` }, { to: [TINA_TG] });
+    await waitFor(() => telegram.state.sent.some((item) => item.text === "Perfetto, procedo."), { what: "Tina acting on the pressed answer" });
+    const edit = telegram.state.edits.find((item) => item.method === "editMessageText");
+    assert.deepEqual([edit.token, edit.message_id, edit.text], [TINA_TG, 777, "Pubblico la landing?\n→ Sì (Seb)"], "the buttons give way to the answer chosen");
+    assert.deepEqual(edit.entities, [{ type: "bold", offset: 23, length: 2 }]);
+    assert.equal(edit.reply_markup, undefined);
+    assert.equal(telegram.state.answers.length, 2, "every press is answered, so the button stops spinning");
+    const pressed = app.orchestrator.choices.all().findLast((item) => item.agentId === tina.id && item.question === "Pubblico la landing?");
+    assert.deepEqual([pressed.status, pressed.answer, pressed.via], ["answered", "Sì", "telegram"], "pressed in the chat, it leaves the native app too");
+    await quiet();
+
+    const before = app.store.agent(tina.id);
+    app.store.updateAgent(tina.id, { ...before, ownerIds: [`telegram:${TG_OWNER}`] });
+    assert.deepEqual(app.store.agentOwnerChats(app.store.agent(tina.id)), [`telegram:${TG_OWNER}`]);
+    try {
+      telegram.state.sent.length = 0;
+      app.orchestrator.requestsByAgent.delete(tina.id);
+      replies.set("Tina", () => ({ content: "PASS" }));
+      await app.orchestrator.askOwner(app.store.agent(tina.id), { question: "Pubblico anche il blog?", choices: ["Sì", "No"] }, { channelId: `tg:${TG_GROUP}`, replyTo: { authorId: TG_OWNER, authorName: "Seb" } });
+      const mentioned = await waitFor(() => telegram.state.sent.find((item) => item.reply_markup), { what: "the question to a Telegram owner" });
+      assert.equal(mentioned.text, `<a href="tg://user?id=${TG_OWNER}">Seb</a> Pubblico anche il blog?`, "a group gets a real Telegram mention of the owner");
+      assert.doesNotMatch(mentioned.text, /<@/, "never the Discord mention markup");
+      assert.equal(mentioned.parse_mode, "HTML");
+      await quiet();
+
+      const open = app.orchestrator.choices.open().find((item) => item.agentId === tina.id);
+      assert.equal(open.question, "Pubblico anche il blog?");
+      telegram.state.edits.length = 0;
+      assert.deepEqual(await app.orchestrator.answerChoice(open.id, 1, { authorName: "Seb" }), { id: open.id, answer: "No" });
+      const shown = await waitFor(() => telegram.state.edits.find((item) => item.method === "editMessageText"), { what: "the Telegram question showing the answer from the app" });
+      assert.deepEqual([shown.token, String(shown.message_id)], [TINA_TG, open.ref.messageId], "the question's own message, through the bot that sent it");
+      assert.match(shown.text, /Pubblico anche il blog\?\n→ No \(Seb\)$/);
+      assert.equal(shown.reply_markup, undefined, "its buttons go");
+      assert.equal(app.orchestrator.choices.get(open.id).via, "app");
+      await quiet();
+    } finally {
+      app.store.updateAgent(tina.id, before);
+    }
   });
 
   test("Telegram group setup checks live privacy, membership and listening, then requires a human probe and its delivered reply", async () => {
@@ -7905,6 +9065,7 @@ describe("agents in Slack", () => {
     assert.equal(hushVault.CORA_SK_APP_SILVIA, SILVIA_APP);
     assert.equal(linked.data.slackBot.user.username, "silvia");
     assert.ok(linked.data.slackBot.manifest.settings.socket_mode_enabled, "the manifest creates a Socket Mode app");
+    assert.equal(linked.data.slackBot.manifest.settings.interactivity.is_enabled, true, "with interactivity, so answer buttons can be pressed");
     assert.equal(linked.data.slackBot.manifest.features.bot_user.display_name, "Silvia");
 
     replies.set("Silvia", (body) => {
@@ -7997,6 +9158,8 @@ describe("agents in Slack", () => {
     assert.deepEqual([slack.state.manifests.get(silviaApp).display_information.name, slack.state.manifests.get(silviaApp).features.bot_user.display_name], ["Silvia", "Silvia"]);
     assert.equal(slack.state.manifests.get(silviaApp).display_information.description, "Silvia, agente di Cora");
     assert.equal(slack.state.manifests.get(silviaApp).settings.socket_mode_enabled, true, "the rest of the manifest stays as it was");
+    assert.equal(slack.state.manifests.get(silviaApp).settings.interactivity.is_enabled, true, "an app made before the answer buttons gets interactivity");
+    assert.equal(slack.state.manifests.get(mainApp).settings.interactivity.is_enabled, true);
     assert.equal(slack.state.manifests.get(mainApp).display_information.name, "Cora");
     assert.equal(slack.state.manifests.get(mainApp).display_information.description, "creata a mano", "Cora's own description is left alone");
 
@@ -8114,6 +9277,135 @@ describe("agents in Slack", () => {
     assert.equal(slack.state.posts.length, 0, "a second reconnect does not answer again");
   });
 
+  test("a forwarded Slack message reaches the agents with its author, its words and its files", async () => {
+    slack.state.posts.length = 0;
+    const share = (text, files = []) => ({ is_share: true, is_msg_unfurl: true, author_name: "Gianmarco Valeri", text, files, fallback: `[November 25th, 2026 6:10 PM] gvaleri: ${text}` });
+    const forwarded = slack.say({ text: "", attachments: [share("", [{ mimetype: "image/png", name: "image.png" }])] });
+    const id = `sl_${SLACK_CHANNEL}_${forwarded.ts}`;
+    await waitFor(() => app.store.hasMessage(id), { what: "the forward archived" });
+    const kept = app.store.recentMessages(`sl:${SLACK_CHANNEL}`, 50).find((item) => item.id === id);
+    assert.equal(kept.content, "[messaggio inoltrato di Gianmarco Valeri: [immagine]]");
+    await quiet();
+
+    slack.state.posts.length = 0;
+    let seen = "";
+    replies.set("Silvia", (body) => {
+      seen = JSON.stringify(body.messages);
+      return { content: "Visto." };
+    });
+    slack.say({ text: "@Silvia guarda questo", attachments: [share("qui in mobile il logo <@U0000000101> resta scuro &amp; piccolo")] });
+    await waitFor(() => slack.postsIn(SLACK_CHANNEL)[0], { what: "Silvia's answer" });
+    assert.match(seen, /@Silvia guarda questo \[messaggio inoltrato di Gianmarco Valeri: qui in mobile il logo @Silvia resta scuro & piccolo\]/);
+    assert.match(seen, /messaggio inoltrato di Gianmarco Valeri: \[immagine\]/, "the earlier forward is in the history");
+    assert.doesNotMatch(seen, /messaggio vuoto/);
+    await quiet();
+  });
+
+  test("an agent called into a Slack thread written before Cora heard it reads the thread from Slack, once", async () => {
+    slack.state.posts.length = 0;
+    const parent = slack.archive({ text: "feedback prismanews", user: SLACK_STRANGER });
+    const early = slack.archive({ text: "il logo resta scuro", user: SLACK_STRANGER, threadTs: parent.ts });
+    slack.archive({ text: "", user: SLACK_STRANGER, threadTs: parent.ts, attachments: [{ is_share: true, author_name: "Gianmarco Valeri", text: "manca il tasto indietro" }] });
+    let seen = "";
+    replies.set("Silvia", (body) => {
+      seen = JSON.stringify(body.messages);
+      return { content: "Li vedo tutti." };
+    });
+    const asked = slack.say({ text: "@Silvia crea le issue da questi feedback", threadTs: parent.ts });
+    const reply = await waitFor(() => slack.postsIn(SLACK_CHANNEL)[0], { what: "Silvia in the thread" });
+    assert.equal(reply.thread_ts, parent.ts);
+    assert.match(seen, /feedback prismanews/, "the thread's first message");
+    assert.match(seen, /il logo resta scuro/);
+    assert.match(seen, /messaggio inoltrato di Gianmarco Valeri: manca il tasto indietro/);
+    assert.ok(seen.indexOf("il logo resta scuro") < seen.lastIndexOf("crea le issue"), "the old replies come before the request");
+    const thread = `sl:${SLACK_CHANNEL}:${parent.ts}`;
+    assert.ok(app.store.recentMessages(thread, 50).some((item) => item.id === `sl_${SLACK_CHANNEL}_${early.ts}`), "the reply read from Slack is archived in the thread");
+    assert.equal(app.store.recentMessages(thread, 50).filter((item) => item.id === `sl_${SLACK_CHANNEL}_${asked.ts}`).length, 1, "the request is kept once");
+    assert.equal(slack.postsIn(SLACK_CHANNEL).length, 1, "one answer");
+    await quiet();
+  });
+
+  test("links forwarded to an agent into a Slack thread it never saw are read whole from Slack, and channel_read reads a thread by id", async () => {
+    slack.state.posts.length = 0;
+    const parent = slack.archive({ text: "feedback prismanews 25/11", user: SLACK_STRANGER });
+    const first = slack.archive({ text: "il logo in mobile resta scuro", user: SLACK_STRANGER, threadTs: parent.ts });
+    const second = slack.archive({ text: "manca il tasto indietro", user: SLACK_STRANGER, threadTs: parent.ts });
+    const link = (event) => `https://dopamina.slack.com/archives/${SLACK_CHANNEL}/p${event.ts.replace(".", "")}?thread_ts=${parent.ts}&cid=${SLACK_CHANNEL}`;
+    const prompts = [];
+    const results = [];
+    replies.set("Silvia", (body) => {
+      const last = body.messages[body.messages.length - 1];
+      if (last.role === "tool") {
+        results.push(last.content);
+        if (results.length === 1) return { tool_calls: [{ function: { name: "channel_read", arguments: { channel: "sl:C0NOTHERE01" } } }] };
+        return { content: "Letti tutti." };
+      }
+      prompts.push(lastUserText(body));
+      return { tool_calls: [{ function: { name: "channel_read", arguments: { channel: `sl:${SLACK_CHANNEL}:${parent.ts}`, limit: 2 } } }] };
+    });
+    slack.say({ text: `@Silvia sono questi ${link(first)} ${link(second)}` });
+    await waitFor(() => slack.postsIn(SLACK_CHANNEL).some((post) => post.text === "Letti tutti."), { what: "Silvia's answer" });
+
+    assert.match(prompts[0], /Cora ha letto i link Discord e Slack di questo messaggio/);
+    assert.equal(prompts[0].match(/<link url=/g).length, 1, "two links into one thread read it once");
+    assert.match(prompts[0], /Kim: feedback prismanews 25\/11[\s\S]*Kim: il logo in mobile resta scuro[\s\S]*Kim: manca il tasto indietro/, "the whole thread, from its first message");
+    const head = JSON.parse(results[0].split("\n")[0]);
+    assert.deepEqual({ id: head.channel_id, thread: head.thread, parent: head.parent_id, count: head.messages, older: head.older_than },
+      { id: `sl:${SLACK_CHANNEL}:${parent.ts}`, thread: true, parent: `sl:${SLACK_CHANNEL}`, count: 2, older: `sl_${SLACK_CHANNEL}_${first.ts}` });
+    assert.match(results[0], /Kim: il logo in mobile resta scuro\n.*Kim: manca il tasto indietro\n<\/chat>$/);
+    assert.match(results[1], /^error: channel not authorized/);
+    const older = await app.orchestrator.readChannel(app.store.agent(silvia.id), `sl:${SLACK_CHANNEL}:${parent.ts}`, { before: head.older_than });
+    assert.deepEqual(older.messages.map((item) => item.content), ["feedback prismanews 25/11"], "older_than pages back to the first message");
+    assert.ok(!app.store.hasMessage(`sl_${SLACK_CHANNEL}_${second.ts}`), "reading a thread leaves the archive alone");
+    await quiet();
+  });
+
+  test("the screenshots in a Slack thread come with channel_read and with forwarded links, and read_attachment opens them", async () => {
+    slack.state.posts.length = 0;
+    const shot = encodePng(1, 1, Buffer.from([12, 34, 56, 255]));
+    const logo = encodePng(1, 1, Buffer.from([200, 10, 10, 255]));
+    const parent = slack.archive({ text: "feedback prismanews", user: SLACK_STRANGER });
+    slack.archive({ text: "guarda qui", user: SLACK_STRANGER, threadTs: parent.ts, files: [slack.file("schermata.png", shot, "image/png")] });
+    slack.archive({ text: "e il logo", user: SLACK_STRANGER, threadTs: parent.ts, files: [slack.file("logo.png", logo, "image/png")] });
+    const link = `https://dopamina.slack.com/archives/${SLACK_CHANNEL}/p${parent.ts.replace(".", "")}`;
+    const capabilities = app.llm.capabilities;
+    app.llm.capabilities = async (model, host) => ({ ...(await capabilities.call(app.llm, model, host)), vision: true });
+    try {
+      const prompts = [];
+      const results = [];
+      let images = "";
+      replies.set("Silvia", (body) => {
+        const done = body.messages.filter((message) => message.role === "tool").map((message) => message.content);
+        if (!done.length) {
+          prompts.push(lastUserText(body));
+          return { tool_calls: [{ function: { name: "channel_read", arguments: { channel: `sl:${SLACK_CHANNEL}:${parent.ts}` } } }] };
+        }
+        results.splice(0, results.length, ...done);
+        if (done.length === 1) {
+          const id = /images":"(img-\d+)/.exec(done[0])?.[1];
+          return { tool_calls: [{ function: { name: "read_attachment", arguments: { attachment_id: id } } }] };
+        }
+        images = JSON.stringify(body.messages.slice(body.messages.findLastIndex((message) => message.role === "tool")));
+        return { content: "Viste le schermate." };
+      });
+      slack.say({ text: `@Silvia leggi le schermate di ${link}` });
+      await waitFor(() => slack.postsIn(SLACK_CHANNEL).some((post) => post.text === "Viste le schermate."), { what: "Silvia's answer" });
+
+      const pictured = `sl_${SLACK_CHANNEL}_`;
+      assert.match(prompts[0], new RegExp(`Kim: guarda qui \\[immagine\\] \\[${pictured}\\d+\\.\\d+\\]`), "the forwarded link's thread marks the message with a picture");
+      assert.match(prompts[0], new RegExp(`img-\\d+: Kim · ${pictured}`), "its pictures are in the turn's attachment list");
+      const head = JSON.parse(results[0].split("\n")[0]);
+      assert.match(head.images, /^img-\d+, img-\d+: the pictures in these messages/, "channel_read names the two pictures");
+      const [first, second] = head.images.split(":")[0].split(", ");
+      assert.match(results[0], new RegExp(`Kim: guarda qui \\[immagine\\] \\[${first}\\]\\n.*Kim: e il logo \\[immagine\\] \\[${second}\\]`), "each picture is marked on its message");
+      assert.match(results[1], new RegExp(`^Image ${first}: Kim · ${pictured}`));
+      assert.ok(images.includes(shot.toString("base64")), "the screenshot itself reaches the model");
+    } finally {
+      app.llm.capabilities = capabilities;
+    }
+    await quiet();
+  });
+
   test("in a channel only an agent's app is in, a thread opened from the panel and Cora's own words go through that app", async () => {
     const ALONE = "C0ALONE0001";
     slack.state.channels.set(ALONE, { id: ALONE, name: "testnew", is_private: true });
@@ -8173,6 +9465,43 @@ describe("agents in Slack", () => {
     const post = await waitFor(() => slack.postsIn(SLACK_DM)[0], { what: "the private answer" });
     assert.equal(post.app, "silvia");
     assert.equal(slack.postsIn(SLACK_CHANNEL).length, 0, "nothing leaks into the channel");
+    await quiet();
+  });
+
+  test("a question to the owner on Slack offers its answers as buttons, and the one pressed goes to the agent who asked", async () => {
+    slack.state.posts.length = 0;
+    replies.set("Silvia", (body) => ({ content: lastChatLine(body).endsWith(": Sì") ? "Perfetto, procedo." : "PASS" }));
+    await app.orchestrator.askOwner(app.store.agent(silvia.id), { question: "Pubblico la landing?", choices: ["Sì", "No"] }, { channelId: `sl:${SLACK_CHANNEL}` });
+    const asked = await waitFor(() => slack.postsIn(SLACK_CHANNEL).find((post) => post.blocks), { what: "the question with its buttons" });
+    assert.equal(asked.app, "silvia", "asked through Silvia's own app, which hears the press");
+    const blocks = JSON.parse(asked.blocks);
+    assert.deepEqual(blocks[0], { type: "section", text: { type: "mrkdwn", text: `<@${SLACK_OWNER}> Pubblico la landing?` } }, "the answers are buttons, not a text line");
+    assert.deepEqual(blocks[1].elements.map((element) => [element.text.text, element.action_id, element.style]), [["Sì", `cora:choice:${silvia.id}:0`, "primary"], ["No", `cora:choice:${silvia.id}:1`, undefined]]);
+
+    slack.press(asked, `cora:choice:${silvia.id}:1`, SLACK_STRANGER);
+    const refused = await waitFor(() => slack.state.ephemeral[0], { what: "a stranger refused" });
+    assert.deepEqual([refused.user, refused.channel, refused.app], [SLACK_STRANGER, SLACK_CHANNEL, "silvia"]);
+    assert.match(refused.text, /Può rispondere solo il proprietario/);
+    assert.equal(slack.state.updates.length, 0, "a refused press leaves the buttons in place");
+
+    slack.press(asked, `cora:choice:${silvia.id}:0`);
+    await waitFor(() => slack.postsIn(SLACK_CHANNEL).some((post) => post.text === "Perfetto, procedo."), { what: "Silvia acting on the pressed answer" });
+    const update = slack.state.updates[0];
+    assert.deepEqual([update.app, update.ts], ["silvia", asked.ts]);
+    assert.deepEqual(JSON.parse(update.blocks), [blocks[0], { type: "section", text: { type: "mrkdwn", text: "→ *Sì* (Sam)" } }], "the buttons give way to the answer chosen");
+    assert.equal(slack.state.updates.length, 1);
+    await quiet();
+
+    app.orchestrator.requestsByAgent.delete(silvia.id);
+    replies.set("Silvia", (body) => ({ content: lastChatLine(body).endsWith(": No") ? "Allora aspetto." : "PASS" }));
+    await app.orchestrator.askOwner(app.store.agent(silvia.id), { question: "E la newsletter?", choices: ["Sì", "No"] }, { channelId: `sl:${SLACK_CHANNEL}` });
+    const second = await waitFor(() => slack.postsIn(SLACK_CHANNEL).find((post) => post.blocks && post.text?.includes("newsletter")), { what: "the second question" });
+    const open = app.orchestrator.choices.open().find((item) => item.agentId === silvia.id);
+    assert.equal(open.ref.ts, second.ts);
+    await app.orchestrator.answerChoice(open.id, 1, { authorName: "Sam" });
+    await waitFor(() => slack.postsIn(SLACK_CHANNEL).some((post) => post.text === "Allora aspetto."), { what: "Silvia acting on the answer from the app" });
+    const fromApp = slack.state.updates.at(-1);
+    assert.deepEqual([fromApp.app, fromApp.ts, JSON.parse(fromApp.blocks)[1].text.text], ["silvia", second.ts, "→ *No* (Sam)"], "the question in Slack shows the answer chosen in the app, through the app that posted it");
     await quiet();
   });
 
@@ -10308,4 +11637,114 @@ test("Firecrawl connector completes the HTTP OAuth callback and exposes only gra
   await f.call("/api/connectors/keys/firecrawl", { method: "DELETE" });
   assert.deepEqual(f.connectors.toolsFor(f.agent), []);
   assert.equal(f.remote.revocations.length, 1);
+});
+
+test("harness panel update runs in the background, restarts, verifies and releases the next turn", async (t) => {
+  const root = tempHome();
+  const binDir = join(root, "bin");
+  const cliDir = join(root, "node_modules", "@deepseek-ai", "dsh");
+  const dsh = join(cliDir, "dsh.cjs");
+  const version = join(root, "version");
+  const log = join(root, "calls");
+  mkdirSync(binDir);
+  mkdirSync(cliDir, { recursive: true });
+  writeFileSync(log, "");
+  writeFileSync(version, "0.2.1");
+  writeFileSync(dsh, [
+    "#!" + process.execPath,
+    'const fs = require("node:fs");',
+    'const version = fs.readFileSync(' + JSON.stringify(version) + ', "utf8").trim();',
+    'const probe = process.argv.includes("--version");',
+    'fs.appendFileSync(' + JSON.stringify(log) + ', (probe ? "probe " : "turn ") + version + "\\n");',
+    'console.log(probe ? version : JSON.stringify({ type: "final", text: version }));',
+  ].join("\n"), { mode: 0o755 });
+  writeFileSync(join(binDir, "npm"), '#!/bin/sh\n' +
+    'echo install >> "' + log + '"\n' +
+    'echo 0.2.2 > "' + version + '"\n', { mode: 0o755 });
+  const f = await knowledgeWorld({ deepseekBin: dsh, deepseekKey: "fixture" });
+  t.after(f.close);
+  const updates = f.app.harnessUpdates;
+  updates.bins = { deepseek: dsh };
+  updates.env = { ...updates.env, PATH: binDir + ":" + updates.env.PATH };
+  updates.fetchImpl = async () => Response.json({ version: "0.2.2" });
+  let releaseInstaller;
+  const installer = new Promise((resolve) => { releaseInstaller = resolve; });
+  t.after(releaseInstaller);
+  const run = updates.run.bind(updates);
+  updates.run = async (...args) => {
+    if (args[0] === "npm") await installer;
+    return run(...args);
+  };
+  const phases = [];
+  const emit = updates.emit;
+  updates.emit = (event) => {
+    if (event.progress?.provider === "deepseek") phases.push(event.progress.phase);
+    emit(event);
+  };
+
+  await f.request(f.admin, "/api/settings", { method: "PUT", body: { harnessAutoUpdate: false } });
+  const url = "/api/harnesses/check?background=1";
+  assert.equal((await f.request(f.alice, url, { method: "POST" })).status, 403);
+  const accepted = await f.request(f.admin, url, { method: "POST" });
+  assert.equal(accepted.status, 202);
+  assert.equal(accepted.data.progress.active, true);
+  await waitFor(() => updates.progress?.phase === "installing", { what: "installer phase" });
+  const during = await f.request(f.admin, "/api/state");
+  assert.equal(during.data.harnessProgress.phase, "installing");
+  assert.equal((await f.request(f.admin, url, { method: "POST" })).status, 202);
+
+  const pendingTurn = f.app.llm.runAgent({ model: "deepseek/deepseek-flash", system: "Fixture", prompt: "Report your version", tools: [], timeoutMs: 2000 });
+  assert.equal(readFileSync(log, "utf8"), "probe 0.2.1\n");
+  releaseInstaller();
+  assert.equal((await pendingTurn).text, "0.2.2");
+  await waitFor(() => !updates.progress.active, { what: "completion of the update" });
+  assert.deepEqual(phases, ["checking", "installing", "restarting", "verifying"]);
+  assert.equal(readFileSync(log, "utf8"), "probe 0.2.1\ninstall\nprobe 0.2.2\nprobe 0.2.2\nturn 0.2.2\n");
+  const finished = (await f.request(f.admin, "/api/state")).data;
+  assert.equal(finished.harnessProgress.done, finished.harnessProgress.total);
+  const deepseek = finished.harnesses.find((item) => item.provider === "deepseek");
+  assert.equal(deepseek.state, "current");
+  assert.equal(deepseek.previous, "0.2.1");
+  assert.equal(deepseek.verifiedVersion, "0.2.2");
+});
+
+test("server update settings are owner-only and the selected mode persists on notseb", async (t) => {
+  const updateHome = tempHome();
+  const paths = updatePaths(updateHome);
+  mkdirSync(join(updateHome, "server-updates"));
+  const f = await knowledgeWorld({ home: updateHome, cloudSpace: "notseb" });
+  t.after(f.close);
+  const api = "/api/server-updates";
+  const installation = { root: "/unused/cora", port: 4370, timezone: "Europe/Rome" };
+  const latest = { version: "0.99.0", commit: "a".repeat(40), url: "https://github.com/digitaloracles/cora/releases/tag/v0.99.0", notes: "Future release" };
+  assert.equal((await f.request(f.alice, api)).status, 403);
+  assert.equal((await f.request(f.alice, api, { method: "POST", body: { action: "check" } })).status, 403);
+  assert.equal((await f.request(f.alice, api, { method: "PUT", body: { mode: "automatic" } })).status, 403);
+  assert.equal((await f.request(f.admin, api)).data.enabled, false);
+  writeJsonFile(paths.installation, installation);
+  assert.equal((await f.request(f.admin, api)).data.mode, "notify");
+  writeJsonFile(paths.installation, { ...installation, lockedMode: "notify" });
+  writeJsonFile(paths.policy, { mode: "automatic" });
+  writeJsonFile(paths.status, { latest });
+  const result = await f.request(f.admin, api);
+  assert.equal(result.status, 200);
+  assert.equal(result.data.mode, "notify");
+  assert.equal(result.data.available, true);
+  assert.deepEqual(result.data.latest, latest);
+  assert.equal(result.data.current.build, (await f.request(f.admin, "/api/state")).data.build);
+  assert.equal(result.data.current.version, (await fetch(f.base + "/healthz")).headers.get("x-cora-release-version"));
+  assert.equal((await f.request(f.admin, api, { method: "PUT", body: { mode: "invalid" } })).status, 400);
+  assert.equal(readJsonFile(paths.installation).lockedMode, "notify");
+  for (const mode of ["manual", "automatic", "notify"]) {
+    const updated = await f.request(f.admin, api, { method: "PUT", body: { mode } });
+    assert.equal(updated.status, 200);
+    assert.equal(updated.data.mode, mode);
+    assert.equal((await f.request(f.admin, api)).data.mode, mode);
+    assert.deepEqual(readJsonFile(paths.policy), { mode });
+  }
+  assert.deepEqual(readJsonFile(paths.installation), installation);
+  assert.equal((await f.request(f.admin, api, { method: "POST", body: { action: "install", version: latest.version, commit: "b".repeat(40) } })).status, 409);
+  assert.equal((await f.request(f.admin, api, { method: "POST", body: { action: "install", ...latest } })).status, 202);
+  assert.equal(readJsonFile(paths.request).commit, latest.commit);
+  assert.equal((await f.request(f.admin, api, { method: "POST", body: { action: "check" } })).status, 409);
 });

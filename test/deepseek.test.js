@@ -98,7 +98,7 @@ test("an agent on DeepSeek Harness runs on the instance's own DeepSeek key, with
   assert.match(run.env.DSH_HOME, /dsh-home$/);
   assert.ok(run.tools.includes("remember"));
   assert.match(run.stdin, /^<istruzioni_di_sistema>\nSei Dee\./);
-  assert.match(run.dshPatch, /model: "deepseek-flash"\n    reasoningEffort: max/);
+  assert.match(run.dshPatch, /model: "deepseek-flash"\n    reasoningEffort: high/, "the level DeepSeek calls high, as the agent chose it");
   assert.match(run.dshPatch, /serverName: cora/);
   for (const row of ["tool-bash", "tool-fs", "tool-web", "agent-instructions", "skill-filesystem", "session-persistence-jsonl"]) assert.match(run.dshPatch, new RegExp(`- id: ${row}\\n  disabled: true`));
   assert.equal(run.secretEnv.length, 0);
@@ -174,5 +174,7 @@ test("dsh's overlay leaves DeepSeek's effort alone unless asked and carries no t
   assert.doesNotMatch(plain, /reasoningEffort|mcp-client/);
   assert.equal(plain.match(/disabled: true/g).length, DSH_OFF.length);
   assert.match(dshPatch({ model: "deepseek-flash", effort: "low", workDir: "/tmp/w" }), /reasoningEffort: low/);
-  assert.match(dshPatch({ model: "deepseek-flash", effort: "medium", workDir: "/tmp/w" }), /reasoningEffort: high/);
+  assert.match(dshPatch({ model: "deepseek-flash", effort: "max", workDir: "/tmp/w" }), /reasoningEffort: max/);
+  assert.match(dshPatch({ model: "deepseek-flash", effort: "off", workDir: "/tmp/w" }), /reasoningEffort: off/);
+  assert.doesNotMatch(dshPatch({ model: "deepseek-flash", effort: "medium", workDir: "/tmp/w" }), /reasoningEffort/, "a level DeepSeek does not have is never written as it is");
 });

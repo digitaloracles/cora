@@ -85,6 +85,8 @@ exec sleep infinity
 `;
 
 const OUTPUT_LIMIT = 24000;
+const MEET_SCRIPT = readFileSync(new URL("./desktop-meet.mjs", import.meta.url), "utf8");
+const MEET_LAUNCH = 'set -eu; umask 077; dir="$HOME/.cora-meet"; mkdir -p "$dir"; file=$(mktemp "$dir/seat.XXXXXX"); trap \'rm -f "$file"\' EXIT; cat > "$file"; mv "$file" "$dir/seat.mjs"; exec node "$dir/seat.mjs" "$@"';
 const MAIL_CLIENT_SCRIPT = readFileSync(new URL("./desktop-mail.mjs", import.meta.url), "utf8");
 const MAILBOX_SCRIPT = readFileSync(new URL("./desktop-mailbox.mjs", import.meta.url), "utf8");
 const GIT_SCRIPT = readFileSync(new URL("./desktop-git.sh", import.meta.url), "utf8");
@@ -359,7 +361,7 @@ export const DESKTOP_NETWORK = "cora-desktops";
 
 export class Boxes {
   /** `access(agent)` gives the box's SSH port on the host and the public keys allowed in. */
-  constructor({ docker, image, timezone, access = () => ({}), mailbox = null, gitAttribution = null, sealed = () => false }) {
+  constructor({ docker, image, timezone, access = () => ({}), mailbox = null, gitAttribution = null, desktopCacheDir = null, sealed = () => false }) {
     this.docker = docker;
     this.sealed = sealed;
     this.image = image;
@@ -367,6 +369,7 @@ export class Boxes {
     this.access = access;
     this.mailbox = mailbox;
     this.gitAttribution = gitAttribution;
+    this.desktopCacheDir = desktopCacheDir;
     this.gitChecks = new Map();
     this.mailboxChecks = new Map();
     this.mailboxQueue = Promise.resolve();
@@ -424,7 +427,7 @@ export class Boxes {
       ? !guard?.running || guard.policy !== SEALED_NETWORK_POLICY || ![`container:${guard.id}`, `container:${this.networkGuard(agentId)}`].includes(networkMode)
       : networkMode !== "" && networkMode !== this.network(agentId);
     const exposed = Object.values(JSON.parse(portsJson || "{}") || {}).some((bindings) => (bindings || []).some((binding) => binding.HostIp !== "127.0.0.1"));
-    const outdated = Boolean(current && image && image !== current) || !mounts.split(",").includes("/var/lib/cora") || !sshPort || wrongNetwork || exposed;
+    const outdated = Boolean(current && image && image !== current) || !mounts.split(",").includes("/var/lib/cora") || (!agentId.startsWith("meet_") && !sshPort) || wrongNetwork || exposed;
     return { exists: true, running: Boolean(state.Running), port, sshPort, outdated, status: state.Status || "unknown", startedAt: state.StartedAt };
   }
 
@@ -587,6 +590,10 @@ export class Boxes {
     const isolated = this.sealed(agent.id);
     if (isolated) await this.createNetworkGuard(agent, network, sshPort);
     else await runProcess(this.docker, ["rm", "-f", this.networkGuard(agent.id)], { timeoutMs: 60000 });
+    const cacheImage = this.desktopCacheDir && await runProcess(this.docker, [
+      "image", "inspect", this.image, "--format", '{{index .Config.Labels "cora.desktop-cache.image"}}',
+    ], { timeoutMs: 15000 });
+    const supervisedCache = cacheImage?.code === 0 && cacheImage.stdout.toString().trim() === "1";
     const created = await runProcess(this.docker, [
       "run", "-d",
       "--name", this.name(agent.id),
@@ -602,6 +609,10 @@ export class Boxes {
       "--network", isolated ? `container:${this.networkGuard(agent.id)}` : network,
       "-v", `${this.volume(agent.id)}:/home/agent`,
       "-v", `${this.sysVolume(agent.id)}:/var/lib/cora`,
+      ...(supervisedCache ? [
+        "-v", `${this.desktopCacheDir}:/opt/cora/desktop-cache:ro`,
+        "--label", "cora.desktop-cache=native",
+      ] : []),
       "--label", `cora.agent=${agent.id}`,
       this.image,
     ], { timeoutMs: 120000 });
@@ -759,6 +770,20 @@ export class Boxes {
       return JSON.parse(result.stdout.toString("utf8"));
     } catch {
       throw new Error(`browser ${action}: unreadable answer`);
+    }
+  }
+
+  /**
+   * The agent's seat in Google Meet (`desktop-meet.mjs`): the script goes in on stdin each time,
+   * so a desktop needs nothing installed, and answers one line of JSON.
+   */
+  async meet(agentId, argv, { timeoutMs = 60000 } = {}) {
+    const result = await runProcess(this.docker, this.execArgs(agentId, ["sh", "-c", MEET_LAUNCH, "cora-meet", ...argv.map(String)]), { input: MEET_SCRIPT, timeoutMs, maxBytes: 8 * 1024 * 1024 });
+    if (result.code !== 0) throw new Error(lastLine(result.stderr, "il browser della riunione non risponde"));
+    try {
+      return JSON.parse(result.stdout.toString("utf8"));
+    } catch {
+      throw new Error("risposta illeggibile dal desktop");
     }
   }
 

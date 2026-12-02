@@ -1,4 +1,5 @@
-import { Discord, DIRECT_MESSAGE_INTENTS, LISTENING_INTENTS } from "./discord.js";
+import { Discord, AGENT_MENTION_INTENTS, LISTENING_INTENTS } from "./discord.js";
+import { logTransitions } from "./connection-log.js";
 import { ValidationError } from "./store.js";
 
 // Application flags meaning the Message Content intent is on (the limited one is for unverified apps).
@@ -31,8 +32,7 @@ export function inviteUrl(applicationId, guildId) {
 
 /**
  * One Discord connection per agent that has its own bot token. These
- * connections only keep the bot online and post as it; listening stays on the
- * main connection, so every message is handled once.
+ * connections receive mentions and deliver replies with the same identity.
  */
 export class AgentBots {
   constructor({ store, apiBase, gatewayUrl = "", tokenFor = (name) => process.env[name] || "", log, onDirect = null, onGuild = null }) {
@@ -81,8 +81,8 @@ export class AgentBots {
       }
       const on = Boolean((app?.flags || 0) & MESSAGE_CONTENT_FLAGS);
       if (this.clients.get(agentId) !== entry) return;
-      // Only a bot allowed to read content asks to hear channels: asking without it closes the gateway for good.
-      entry.client.useIntents(on ? LISTENING_INTENTS : DIRECT_MESSAGE_INTENTS);
+      // Ask for privileged message content only when Discord has enabled it.
+      entry.client.useIntents(on ? LISTENING_INTENTS : AGENT_MENTION_INTENTS);
       if (on !== entry.messageContent) {
         entry.messageContent = on;
         this.onChange?.();
@@ -129,10 +129,13 @@ export class AgentBots {
   }
 
   /** Use a token stored while running (the next start reads it from hush) and wait for the bot to come online. */
-  async attach(agent, token, timeoutMs = 10000) {
+  async attach(agent, token, timeoutMs = 10000, user = null) {
     this.store.setValue(`discordBotDisconnected:${agent.id}`, false);
+    if (user?.id) this.store.setValue(`discordBotUser:${agent.id}`, { id: user.id, username: user.username || "" });
     this.added.set(this.envName(agent), token);
     this.sync();
+    // A switched-off agent keeps its token for when it is turned on: nothing will connect now.
+    if (!this.store.agent(agent.id)?.enabled) return null;
     const deadline = Date.now() + timeoutMs;
     let readyAt = 0;
     while (Date.now() < deadline) {
@@ -148,6 +151,7 @@ export class AgentBots {
 
   detach(agent) {
     this.store.setValue(`discordBotDisconnected:${agent.id}`, true);
+    this.store.setValue(`discordBotUser:${agent.id}`, null);
     this.added.delete(this.envName(agent));
     this.clients.get(agent.id)?.client.stop();
     this.clients.delete(agent.id);
@@ -176,22 +180,32 @@ export class AgentBots {
         if (!this.clients.get(agentId).messageContent) this.readFlags(agentId);
         continue;
       }
-      const client = new Discord({ token, apiBase: this.apiBase, gatewayUrl: this.gatewayUrl, intents: DIRECT_MESSAGE_INTENTS });
+      const client = new Discord({ token, apiBase: this.apiBase, gatewayUrl: this.gatewayUrl, intents: AGENT_MENTION_INTENTS });
       // No server means a DM to this bot, answered by its agent; anything else is a channel this bot can see,
       // so a private channel is heard as long as one agent's bot is in it. Repeats are dropped by message id.
       client.on("message", (raw) => {
         if (this.clients.get(agentId)?.client !== client) return;
         if (raw.guild_id) this.onGuild?.(raw, agentId); else this.onDirect?.(agentId, raw);
       });
+      // A button pressed on one of this bot's messages comes back on this bot's connection.
+      client.on("interaction", (raw) => {
+        if (this.clients.get(agentId)?.client !== client) return;
+        this.onInteraction?.(raw, client, agentId);
+      });
+      let connected = false;
       client.on("ready", () => {
         if (this.clients.get(agentId)?.client !== client) return;
         this.log?.({ type: "discord", agentId, text: `bot collegato come ${client.user?.username}` });
+        // A new session after an outage: what was written meanwhile is not replayed, so it is read back.
+        if (connected) this.onReconnect?.(agentId);
+        connected = true;
         this.syncProfile(this.store.agent(agentId));
         this.readFlags(agentId);
       });
       client.on("status", (status) => {
         if (status.state === "error") this.log?.({ type: "error", agentId, text: `bot Discord: ${status.error}` });
       });
+      logTransitions(client, (entry) => this.log?.(entry), { type: "discord", agentId, label: "bot Discord" });
       this.clients.set(agentId, { client, token, messageContent: false });
       client.start();
     }
@@ -237,11 +251,11 @@ export class AgentBots {
     return entry?.client.user ? entry.client : null;
   }
 
-  async canRead(agent, channelId) {
+  async canRead(agent, channelId, { requireOwn = false } = {}) {
     const client = this.client(agent.id);
     if (!client) {
       if (this.token(agent)) throw new Error("agent Discord bot is not connected");
-      return true;
+      return !requireOwn;
     }
     try {
       await client.fetchMessages(channelId, 1);
@@ -267,7 +281,20 @@ export class AgentBots {
   status(agent, guildId) {
     const env = this.envName(agent);
     const entry = this.clients.get(agent.id);
-    if (!entry) return { env, configured: false, state: "missing-token" };
+    if (!entry) {
+      if (!this.token(agent)) return { env, configured: false, state: "missing-token" };
+      // Saved but not connected: the agent is off (or still connecting). The app can be invited anyway.
+      const known = this.store.value(`discordBotUser:${agent.id}`);
+      return {
+        env,
+        configured: true,
+        state: agent.enabled ? "idle" : "off",
+        user: null,
+        app: known?.id ? { id: known.id, username: known.username } : null,
+        inviteUrl: known?.id ? inviteUrl(known.id, guildId) : null,
+        inGuild: false,
+      };
+    }
     const user = entry.client.user;
     return {
       env,

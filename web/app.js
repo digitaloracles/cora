@@ -43,6 +43,8 @@ const PROVIDERS = {
   muse: "Meta Muse (abbonamento)",
   gemini: "Gemini (abbonamento)",
   kimi: "Kimi (abbonamento)",
+  qwen: "Qwen (abbonamento)",
+  mistral: "Mistral (abbonamento o chiave)",
   ollama: "Ollama Cloud",
   orcarouter: "OrcaRouter",
   hermes: "Hermes Agent",
@@ -50,7 +52,7 @@ const PROVIDERS = {
   pi: "Pi",
 };
 // Who runs the loop is one choice; which model thinks is another. Cora's own harness
-// drives Ollama and the routers; Claude Code, Codex, Grok Build, Muse Code, Hermes and DeepSeek Harness drive themselves.
+// drives Ollama and the routers; Claude Code, Codex, Grok Build, Muse Code, Kimi Code, Qwen Code, Hermes and DeepSeek Harness drive themselves.
 const HARNESSES = {
   cora: { label: "Harness di Cora", hint: "Cora guida il modello e gli passa gli strumenti.", providers: ["ollama", "orcarouter"] },
   claude: { label: "Claude Code", hint: "Claude guida sé stesso con l'account scelto qui sotto.", providers: ["claude"] },
@@ -59,8 +61,10 @@ const HARNESSES = {
   muse: { label: "Muse Code", hint: "Muse guida sé stesso con l'account Meta scelto qui sotto.", providers: ["muse"] },
   gemini: { label: "Antigravity CLI", hint: "Gemini usa l'abbonamento Google AI dell'account scelto qui sotto.", providers: ["gemini"] },
   kimi: { label: "Kimi Code", hint: "Kimi Code guida sé stesso con l'abbonamento Kimi scelto qui sotto.", providers: ["kimi"] },
+  qwen: { label: "Qwen Code", hint: "Qwen Code guida sé stesso con l'abbonamento Qwen scelto qui sotto.", providers: ["qwen"] },
+  mistral: { label: "Mistral Vibe", hint: "Mistral Vibe guida sé stesso con l'account Mistral scelto qui sotto, collegato con l'accesso Mistral o con una chiave API.", providers: ["mistral"] },
   pi: { label: "Pi", hint: "Pi guida sé stesso: con una chiave DeepSeek o Ollama Cloud, o con un abbonamento Kimi, Claude o ChatGPT.", providers: ["pi"] },
-  hermes: { label: "Hermes", hint: "Hermes guida sé stesso: su questa macchina, su Ollama Cloud, su DeepSeek o con l'abbonamento Kimi.", providers: ["hermes"] },
+  hermes: { label: "Hermes", hint: "Hermes guida sé stesso: su questa macchina, su Ollama Cloud, su DeepSeek, su MartLLM o con l'abbonamento Kimi.", providers: ["hermes"] },
   deepseek: { label: "DeepSeek Harness", hint: "dsh, l'harness di DeepSeek, guida sé stesso con la tua chiave DeepSeek o quella dello space.", providers: ["deepseek"] },
 };
 const harnessOf = (model) => {
@@ -74,6 +78,69 @@ const harnessName = (key) => {
   const version = harnessVersion(key);
   return `${tr(HARNESSES[key]?.label || key)}${version ? ` ${version}` : ""}`;
 };
+
+/** What the server knows of a harness's program: its state, and whether the panel can install it. */
+const harnessInfo = (key) => S.data?.harnesses?.find((item) => item.provider === HARNESSES[key]?.providers[0]) || null;
+const harnessInstallable = (key) => Boolean(harnessInfo(key)?.installable) && S.data?.currentUser?.role === "owner";
+const harnessInstalling = (key) => harnessInfo(key)?.state === "installing";
+
+/** The server installs a missing harness; its progress comes back as harness-versions events. */
+async function installHarness(key) {
+  const provider = HARNESSES[key].providers[0];
+  const info = harnessInfo(key);
+  if (info) { info.state = "installing"; info.error = ""; }
+  refreshHarnessViews();
+  const accepted = await guard(api(`/api/harnesses/${provider}/install`, { method: "POST" }));
+  if (accepted?.harnesses) S.data.harnesses = accepted.harnesses;
+  else if (info) info.state = "missing";
+  refreshHarnessViews();
+}
+
+function refreshHarnessViews() {
+  refreshHarnessPane();
+  for (const node of document.querySelectorAll(".brain")) node.refreshHarness?.();
+}
+
+/** The makers' own logos, served from the panel's assets (from @lobehub/icons and Simple Icons, the Slack mark from Slack). */
+const BRAND_FILES = { soniox: "brand-soniox.png" };
+/** Logos drawn in black: a dark theme shows them in white. */
+const MONO_BRANDS = new Set(["grok", "hermes", "kimi", "ollama", "openai", "pi", "typesafe"]);
+function brandLogo(name, cls = "") {
+  return h("img", { class: `ico brand-logo${MONO_BRANDS.has(name) ? " mono" : ""}${cls ? ` ${cls}` : ""}`, src: panelAsset(BRAND_FILES[name] || `brand-${name}.svg`), alt: "", "aria-hidden": "true", draggable: "false" });
+}
+
+/** Each harness with its maker and the logo it ships with; Cora's own harness wears the planet. */
+const HARNESS_MARKS = {
+  cora: { maker: "Cora", planet: true },
+  claude: { maker: "Anthropic", brand: "claudecode" },
+  codex: { maker: "OpenAI", brand: "codex" },
+  grok: { maker: "xAI", brand: "grok" },
+  muse: { maker: "Meta", brand: "meta" },
+  gemini: { maker: "Google", brand: "antigravity" },
+  kimi: { maker: "Moonshot AI", brand: "kimi" },
+  qwen: { maker: "Alibaba", brand: "qwen" },
+  mistral: { maker: "Mistral AI", brand: "mistral" },
+  pi: { maker: "Earendil", brand: "pi" },
+  hermes: { maker: "Nous Research", brand: "hermes" },
+  deepseek: { maker: "DeepSeek", brand: "deepseek" },
+};
+
+function harnessMark(key) {
+  const mark = HARNESS_MARKS[key];
+  const tile = h("span", { class: "harness-mark", "aria-hidden": "true" });
+  if (mark?.planet) tile.append(h("img", { src: panelAsset("cora-mark.svg"), alt: "" }));
+  else if (mark?.brand) tile.append(brandLogo(mark.brand));
+  else tile.append(h("b", {}, String(HARNESSES[key]?.label || key || "?").slice(0, 1)));
+  return tile;
+}
+
+/** The action next to a harness that is not here: install it, follow the install, or say it is missing. */
+function harnessAction(key, { primary = false } = {}) {
+  if (harnessInstalling(key)) return h("span", { class: "harness-installing", role: "status" }, h("span", { class: "subscription-spinner", "aria-hidden": "true" }), h("span", {}, tr("Installazione…")));
+  if (harnessInstallable(key)) return btn(primary ? tr("Installa {harness}", { harness: tr(HARNESSES[key].label) }) : harnessInfo(key)?.error ? "Riprova" : "Installa", { icon: "download", cls: primary ? "primary" : "sm primary", onclick: () => installHarness(key) });
+  // Cora's own harness has nothing to install: it waits for an Ollama or a router key.
+  return tag(key === "cora" ? "da collegare" : "non installato");
+}
 
 const PROVIDER_GROUPS = {
   "ollama-local": "Ollama su questa macchina",
@@ -90,6 +157,8 @@ const CONNECTIONS = [
   ["muse", "Muse Code"],
   ["gemini", "Antigravity CLI"],
   ["kimi", "Kimi Code"],
+  ["qwen", "Qwen Code"],
+  ["mistral", "Mistral Vibe"],
   ["hermes", "Hermes Agent"],
   ["pi", "Pi"],
   ["deepseek", "DeepSeek Harness"],
@@ -101,6 +170,8 @@ const PROVIDER_HINTS = {
   muse: "Muse Code non trovato su questa macchina",
   gemini: "Antigravity CLI non trovato su questa macchina",
   kimi: "Kimi Code non trovato su questa macchina",
+  qwen: "Qwen Code non trovato su questa macchina",
+  mistral: "Mistral Vibe non trovato su questa macchina",
   pi: "Pi non trovato su questa macchina",
   ollama: "questa macchina non è collegata a Ollama Cloud, e manca CORA_OLLAMA_API_KEY in hush",
   ollamaLocal: "nessun Ollama in ascolto su questa macchina",
@@ -109,11 +180,11 @@ const PROVIDER_HINTS = {
   hermes: "Hermes non trovato su questa macchina",
   deepseek: "serve dsh su questa macchina e una chiave DeepSeek, tua o dello space",
 };
-const PROVIDER_SHORT = { claude: "Claude", codex: "ChatGPT", grok: "Grok", muse: "Meta", gemini: "Gemini", kimi: "Kimi", pi: "Pi", ollama: "Ollama", orcarouter: "OrcaRouter", hermes: "Hermes", deepseek: "DeepSeek" };
+const PROVIDER_SHORT = { claude: "Claude", codex: "ChatGPT", grok: "Grok", muse: "Meta", gemini: "Gemini", kimi: "Kimi", qwen: "Qwen", mistral: "Mistral", pi: "Pi", ollama: "Ollama", orcarouter: "OrcaRouter", hermes: "Hermes", deepseek: "DeepSeek" };
 /** Each subscription's mark, so two accounts are told apart at a glance. */
-const SUBSCRIPTION_ICONS = { claude: "spark", codex: "chip", grok: "terminal", muse: "layers", gemini: "spark", kimi: "layers", pi: "terminal" };
+const SUBSCRIPTION_ICONS = { claude: "brand:claude", codex: "brand:openai", grok: "brand:grok", muse: "brand:meta", gemini: "brand:gemini", kimi: "brand:kimi", qwen: "brand:qwen", mistral: "brand:mistral", pi: "brand:pi", ollama: "brand:ollama", deepseek: "brand:deepseek" };
 /** The account's name and the program that uses it, as Settings lists them. */
-const SUBSCRIPTION_NAMES = { claude: "Claude", codex: "ChatGPT / Codex", grok: "Grok / Grok Build", muse: "Meta / Muse Code", gemini: "Gemini / Antigravity", kimi: "Kimi / Kimi Code", pi: "Pi" };
+const SUBSCRIPTION_NAMES = { claude: "Claude", codex: "ChatGPT / Codex", grok: "Grok / Grok Build", muse: "Meta / Muse Code", gemini: "Gemini / Antigravity", kimi: "Kimi / Kimi Code", qwen: "Qwen / Qwen Code", mistral: "Mistral / Mistral Vibe", pi: "Pi" };
 /** The services a Pi account signs in to itself, as the server names them. */
 const PI_SERVICES = { anthropic: "Claude", "openai-codex": "ChatGPT" };
 const PRESETS = [
@@ -131,17 +202,19 @@ const TABS = [
   ["email", "Email", "mail"],
   ["memoria", "Memoria", "book"],
   ["routine", "Routine e reminder", "clock"],
+  ["skill", "Skill", "skill"],
   ["desktop", "Desktop", "monitor"],
   ["ragionamento", "Ragionamento", "bulb"],
   ["attivita", "Attività", "pulse"],
+  ["embed", "Embed", "code"],
 ];
 const SALOTTO = "web";
 const TRACE_KIND = { chat: "conversazione", routine: "routine", reminder: "reminder", verification: "verifica", sleep: "sonno" };
 const TRACE_STATUS = { running: ["in corso", "agent"], done: ["ha risposto", "ok"], pass: ["passa", ""], error: ["errore", "err"], interrupted: ["interrotto", "err"], stopped: ["fermato", ""] };
 const TRANSPORTS = {
-  discord: { label: "Discord", icon: "hash" },
-  telegram: { label: "Telegram", icon: "send" },
-  slack: { label: "Slack", icon: "slack" },
+  discord: { label: "Discord", icon: "hash", brand: "brand:discord" },
+  telegram: { label: "Telegram", icon: "send", brand: "brand:telegram" },
+  slack: { label: "Slack", icon: "slack", brand: "brand:slack" },
 };
 const STATE_LABEL = {
   ready: "in onda", connecting: "si collega…", reconnecting: "si ricollega…", idle: "pronto", stopped: "spento",
@@ -149,6 +222,7 @@ const STATE_LABEL = {
 };
 
 const ICONS = {
+  skill: '<path d="M9.5 4.5a2.5 2.5 0 0 1 5 0V6h3A1.5 1.5 0 0 1 19 7.5v3h-1.5a2.5 2.5 0 0 0 0 5H19v3a1.5 1.5 0 0 1-1.5 1.5h-3v-1.5a2.5 2.5 0 0 0-5 0V20h-3A1.5 1.5 0 0 1 5 18.5v-3h1.5a2.5 2.5 0 0 0 0-5H5v-3A1.5 1.5 0 0 1 6.5 6h3z"/>',
   lock: '<rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3"/><path d="M12 14v3"/>',
   swap: '<path d="M4 7h16l-4-4M20 17H4l4 4"/>',
   branch: '<circle cx="6" cy="5" r="2"/><circle cx="6" cy="19" r="2"/><circle cx="18" cy="7" r="2"/><path d="M6 7v10"/><path d="M18 9c0 4.5-4 6-11 8"/>',
@@ -166,6 +240,7 @@ const ICONS = {
   bulb: '<path d="M9 18h6M10 21h4"/><path d="M12 3a6 6 0 0 0-3.6 10.8c.7.5 1.1 1.3 1.1 2.2v.5h5V16c0-.9.4-1.7 1.1-2.2A6 6 0 0 0 12 3z"/>',
   book: '<path d="M2.5 4.5h6a3.5 3.5 0 0 1 3.5 3.5v12.5a2.5 2.5 0 0 0-2.5-2.5h-7z"/><path d="M21.5 4.5h-6A3.5 3.5 0 0 0 12 8v12.5a2.5 2.5 0 0 1 2.5-2.5h7z"/>',
   clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3.5 2"/>',
+  phone: '<rect x="6.5" y="2.5" width="11" height="19" rx="2.5"/><path d="M10.5 18.5h3"/>',
   monitor: '<rect x="2.5" y="3.5" width="19" height="13" rx="2"/><path d="M8 21h8M12 16.5V21"/>',
   pulse: '<path d="M3 12h4l3-8 4 16 3-8h4"/>',
   sliders: '<path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/>',
@@ -174,6 +249,7 @@ const ICONS = {
   plus: '<path d="M12 5v14M5 12h14"/>',
   minus: '<path d="M5 12h14"/>',
   list: '<path d="M9 6h11.5M9 12h11.5M9 18h11.5"/><circle cx="4.5" cy="6" r="1"/><circle cx="4.5" cy="12" r="1"/><circle cx="4.5" cy="18" r="1"/>',
+  grip: '<circle cx="9" cy="6" r="1.15" fill="currentColor" stroke="none"/><circle cx="15" cy="6" r="1.15" fill="currentColor" stroke="none"/><circle cx="9" cy="12" r="1.15" fill="currentColor" stroke="none"/><circle cx="15" cy="12" r="1.15" fill="currentColor" stroke="none"/><circle cx="9" cy="18" r="1.15" fill="currentColor" stroke="none"/><circle cx="15" cy="18" r="1.15" fill="currentColor" stroke="none"/>',
   graph: '<circle cx="6" cy="7" r="2.5"/><circle cx="17.5" cy="5.5" r="2"/><circle cx="16" cy="17" r="3"/><circle cx="5.5" cy="18" r="1.8"/><path d="M8.3 7.9 13.4 15M8.4 6.6l7.2-.9M17.2 7.5l-.8 6.5M7.3 17.6l5.7-.4"/>',
   trash: '<path d="M3.5 6h17M9 6V4h6v2M18.5 6l-.9 13.1a2 2 0 0 1-2 1.9H8.4a2 2 0 0 1-2-1.9L5.5 6"/>',
   edit: '<path d="M4 20h4L19.5 8.5a2.1 2.1 0 0 0-4-4L4 16z"/>',
@@ -184,6 +260,9 @@ const ICONS = {
   pause: '<path d="M8 5v14M16 5v14"/>',
   stop: '<rect x="6" y="6" width="12" height="12" rx="1.5"/>',
   refresh: '<path d="M20 11.5A8 8 0 1 0 17.7 17M20 4.5v7h-7"/>',
+  sun: '<circle cx="12" cy="12" r="4"/><path d="M12 2.5v2M12 19.5v2M4.6 4.6l1.4 1.4M18 18l1.4 1.4M2.5 12h2M19.5 12h2M4.6 19.4 6 18M18 6l1.4-1.4"/>',
+  palette: '<path d="M12 3a9 9 0 1 0 0 18c1.1 0 1.8-.8 1.8-1.8 0-.5-.2-.9-.5-1.2-.3-.3-.5-.7-.5-1.2 0-1 .8-1.8 1.8-1.8H17a4 4 0 0 0 4-4C21 6.6 17 3 12 3z"/><circle cx="7.5" cy="11.5" r="1"/><circle cx="10.5" cy="7.5" r="1"/><circle cx="15.5" cy="8" r="1"/>',
+  image: '<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="m4 17.5 5-4.5 4 3.5 2.5-2 4.5 3.5"/>',
   moon: '<path d="M20.5 13.5A8.5 8.5 0 1 1 10.5 3.5a6.5 6.5 0 0 0 10 10z"/>',
   github: '<path d="M9 19c-4.3 1.4-4.3-2.5-6-3m12 5v-3.5c0-1 .1-1.4-.5-2 2.8-.3 5.5-1.4 5.5-6a4.6 4.6 0 0 0-1.3-3.2 4.2 4.2 0 0 0-.1-3.2s-1.1-.3-3.5 1.3a12.3 12.3 0 0 0-6.2 0C6.5 2.8 5.4 3.1 5.4 3.1a4.2 4.2 0 0 0-.1 3.2A4.6 4.6 0 0 0 4 9.5c0 4.6 2.7 5.7 5.5 6-.6.6-.6 1.2-.5 2V21"/>',
   slack: '<path d="M3.5 9.8h6.3"/><path d="M14.2 3.5v6.3"/><path d="M20.5 14.2h-6.3"/><path d="M9.8 20.5v-6.3"/>',
@@ -210,12 +289,17 @@ const ICONS = {
   maximize: '<path d="M8 3.5H3.5V8M16 3.5h4.5V8M8 20.5H3.5V16M16 20.5h4.5V16"/>',
   search: '<circle cx="11" cy="11" r="7"/><path d="m20.5 20.5-4.5-4.5"/>',
   eye: '<path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12z"/><circle cx="12" cy="12" r="3"/>',
+  "pin-off": '<path d="M12 16.5V22M15 9.5l-1-6H8M9.6 9.1 5.5 14v2h10.5M18.5 14l-.9-1.1M3 3l18 18"/>',
+  "arrow-up": '<path d="M12 19.5v-15M5.5 11 12 4.5l6.5 6.5"/>',
+  "arrow-down": '<path d="M12 4.5v15M5.5 13l6.5 6.5 6.5-6.5"/>',
+  "eye-off": '<path d="M10.6 5.1A10.7 10.7 0 0 1 12 5c6.4 0 10 7 10 7a17.6 17.6 0 0 1-2.9 3.9M6.6 6.6C3.7 8.5 2 12 2 12s3.6 7 10 7a9.7 9.7 0 0 0 5.4-1.6M9.9 9.9a3 3 0 0 0 4.2 4.2M3 3l18 18"/>',
   code: '<path d="M16 18l6-6-6-6M8 6l-6 6 6 6"/>',
   globe: '<circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3a14 14 0 0 1 0 18M12 3a14 14 0 0 0 0 18"/>',
   mail: '<rect x="3" y="5" width="18" height="14" rx="2"/><path d="m3 6 9 7 9-7"/>',
   copy: '<rect x="8.5" y="8.5" width="12" height="12" rx="2"/><path d="M15.5 8.5V5a1.5 1.5 0 0 0-1.5-1.5H5A1.5 1.5 0 0 0 3.5 5v9A1.5 1.5 0 0 0 5 15.5h3.5"/>',
   terminal: '<rect x="2.5" y="4" width="19" height="16" rx="2"/><path d="m7 9 3 3-3 3M12.5 15H17"/>',
   upgrade: '<circle cx="12" cy="12" r="9"/><path d="M12 16.5v-9M8 11l4-4 4 4"/>',
+  arrowUp: '<path d="M12 19V5M6 11l6-6 6 6"/>',
   bell: '<path d="M6 9.5a6 6 0 0 1 12 0c0 6 2.5 7.5 2.5 7.5h-17S6 15.5 6 9.5z"/><path d="M10 20.5a2.2 2.2 0 0 0 4 0"/>',
   ask: '<circle cx="12" cy="12" r="9"/><path d="M9.6 9.3a2.5 2.5 0 0 1 4.8.9c0 1.7-2.4 2.3-2.4 3.8M12 17.2v.01"/>',
 };
@@ -269,6 +353,7 @@ function h(tag, attrs, ...kids) {
 }
 
 function icon(name, cls = "") {
+  if (String(name).startsWith("brand:")) return brandLogo(name.slice(6), cls);
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   svg.setAttribute("viewBox", "0 0 24 24");
   svg.setAttribute("class", `ico${cls ? ` ${cls}` : ""}`);
@@ -399,7 +484,7 @@ async function api(path, { method = "GET", body } = {}) {
     throw new Error("login richiesto");
   }
   const data = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(data.error || response.statusText);
+  if (!response.ok) throw Object.assign(new Error(data.error || response.statusText), { status: response.status });
   return data;
 }
 
@@ -490,7 +575,7 @@ function agentPlatforms(agent) {
   return platformsOn().filter((kind) => !(agent.platformsOff || []).includes(kind));
 }
 
-function transportInfo(kind = S.data.transport) {
+function transportInfo(kind = S.data.transport || "discord") {
   const status = (kind === "telegram" ? S.data.telegram : kind === "slack" ? S.data.slack : S.data.discord) || { state: "missing-token", error: "", user: null };
   let where;
   if (kind === "slack") {
@@ -500,7 +585,7 @@ function transportInfo(kind = S.data.transport) {
     const chats = S.data.settings.telegramChatIds.map((id) => S.data.telegram.chats.find((chat) => chat.id === id)?.title || id);
     where = chats.length ? chats.join(", ") : "nessuna chat accesa";
   } else {
-    const guilds = S.data.discord.guilds.filter((guild) => S.data.settings.guildIds.includes(guild.id)).map((guild) => guild.name);
+    const guilds = (S.data.guilds || []).filter((guild) => S.data.settings?.guildIds?.includes(guild.id)).map((guild) => guild.name);
     where = guilds.length ? guilds.join(", ") : "nessun server acceso";
   }
   return { kind, ...TRANSPORTS[kind], state: status.state, error: status.error, user: status.user, team: status.team, where };
@@ -511,11 +596,206 @@ function shade(hex) {
   return `rgb(${Math.round(((value >> 16) & 255) * 0.55)}, ${Math.round(((value >> 8) & 255) * 0.55)}, ${Math.round((value & 255) * 0.55)})`;
 }
 
+/* ---------- appearance ---------- */
+/** The ready-made combinations (DESIGN.md › Themes): id, name, one line, light or dark, and page/sidebar/accent for the preview. */
+const THEMES = [
+  ["cora", "Cora", "Carta, barra navy e cobalto: il brand di Cora.", "light", ["#fbfaf6", "#121a3a", "#264cd6"]],
+  ["giorno", "Giorno", "Tutto chiaro, anche la barra laterale.", "light", ["#fbfaf6", "#f5f3ec", "#264cd6"]],
+  ["notte", "Notte", "Blu notte, per quando c'è poca luce.", "dark", ["#121a3a", "#080c1f", "#8fa6ff"]],
+  ["studio", "Studio", "Il banco di regia di prima: nero e ambra.", "dark", ["#0f0f0f", "#0a0a0a", "#f2a93b"]],
+];
+const CUSTOM_PROPS = ["--amber", "--accent-strong", "--on-accent", "--side", "--side-text", "--side-muted", "--side-faint", "--side-line", "--side-raise", "--side-accent", "--side-active", "--side-on-active", "--side-tint"];
+
+const hexRgb = (hex) => { const value = parseInt(hex.slice(1), 16); return [(value >> 16) & 255, (value >> 8) & 255, value & 255]; };
+const rgbHex = (rgb) => `#${rgb.map((part) => Math.round(Math.min(255, Math.max(0, part))).toString(16).padStart(2, "0")).join("")}`;
+/** `a` moved toward `b` by `t` (0 keeps a, 1 is b). */
+const mixHex = (a, b, t) => { const [x, y] = [hexRgb(a), hexRgb(b)]; return rgbHex(x.map((part, index) => part + (y[index] - part) * t)); };
+function luminance(hex) {
+  const [r, g, b] = hexRgb(hex).map((part) => { const c = part / 255; return c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4; });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+const contrast = (a, b) => { const [x, y] = [luminance(a), luminance(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
+/** The color itself when it reads on `bg`, otherwise moved toward `toward` until it does. */
+function readable(color, bg, ratio, toward) {
+  for (let t = 0; t <= 1; t += 0.05) { const candidate = mixHex(color, toward, t); if (contrast(candidate, bg) >= ratio) return candidate; }
+  return toward;
+}
+
+/** A custom theme is three choices, like Slack's: light or dark, the accent and the sidebar. Everything else follows. */
+function customColors({ mode = "light", accent = "#264cd6", sidebar = "#121a3a" }) {
+  const dark = mode === "dark";
+  const surface = dark ? "#17181b" : "#ffffff";
+  const main = readable(accent, surface, 3, dark ? "#ffffff" : "#000000");
+  const onAccent = contrast(main, "#ffffff") >= contrast(main, "#0f1a3d") ? "#ffffff" : "#0f1a3d";
+  const darkSide = luminance(sidebar) < 0.2;
+  const sideText = darkSide ? "#f2f4fb" : "#0f1a3d";
+  const sideActive = darkSide ? accent : mixHex(accent, sidebar, 0.84);
+  return {
+    "--amber": main,
+    "--accent-strong": mixHex(main, dark ? "#ffffff" : "#000000", 0.3),
+    "--on-accent": onAccent,
+    "--side": sidebar,
+    "--side-text": sideText,
+    "--side-muted": mixHex(sideText, sidebar, 0.28),
+    "--side-faint": mixHex(sideText, sidebar, 0.48),
+    "--side-line": mixHex(sideText, sidebar, 0.86),
+    "--side-raise": darkSide ? mixHex(sideText, sidebar, 0.92) : mixHex("#ffffff", sidebar, 0.25),
+    "--side-accent": readable(accent, sidebar, 3, darkSide ? "#ffffff" : "#000000"),
+    "--side-active": sideActive,
+    "--side-on-active": contrast(sideActive, "#ffffff") >= 3 ? "#ffffff" : readable(accent, sideActive, 4.5, "#000000"),
+    "--side-tint": darkSide ? "#ffffff" : "#0f1a3d",
+  };
+}
+
+/** Puts the space's look on the page, and remembers it so the next visit opens in it before the state arrives. */
+function applyAppearance(appearance = {}) {
+  const root = document.documentElement;
+  const preset = THEMES.find(([id]) => id === appearance.theme);
+  const theme = preset ? preset[0] : appearance.theme === "custom" ? "custom" : "cora";
+  const mode = preset ? preset[3] : theme === "custom" && appearance.mode === "dark" ? "dark" : "light";
+  root.setAttribute("data-theme", theme);
+  root.setAttribute("data-mode", mode);
+  for (const prop of CUSTOM_PROPS) root.style.removeProperty?.(prop);
+  const hex = (value, fallback) => /^#[0-9a-f]{6}$/i.test(value || "") ? value.toLowerCase() : fallback;
+  if (theme === "custom") for (const [prop, value] of Object.entries(customColors({ mode, accent: hex(appearance.accent, "#264cd6"), sidebar: hex(appearance.sidebar, "#121a3a") }))) root.style.setProperty(prop, value);
+  if (typeof getComputedStyle === "function") {
+    const bg = getComputedStyle(root).getPropertyValue("--bg").trim();
+    document.head?.querySelector('meta[name="theme-color"]')?.setAttribute("content", bg || "#fbfaf6");
+  }
+  try { localStorage.setItem("cora.appearance", JSON.stringify({ theme, mode, accent: appearance.accent, sidebar: appearance.sidebar })); } catch {}
+}
+
+{
+  let remembered = {};
+  try { remembered = JSON.parse(localStorage.getItem("cora.appearance") || "{}") || {}; } catch {}
+  applyAppearance(typeof remembered === "object" ? remembered : {});
+}
+
+/** The space's logo, or the Cora mark. */
+function brandMark(cls = "") {
+  const logo = S.data?.appearance?.logo;
+  return h("img", { class: cls || null, src: logo ? `/api/appearance/logo?v=${logo}` : panelAsset("cora-mark.svg"), alt: "" });
+}
+
+/** Settings › Aspetto: the theme, or the owner's own colors, and the logo and name in the sidebar. */
+function appearancePane() {
+  const owner = S.data.currentUser?.role !== "member";
+  let current = { ...(S.data.appearance || { theme: "cora" }) };
+  const root = h("div", { class: "stack" });
+  let pending;
+  const save = (changes, row) => {
+    current = { ...current, ...changes };
+    applyAppearance(current);
+    draw();
+    clearTimeout(pending);
+    pending = setTimeout(async () => {
+      const saved = await guard(api("/api/appearance", { method: "PUT", body: changes }));
+      if (!saved) return;
+      S.data.appearance = saved;
+      const line = document.querySelector('.rail-item[data-page="aspetto"] .rail-name small');
+      if (line) line.textContent = tr(saved.theme === "custom" ? "Personalizzata" : THEMES.find(([id]) => id === saved.theme)?.[1] || "Cora");
+      if (row) flashSaved(row);
+    }, 250);
+  };
+  const preview = ([bg, side, accent], mode) => h("span", { class: "theme-preview", "aria-hidden": "true", vars: { "--p-bg": bg, "--p-side": side, "--p-accent": accent, "--p-line": mode === "dark" ? "rgba(255,255,255,.14)" : "rgba(15,26,61,.12)" } },
+    h("i", { class: "p-side" }, h("b"), h("b"), h("b")), h("i", { class: "p-main" }, h("b"), h("b"), h("u")));
+  const card = (id, name, hint, mode, swatch) => {
+    const on = current.theme === id;
+    return h("button", { type: "button", class: `theme-card${on ? " on" : ""}`, role: "radio", "aria-checked": String(on), disabled: !owner, onclick: () => {
+      if (current.theme === id) return;
+      const changes = { theme: id };
+      // Custom colors start from the combination in use, so the first edit is a small step.
+      if (id === "custom" && !S.data.appearance?.accent) Object.assign(changes, { mode: "light", accent: "#264cd6", sidebar: "#121a3a" });
+      if (id === "custom") { const from = THEMES.find(([key]) => key === current.theme); if (from) Object.assign(changes, { mode: from[3], sidebar: from[4][1], accent: from[4][2] }); }
+      save(changes, themeRow);
+    } }, preview(swatch, mode), h("span", { class: "theme-name" }, h("b", {}, name), h("small", {}, hint)), on ? icon("check", "theme-check") : null);
+  };
+  const themeRow = h("div", { class: "set-row stack" });
+  const customRow = h("div", { class: "set-rows theme-custom" });
+  const colorField = (label, key) => {
+    const picker = h("input", { type: "color", value: current[key] || "#264cd6", "aria-label": label, disabled: !owner });
+    const text = h("input", { class: "mono", value: current[key] || "", maxlength: "7", spellcheck: "false", "aria-label": label, disabled: !owner });
+    const row = setRow(label, key === "accent" ? "Pulsanti, link, schede attive e la voce scelta nella barra." : "Il fondo della barra laterale: il testo diventa chiaro o scuro da solo.", h("span", { class: "color-field" }, picker, text));
+    picker.addEventListener("input", () => { text.value = picker.value; save({ [key]: picker.value }, row); });
+    text.addEventListener("change", () => {
+      const value = text.value.trim().toLowerCase().replace(/^([0-9a-f]{6})$/, "#$1");
+      if (!/^#[0-9a-f]{6}$/.test(value)) { toast("Usa un colore esadecimale, per esempio #264cd6", true); text.value = current[key]; return; }
+      picker.value = value;
+      save({ [key]: value }, row);
+    });
+    return row;
+  };
+  const modeRow = () => setRow("Superfici", "Le pagine chiare o scure.", h("span", { class: "chips", role: "radiogroup" },
+    [["light", "Chiaro", "sun"], ["dark", "Scuro", "moon"]].map(([mode, label, name]) => h("button", { type: "button", role: "radio", "aria-checked": String(current.mode === mode), class: `chip${current.mode === mode ? " on" : ""}`, disabled: !owner, onclick: () => save({ mode }) }, icon(name), label))));
+
+  const logoInput = h("input", { type: "file", accept: "image/png,image/jpeg,image/webp", hidden: true });
+  logoInput.addEventListener("change", async () => {
+    const file = logoInput.files?.[0];
+    logoInput.value = "";
+    if (!file) return;
+    if (file.size > 512 * 1024) { toast("Il logo supera 512 KB", true); return; }
+    const image = await new Promise((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(reader.result); reader.onerror = reject; reader.readAsDataURL(file); });
+    const saved = await guard(api("/api/appearance/logo", { method: "PUT", body: { image } }), "Logo caricato");
+    if (saved) { S.data.appearance = saved; current.logo = saved.logo; draw(); refreshBrand(); }
+  });
+  const nameInput = h("input", { value: current.name || "", maxlength: "40", placeholder: "Cora", "aria-label": tr("Nome dello spazio"), disabled: !owner });
+  const nameRow = setRow("Nome", "Il nome nella barra laterale. Vuoto, resta Cora.", nameInput);
+  nameInput.addEventListener("change", async () => {
+    const saved = await guard(api("/api/appearance", { method: "PUT", body: { name: nameInput.value } }));
+    if (!saved) { nameInput.value = current.name || ""; return; }
+    S.data.appearance = saved;
+    current.name = saved.name;
+    nameInput.value = saved.name;
+    flashSaved(nameRow);
+    refreshBrand();
+  });
+  const logoRow = h("div", { class: "set-row" });
+
+  function draw() {
+    themeRow.replaceChildren(h("div", { class: "set-text" }, h("b", {}, "Combinazione", h("span", { class: "set-saved", "aria-live": "polite" })), h("small", {}, owner ? "Vale per tutte le persone dello spazio." : "La sceglie il proprietario dello spazio.")),
+      h("div", { class: "theme-grid", role: "radiogroup", "aria-label": tr("Combinazione") },
+        THEMES.map(([id, name, hint, mode, swatch]) => card(id, name, hint, mode, swatch)),
+        card("custom", "Personalizzata", "I tuoi colori: accento, barra, chiaro o scuro.", current.mode, [current.mode === "dark" ? "#121a3a" : "#fbfaf6", current.sidebar || "#121a3a", current.accent || "#264cd6"])));
+    customRow.hidden = current.theme !== "custom";
+    customRow.replaceChildren(modeRow(), colorField("Accento", "accent"), colorField("Barra laterale", "sidebar"));
+    const logo = current.logo;
+    logoRow.replaceChildren(h("div", { class: "set-text" }, h("b", {}, "Logo", h("span", { class: "set-saved", "aria-live": "polite" })), h("small", {}, "PNG, JPEG o WebP fino a 512 KB, meglio quadrato. Prende il posto del pianeta di Cora.")),
+      h("div", { class: "set-control logo-control" }, h("span", { class: "logo-tile" }, brandMark()),
+        btn(logo ? "Cambia logo" : "Carica logo", { icon: "upload", cls: "sm", disabled: !owner, onclick: () => logoInput.click() }),
+        logo ? btn("Rimuovi", { icon: "trash", cls: "sm ghost", disabled: !owner, onclick: async () => {
+          const saved = await guard(api("/api/appearance/logo", { method: "DELETE" }), "Logo rimosso");
+          if (saved) { S.data.appearance = saved; current.logo = ""; draw(); refreshBrand(); }
+        } }) : null));
+  }
+  draw();
+  root.append(
+    panel({ icon: "palette", title: "Colori", hint: "Una combinazione pronta, o i tuoi colori come su Slack." }, setRows(themeRow), customRow),
+    panel({ icon: "image", title: "Logo e nome", hint: "Come si presenta il tuo spazio in cima alla barra laterale." }, setRows(logoRow, nameRow)),
+    logoInput);
+  return root;
+}
+
+/** The sidebar and the phone bar pick up a new logo or name without redrawing the page. */
+function refreshBrand() {
+  const appearance = S.data?.appearance || {};
+  for (const img of document.querySelectorAll(".brand img, .appbar-brand img")) img.src = appearance.logo ? `/api/appearance/logo?v=${appearance.logo}` : panelAsset("cora-mark.svg");
+  const name = document.querySelector(".brand b");
+  if (name) name.textContent = appearance.name || "Cora";
+  const tagline = document.querySelector(".brand small");
+  if (tagline) tagline.textContent = tr(appearance.name ? "su Cora" : "agenti residenti");
+}
+
 /* ---------- data and live events ---------- */
 async function loadState() {
+  const harnessProgress = S.data?.harnessProgress;
   const data = await api("/api/state");
   if (S.revoked) return null;
+  if (S.data?.harnessProgress !== harnessProgress) {
+    data.harnessProgress = S.data.harnessProgress;
+    data.harnesses = S.data.harnesses;
+  }
   S.data = data;
+  if (data.appearance) applyAppearance(data.appearance);
   if (BUILD && data.build && data.build !== BUILD) S.staleBuild = true;
   if (S.quotaPanel?.node.isConnected) S.quotaPanel.apply([...(data.quotaAccounts || data.subscriptions || []), ...(data.providerUsage || [])]);
   updateLamp();
@@ -546,6 +826,9 @@ function refreshSubscriptionViews() {
 function connectEvents() {
   if (S.events) return;
   S.events = new EventSource("/api/events");
+  S.events.onopen = () => {
+    if (route()[0] === "settings" && route()[1] === "harness") guard(loadState()).then(refreshHarnessPane);
+  };
   S.events.onmessage = (event) => {
     let entry;
     try { entry = JSON.parse(event.data); } catch { return; }
@@ -567,6 +850,10 @@ function connectEvents() {
       S.onPull?.(entry);
       return;
     }
+    if (entry.type === "ollama-setup") {
+      S.onSetup?.(entry);
+      return;
+    }
     if (entry.type === "agent-owners") {
       const view = location.hash;
       guard(loadState()).then(() => {
@@ -581,12 +868,20 @@ function connectEvents() {
       return;
     }
     if (entry.type === "subscriptions") return;
-    if (entry.type === "harness-versions" || entry.type === "models") {
-      const view = location.hash;
-      guard(loadState()).then(() => {
-        if (location.hash !== view || route()[0] !== "settings" || route()[1] !== "harness") return;
-        if (!document.activeElement?.matches("input, textarea, select")) renderSettings();
-      });
+    if (entry.type === "plan") {
+      if (route()[0] === "thread") S.threadsRefresh?.();
+      return;
+    }
+    if (entry.type === "harness-versions") {
+      if (S.data && Array.isArray(entry.harnesses)) {
+        S.data.harnesses = entry.harnesses;
+        S.data.harnessProgress = entry.progress;
+        refreshHarnessViews();
+      }
+      return;
+    }
+    if (entry.type === "models") {
+      guard(loadState()).then(refreshHarnessViews);
       return;
     }
     if (entry.type === "subscription-usage") {
@@ -594,7 +889,9 @@ function connectEvents() {
       return;
     }
     if (["web-message", "web-typing", "trace"].includes(entry.type)) {
+      pingSideThreads(entry);
       S.live?.(entry);
+      app.querySelector(".agent-chat-widget")?.onLiveEntry?.(entry);
       return;
     }
     if (entry.type === "request") {
@@ -685,31 +982,26 @@ function shell(content, { title = "Cora", back = "", mode = "" } = {}) {
     ["agenti", "Agenti", "users", ["agenti", "agent", "new", "importa"].includes(section)],
     // The salotto opens from the Banco: it is one of the desk's rooms, not a section of its own.
     ["banco", "Banco", "grid", section === "banco" || section === "salotto"],
-    ["brain", "Brain", "bulb", section === "brain"],
-    ["thread", "Thread", "hash", section === "thread"],
+    // Contesto lives in the Brain: what every agent reads sits next to what the team knows.
+    ["brain", "Brain", "bulb", section === "brain" || section === "contesto"],
+    ["thread", "Thread", "hash", section === "thread" || section === "chat"],
     ["artefatti", "Artefatti", "archive", section === "artefatti", S.data?.artifacts?.reviews || 0],
-    // Contesto opens from Impostazioni: what the agents read is a setting of the space, not a place of its own.
-    ["settings", "Impostazioni", "sliders", section === "settings" || section === "contesto" || section === "domini"],
+    ["settings", "Impostazioni", "sliders", section === "settings" || section === "domini"],
   ];
   const info = S.data ? transportInfo() : { icon: "radio", label: "Cora", where: tr("Caricamento…") };
   app.replaceChildren(h("div", { class: `app${mode ? ` mode-${mode}` : ""}` },
     h("aside", { class: "sidebar" },
-      h("a", { class: "brand", href: "#/" }, h("img", { src: panelAsset("icon-192.png"), alt: "" }), h("span", {}, h("b", {}, "Cora"), h("small", {}, "agenti residenti"))),
-      h("a", { class: "onair-card", href: "#/settings" },
-        h("span", { class: "panel-ico" }, icon(info.icon)),
-        h("span", { class: "grow" }, h("b", {}, S.data ? platformsOn().map((kind) => TRANSPORTS[kind].label).join(" · ") : info.label), h("small", {}, info.where)),
-        lamp()),
+      h("div", { class: "side-top" },
+        h("a", { class: "brand", href: "#/" }, brandMark(), h("span", {}, h("b", {}, raw(S.data?.appearance?.name || "Cora")), h("small", {}, S.data?.appearance?.name ? "su Cora" : "agenti residenti"))),
+        h("a", { class: "side-lamp", href: "#/settings", title: S.data ? `${platformsOn().map((kind) => TRANSPORTS[kind].label).join(" · ")} · ${info.where}` : info.label, "aria-label": tr("Canali") }, lamp())),
+      S.data ? sideThreads() : h("div", { class: "side-threads" }, skeleton("rows")),
       h("nav", { class: "side-nav" }, nav.map(([key, label, name, active, count]) => h("a", { href: `#/${key}`, class: active ? "active" : "" }, icon(name), h("span", {}, label), count ? h("i", { class: "nav-count", title: tr("{count} da rivedere", { count }) }, raw(String(count))) : null))),
-      h("div", { class: "side-agents" },
-        h("span", { class: "label" }, "Agenti"),
-        S.data ? S.data.agents.map((agent) => h("a", { href: `#/agent/${agent.id}/chat`, class: section === "agent" && current === agent.id ? "active" : "" }, avatar(agent, "xs"), h("span", { class: "grow" }, raw(agent.name)), agentDot(agent))) : skeleton("rows"),
-        h("a", { href: "#/new", class: section === "new" ? "active" : "" }, h("span", { class: "avatar xs add" }, icon("plus")), h("span", { class: "grow" }, "Nuovo agente"))),
       h("div", { class: "side-account" }, accountButton("side"))),
     h("header", { class: "appbar" },
-      back ? h("a", { class: "icon-btn", href: back, "aria-label": "Indietro" }, icon("back")) : h("a", { class: "appbar-brand", href: "#/" }, h("img", { src: panelAsset("icon-192.png"), alt: "Cora" })),
+      back ? h("a", { class: "icon-btn", href: back, "aria-label": "Indietro" }, icon("back")) : h("a", { class: "appbar-brand", href: "#/", "aria-label": S.data?.appearance?.name || "Cora" }, brandMark()),
       h("h1", {}, title),
       accountButton("bar")),
-    h("main", { class: "content" }, h("div", { class: "wrap" }, S.data?.encryptionRequired && (["brain", "thread", "salotto", "contesto"].includes(section) || section === "agent" && ["chat", "memoria", "ragionamento"].includes(route()[2])) ? encryptionWarning("Lo storico precedente all’attivazione può contenere dati in chiaro e resta accessibile.") : null, content)),
+    h("main", { class: "content" }, h("div", { class: "wrap" }, S.data?.preview ? h("div", { class: "banners" }, previewBanner(S.data.preview)) : null, S.data?.encryptionRequired && (["brain", "thread", "salotto", "contesto"].includes(section) || section === "agent" && ["chat", "memoria", "ragionamento"].includes(route()[2])) ? encryptionWarning("Lo storico precedente all’attivazione può contenere dati in chiaro e resta accessibile.") : null, content)),
     h("nav", { class: "tabbar" }, nav.map(([key, label, name, active, count]) => h("a", { href: `#/${key}`, class: active ? "active" : "" }, icon(name), h("span", {}, label), count ? h("i", { class: "nav-count", "aria-label": tr("{count} da rivedere", { count }) }, raw(String(count))) : null)))));
   updateLamp();
   if (scroll?.top || scroll?.left) restoreScroll(scroll);
@@ -890,7 +1182,16 @@ function feed(agentId) {
 }
 
 /* ---------- dashboard ---------- */
+function previewBanner(preview) {
+  if (preview.ended) return h("div", { class: "banner err", role: "status" }, icon("alert"), h("span", {}, h("b", {}, "L'anteprima è finita. "), "Scrivici su usecora.space per continuare con i tuoi agenti."));
+  if (!preview.startedAt) return h("div", { class: "banner", role: "status" }, icon("info"), h("span", {}, h("b", {}, tr("Anteprima di {minutes} minuti. ", { minutes: preview.minutes })), "Il tempo parte dal tuo primo messaggio a un agente."));
+  const left = Math.max(1, Math.ceil((preview.endsAt - Date.now()) / 60000));
+  return h("div", { class: "banner", role: "status" }, icon("info"), h("span", {}, h("b", {}, tr(left === 1 ? "Resta 1 minuto di anteprima. " : "Restano {minutes} minuti di anteprima. ", { minutes: left })), "Poi gli agenti smettono di ricevere messaggi."));
+}
+
 function banners() {
+  // A preview space shows only its clock, already above every page: the company has nothing to configure here.
+  if (S.data.preview) return null;
   const out = [];
   const info = transportInfo();
   if (info.state === "missing-token") out.push(h("a", { class: "banner err", href: "#/settings" }, icon("key"), h("span", {}, h("b", {}, info.kind === "telegram" ? "Telegram senza token. " : "Nessuno ascolta Discord. "), info.kind === "telegram" ? "Incolla il token del bot (da BotFather) nelle impostazioni." : "Attiva «Message Content Intent» nella pagina Bot dell'app Discord di almeno un agente: Cora ascolterà con quel bot.")));
@@ -940,7 +1241,7 @@ function agentCard(agent, index) {
   const routines = S.data.routines.filter((routine) => routine.agentId === agent.id && routine.enabled).length;
   return h("article", { class: `agent-card${agent.enabled ? "" : " off"}`, vars: { "--ring": agent.color || "#f2a93b", "--delay": `${index * 50}ms` } },
     monitor,
-    h("a", { class: "agent-ident", href: `#/agent/${agent.id}/chat` },
+    h("a", { class: "agent-ident", href: `#/agent/${agent.id}/impostazioni` },
       avatar(agent),
       h("span", { class: "grow" }, h("b", {}, raw(agent.name)), h("small", { title: modelLabel(agent.model) }, modelLabel(agent.model, { short: true }))),
       icon("next", "chev")),
@@ -1191,7 +1492,7 @@ function subscriptionUsagePanel() {
   const body = h("div", { class: "quota-accounts" });
   const tabs = h("div", { class: "quota-tabs", role: "tablist", "aria-label": "Abbonamenti" });
   const slots = new Map(), snapshots = new Map(), buttons = new Map();
-  const labels = { claude: "Claude", codex: "ChatGPT", gemini: "Gemini", grok: "Grok", muse: "Muse", kimi: "Kimi", pi: "Pi", ollama: "Ollama", deepseek: "DeepSeek" };
+  const labels = { claude: "Claude", codex: "ChatGPT", gemini: "Gemini", grok: "Grok", muse: "Muse", kimi: "Kimi", qwen: "Qwen", mistral: "Mistral", pi: "Pi", ollama: "Ollama", deepseek: "DeepSeek" };
   const names = { ...SUBSCRIPTION_NAMES, ollama: "Ollama Cloud", deepseek: "DeepSeek API" };
   const date = (value) => Number.isFinite(Date.parse(value)) ? new Date(value).toLocaleString(LOCALE, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "";
   const foot = (data) => [h("span", {}, data.fetchedAt ? tr("Lettura {date}", { date: date(data.fetchedAt) }) : tr("Nessuna lettura disponibile")),
@@ -1218,6 +1519,16 @@ function subscriptionUsagePanel() {
           h("p", {}, raw(record.email || names[record.provider]), assigned.length ? raw(` · ${assigned.map((agent) => agent.name).join(", ")}`) : null)),
         badge(record.server ? tr("Account dello spazio") : !assigned.length ? tr("Nessun agente") : assigned.length === 1 ? tr("1 agente") : tr("{count} agenti", { count: assigned.length }))),
       windows.length ? h("div", { class: `quota-windows${stale ? " stale" : ""}` }, windows.map((item) => {
+        if (item.state) {
+          // Qwen publishes no percentage: its plan, and whether the credits are there or used up until the reset.
+          const out = item.state === "exhausted", plan = item.plan || record.plan;
+          const label = item.kind === "weekly" ? tr("Settimana") : tr("Crediti");
+          return h("div", { class: `quota-window quota-window-state${out ? " exhausted" : ""}` },
+            h("div", { class: "quota-window-label" }, h("span", {}, plan ? tr("Piano {plan}", { plan: subscriptionPlanLabel(plan) }) : tr("Tutti i modelli")),
+              h("strong", { class: "quota-state" }, out ? tr("Esaurita") : tr("Disponibile"))),
+            h("div", { class: "quota-window-meta" }, h("span", {}, label),
+              h("span", { title: item.resetsAt || "" }, out ? item.resetsAt ? tr("Fino a {date}", { date: date(item.resetsAt) }) : tr("Reset non indicato da Qwen") : tr("Qwen non pubblica la percentuale"))));
+        }
         const available = 100 - Math.min(100, Math.max(0, Number(item.usedPercent) || 0));
         const label = item.kind === "weekly" ? tr("Settimana") : item.kind === "monthly" ? tr("Mese") : item.kind === "session" ? tr("Sessione · 5 ore") : tr("Finestra · {minutes} min", { minutes: item.minutes || "—" });
         const percent = `${available.toLocaleString(LOCALE, { maximumFractionDigits: 1 })}%`;
@@ -1248,7 +1559,7 @@ function subscriptionUsagePanel() {
         event.preventDefault();
         const at = records.findIndex((item) => item.id === record.id), next = event.key === "Home" ? 0 : event.key === "End" ? records.length - 1 : (at + (event.key === "ArrowLeft" ? -1 : 1) + records.length) % records.length;
         select(records[next].id); buttons.get(records[next].id).focus();
-      } }, icon(SUBSCRIPTION_ICONS[record.provider] || (record.provider === "ollama" ? "globe" : "chip")),
+      } }, icon(SUBSCRIPTION_ICONS[record.provider] || "chip"),
       h("span", { class: "quota-tab-label" }, h("span", {}, raw(labels[record.provider])), identity ? h("small", { class: "quota-tab-account" }, raw(identity)) : null));
     const slot = h("article", { class: "quota-account", id: `quota-${record.id}`, role: "tabpanel", "aria-labelledby": `quota-tab-${record.id}`, "data-subscription": record.id });
     slots.set(record.id, slot); buttons.set(record.id, button); body.append(slot); tabs.append(button); paint(record, record.usage);
@@ -1289,11 +1600,39 @@ function usageOverviewMode() {
 function usageOverview(usage, subscriptions) {
   const global = panel({ icon: "chart", title: "Consumi globali", hint: "Tutti gli agenti, giorno per giorno.", actions: heatLegend() }, usage.global);
   const quotas = subscriptions.node;
-  const root = h("div", { class: "usage-overview" }, global, quotas);
-  if (!quotas) return root;
-  const switches = [global, quotas].map((node) => {
+  // Each agent's heatmap only when asked for, from the top: a fresh page starts without it.
+  const byAgent = panel({ icon: "users", title: "Consumi per agente", hint: "Quanti token spende ognuno, giorno per giorno.", actions: heatLegend(), cls: "agent-usage" }, usage.individual);
+  byAgent.id = "agent-usage";
+  const root = h("div", { class: "usage-overview" }, global, quotas, byAgent);
+  const actionsOf = (node) => {
     let actions = node.querySelector(".panel-actions");
     if (!actions) { actions = h("div", { class: "panel-actions" }); node.querySelector(".panel-head").append(actions); }
+    return actions;
+  };
+  const openers = [global, quotas].filter(Boolean).map((node) => {
+    const actions = actionsOf(node);
+    actions.querySelector(".agent-usage-toggle")?.remove();
+    const button = btn("Per agente", { icon: "users", cls: "agent-usage-toggle", onclick: () => {
+      S.agentUsageOpen = !S.agentUsageOpen;
+      reveal();
+      // The button stays in sight: scroll only when the opened panel would start below the fold.
+      if (S.agentUsageOpen && byAgent.getBoundingClientRect?.().top > window.innerHeight - 96) byAgent.scrollIntoView({ block: "start", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+    } });
+    button.setAttribute("aria-controls", "agent-usage");
+    actions.append(button); return button;
+  });
+  const reveal = () => {
+    const open = Boolean(S.agentUsageOpen);
+    byAgent.hidden = !open;
+    for (const button of openers) {
+      button.setAttribute("aria-expanded", String(open));
+      button.setAttribute("title", tr(open ? "Nascondi consumi per agente" : "Mostra consumi per agente"));
+    }
+  };
+  reveal();
+  if (!quotas) return root;
+  const switches = [global, quotas].map((node) => {
+    const actions = actionsOf(node);
     actions.querySelector(".usage-toggle")?.remove();
     const button = btn("", { icon: "swap", cls: "ghost usage-toggle", title: "Alterna consumi e quote", onclick: () => {
       S.usageView = global.hidden ? "usage" : "quotas";
@@ -1329,14 +1668,13 @@ function renderAgents() {
         // One platform: how it writes there; several: where it is.
         const kinds = agentPlatforms(agent);
         const account = kinds.length === 1 ? tr(agentAccount(agent, kinds[0])[0]) : kinds.length ? kinds.map((kind) => TRANSPORTS[kind].label).join(" + ") : tr("Solo pannello");
-        return h("a", { class: "row-link", href: `#/agent/${agent.id}/chat` },
+        return h("a", { class: "row-link", href: `#/agent/${agent.id}/impostazioni` },
           avatar(agent),
           h("span", { class: "grow" },
             h("span", { class: "row-title" }, raw(agent.name), agentDot(agent), agent.sealed ? badge("Sigillato", "", "lock") : null),
             h("span", { class: "row-meta" }, `${modelLabel(agent.model, { short: true })} · ${tr(agent.box?.running ? "desktop acceso" : "desktop spento")} · ${account.toLowerCase()}`)),
           icon("next", "chev"));
       })) : empty("users", "Ancora nessun agente.", btn("Crea il primo", { icon: "plus", href: "#/new", cls: "primary" }))),
-    panel({ icon: "chart", title: "Consumi per agente", hint: "Quanti token spende ognuno, giorno per giorno.", actions: heatLegend() }, usage.individual),
   ], { title: "Agenti" });
   subscriptions.start();
 }
@@ -1357,8 +1695,9 @@ function fitOf(model, card, reclaimable = 0) {
   const freeMib = card.memoryTotal - card.memoryUsed + reclaimable / 1_048_576;
   const neededMib = VRAM_NEEDED(model.size) / 1_048_576;
   if (neededMib <= freeMib) return { kind: "on", text: "entra" };
-  if (neededMib <= card.memoryTotal) return { kind: "warn", text: "stretta: libera la scheda" };
-  return { kind: "err", text: "non entra: girerebbe sul processore" };
+  // On an Apple M chip the card is the Mac's own memory: what frees it is closing apps.
+  if (neededMib <= card.memoryTotal) return { kind: "warn", text: card.unified ? "stretta: chiudi qualche app per liberare memoria" : "stretta: libera la scheda" };
+  return { kind: "err", text: card.unified ? "non entra nella memoria della GPU: girerebbe in parte sul processore" : "non entra: girerebbe sul processore" };
 }
 
 /**
@@ -1366,9 +1705,13 @@ function fitOf(model, card, reclaimable = 0) {
  * processor whatever did not fit, and even a tenth left behind costs most of the
  * speed, so anything short of all of it is a warning.
  */
-function residencyOf(loaded) {
+function residencyOf(loaded, card) {
   if (!loaded.size) return null;
   const share = Math.round((loaded.vram / loaded.size) * 100);
+  if (card?.unified) {
+    if (share >= 99) return { kind: "on", text: tr("acceso, tutto sulla GPU") };
+    return { kind: "warn", text: tr("acceso, {share}% sulla GPU: il resto gira sul processore", { share }) };
+  }
   if (share >= 99) return { kind: "on", text: tr("acceso, tutto sulla scheda") };
   return { kind: "warn", text: tr("acceso, {share}% sulla scheda: il resto gira sul processore", { share }) };
 }
@@ -1393,6 +1736,8 @@ const HARNESS_NEEDS = {
   muse: "Muse Code non è installato su questa macchina: installalo sul server con l'utente di Cora.",
   gemini: "Antigravity CLI non è installato su questa macchina: installalo sul server con l'utente di Cora.",
   kimi: "Kimi Code non è installato su questa macchina: installalo sul server con l'utente di Cora (npm i -g @moonshot-ai/kimi-code).",
+  qwen: "Qwen Code non è installato su questa macchina: installalo sul server con l'utente di Cora (npm i -g @qwen-code/qwen-code).",
+  mistral: "Mistral Vibe non è installato su questa macchina: installalo dal pannello o sul server con l'utente di Cora (curl -LsSf https://mistral.ai/vibe/install.sh | bash).",
   pi: "Pi non è installato su questa macchina: installalo sul server con l'utente di Cora (npm i -g @earendil-works/pi-coding-agent).",
   hermes: "Hermes non è installato su questa macchina: installalo sul server con l'utente di Cora.",
   deepseek: "DeepSeek Harness ha bisogno di dsh sul server (npm i -g @deepseek-ai/dsh) e di una chiave DeepSeek: la tua, oppure quella dello space in Impostazioni → DeepSeek.",
@@ -1414,7 +1759,7 @@ const HERMES_MIN_CONTEXT = 64000;
 const HERMES_TOO_SHORT = "troppo poco contesto per Hermes, che ne vuole almeno 64K";
 
 /** The harnesses that run on someone's subscription: the account is part of the choice. */
-const SUBSCRIPTION_HARNESSES = ["claude", "codex", "grok", "muse", "gemini", "kimi"];
+const SUBSCRIPTION_HARNESSES = ["claude", "codex", "grok", "muse", "gemini", "kimi", "qwen", "mistral"];
 /** Every account Settings lists, Pi's own sign-ins included. */
 const ACCOUNT_HARNESSES = [...SUBSCRIPTION_HARNESSES, "pi"];
 
@@ -1423,7 +1768,8 @@ const modelsOf = (harness, place) => {
   return S.data.models.filter((model) => providers.includes(model.provider) && Boolean(model.local) === (place === "local"));
 };
 
-const placesOf = (harness) => ["local", "cloud"].filter((place) => modelsOf(harness, place).length);
+// This machine stays a place for Cora's harness while its Ollama is missing or off: that side offers to install it.
+const placesOf = (harness) => ["local", "cloud"].filter((place) => modelsOf(harness, place).length || (place === "local" && harness === "cora" && S.data.providers?.ollamaLocal));
 
 /** Where a model id lives, for reopening the panel on the side the agent is already on. */
 function placeOfModel(id) {
@@ -1444,12 +1790,22 @@ const usableModel = (id) => {
  * default that belongs to a different one, and it cannot be saved half-chosen.
  */
 
-/** Hermes or Pi on a keyed endpoint: `hermes|pi/ollama/<model>` or `hermes|pi/deepseek/<model>`. */
+/** Hermes or Pi on a keyed endpoint: `hermes|pi/ollama/<model>`, `hermes|pi/deepseek/<model>`, `hermes/martllm/<vendor>/<model>` or `hermes/mistral/<model>`. */
 function hermesBackendOf(model) {
   const parts = String(model || "").split("/");
   if ((parts[0] !== "hermes" && parts[0] !== "pi") || parts.length < 3) return "";
+  if (parts[0] === "hermes" && (parts[1] === "martllm" || parts[1] === "mistral")) return parts[1];
   return parts[1] === "ollama" || parts[1] === "deepseek" ? parts[1] : "";
 }
+
+/** What a keyed end is called in the Brain, and what its rows say they run on. */
+const KEYED_ENDS = {
+  ollama: { via: "Ollama Cloud", placeholder: "qwen3-coder:480b", empty: "Scrivi il nome del modello, oppure aspetta l'elenco della chiave.", slashes: false },
+  deepseek: { via: "DeepSeek", placeholder: "deepseek-flash", empty: "I modelli compaiono appena la chiave risponde.", slashes: false },
+  // MartLLM names keep their vendor: deepseek/deepseek-v4.1-flash.
+  martllm: { via: "MartLLM", placeholder: "deepseek/deepseek-v4.1-flash", empty: "I modelli compaiono appena la chiave risponde.", slashes: true },
+  mistral: { via: "Mistral", placeholder: "mistral-medium-latest", empty: "I modelli compaiono appena la chiave risponde.", slashes: false },
+};
 
 /** The key a model id needs: a keyed Hermes or Pi end, or DeepSeek Harness itself. */
 function keyBackendOf(model) {
@@ -1492,8 +1848,17 @@ const HERMES_PLACES = {
   local: ["Su questa macchina", "I pesi stanno qui: niente esce, e la scheda decide la velocità.", "chip"],
   ollama: ["Ollama Cloud", "I modelli cloud di Ollama, con la tua chiave o quella dello space.", "layers"],
   deepseek: ["DeepSeek", "I modelli DeepSeek, con la tua chiave o quella dello space.", "spark"],
+  martllm: ["MartLLM", "I modelli del marketplace MartLLM, con la tua chiave o quella dello space.", "grid"],
+  mistral: ["Mistral", "I modelli dell'API Mistral, con la tua chiave o quella dello space.", "spark"],
   orcarouter: ["OrcaRouter", "I modelli del router, con la chiave dello space.", "swap"],
   kimi: ["Kimi", "I modelli dell'abbonamento Kimi, con l'account scelto qui sotto.", "layers"],
+};
+
+/** Where Cora's own harness can find a model, while it has none yet. */
+const CORA_PLACES = {
+  local: ["Su questa macchina", "Ollama su questo computer: i pesi stanno qui e niente esce.", "chip"],
+  ollama: ["Ollama Cloud", "I modelli cloud di Ollama, con la chiave dello space.", "layers"],
+  orcarouter: ["OrcaRouter", "I modelli del router, con la chiave dello space.", "swap"],
 };
 
 const PI_PLACES = {
@@ -1513,15 +1878,15 @@ function brainPanel(agent) {
   let problem = "";
   // "" is the space key. A key_* id is the person's own key for that endpoint.
   // null means the person has not chosen yet: their own key if they have one, otherwise the space key.
-  const keyChoice = { ollama: null, deepseek: null };
+  const keyChoice = { ollama: null, deepseek: null, martllm: null, mistral: null };
   const startedOn = keyBackendOf(agent.model);
   if (startedOn) keyChoice[startedOn] = agent.credentialId || "";
-  const remoteModels = { ollama: [], deepseek: [] };
-  const remoteStamp = { ollama: "", deepseek: "" };
+  const remoteModels = { ollama: [], deepseek: [], martllm: [], mistral: [] };
+  const remoteStamp = { ollama: "", deepseek: "", martllm: "", mistral: "" };
   let remoteNote = "";
   let draftSecret = "";
   let draftLabel = "";
-  const addOpen = { ollama: false, deepseek: false };
+  const addOpen = { ollama: false, deepseek: false, martllm: false, mistral: false };
   // The key the agent runs on now, as saved: "" the space key, a key_* id its own, null not on this endpoint.
   const savedKey = (backend) => (startedOn === backend ? agent.credentialId || "" : null);
   let modelQuery = "";
@@ -1533,13 +1898,17 @@ function brainPanel(agent) {
     placeholder: "provider/modello, es. orcarouter/deepseek/deepseek-v4.1-flash",
   });
   const subscription = subscriptionPicker(agent.subscriptionId);
-  const harnessInput = h("select", { "aria-label": "Harness" });
+  const harnessInput = h("div", { class: "harness-pick", role: "radiogroup", "aria-label": "Harness" });
   const harnessHint = h("small", { class: "muted" });
   const right = h("div", { class: "stack-sm brain-side" });
 
+  // The reasoning levels beside the picker follow the model it holds.
+  const modelWatchers = [];
+  const announceModel = () => { for (const watch of modelWatchers) watch(); };
   custom.addEventListener("input", () => {
     modelInput.disabled = Boolean(custom.value.trim());
     right.classList.toggle("dim", modelInput.disabled);
+    announceModel();
   });
 
   const pick = (id) => {
@@ -1550,6 +1919,7 @@ function brainPanel(agent) {
     problem = "";
     right.classList.remove("dim");
     drawRight();
+    announceModel();
   };
 
   /** The model a harness opens on: the agent's own if it belongs here, else the first that works. */
@@ -1573,16 +1943,40 @@ function brainPanel(agent) {
     problem = "";
     drawHarness();
     drawRight();
+    announceModel();
   };
-  harnessInput.addEventListener("change", () => chooseHarness(harnessInput.value));
+  function harnessCard(key) {
+    const ready = harnessReady(key);
+    const on = key === harness;
+    const installing = harnessInstalling(key);
+    const error = !ready && !installing ? harnessInfo(key)?.error : "";
+    const version = harnessVersion(key);
+    const maker = tr(HARNESS_MARKS[key]?.maker || "");
+    // Cora's own harness is part of Cora: never shown as missing, only as waiting for a model.
+    const builtIn = key === "cora";
+    return h("div", { class: `harness-option${on ? " on" : ""}${ready || builtIn ? "" : " missing"}${installing ? " installing" : ""}`, "data-harness": key },
+      h("button", { type: "button", class: "harness-choice", role: "radio", "aria-checked": String(on), title: [tr(HARNESSES[key].label), maker, builtIn ? tr("integrato") : version].filter(Boolean).join(" · "), onclick: () => chooseHarness(key) },
+        harnessMark(key),
+        h("span", { class: "harness-choice-text" },
+          h("b", {}, tr(HARNESSES[key].label)),
+          h("small", {}, raw([maker, builtIn ? tr("integrato") : version].filter(Boolean).join(" · ")))),
+        on ? h("span", { class: "harness-check", "aria-hidden": "true" }, icon("check")) : h("span", { class: "harness-dot", "aria-hidden": "true" })),
+      error ? h("small", { class: "harness-error" }, raw(error)) : null,
+      ready ? null : h("div", { class: "harness-foot" }, harnessAction(key)));
+  }
 
   function drawHarness() {
-    harnessInput.replaceChildren(...Object.entries(HARNESSES).map(([key, item]) => {
-      const ready = harnessReady(key);
-      const status = ready ? "" : tr("non installato");
-      return h("option", { value: key, selected: key === harness }, raw(harnessName(key) + (status ? ` · ${status}` : "")));
-    }));
-    harnessInput.value = harness;
+    // The ones this machine runs first, in their usual order; then the ones it still lacks.
+    const keys = Object.keys(HARNESSES);
+    const here = (key) => key === "cora" || harnessReady(key);
+    const ready = keys.filter(here);
+    const missing = keys.filter((key) => !here(key));
+    const group = (label, list) => list.length
+      ? h("div", { class: "harness-group" }, h("span", { class: "harness-group-label" }, tr(label), h("span", { class: "harness-count" }, String(list.length))), h("div", { class: "harness-grid" }, ...list.map(harnessCard)))
+      : null;
+    const later = group("Non ancora pronti", missing);
+    harnessInput.replaceChildren(...[group("Pronti su questa macchina", ready),
+      later ? h("details", { class: "harness-later", open: missing.includes(harness) ? "" : null }, h("summary", {}, tr("Altri harness ({count})", { count: missing.length })), later) : null].filter(Boolean));
     harnessHint.textContent = tr(HARNESSES[harness].hint);
   }
 
@@ -1675,10 +2069,51 @@ function brainPanel(agent) {
     return out;
   }
 
+  /** No Ollama answering here: say whether it is missing or only off, and offer to fix it. */
+  function ollamaSetupNotice(setup) {
+    const action = setup.installed ? "start" : "install";
+    const status = h("small", { class: "muted", role: "status" });
+    const owner = S.data.currentUser?.role === "owner";
+    const button = setup.installable && owner ? btn(action === "start" ? "Avvia Ollama" : "Installa Ollama", { icon: action === "start" ? "play" : "upgrade", cls: "primary sm", onclick: async () => {
+      const question = action === "start"
+        ? tr("Avvio Ollama su questa macchina? L'avanzamento lo vedi qui.")
+        : tr("Installo Ollama su questa macchina con lo script ufficiale di ollama.com? L'avanzamento lo vedi qui.");
+      if (!confirm(question)) return;
+      button.disabled = true;
+      status.textContent = tr("comincio…");
+      const answer = await guard(api("/api/ollama/install", { method: "POST", body: { action } }), action === "start" ? tr("Avvio Ollama") : tr("Installo Ollama"));
+      if (answer?.running) loadHardware();
+      else if (answer?.already) status.textContent = tr("Ollama si sta già installando: l'avanzamento arriva qui.");
+      else if (!answer?.started) button.disabled = false;
+    } }) : null;
+    S.onSetup = (event) => {
+      if (event.done) {
+        status.textContent = event.ok ? tr("Ollama {version} è acceso.", { version: event.version }) : tr("Ollama: {error}", { error: event.error });
+        if (button) button.disabled = false;
+        if (event.ok) loadHardware();
+        return;
+      }
+      if (button) button.disabled = true;
+      status.textContent = event.line;
+    };
+    const command = h("code", {}, setup.command || "curl -fsSL https://ollama.com/install.sh | sh");
+    const how = button ? null
+      : setup.installable ? h("span", {}, tr("Solo il proprietario dello spazio lo installa da qui."))
+      : h("span", {}, tr("Sul server lancia:"), " ", command);
+    return [h("div", { class: "notice warn" }, icon("alert"), h("div", { class: "stack-sm" },
+      h("span", {}, h("b", {}, setup.installed ? tr("Ollama è installato ma non è acceso.") : tr("Ollama non è installato.")), " ",
+        tr("Serve per far girare i modelli su questa macchina.")),
+      how,
+      button ? h("span", {}, button) : null,
+      status))];
+  }
+
   function localSide() {
     if (!hardware) return [h("small", { class: "muted" }, tr("Guardo la macchina…"))];
     const out = [];
-    const hosts = hardware.hosts || [];
+    // Ollama Cloud is the other side of the switch: here only the servers of this machine count.
+    const every = hardware.hosts || [];
+    const hosts = every.some((item) => item.local) ? every.filter((item) => item.local) : every;
     const cards = hardware.gpus || [];
     const host = hosts.find((item) => item.url === hostInput.value) || hosts[0] || null;
     const card = host?.gpu ? cards.find((item) => item.uuid === host.gpu) : cards.length === 1 ? cards[0] : null;
@@ -1691,13 +2126,28 @@ function brainPanel(agent) {
         h("b", {}, raw(item.name)),
         card && item.uuid === card.uuid && cards.length > 1 ? badge("in uso da lui", "on", "check") : null,
         h("span", { class: "card-meta" },
-          raw(tr("{free} GB liberi di {total}", { free: gbFromMib(item.memoryTotal - item.memoryUsed), total: gbFromMib(item.memoryTotal) })),
+          // Apple M: one memory for the Mac and its GPU, of which Metal lends the GPU a share.
+          item.unified ? [raw(item.gpuCores ? tr("GPU {cores} core · memoria unificata {ram} GB", { cores: item.gpuCores, ram: gbFromMib(item.ram) }) : tr("memoria unificata {ram} GB", { ram: gbFromMib(item.ram) })), " · "] : null,
+          raw(tr(item.unified ? "{free} GB liberi di {total} per i modelli" : "{free} GB liberi di {total}", { free: gbFromMib(item.memoryTotal - item.memoryUsed), total: gbFromMib(item.memoryTotal) })),
           // Without this the verdicts below look wrong: a 9 GB model "fits" in 4.5 GB free
           // because the model loaded now is let go when the agent changes model.
           held && card && item.uuid === card.uuid ? [" · ", raw(tr("{held} GB al modello acceso, che si libera cambiando", { held: gbFromBytes(held) }))] : null,
           " · ", raw(tr("carico {load}%", { load: item.load })))))));
+    } else if (host?.local && hardware.machine?.ram) {
+      // No card to show: the machine itself, so the owner knows what a local model would run on.
+      const machine = hardware.machine;
+      out.push(h("div", { class: "card-strip" }, h("div", { class: "card-line" },
+        icon("chip"),
+        h("b", {}, raw(machine.cpu || tr("Processore"))),
+        h("span", { class: "card-meta" }, raw(tr("{cores} core · RAM {ram} GB", { cores: machine.cores, ram: gbFromMib(machine.ram) })))),
+        h("small", { class: "muted" }, tr("Nessuna scheda dedicata: i modelli locali girano sul processore."))));
     } else if (hosts.length) {
       out.push(h("small", { class: "muted" }, "Nessuna scheda dedicata: i modelli locali girano sul processore."));
+    }
+
+    if (host?.local && !host.reachable) {
+      out.push(...ollamaSetupNotice(hardware.ollama?.setup || {}));
+      return out;
     }
 
     if (hosts.length > 1) {
@@ -1715,35 +2165,71 @@ function brainPanel(agent) {
       const short = harness === "hermes" && model.context > 0 && model.context < HERMES_MIN_CONTEXT;
       return modelRow({ id, label: model.name, tools: model.tools, vision: model.vision, ...(short ? { usable: false, reason: HERMES_TOO_SHORT } : {}) }, {
         subtitle: model.size >= WEIGHTS_AT_LEAST ? tr("{size} GB", { size: gbFromBytes(model.size) }) : tr("non è su questa macchina"),
-        fit: loaded ? residencyOf(loaded) : fitOf(model, card, held),
+        fit: loaded ? residencyOf(loaded, card) : fitOf(model, card, held),
         selected: id === chosen,
       });
     });
     out.push(h("div", { class: "field full" }, h("span", { class: "label" }, "Modelli su questa macchina"),
       rows.length ? h("div", { class: "rows", role: "radiogroup", "aria-label": "Modello" }, defaultRow(), ...rows)
-        : h("small", { class: "muted" }, "Nessun modello installato qui.")));
+        : h("small", { class: "muted" }, "Nessun modello installato qui: scegline uno dall'elenco qui sotto.")));
 
-    const name = h("input", { type: "text", placeholder: tr("nome del modello, es. qwen3:14b"), autocomplete: "off", spellcheck: "false" });
-    const status = h("small", { class: "muted" });
-    const install = btn("Scarica", { icon: "upgrade", onclick: async () => {
-      const wanted = name.value.trim();
+    const status = h("small", { class: "muted", role: "status" });
+    const pulling = new Map();
+    const download = async (wanted) => {
       if (!wanted || !host) return;
       if (!confirm(tr("Scarico {model} su {card}? Ollama lo installa e lo configura da sé; l'avanzamento lo vedi qui.", { model: wanted, card: card?.name || host.label || tr("questa macchina") }))) return;
       status.textContent = tr("comincio…");
-      await guard(api("/api/ollama/pull", { method: "POST", body: { model: wanted, host: host.url } }), tr("Scarico {model}", { model: wanted }));
-    } });
+      pulling.get(wanted)?.setAttribute("disabled", "");
+      const answer = await guard(api("/api/ollama/pull", { method: "POST", body: { model: wanted, host: host.url } }), tr("Scarico {model}", { model: wanted }));
+      if (!answer) pulling.get(wanted)?.removeAttribute("disabled");
+    };
+
+    // The library's models an agent can work with, those that fit first: picking beats typing a name.
+    const have = new Set((host?.models || []).filter((model) => model.local).map((model) => model.name));
+    const wanted = (hardware.catalog || []).filter((model) => !have.has(model.name) && !have.has(`${model.name}:latest`))
+      .filter((model) => harness !== "hermes" || model.context >= HERMES_MIN_CONTEXT);
+    const judged = wanted.map((model) => ({ model, fit: fitOf(model, card, held) }));
+    const fits = judged.filter((item) => !item.fit || item.fit.kind !== "err");
+    const tooBig = judged.length - fits.length;
+    // The biggest that fits with room to spare is the one to suggest.
+    const roomy = fits.filter((item) => item.fit?.kind === "on");
+    const suggested = roomy.length ? roomy[roomy.length - 1].model.name : "";
+    const catalogRow = ({ model, fit }) => {
+      const get = btn("Scarica", { icon: "download", cls: model.name === suggested ? "primary sm" : "ghost sm", onclick: () => download(model.name) });
+      pulling.set(model.name, get);
+      return h("div", { class: "model-row catalog-row" },
+        h("div", { class: "row-text full" },
+          h("span", { class: "row-title" }, raw(model.name), model.name === suggested ? badge("consigliato", "on", "check") : null),
+          h("span", { class: "row-meta" },
+            h("span", {}, raw(tr("{size} GB · {about}", { size: gbFromBytes(model.size), about: tr(model.about) }))),
+            fit ? badge(fit.text, fit.kind, fit.kind === "on" ? "check" : "alert") : null,
+            model.vision ? tag("vede") : null,
+            model.thinking ? tag("ragiona") : null)),
+        get);
+    };
+    if (host?.reachable && judged.length) {
+      out.push(h("div", { class: "field full" }, h("span", { class: "label" }, card?.unified ? "Da scaricare per questo Mac" : "Da scaricare per questa macchina"),
+        h("div", { class: "rows catalog" }, [...fits.filter((item) => item.model.name === suggested), ...fits.filter((item) => item.model.name !== suggested)].map(catalogRow)),
+        tooBig ? h("small", { class: "muted" }, tr("{count} modelli più grandi non entrano nella memoria di {card}.", { count: tooBig, card: card?.name || tr("questa macchina") })) : null,
+        status));
+    }
+
+    const name = h("input", { type: "text", placeholder: tr("nome del modello, es. qwen3:14b"), autocomplete: "off", spellcheck: "false" });
+    const install = btn("Scarica", { icon: "upgrade", onclick: () => download(name.value.trim()) });
     S.onPull = (event) => {
       if (!host || event.host !== host.url) return;
       if (event.done) {
         status.textContent = event.ok ? tr("{model} è pronto.", { model: event.model }) : tr("{model}: {error}", { model: event.model, error: event.error });
         if (event.ok) loadHardware();
+        else pulling.get(event.model)?.removeAttribute("disabled");
         return;
       }
+      pulling.get(event.model)?.setAttribute("disabled", "");
       const percent = event.total ? Math.round((event.completed / event.total) * 100) : 0;
       status.textContent = `${event.model}: ${event.status}${event.total ? ` ${percent}%` : ""}`;
     };
-    out.push(h("details", { class: "brain-custom" }, h("summary", {}, tr("Installa un altro modello")),
-      h("div", { class: "stack-sm" }, h("div", { class: "input-row" }, name, install), status)));
+    out.push(h("details", { class: "brain-custom" }, h("summary", {}, tr("Scarica un modello per nome")),
+      h("div", { class: "stack-sm" }, h("div", { class: "input-row" }, name, install), judged.length ? null : status)));
     return out;
   }
 
@@ -1889,7 +2375,10 @@ function brainPanel(agent) {
     const extra = (remoteModels[backend] || []).flatMap((model) => {
       const id = `${prefix}/${backend}/${model.name}`;
       if (!model.name || known.some((item) => item.id === id)) return [];
-      return [{ id, label: model.label || model.name, tools: true, via: backend === "deepseek" ? "DeepSeek" : "Ollama Cloud" }];
+      // A catalog that says a model has no tools, or is not on sale now, shows it disabled: the list stays whole.
+      const blocked = model.available === false ? "MartLLM non lo offre in questo momento"
+        : model.context && model.context < 64000 ? "troppo poco contesto per Hermes, che ne vuole almeno 64K" : "";
+      return [{ id, label: model.label || model.name, tools: model.tools !== false, vision: model.vision, via: KEYED_ENDS[backend].via, ...(blocked ? { usable: false, reason: blocked } : {}) }];
     });
     const rows = [...known, ...extra];
     if (chosen && placeOf(chosen) === backend && !rows.some((model) => model.id === chosen)) {
@@ -1900,20 +2389,21 @@ function brainPanel(agent) {
     if (remoteNote) out.push(h("p", { class: "notice warn", role: "status" }, icon("alert"), h("span", {}, tr(remoteNote))));
     if (rows.length) {
       out.push(...modelList(rows, (model) => modelRow(model, {
-        subtitle: tr(model.via || (backend === "deepseek" ? "DeepSeek" : "Ollama Cloud")),
+        subtitle: tr(model.via || KEYED_ENDS[backend].via),
         selected: model.id === chosen,
       })));
     } else {
-      out.push(h("small", { class: "muted" }, backend === "deepseek" ? "I modelli compaiono appena la chiave risponde." : "Scrivi il nome del modello, oppure aspetta l'elenco della chiave."));
+      out.push(h("small", { class: "muted" }, KEYED_ENDS[backend].empty));
     }
     const typed = h("input", {
       type: "text", class: "hermes-model-name", autocomplete: "off", autocapitalize: "off", spellcheck: "false",
-      placeholder: backend === "deepseek" ? "deepseek-flash" : "qwen3-coder:480b", "aria-label": "Nome del modello",
+      placeholder: KEYED_ENDS[backend].placeholder, "aria-label": "Nome del modello",
     });
     const useTyped = () => {
       const name = typed.value.trim();
-      if (!name || /[\s/]/.test(name)) {
-        problem = tr("Il nome del modello non ha spazi né barre.");
+      const bad = KEYED_ENDS[backend].slashes ? /\s|^\/|\/$|\/\// : /[\s/]/;
+      if (!name || bad.test(name)) {
+        problem = tr(KEYED_ENDS[backend].slashes ? "Il nome del modello non ha spazi: fornitore/modello, come nell'elenco." : "Il nome del modello non ha spazi né barre.");
         drawRight();
         return;
       }
@@ -1922,6 +2412,31 @@ function brainPanel(agent) {
     const typedRow = h("div", { class: "input-row hermes-typed" }, typed, btn("Usa questo nome", { icon: "check", cls: "sm", onclick: useTyped }));
     out.push(rows.length ? h("details", { class: "brain-custom" }, h("summary", {}, tr("Un modello che non è in elenco")), h("div", { class: "stack-sm" }, typedRow)) : typedRow);
     return out;
+  }
+
+  /** The space key Cora's harness needs, saved from here as in Settings → API keys. */
+  function spaceKeySide(provider) {
+    const name = provider === "orcarouter" ? "OrcaRouter" : "Ollama Cloud";
+    if (S.data.currentUser?.role !== "owner") return [h("p", { class: "notice" }, icon("key"), h("span", {}, tr("Chiedi al proprietario di salvare la chiave {provider} in Impostazioni → Chiavi API.", { provider: name })))];
+    const key = h("input", { type: "password", autocomplete: "new-password", autocapitalize: "off", spellcheck: "false", "aria-label": tr("Chiave API {provider}", { provider: name }), placeholder: tr("Incolla la chiave API") });
+    const status = h("small", { class: "muted", role: "status" });
+    const save = btn("Salva chiave", { icon: "check", cls: "primary", onclick: async () => {
+      if (!key.value.trim()) { key.focus(); return; }
+      save.disabled = true;
+      const value = key.value;
+      key.value = "";
+      status.textContent = tr("Salvo e controllo…");
+      const result = await guard(api(`/api/providers/${provider}/key`, { method: "PUT", body: { key: value } }), "Chiave salvata");
+      if (!result) { save.disabled = false; status.textContent = ""; return; }
+      await guard(loadState());
+      place = "";
+      drawHarness();
+      drawRight();
+    } });
+    key.addEventListener("keydown", (event) => { if (event.key === "Enter") { event.preventDefault(); save.click(); } });
+    return [h("div", { class: "field" }, h("span", { class: "label" }, tr("Chiave {provider}", { provider: name })),
+      h("div", { class: "input-row" }, key, save),
+      h("small", { class: "muted" }, tr("Vale per tutti gli agenti dello space; la cambi in Impostazioni → Chiavi API.")), status)];
   }
 
   function routerSide() {
@@ -1934,10 +2449,32 @@ function brainPanel(agent) {
 
   function drawRight() {
     const out = [];
+    if (harness === "cora" && !harnessReady(harness)) {
+      // Cora's harness is part of Cora: it only needs somewhere to find a model.
+      const ends = Object.keys(CORA_PLACES);
+      if (!ends.includes(place)) place = "local";
+      const switcher = h("div", { class: "segmented hermes-places", role: "tablist", "aria-label": "Dove trova il modello" });
+      for (const key of ends) {
+        switcher.append(h("button", {
+          type: "button", role: "tab", class: `hermes-end${place === key ? " on" : ""}`, "aria-selected": String(place === key),
+          onclick: () => { place = key; problem = ""; drawRight(); },
+        }, icon(CORA_PLACES[key][2]), h("span", {}, tr(CORA_PLACES[key][0]))));
+      }
+      out.push(h("p", { class: "notice" }, icon("info"), h("span", {}, tr("L'harness di Cora è già qui: gli manca solo un modello. Collegane uno e l'agente può partire."))));
+      out.push(h("div", { class: "field" }, h("span", { class: "label" }, "Dove trova il modello"), switcher, h("small", {}, tr(CORA_PLACES[place][1]))));
+      if (problem) out.push(h("p", { class: "notice warn", role: "alert" }, icon("alert"), h("span", {}, problem)));
+      out.push(...(place === "local" ? localSide() : spaceKeySide(place)));
+      right.replaceChildren(...out.filter(Boolean));
+      return;
+    }
     if (!harnessReady(harness)) {
       // Nothing to choose until the harness exists: no list, no default, no free-text id.
+      const installable = harnessInstallable(harness) || harnessInstalling(harness);
       out.push(h("div", { class: "notice warn" }, icon("alert"), h("div", { class: "stack-sm" },
-        ...harnessMissing(harness).map((line) => h("span", {}, raw(line))),
+        ...(installable
+          ? [h("span", {}, tr("{harness} non è ancora installato su questa macchina: Cora lo installa per te.", { harness: tr(HARNESSES[harness].label) }))]
+          : harnessMissing(harness).map((line) => h("span", {}, raw(line)))),
+        installable ? h("div", { class: "harness-install-row" }, harnessAction(harness, { primary: true })) : null,
         SUBSCRIPTION_HARNESSES.includes(harness)
           ? h("span", { class: "muted" }, tr("Dopo l'installazione l'account si collega qui, o in Impostazioni → Abbonamenti."))
           : null)));
@@ -1956,11 +2493,11 @@ function brainPanel(agent) {
       }
       out.push(h("div", { class: "field" }, h("span", { class: "label" }, "Dove gira"), switcher, h("small", {}, tr(PI_PLACES[place][1]))));
     } else if (harness === "hermes") {
-      const ends = ["local", "ollama", "deepseek"];
+      const ends = ["local", "ollama", "deepseek", "martllm", "mistral"];
       if (S.data.providers?.kimi) ends.push("kimi");
       if ((S.data.models || []).some((model) => String(model.id).startsWith("hermes/orcarouter/"))) ends.push("orcarouter");
       if (!ends.includes(place)) place = ends.includes(hermesPlaceOf(chosen || fallback)) ? hermesPlaceOf(chosen || fallback) : "local";
-      const switcher = h("div", { class: `segmented hermes-places${ends.length > 3 ? " four" : ""}${ends.length > 4 ? " five" : ""}`, role: "tablist", "aria-label": "Dove gira Hermes" });
+      const switcher = h("div", { class: `segmented hermes-places${ends.length > 3 ? " four" : ""}${ends.length > 4 ? " five" : ""}${ends.length > 5 ? " six" : ""}`, role: "tablist", "aria-label": "Dove gira Hermes" });
       for (const key of ends) {
         switcher.append(h("button", {
           type: "button", role: "tab", class: `hermes-end${place === key ? " on" : ""}`, "aria-selected": String(place === key),
@@ -1994,20 +2531,30 @@ function brainPanel(agent) {
     else if (harness === "hermes" && place === "kimi") out.push(...accountSide("hermes/kimi/"));
     else if (harness === "hermes" && place === "ollama") out.push(...keyedSide("ollama"));
     else if (harness === "hermes" && place === "deepseek") out.push(...keyedSide("deepseek"));
+    else if (harness === "hermes" && place === "martllm") out.push(...keyedSide("martllm"));
+    else if (harness === "hermes" && place === "mistral") out.push(...keyedSide("mistral"));
     else if (harness === "hermes" && place === "orcarouter") out.push(...routerSide());
     else out.push(...(place === "local" ? localSide() : cloudSide()));
-    const keyedHermes = (harness === "hermes" && (place === "ollama" || place === "deepseek" || place === "kimi")) || harness === "pi";
+    const keyedHermes = (harness === "hermes" && (place === "ollama" || place === "deepseek" || place === "martllm" || place === "mistral" || place === "kimi")) || harness === "pi";
     if (!keyedHermes || custom.value.trim()) out.push(h("details", { class: "brain-custom" }, h("summary", {}, tr("Scrivi tu l'id del modello")),
       h("div", { class: "stack-sm" }, custom, h("small", { class: "muted" }, "Se lo scrivi, vince su quello scelto qui sopra."))));
     right.replaceChildren(...out.filter(Boolean));
   }
 
-  const loadHardware = () => api("/api/hardware").then((data) => { hardware = data; if (place === "local") drawRight(); }).catch(() => {});
+  const loadHardware = () => api("/api/hardware").then(async (data) => {
+    hardware = data;
+    if (harness === "cora" && !harnessReady("cora") && (data?.hosts || []).some((host) => host.reachable)) {
+      await guard(loadState());
+      drawHarness();
+      drawRight();
+    } else if (place === "local") drawRight();
+  }).catch(() => {});
 
   /** The save is refused here, in words, rather than storing a brain that cannot think. */
   const validate = () => {
     const typed = custom.value.trim();
-    if (!harnessReady(harness)) problem = tr("{harness} non è installato su questa macchina: scegli un altro harness.", { harness: tr(HARNESSES[harness].label) });
+    if (harness === "cora" && !harnessReady(harness)) problem = tr("L'harness di Cora non ha ancora un modello: collega Ollama o salva una chiave qui sopra.");
+    else if (!harnessReady(harness)) problem = tr("{harness} non è installato su questa macchina: scegli un altro harness.", { harness: tr(HARNESSES[harness].label) });
     else if (typed) problem = harnessOf(typed) === harness ? "" : tr("L'id scritto appartiene a un altro harness.");
     else if (!chosen && !(fallback && harnessOf(fallback) === harness && usableModel(fallback))) problem = tr("Scegli un modello: quello predefinito dell'istanza non gira con questo harness.");
     else if (chosen && !usableModel(chosen) && !chosen.startsWith("ollama/") && !chosen.startsWith("hermes/") && !chosen.startsWith("pi/")) problem = tr("Questo modello non è disponibile su questa macchina.");
@@ -2025,32 +2572,511 @@ function brainPanel(agent) {
       setRows(setRow("Harness", "Chi guida il modello e gli passa gli strumenti.", h("div", { class: "stack-sm brain-harness" }, harnessInput, harnessHint), { stack: true })),
       h("div", { class: "stack-sm" }, h("span", { class: "label" }, "Modello"), right),
       modelInput, hostInput);
+  node.refreshHarness = () => {
+    if (!node.isConnected) return;
+    if (harnessReady(harness) && !chosen) {
+      const next = opening(harness);
+      if (next) { chosen = next; modelInput.value = chosen; place = placeOfModel(next); }
+    }
+    drawHarness();
+    drawRight();
+    announceModel();
+  };
   node.refreshModels = () => {
     if (harness !== "gemini") return;
     if (!chosen) { chosen = opening(harness) || ""; modelInput.value = chosen; place = "cloud"; }
     drawHarness();
     drawRight();
+    announceModel();
   };
   return {
     node,
     validate,
+    model: () => custom.value.trim() || chosen || fallback,
+    onModel: (watch) => modelWatchers.push(watch),
     subscriptionId: () => subscription.value(),
     credentialId: () => credentialFor(custom.value.trim() || chosen),
   };
 }
 
-/** How long an agent thinks before it answers: the same four levels wherever it is chosen. */
-function effortSelect(agent) {
-  return h("select", { name: "effort", "aria-label": tr("Ragionamento") },
-    [["", "Automatico"], ["low", "Basso"], ["medium", "Medio"], ["high", "Alto"]].map(([value, label]) =>
-      h("option", { value, selected: (agent.effort || (agent.think ? "high" : "")) === value }, label)));
+/** The reasoning levels in their order, as the harnesses name them ("off" is Pi's and dsh's "none"). */
+const EFFORT_LADDER = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
+const EFFORT_NAMES = { off: "Spento", none: "Spento", minimal: "Minimo", low: "Basso", medium: "Medio", high: "Alto", xhigh: "Molto alto", max: "Massimo", ultra: "Ultra" };
+const GENERIC_EFFORTS = ["low", "medium", "high"];
+const effortRank = (level) => (level === "off" ? 0 : EFFORT_LADDER.indexOf(level));
+
+/** The level a model would really run on: the one asked, else the nearest it has above, else below (as the server does). */
+function clampEffort(levels, wanted) {
+  if (!wanted || !levels.length) return "";
+  if (levels.includes(wanted)) return wanted;
+  const twin = { off: "none", none: "off" }[wanted];
+  if (twin && levels.includes(twin)) return twin;
+  const above = levels.filter((level) => effortRank(level) > effortRank(wanted)).sort((a, b) => effortRank(a) - effortRank(b));
+  return above[0] || [...levels].sort((a, b) => effortRank(b) - effortRank(a))[0];
+}
+
+/** A model's levels as its harness gives them; an older Antigravity id with the level in it reads its model's. */
+function modelEfforts(id) {
+  const models = S.data?.models || [];
+  let known = models.find((item) => item.id === id);
+  const variant = !known && String(id).match(/^gemini\/(.+)-(low|medium|high|xhigh)$/);
+  if (variant) known = models.find((item) => item.id === `gemini/${variant[1]}`);
+  return { known, levels: Array.isArray(known?.efforts) ? known.efforts : null, fallback: known?.defaultEffort || "", variant: variant ? variant[2] : "" };
+}
+
+/**
+ * How long an agent thinks before it answers: the levels the chosen model really has, as its
+ * harness lists them, and its default in Automatico. It follows the model picked beside it.
+ */
+function effortSelect(agent, modelOf = () => agent.model || S.data.settings.defaultModel) {
+  let wanted = agent.effort || (agent.think ? "high" : "");
+  const select = h("select", { name: "effort", "aria-label": tr("Ragionamento") });
+  const note = h("span", { class: "effort-note" });
+  const draw = () => {
+    const id = modelOf();
+    const { known, levels, fallback, variant } = modelEfforts(id);
+    const list = levels ?? GENERIC_EFFORTS;
+    const current = clampEffort(list, wanted);
+    const automatic = fallback || variant;
+    select.replaceChildren(
+      h("option", { value: "", selected: !current }, automatic ? tr("Automatico ({level})", { level: tr(EFFORT_NAMES[automatic]) }) : tr("Automatico")),
+      ...list.map((level) => h("option", { value: level, selected: level === current }, EFFORT_NAMES[level] || level)));
+    select.disabled = Boolean(levels) && !levels.length;
+    const name = known?.label || String(id).split("/").slice(1).join("/") || id;
+    const harness = tr(HARNESSES[harnessOf(id)]?.label || "");
+    note.textContent = !levels
+      ? tr("{harness} non dice quali livelli ha {model}: restano i tre generici.", { harness, model: name })
+      : !levels.length
+        ? tr("{model} non ha livelli da scegliere: ragiona come decide {harness}.", { model: name, harness })
+        : wanted && current !== wanted
+          ? tr("{model} non ha «{wanted}»: userà «{level}».", { model: name, wanted: tr(EFFORT_NAMES[wanted] || wanted), level: tr(EFFORT_NAMES[current]) })
+          : tr("I livelli di {model}, come li dà {harness}.", { model: name, harness });
+  };
+  select.addEventListener("change", () => { wanted = select.value; draw(); });
+  draw();
+  return { select, note, refresh: draw };
+}
+
+/**
+ * A list to pick from with its search always on top, in place of a native select (which stays,
+ * hidden, as the value and its change event). Groups keep their names; the keyboard moves through
+ * what the search leaves, Enter picks, Escape closes.
+ */
+let searchSelectCount = 0;
+function searchSelect(select, { placeholder = "Cerca" } = {}) {
+  const id = `ss-${++searchSelectCount}`;
+  const value = h("span", { class: "search-select-value" });
+  const button = h("button", { type: "button", class: "search-select-button", "aria-haspopup": "listbox", "aria-expanded": "false", "aria-controls": `${id}-list` }, value, icon("next"));
+  if (select.getAttribute("aria-label")) button.setAttribute("aria-label", select.getAttribute("aria-label"));
+  const input = h("input", { type: "search", class: "search-select-input", placeholder, "aria-label": "Cerca", autocomplete: "off", autocapitalize: "off", spellcheck: "false", role: "combobox", "aria-controls": `${id}-list`, "aria-expanded": "true" });
+  const list = h("div", { class: "search-select-list", role: "listbox", id: `${id}-list` });
+  const pop = h("div", { class: "search-select-pop", hidden: true }, input, list);
+  const wrap = h("div", { class: "search-select" }, button, pop);
+  select.hidden = true;
+  select.tabIndex = -1;
+  select.after(wrap);
+  wrap.prepend(select);
+  let items = [];
+  let active = -1;
+  const sync = () => {
+    value.textContent = select.selectedOptions[0]?.textContent || "";
+    button.disabled = select.disabled;
+  };
+  const highlight = () => items.forEach((entry, index) => {
+    entry.node.classList.toggle("active", index === active);
+    if (index === active) { input.setAttribute("aria-activedescendant", entry.node.id); entry.node.scrollIntoView({ block: "nearest" }); }
+  });
+  const close = (focus = true) => {
+    pop.hidden = true;
+    button.setAttribute("aria-expanded", "false");
+    wrap.classList.remove("open");
+    listen(false);
+    if (focus) button.focus();
+  };
+  const choose = (option) => {
+    if (option.disabled) return;
+    // An action row (data-action) asks for something, it is not a value: the list keeps the one it had.
+    const action = option.getAttribute("data-action");
+    const before = select.value;
+    const changed = select.value !== option.value;
+    select.value = option.value;
+    if (!action) sync();
+    close();
+    if (changed) select.dispatchEvent(new Event("change", { bubbles: true }));
+    if (action) { select.value = before; sync(); }
+  };
+  const draw = () => {
+    const terms = input.value.toLowerCase().split(/\s+/).filter(Boolean);
+    const hits = (option, group) => terms.every((term) => `${option.textContent} ${option.value} ${group}`.toLowerCase().includes(term));
+    list.replaceChildren();
+    items = [];
+    const actions = [];
+    for (const child of select.children) {
+      const group = child.tagName === "OPTGROUP" ? child.label : "";
+      const options = group ? [...child.children] : [child];
+      actions.push(...options.filter((option) => option.getAttribute("data-action")));
+      const shown = options.filter((option) => !option.getAttribute("data-action") && hits(option, group));
+      if (!shown.length) continue;
+      if (group) list.append(h("div", { class: "search-select-group", role: "presentation" }, raw(group)));
+      for (const option of shown) {
+        const node = h("div", { id: `${id}-${items.length}`, role: "option", class: `search-select-option${option.selected ? " on" : ""}`, "aria-selected": String(option.selected), "aria-disabled": option.disabled ? "true" : null,
+          onpointerdown: (event) => event.preventDefault(), onclick: () => choose(option) }, h("span", {}, raw(option.textContent)), option.selected ? icon("check") : null);
+        items.push({ node, option });
+        list.append(node);
+      }
+    }
+    if (!items.length) list.append(h("p", { class: "search-select-none" }, "Nessun risultato."));
+    const found = items.length;
+    if (actions.length) list.append(h("div", { class: "search-select-rule", role: "separator" }));
+    for (const option of actions) {
+      const node = h("div", { id: `${id}-${items.length}`, role: "option", class: "search-select-option search-select-action", "aria-selected": "false",
+        onpointerdown: (event) => event.preventDefault(), onclick: () => choose(option) }, icon(option.getAttribute("data-action")), h("span", {}, raw(option.textContent)));
+      items.push({ node, option });
+      list.append(node);
+    }
+    active = Math.max(0, items.findIndex((entry) => entry.option.selected));
+    // Typing looks for a value: Enter takes the first one found, never an action by surprise.
+    if (terms.length) active = found ? Math.max(0, items.findIndex((entry) => !entry.option.disabled)) : -1;
+    highlight();
+  };
+  // A finger on the page may be scrolling it to bring the rest of the list into view: on touch
+  // only a tap outside closes the list (a scroll ends in pointercancel, not pointerup).
+  let touchOutside = null;
+  const outside = (event) => {
+    if (wrap.contains(event.target)) return;
+    if (event.pointerType !== "touch") { if (event.type === "pointerdown") close(false); return; }
+    if (event.type === "pointerdown") touchOutside = event.pointerId;
+    else if (event.type === "pointerup" && event.pointerId === touchOutside) close(false);
+    else touchOutside = null;
+  };
+  const listen = (on) => ["pointerdown", "pointerup", "pointercancel"].forEach((type) => (on ? document.addEventListener(type, outside, true) : document.removeEventListener(type, outside, true)));
+  // Opened by a finger, the search field does not take the focus: on a phone that raises the keyboard over the list.
+  // The list comes into view instead; the keyboard rises only when the search field is tapped.
+  const open = ({ search = true } = {}) => {
+    if (select.disabled) return;
+    input.value = "";
+    pop.hidden = false;
+    wrap.classList.add("open");
+    button.setAttribute("aria-expanded", "true");
+    draw();
+    touchOutside = null;
+    if (search) input.focus();
+    else pop.scrollIntoView({ block: "nearest" });
+    listen(true);
+  };
+  let opener = "";
+  button.addEventListener("pointerdown", (event) => { opener = event.pointerType || ""; });
+  button.addEventListener("click", () => {
+    const touch = opener === "touch";
+    opener = "";
+    if (pop.hidden) open({ search: !touch }); else close();
+  });
+  button.addEventListener("keydown", (event) => { if (["ArrowDown", "ArrowUp"].includes(event.key)) { event.preventDefault(); open(); } });
+  input.addEventListener("input", draw);
+  input.addEventListener("keydown", (event) => {
+    const step = (by) => {
+      if (!items.length) return;
+      let next = active;
+      do { next = (next + by + items.length) % items.length; } while (items[next].option.disabled && next !== active);
+      active = next;
+      highlight();
+    };
+    if (event.key === "ArrowDown") { event.preventDefault(); step(1); }
+    else if (event.key === "ArrowUp") { event.preventDefault(); step(-1); }
+    else if (event.key === "Enter") { event.preventDefault(); if (items[active]) choose(items[active].option); }
+    else if (event.key === "Escape") { event.preventDefault(); close(); }
+    else if (event.key === "Tab") close(false);
+  });
+  sync();
+  wrap.refresh = sync;
+  return wrap;
+}
+
+/** Who a link of the chain runs on, in words: the account's email, the server's, or the key. */
+function chainAccount(modelId, subscriptionId = "", credentialId = "") {
+  const provider = String(modelId || "").split("/")[0];
+  if (CLI_NAMES[provider]) {
+    const record = (S.data.subscriptions || []).find((item) => item.id === subscriptionId);
+    return record ? record.email || record.label : tr("Account del server");
+  }
+  if (keyBackendOf(modelId)) return credentialId ? (S.data.credentials || []).find((item) => item.id === credentialId)?.label || credentialId : tr("Chiave dello space");
+  return "";
+}
+
+/** The harnesses a fallback can run on here: the ones installed, Cora's own when it has a model. */
+const chainHarnesses = () => Object.keys(HARNESSES).filter((key) => (key === "cora" ? (S.data.models || []).some((model) => harnessOf(model.id) === "cora") : harnessReady(key)));
+
+/**
+ * The grip that opens a row of an ordered list (the model chain, the backups of the librarian and of
+ * the decider): dragged with the mouse or a finger it moves its row anywhere in the list, and the
+ * arrow keys do the same once it has the focus. `move(from, to, keyboard)` reorders and answers
+ * whether anything moved; `idle` runs when a drag ends where it started.
+ */
+function reorderGrip({ list, rows, row, index, label, move, idle = () => {} }) {
+  const grip = h("button", { type: "button", class: "chain-drag", title: tr("Trascina per riordinare, o usa le frecce"), "aria-label": label }, icon("grip"));
+  grip.addEventListener("keydown", (event) => {
+    const step = event.key === "ArrowUp" ? -1 : event.key === "ArrowDown" ? 1 : 0;
+    if (!step) return;
+    event.preventDefault();
+    move(index, index + step, true);
+  });
+  grip.addEventListener("pointerdown", (event) => {
+    if (event.pointerType === "mouse" && event.button > 0) return;
+    event.preventDefault();
+    grip.focus?.();
+    const items = [...list.querySelectorAll(rows)];
+    const place = (y) => {
+      for (let at = 0; at < items.length; at += 1) {
+        const rect = items[at].getBoundingClientRect?.();
+        if (rect && y < rect.top + rect.height / 2) return at;
+      }
+      return items.length;
+    };
+    const clear = () => { for (const item of items) item.classList.remove("drop-before", "drop-after"); };
+    let to = index;
+    row.classList.add("dragging");
+    try { grip.setPointerCapture(event.pointerId); } catch {}
+    const moved = (moving) => {
+      const at = place(moving.clientY);
+      to = at > index ? at - 1 : at;
+      clear();
+      if (to === index) return;
+      if (at < items.length) items[at].classList.add("drop-before");
+      else items.at(-1)?.classList.add("drop-after");
+    };
+    const done = () => {
+      grip.removeEventListener("pointermove", moved);
+      grip.removeEventListener("pointerup", done);
+      grip.removeEventListener("pointercancel", done);
+      row.classList.remove("dragging");
+      clear();
+      if (!move(index, to, false)) idle();
+    };
+    moved(event);
+    grip.addEventListener("pointermove", moved);
+    grip.addEventListener("pointerup", done);
+    grip.addEventListener("pointercancel", done);
+  });
+  return grip;
+}
+
+/** After a row moved from the keyboard, its grip keeps the focus in the row's new place. */
+const focusGrip = (list, rows, at) => list.querySelectorAll(rows)[at]?.querySelector(".chain-drag")?.focus();
+
+/**
+ * The agent's models as a chain: the first answers; when it hits a limit or fails, even halfway
+ * through a task, the next one takes over from what was already done. The first link and every
+ * reserve are edited the same way: the harness, where it runs, the model, the account.
+ */
+function modelChain(agent) {
+  const FALLBACKS = 4;
+  let links = (agent.fallbacks || []).map((entry) => ({ ...entry, open: false }));
+  let primary = { model: agent.model || "", subscriptionId: agent.subscriptionId || "", credentialId: agent.credentialId || "", open: !agent.model };
+  const box = h("div", { class: "model-chain", role: "list", "aria-label": tr("Catena dei modelli") });
+  let watcher = () => {};
+  // An account or key still being added for a link is dropped when the link moves elsewhere.
+  const endJoin = (entry) => { entry.join?.abandon(); entry.join = null; };
+  // The chain is a list of entries: moving one keeps its own state with it, and the first one answers.
+  const move = (from, to) => {
+    if (from === to) return false;
+    const order = [primary, ...links];
+    if (from < 0 || from >= order.length || to < 0 || to >= order.length) return false;
+    const [moved] = order.splice(from, 1);
+    order.splice(to, 0, moved);
+    primary = order[0];
+    links = order.slice(1);
+    watcher();
+    draw();
+    return true;
+  };
+
+  const summary = (index, entry, extra = []) => {
+    const key = harnessOf(entry.model || (index === 0 ? S.data.settings.defaultModel : "") || "");
+    return h("span", { class: "chain-summary" },
+      h("span", { class: "chain-n", "aria-hidden": "true" }, String(index + 1)),
+      harnessMark(key),
+      h("span", { class: "chain-text" },
+        h("b", {}, raw(entry.model ? modelLabel(entry.model, { short: true }).split(" · ").slice(1).join(" · ") || entry.model : tr("Predefinito dell'istanza"))),
+        h("small", {}, raw([tr(HARNESSES[key]?.label || key), chainAccount(entry.model, entry.subscriptionId, entry.credentialId)].filter(Boolean).join(" · ")))),
+      ...extra);
+  };
+
+  // The same editor for the first link and every reserve: harness, where it runs, model, account.
+  const editor = (entry, index, first) => {
+    const key = harnessOf(entry.model || (first ? S.data.settings.defaultModel : "") || "");
+    const ready = chainHarnesses();
+    const harnesses = Object.keys(HARNESSES).filter((each) => each === key || ready.includes(each));
+    const chips = h("div", { class: "chain-harnesses", role: "radiogroup", "aria-label": tr("Harness") },
+      ...harnesses.map((each) => h("button", { type: "button", role: "radio", class: `chain-harness${each === key ? " on" : ""}`, "aria-checked": String(each === key), title: harnessName(each), onclick: () => {
+        if (each === key) return;
+        const firstModel = (S.data.models || []).find((model) => harnessOf(model.id) === each && model.tools !== false && model.usable !== false);
+        endJoin(entry);
+        Object.assign(entry, { model: firstModel?.id || "", subscriptionId: "", credentialId: "", place: "" });
+        draw();
+        watcher();
+      } }, harnessMark(each), h("span", {}, tr(HARNESSES[each].label)))));
+    const placeBook = key === "hermes" ? HERMES_PLACES : key === "pi" ? PI_PLACES : key === "cora" ? CORA_PLACES : null;
+    const placeOf = (id) => {
+      if (!id) return "";
+      if (key === "hermes") return hermesPlaceOf(id);
+      if (key === "pi") return piPlaceOf(id);
+      return (S.data.models || []).find((model) => model.id === id)?.local ? "local" : "ollama";
+    };
+    const places = placeBook ? Object.keys(placeBook).filter((each) => {
+      if (each === "kimi") return Boolean(S.data.providers?.kimi);
+      if (each === "orcarouter") return (S.data.models || []).some((model) => String(model.id).startsWith("hermes/orcarouter/"));
+      return true;
+    }) : [];
+    const place = places.includes(entry.place) ? entry.place : places.includes(placeOf(entry.model)) ? placeOf(entry.model) : places[0] || "";
+    // Where it runs is picked from a list, like the model and the account.
+    const placeList = places.length > 1 ? h("select", { "aria-label": tr(first ? "Dove gira il modello principale" : "Dove gira la riserva {number}", { number: index }) },
+      ...places.map((each) => h("option", { value: each, selected: place === each }, tr(placeBook[each][0])))) : null;
+    placeList?.addEventListener("change", () => {
+      const each = placeList.value;
+      if (each === place) return;
+      const firstModel = (S.data.models || []).find((model) => model.tools !== false && model.usable !== false && harnessOf(model.id) === key && (key === "hermes" ? hermesPlaceOf(model.id) : key === "pi" ? piPlaceOf(model.id) : placeOf(model.id)) === each);
+      endJoin(entry);
+      Object.assign(entry, { model: firstModel?.id || "", subscriptionId: "", credentialId: "", place: each });
+      draw();
+      watcher();
+    });
+    const models = modelSelect(`model-${first ? "primary" : index}`, entry.model, { allowDefault: first, harness: key, place });
+    models.removeAttribute("name");
+    models.setAttribute("aria-label", tr(first ? "Modello principale" : "Modello della riserva {number}", { number: index }));
+    // A model of the same harness keeps the account chosen for it; another harness does not.
+    const keepsAccount = (before, after) => String(before).split("/")[0] === String(after).split("/")[0] && keyBackendOf(before) === keyBackendOf(after);
+    models.addEventListener("change", () => {
+      const same = keepsAccount(entry.model, models.value);
+      if (!same) endJoin(entry);
+      Object.assign(entry, { model: models.value, ...(same ? {} : { subscriptionId: "", credentialId: "" }) });
+      watcher();
+      draw();
+    });
+    const account = entry.model ? brainAccountSelect(entry.model, entry, tr(first ? "Account del modello principale" : "Account della riserva {number}", { number: index })) : null;
+    // The list ends with the ways Settings has to add one more: they open right here, under it.
+    const ways = account ? accountWays(entry.model) : [];
+    for (const [value, label, mark] of ways) account.append(h("option", { value, "data-action": mark }, label));
+    account?.addEventListener("change", () => {
+      const way = ways.find(([value]) => value === account.value)?.[0];
+      endJoin(entry);
+      if (!way) {
+        Object.assign(entry, brainAccountChange(entry.model, account.value, true));
+        draw();
+        return;
+      }
+      const modelId = entry.model;
+      entry.join = accountJoin(modelId, way, { service: accountOf(key, place).service,
+        onDone: (id) => { entry.join = null; if (entry.model === modelId) Object.assign(entry, brainAccountChange(modelId, id, true)); draw(); },
+        onClose: () => { entry.join = null; draw(); } });
+      draw();
+    });
+    const custom = h("input", { type: "text", autocomplete: "off", autocapitalize: "off", spellcheck: "false", placeholder: tr("id del modello, es. orcarouter/deepseek/deepseek-v4.1-flash") });
+    custom.value = entry.model && !(S.data.models || []).some((model) => model.id === entry.model) ? entry.model : "";
+    const useCustom = () => { const id = custom.value.trim(); if (!id) return; const same = keepsAccount(entry.model, id); if (!same) endJoin(entry); Object.assign(entry, { model: id, ...(same ? {} : { subscriptionId: "", credentialId: "" }) }); watcher(); draw(); };
+    // A local place downloads what it lacks: the list only offers models already on this machine.
+    const localPull = place === "local" ? (() => {
+      const name = h("input", { type: "text", placeholder: tr("nome del modello, es. qwen3:14b"), autocomplete: "off", spellcheck: "false" });
+      const status = h("small", { class: "muted", role: "status" });
+      const get = btn("Scarica", { icon: "download", cls: "sm", onclick: async () => {
+        const model = name.value.trim();
+        if (!model) return;
+        status.textContent = tr("Comincio: {model}.", { model });
+        if (!await guard(api("/api/ollama/pull", { method: "POST", body: { model, host: "" } }), tr("Scarico {model}", { model }))) return;
+        status.textContent = tr("Ollama lo sta scaricando: comparirà nell'elenco appena è pronto.", {});
+      } });
+      S.onPull = (event) => {
+        if (!status.isConnected || !event?.model) return;
+        if (event.done) status.textContent = event.ok ? tr("{model} è pronto nell'elenco.", { model: event.model }) : tr("{model}: {error}", { model: event.model, error: event.error || "" });
+        else status.textContent = `${event.model}: ${event.status}${event.total ? ` ${Math.round((event.completed / event.total) * 100)}%` : ""}`;
+        if (event.done && event.ok) loadState().then(() => draw()).catch(() => {});
+      };
+      return h("details", { class: "chain-custom" }, h("summary", {}, tr("Scarica un modello su questa macchina")),
+        h("div", { class: "input-row" }, name, get), status);
+    })() : null;
+    const keyOf = (item) => `${item.model}|${item.subscriptionId || ""}|${item.credentialId || ""}`;
+    const twin = first || !entry.model ? "" : keyOf(entry) === keyOf(primary) ? tr("È uguale al principale: scegli un altro account o un altro modello.")
+      : links.some((item, at) => at < index - 1 && keyOf(item) === keyOf(entry)) ? tr("È già nella catena: scegli un altro account o un altro modello.") : "";
+    return h("div", { class: "chain-body" },
+      h("div", { class: "chain-step" }, h("span", { class: "label" }, "1 · Harness"), chips),
+      placeList ? h("div", { class: "chain-step" }, h("span", { class: "label" }, "2 · Dove gira"), searchSelect(placeList, { placeholder: "Cerca dove gira" })) : null,
+      h("div", { class: "chain-step" }, h("span", { class: "label" }, `${places.length > 1 ? "3" : "2"} · Modello`),
+        searchSelect(models, { placeholder: "Cerca un modello" }),
+        h("details", { class: "chain-custom" }, h("summary", {}, tr("Scrivi tu l'id")), h("div", { class: "input-row" }, custom, btn("Usa", { cls: "sm", onclick: useCustom }))),
+        localPull),
+      account ? h("div", { class: "chain-step" }, h("span", { class: "label" }, `${places.length > 1 ? "4" : "3"} · Account`), searchSelect(account, { placeholder: "Cerca un account" }),
+        entry.join?.wake()) : null,
+      twin ? h("p", { class: "notice warn", role: "alert" }, icon("alert"), h("span", {}, twin)) : null,
+      h("div", { class: "chain-done" }, btn("Fatto", { icon: "check", cls: "sm", disabled: Boolean(twin), onclick: () => { entry.open = false; draw(); } })));
+  };
+
+  const link = (entry, index) => {
+    const first = index === 0;
+    const node = h("div", { class: `chain-link${entry.open ? " open" : ""}${first ? " primary" : ""}`, role: "listitem" });
+    const remove = !first ? btn("", { icon: "trash", cls: "ghost sm only-icon", title: tr("Togli questa riserva"), onclick: () => { endJoin(entry); links.splice(index - 1, 1); draw(); } }) : null;
+    remove?.setAttribute("aria-label", tr("Togli la riserva {number}", { number: index }));
+    const up = index > 1 ? h("button", { type: "button", class: "btn ghost sm only-icon", title: tr("Prima nella catena"), "aria-label": tr("Sposta prima la riserva {number}", { number: index }), onclick: () => move(index, index - 1) }, icon("arrowUp")) : null;
+    const grip = entry.model ? reorderGrip({ list: box, rows: ".chain-link", row: node, index, idle: draw,
+      label: tr("Sposta il modello {number} nella catena", { number: index + 1 }),
+      move: (from, to, keyboard) => {
+        const moved = move(from, to);
+        if (moved && keyboard) focusGrip(box, ".chain-link", to);
+        return moved;
+      } }) : null;
+    const head = h("div", { class: "chain-row" },
+      grip,
+      h("button", { type: "button", class: "chain-head", "aria-expanded": String(entry.open), onclick: () => { entry.open = !entry.open; draw(); } },
+        summary(index, entry, first ? [badge("Principale", "on")] : []),
+        h("span", { class: `chain-toggle${entry.open ? " open" : ""}`, "aria-hidden": "true", title: tr(entry.open ? "Chiudi" : "Modifica") }, icon("next"))),
+      first ? null : h("span", { class: "chain-actions" }, up, remove));
+    node.append(head);
+    if (entry.open) node.append(editor(entry, index, first));
+    return node;
+  };
+
+  const draw = () => {
+    const add = links.length < FALLBACKS ? btn("Aggiungi riserva", { icon: "plus", cls: "ghost chain-add", onclick: () => {
+      for (const one of links) one.open = false;
+      const own = primary.model || S.data.settings.defaultModel || "";
+      const provider = String(own).split("/")[0];
+      const taken = new Set([primary.subscriptionId, ...links.map((item) => item.subscriptionId)].filter(Boolean));
+      // Another account of the same harness first, as Seb chains them; otherwise another model of
+      // the same harness on an account that answers. Never a harness picked for the person out of the blue.
+      const ready = CLI_NAMES[provider] ? (S.data.subscriptions || []).filter((item) => item.provider === provider && !item.resident && item.status === "ready") : [];
+      const free = ready.find((item) => !taken.has(item.id));
+      const key = harnessOf(own);
+      const sibling = (S.data.models || []).find((model) => model.id !== own && harnessOf(model.id) === key && model.tools !== false && model.usable !== false);
+      links.push(free ? { model: own, subscriptionId: free.id, credentialId: "", open: true }
+        : { model: sibling?.id || own, subscriptionId: ready[0]?.id || "", credentialId: "", open: true });
+      draw();
+    } }) : null;
+    const space = [...(S.data.settings.brainBackups || []), ...(S.data.settings.decisionBackups || [])].filter((entry) => entry?.model).map((entry) => modelLabel(entry.model, { short: true })).filter((label, at, all) => all.indexOf(label) === at);
+    const rows = [link(primary, 0), ...links.map((entry, at) => link(entry, at + 1)), ...(add ? [add] : [])];
+    if (space.length) rows.push(h("p", { class: "chain-hint muted" }, tr("Se nessuna di queste risponde, Cora prova le riserve dello Space: {list}.", { list: space.join(", ") })));
+    box.replaceChildren(...rows);
+  };
+  draw();
+  const node = h("div", { class: "stack-sm" },
+    h("p", { class: "muted chain-hint" }, tr("Il primo risponde. Se va in limite o in errore, anche a metà lavoro, passa al successivo con quello che è già stato fatto. Trascina la maniglia per cambiare l'ordine.")),
+    box);
+  return {
+    node,
+    open: () => { primary.open = true; draw(); },
+    model: () => primary.model,
+    primary: () => ({ model: primary.model, subscriptionId: primary.subscriptionId, credentialId: primary.credentialId }),
+    fallbacks: () => links.filter((item) => item.model).map(({ model, subscriptionId = "", credentialId = "" }) => ({ model, subscriptionId, credentialId })),
+    onModel: (fn) => { watcher = fn; },
+  };
 }
 
 function brainTab(agent) {
-  const brain = brainPanel(agent);
-  const model = panel({ icon: "chip", title: "Modello e account", hint: "Chi guida il ciclo, dove gira il modello e quale." }, brain.node);
-  const reasoning = panel({ icon: "spark", title: "Ragionamento" }, setRows(
-    setRow("Ragionamento", "Quanto pensa prima di rispondere: più alto è più accurato ma più lento.", effortSelect(agent))));
+  const chain = modelChain(agent);
+  const effort = effortSelect(agent, () => chain.model() || S.data.settings.defaultModel || "");
+  chain.onModel(effort.refresh);
+  const model = panel({ icon: "chip", title: "Modello e account", hint: "Harness, dove gira, modello e account: uguale per il principale e per le riserve." }, chain.node);
+  const effortPick = searchSelect(effort.select, { placeholder: "Cerca un livello" });
+  chain.onModel(effortPick.refresh);
+  const reasoning = panel({ icon: "spark", title: "Ragionamento", hint: "Quanto pensa prima di rispondere: più alto è più accurato ma più lento." }, setRows(
+    setRow("Livello", effort.note, effortPick)));
   const computer = panel({ icon: "monitor", title: "Computer" }, setRows(
     setRow("Usa il suo computer", "Un desktop Linux tutto suo, che vedi anche tu.", switchInput("tools", "", agent.tools ?? true))));
   const form = h("form", { id: `agent-brain-${agent.id}`, class: "agent-settings-save" },
@@ -2066,13 +3092,14 @@ function brainTab(agent) {
   workspace.querySelector(".email-workspace-detail").append(form);
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
-    if (!brain.validate()) { workspace.selectSection("modello"); return; }
     const data = new FormData(form);
+    const chosen = chain.primary();
     const body = {
-      model: pickedModel(data, "model"),
-      ollamaHost: data.get("ollamaHost") || "",
-      subscriptionId: brain.subscriptionId(),
-      credentialId: brain.credentialId(),
+      model: chosen.model,
+      ollamaHost: agent.ollamaHost || "",
+      subscriptionId: chosen.model ? chosen.subscriptionId : "",
+      credentialId: chosen.model ? chosen.credentialId : "",
+      fallbacks: chain.fallbacks(),
       tools: form.elements.tools.checked,
       effort: data.get("effort"),
       think: false,
@@ -2084,14 +3111,27 @@ function brainTab(agent) {
   return workspace;
 }
 
-function modelSelect(name, current, { allowDefault = true, harness = "" } = {}) {
+function modelSelect(name, current, { allowDefault = true, harness = "", place = "" } = {}) {
   const select = h("select", { name });
   if (allowDefault) select.append(h("option", { value: "" }, tr("Predefinito ({model})", { model: modelLabel(S.data.settings.defaultModel) })));
   const groups = {};
   const wanted = harness ? HARNESSES[harness]?.providers || [] : null;
+  // The place inside a harness (Ollama Cloud, this machine, DeepSeek, Kimi) narrows the same list.
+  const inPlace = (model) => {
+    if (!place) return true;
+    if (harness === "hermes") return hermesPlaceOf(model.id) === place;
+    if (harness === "pi") return piPlaceOf(model.id) === place;
+    if (harness === "cora") {
+      if (place === "orcarouter") return model.provider === "orcarouter";
+      if (place === "local") return model.provider === "ollama" && Boolean(model.local);
+      return model.provider === "ollama" && !model.local;
+    }
+    return true;
+  };
   // An Ollama on this machine also proxies the cloud models: they are not the same thing.
   for (const model of S.data.models) {
     if (wanted && !wanted.includes(model.provider)) continue;
+    if (!inPlace(model)) continue;
     (groups[model.provider === "ollama" && model.local ? "ollama-local" : model.provider] ||= []).push(model);
   }
   for (const provider of ["ollama-local", ...Object.keys(PROVIDERS)]) {
@@ -2145,18 +3185,71 @@ function brainAccountChange(modelId, value, plain = false) {
   return { brainSubscriptionId: keyed ? "" : value, brainCredentialId: keyed ? value : "" };
 }
 
+/**
+ * The models the librarian or the decider try in order when their own does not answer. Every
+ * change is saved at once; a grip moves a backup anywhere in the list, and when the save fails the
+ * list goes back to the saved order.
+ */
+function modelBackups({ key, name, row, label, empty, first, max = 3 }) {
+  const box = h("div", { class: "brain-backups" });
+  const pickedOf = (picker) => picker.querySelector("input").value.trim() || picker.querySelector("select").value;
+  const draw = (backups = (S.data.settings[key] || []).map((entry) => ({ ...entry }))) => {
+    const save = (next) => saveSettings({ [key]: next }, row).then((saved) => { draw(); return saved; });
+    const move = (from, to, keyboard) => {
+      if (from === to || to < 0 || to >= backups.length) return false;
+      const next = [...backups];
+      next.splice(to, 0, next.splice(from, 1)[0]);
+      draw(next);
+      if (keyboard) focusGrip(box, ".brain-backup", to);
+      save(next).then((saved) => { if (keyboard) focusGrip(box, ".brain-backup", saved ? to : from); });
+      return true;
+    };
+    const rows = backups.map((entry, index) => {
+      const picker = modelPicker(`${name}${index}`, entry.model, {});
+      picker.querySelector("select").setAttribute("aria-label", tr(label, { number: index + 1 }));
+      picker.querySelector("input").setAttribute("aria-label", tr("ID della riserva {number}", { number: index + 1 }));
+      const slot = h("div", { class: "brain-account" });
+      const drawSlot = (modelId) => {
+        const select = brainAccountSelect(modelId, entry, "Account della riserva");
+        slot.replaceChildren(...(select ? [select] : []));
+        select?.addEventListener("change", () => save(backups.map((item, at) => at === index ? { ...item, ...brainAccountChange(modelId, select.value, true) } : item)));
+      };
+      drawSlot(entry.model);
+      picker.addEventListener("change", () => {
+        const value = pickedOf(picker);
+        if (value && value !== entry.model) save(backups.map((item, at) => at === index ? { model: value, subscriptionId: "", credentialId: "" } : item));
+      });
+      const node = h("div", { class: "brain-backup" });
+      node.append(
+        h("div", { class: "brain-backup-lead" },
+          reorderGrip({ list: box, rows: ".brain-backup", row: node, index, move, label: tr("Sposta la riserva {number}", { number: index + 1 }) }),
+          h("span", { class: "brain-backup-n", "aria-hidden": "true" }, String(index + 1))),
+        h("div", { class: "grow stack-sm" }, picker, slot),
+        btn("", { icon: "trash", cls: "ghost", title: tr("Togli questa riserva"), onclick: () => save(backups.filter((_, at) => at !== index)) }));
+      return node;
+    });
+    const add = backups.length < max ? btn("Aggiungi riserva", { icon: "plus", cls: backups.length ? "ghost" : "", onclick: () => {
+      const model = first();
+      if (model) save([...backups, { model, subscriptionId: "", credentialId: "" }]);
+    } }) : null;
+    box.replaceChildren(...rows, ...(rows.length ? [] : [h("p", { class: "muted" }, tr(empty))]), ...(add ? [add] : []));
+  };
+  draw();
+  return box;
+}
+
 /** The model a form asks for: the typed id if there is one, otherwise the list. */
 function pickedModel(data, name) {
   return String(data.get(`${name}Custom`) || "").trim() || data.get(name) || "";
 }
 
 /** The program each subscription runs through, which is what has to be installed. */
-const CLI_NAMES = { claude: "Claude Code", codex: "Codex", grok: "Grok Build", muse: "Muse Code", gemini: "Antigravity CLI", kimi: "Kimi Code", pi: "Pi" };
+const CLI_NAMES = { claude: "Claude Code", codex: "Codex", grok: "Grok Build", muse: "Muse Code", gemini: "Antigravity CLI", kimi: "Kimi Code", qwen: "Qwen Code", mistral: "Mistral Vibe", pi: "Pi" };
 const SUBSCRIPTION_STATES = { disconnected: "Da collegare", connecting: "Accesso in corso", ready: "Collegata", error: "Accesso non riuscito" };
 
 function subscriptionDisplay(record) {
-  const { id, provider, resident, email, label, status, installed, issue, connectedBy, login } = record;
-  return { id, provider, resident, email, label, status, installed, issue, connectedBy, login };
+  const { id, provider, resident, email, label, plan, status, installed, issue, connectedBy, login } = record;
+  return { id, provider, resident, email, label, plan, status, installed, issue, connectedBy, login };
 }
 
 async function refreshSubscriptions(provider) {
@@ -2233,6 +3326,202 @@ function subscriptionLoginSteps(record, name, { authCode, act, busy = false }) {
   return out;
 }
 
+/** The harnesses whose account is an API key: signed in from the browser or pasted (Mistral). */
+const KEY_ACCOUNTS = { mistral: { page: "https://console.mistral.ai/api-keys", where: "console.mistral.ai → API Keys" } };
+
+/**
+ * The key form of an account that is an API key, beside the browser sign-in: a password field with
+ * «Incolla» and «Collega», kept across redraws. `submit(key)` sends it; Mistral checks it first.
+ */
+function subscriptionKeyForm(provider, input, { submit, busy = false, cancel = null }) {
+  const info = KEY_ACCOUNTS[provider];
+  const button = btn(busy ? "Verifica della chiave…" : "Collega", { icon: busy ? "refresh" : "check", cls: "primary subscription-key-submit", disabled: busy || !input.value.trim(), onclick: () => {
+    if (!input.value.trim()) { input.focus(); return; }
+    submit(input.value.trim());
+  } });
+  input.disabled = busy;
+  if (!input.keyBound) {
+    input.keyBound = true;
+    input.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter") return;
+      event.preventDefault();
+      input.closest(".subscription-key")?.querySelector(".subscription-key-submit")?.click();
+    });
+  }
+  return h("div", { class: "subscription-key" },
+    h("p", { class: "subscription-description" }, tr("Incolla una chiave API {provider} ({where}): Cora la verifica con {provider} prima di salvarla.", { provider: PROVIDER_SHORT[provider], where: info.where }), " ",
+      h("a", { href: info.page, target: "_blank", rel: "noopener" }, "Apri la pagina delle chiavi", icon("external"))),
+    h("div", { class: "input-row token" }, pasteField(input, { confirm: button, ready: () => !busy }), button),
+    cancel ? h("div", { class: "subscription-footer" }, btn("Annulla", { cls: "ghost", disabled: busy, onclick: cancel })) : null);
+}
+
+/**
+ * What closes a Brain account list: the ways Settings has to add one more. A subscription harness
+ * installed here offers «Collega un altro account» (and «Usa una chiave API» where an account can be
+ * a key); a model on a key offers «Aggiungi la tua chiave». Each is [value, label, icon].
+ */
+function accountWays(modelId) {
+  const provider = String(modelId || "").split("/")[0];
+  if (CLI_NAMES[provider]) return S.data.providers?.[provider]
+    ? [["+login", "Collega un altro account", "plus"], ...(KEY_ACCOUNTS[provider] ? [["+key", "Usa una chiave API", "key"]] : [])] : [];
+  return keyBackendOf(modelId) ? [["+credential", "Aggiungi la tua chiave", "plus"]] : [];
+}
+
+/**
+ * One more account or key, asked for at the end of a Brain account list, with Settings' own steps
+ * in place under it: «Collega un altro account» signs in from the browser at once, «Usa una chiave
+ * API» and «Aggiungi la tua chiave» open their key field. `onDone(id)` hands over the new account or
+ * key as soon as it is ready; «Annulla» removes the account it made and calls `onClose()`.
+ */
+function accountJoin(modelId, way, { service = "", onDone = () => {}, onClose = () => {} } = {}) {
+  const provider = String(modelId || "").split("/")[0];
+  const backend = keyBackendOf(modelId);
+  const keyed = way === "+credential";
+  const name = provider === "pi" && PI_SERVICES[service] ? `Pi · ${PI_SERVICES[service]}` : PROVIDER_SHORT[keyed ? backend : provider] || provider;
+  const root = h("div", { class: "account-join", role: "group", "aria-label": keyed ? "Aggiungi la tua chiave" : way === "+key" ? "Usa una chiave API" : "Collega un altro account" });
+  const authCode = h("input", { type: "password", autocomplete: "off", autocapitalize: "off", spellcheck: "false", "aria-label": "Codice di autorizzazione", placeholder: "Incolla il codice di autorizzazione" });
+  authCode.addEventListener("keydown", (event) => {
+    if (event.key !== "Enter") return;
+    event.preventDefault();
+    root.querySelector(".subscription-complete")?.click();
+  });
+  const keyInput = way === "+key" ? subscriptionKeyInput(provider) : null;
+  const secret = keyed ? h("input", { type: "password", autocomplete: "new-password", autocapitalize: "off", spellcheck: "false", placeholder: "Incolla la chiave API", "aria-label": "La tua chiave API" }) : null;
+  const label = keyed ? h("input", { type: "text", autocomplete: "off", placeholder: "Nome, se ti serve", "aria-label": "Nome della chiave" }) : null;
+  let madeId = "";
+  let busy = false;
+  let progress = "";
+  let error = "";
+  let ended = false;
+  let polling = false;
+  let away = 0;
+  let snapshot = "";
+  const made = () => (S.data.subscriptions || []).find((item) => item.id === madeId);
+
+  async function act(fn, message = "Verifica del collegamento…") {
+    if (busy || ended) return;
+    busy = true;
+    progress = message;
+    error = "";
+    draw();
+    try { await fn(); }
+    catch (failure) { error = failure.message; }
+    if (!keyed) {
+      try { await refreshSubscriptions(provider); }
+      catch { error ||= "Impossibile aggiornare il collegamento. Riprova."; }
+    }
+    busy = false;
+    draw();
+    wake();
+  }
+  // The account this list made and that never got ready goes with it: no «Da collegare» left behind.
+  const drop = () => {
+    const record = made();
+    if (!record || record.status === "ready") return;
+    api(`/api/subscriptions/${record.id}`, { method: "DELETE" }).then(() => refreshSubscriptions(provider)).catch(() => {});
+  };
+  const close = () => {
+    if (ended) return;
+    ended = true;
+    drop();
+    onClose();
+  };
+  const signIn = () => act(async () => {
+    if (!madeId) {
+      const record = await api("/api/subscriptions", { method: "POST", body: { provider, label: provider === "pi" ? `Pi · ${PI_SERVICES[service] || ""}` : PROVIDER_SHORT[provider], ...(provider === "pi" ? { service } : {}) } });
+      madeId = record.id;
+    }
+    await api(`/api/subscriptions/${madeId}/login`, { method: "POST" });
+  }, "Preparazione dell'accesso…");
+  const sendKey = (key) => act(async () => {
+    const record = await api("/api/subscriptions", { method: "POST", body: { provider, label: PROVIDER_SHORT[provider] } });
+    try { await api(`/api/subscriptions/${record.id}/key`, { method: "POST", body: { key } }); }
+    catch (failure) {
+      await api(`/api/subscriptions/${record.id}`, { method: "DELETE" }).catch(() => {});
+      throw failure;
+    }
+    keyInput.value = "";
+    madeId = record.id;
+  }, "Verifica della chiave…");
+  const addKey = () => act(async () => {
+    const value = secret.value.trim();
+    if (!value) return;
+    const { models, ...saved } = await api("/api/credentials", { method: "POST", body: { provider: backend, secret: value, label: label.value.trim() } });
+    S.data.credentials = [...(S.data.credentials || []).filter((item) => item.id !== saved.id), saved];
+    secret.value = "";
+    madeId = saved.id;
+  }, "Verifica della chiave…");
+
+  function draw() {
+    if (ended) return;
+    const record = made();
+    if (!busy && madeId && (keyed ? !error : record?.status === "ready")) {
+      ended = true;
+      onDone(madeId);
+      return;
+    }
+    // «Annulla» in the sign-in steps: back to the list as it was.
+    if (!busy && !error && way === "+login" && madeId && (!record || record.status === "disconnected")) { close(); return; }
+    const next = JSON.stringify({ busy, progress, error, status: record?.status, login: record?.login, issue: record?.issue });
+    if (next === snapshot) return;
+    snapshot = next;
+    const kids = [];
+    if (error) kids.push(h("p", { class: "subscription-error", role: "alert" }, icon("alert"), tr(error)));
+    if (way === "+login") {
+      if (record?.status === "connecting") kids.push(...subscriptionLoginSteps(record, name, { authCode, act, busy }));
+      else if (busy) kids.push(subscriptionProgress(progress));
+      else {
+        if (record?.status === "error") kids.push(h("p", { class: "subscription-error", role: "alert" }, icon("alert"), record.issue === "isolation"
+          ? "Questa istanza non supporta ancora il collegamento. Aggiorna Claude Code sul server e riprova."
+          : "L'accesso non è stato completato. Riprova quando vuoi."));
+        kids.push(h("div", { class: "subscription-footer" },
+          btn(tr("Collega {provider}", { provider: name }), { icon: "external", cls: "primary", onclick: signIn }),
+          btn("Annulla", { cls: "ghost", onclick: close })));
+      }
+    } else if (way === "+key") kids.push(subscriptionKeyForm(provider, keyInput, { submit: sendKey, busy, cancel: close }));
+    else {
+      const add = btn(busy ? "Verifica della chiave…" : "Aggiungi la tua chiave", { icon: busy ? "refresh" : "plus", cls: "primary", onclick: addKey });
+      secret.disabled = busy;
+      label.disabled = busy;
+      kids.push(h("div", { class: "input-row hermes-key-add" }, pasteField(secret, { confirm: add, ready: () => !busy }), label),
+        h("div", { class: "subscription-footer" }, add, btn("Annulla", { cls: "ghost", disabled: busy, onclick: close })));
+    }
+    root.replaceChildren(...kids);
+  }
+
+  // While the sign-in waits for the browser, its state is read again, as in Settings.
+  const poll = async () => {
+    away = root.isConnected ? 0 : away + 1;
+    if (ended || away > 40) { polling = false; return; }
+    if (!busy && made()?.status === "connecting") {
+      try { await refreshSubscriptions(provider); } catch {}
+      draw();
+    }
+    setTimeout(poll, 1500);
+  };
+  function wake() {
+    away = 0;
+    if (!polling && !ended) { polling = true; setTimeout(poll, 1500); }
+    return root;
+  }
+  draw();
+  if (way === "+login") signIn();
+  return {
+    node: root,
+    wake,
+    /** The link moved on (another harness, place or model): the half-made account goes. */
+    abandon() {
+      if (ended) return;
+      ended = true;
+      drop();
+    },
+  };
+}
+
+function subscriptionKeyInput(provider) {
+  return h("input", { type: "password", autocomplete: "off", autocapitalize: "off", spellcheck: "false", "aria-label": tr("Chiave API {provider}", { provider: PROVIDER_SHORT[provider] }), placeholder: tr("Chiave API {provider}", { provider: PROVIDER_SHORT[provider] }) });
+}
+
 /**
  * Every account of one subscription harness, as Settings manages them: whose
  * it is, its state, which agents use it, a check and a removal, and
@@ -2243,6 +3532,9 @@ function subscriptionAccounts(provider, { onChange = () => {} } = {}) {
   const name = PROVIDER_SHORT[provider];
   const root = h("div", { class: "accounts", "data-provider": provider });
   const codes = new Map();
+  // An account that is a key: the field and whose key it becomes ("new" for one more account).
+  const keyInput = KEY_ACCOUNTS[provider] ? subscriptionKeyInput(provider) : null;
+  let keyFor = "";
   let busy = false;
   let progress = "";
   let error = "";
@@ -2264,6 +3556,19 @@ function subscriptionAccounts(provider, { onChange = () => {} } = {}) {
     const record = await api("/api/subscriptions", { method: "POST", body: { provider, label: service ? `Pi · ${PI_SERVICES[service]}` : name, ...(service ? { service } : {}) } });
     await api(`/api/subscriptions/${record.id}/login`, { method: "POST" });
   }, "Preparazione dell'accesso…");
+  const submitKey = (key) => act(async () => {
+    if (keyFor && keyFor !== "new") await api(`/api/subscriptions/${keyFor}/key`, { method: "POST", body: { key } });
+    else {
+      const record = await api("/api/subscriptions", { method: "POST", body: { provider, label: name } });
+      try { await api(`/api/subscriptions/${record.id}/key`, { method: "POST", body: { key } }); }
+      catch (failure) {
+        await api(`/api/subscriptions/${record.id}`, { method: "DELETE" }).catch(() => {});
+        throw failure;
+      }
+    }
+    keyInput.value = "";
+    keyFor = "";
+  }, "Verifica della chiave…");
   function draw(force = false) {
     const records = (S.data.subscriptions || []).filter((item) => item.provider === provider && !item.resident);
     for (const [id, code] of codes) {
@@ -2271,7 +3576,8 @@ function subscriptionAccounts(provider, { onChange = () => {} } = {}) {
       if (!record || record.status === "ready" || record.status === "disconnected") code.value = "";
       if (!record) codes.delete(id);
     }
-    const next = JSON.stringify({ records: records.map(subscriptionDisplay), busy, progress, error, usage: (S.data.agents || []).map((agent) => [agent.id, agent.subscriptionId]) });
+    if (keyFor && keyFor !== "new" && !records.some((record) => record.id === keyFor)) keyFor = "";
+    const next = JSON.stringify({ records: records.map(subscriptionDisplay), busy, progress, error, keyFor, usage: (S.data.agents || []).map((agent) => [agent.id, agent.subscriptionId]) });
     if (!force && next === snapshot) return;
     snapshot = next;
     root.setAttribute("aria-busy", String(busy || records.some((record) => record.login?.phase === "verifying")));
@@ -2285,13 +3591,17 @@ function subscriptionAccounts(provider, { onChange = () => {} } = {}) {
         h("div", { class: "account-row" },
           h("span", { class: `subscription-option-dot ${record.status}`, "aria-hidden": "true" }),
           h("div", { class: "grow" }, h("b", {}, raw(record.email || record.label || name)),
-            h("small", {}, raw(`${accountOwner(record)} · `), SUBSCRIPTION_STATES[record.status] || raw(record.status),
+            // An account that is a key has no address to tell it apart: its plan does.
+            h("small", {}, raw(`${accountOwner(record)} · `), KEY_ACCOUNTS[provider] && record.plan ? raw(`${record.plan} · `) : null, SUBSCRIPTION_STATES[record.status] || raw(record.status),
               used ? raw(` · ${used === 1 ? tr("Usato da un agente") : tr("Usato da {count} agenti", { count: used })}`) : null)),
           h("div", { class: "account-actions" },
             record.status === "ready" ? btn("", { icon: "refresh", cls: "sm ghost", title: "Verifica collegamento", disabled: busy, onclick: () => act(() => api(`/api/subscriptions/${record.id}/check`, { method: "POST" })) }) : null,
             record.status === "disconnected" || record.status === "error"
               ? btn("Ricollega", { icon: "external", cls: "sm", title: "Ricollega", disabled: busy, onclick: () => act(() => api(`/api/subscriptions/${record.id}/login`, { method: "POST" }), "Preparazione dell'accesso…") }) : null,
+            keyInput && (record.status === "disconnected" || record.status === "error")
+              ? btn("Usa una chiave", { icon: "key", cls: "sm ghost", disabled: busy, onclick: () => { keyFor = keyFor === record.id ? "" : record.id; draw(true); keyInput.focus(); } }) : null,
             remove)),
+        keyInput && keyFor === record.id ? subscriptionKeyForm(provider, keyInput, { submit: submitKey, busy, cancel: () => { keyFor = ""; draw(true); } }) : null,
         record.status === "error" ? h("p", { class: "subscription-error", role: "alert" }, icon("alert"), record.issue === "isolation"
           ? "Questa istanza non supporta ancora il collegamento. Aggiorna Claude Code sul server e riprova."
           : "L'accesso non è stato completato. Riprova quando vuoi.") : null,
@@ -2305,7 +3615,9 @@ function subscriptionAccounts(provider, { onChange = () => {} } = {}) {
           : tr("{cli} non è installato su questa macchina, quindi non c'è ancora niente da collegare. Installalo sul server con l'utente di Cora e questa scheda si accende da sola.", { cli: CLI_NAMES[provider] || name })),
       installed ? h("div", { class: "accounts-add" }, provider === "pi"
         ? Object.entries(PI_SERVICES).map(([service, label]) => btn(tr("Collega {provider}", { provider: label }), { icon: "plus", cls: rows.length ? "" : "primary", disabled: busy, onclick: () => add(service) }))
-        : btn("Aggiungi account", { icon: "plus", cls: rows.length ? "" : "primary", disabled: busy, onclick: () => add() })) : null,
+        : [btn(keyInput ? tr("Accedi con {provider}", { provider: name }) : "Aggiungi account", { icon: keyInput ? "external" : "plus", cls: rows.length ? "" : "primary", disabled: busy, onclick: () => add() }),
+          keyInput ? btn("Usa una chiave API", { icon: "key", cls: "ghost", disabled: busy, onclick: () => { keyFor = keyFor === "new" ? "" : "new"; draw(true); if (keyFor) keyInput.focus(); } }) : null]) : null,
+      installed && keyInput && keyFor === "new" ? subscriptionKeyForm(provider, keyInput, { submit: submitKey, busy, cancel: () => { keyFor = ""; draw(true); } }) : null,
     ].filter(Boolean));
     onChange();
   }
@@ -2339,6 +3651,10 @@ function subscriptionPicker(currentId, { manage = false, isNew = false } = {}) {
   let actionError = "";
   let snapshot = "";
   const selections = new Map();
+  // An account that is a key (Mistral): its field per provider, kept across redraws, and whether it is open.
+  const keyInputs = new Map();
+  const keyInput = () => keyInputs.get(provider) || keyInputs.set(provider, subscriptionKeyInput(provider)).get(provider);
+  let keyOpen = false;
   const input = h("input", { type: "hidden", name: "subscriptionId" });
   const content = h("div", { class: "subscription-content" });
   const root = h("section", { class: "subscription-picker", "aria-label": "Account del modello" }, input, content);
@@ -2379,6 +3695,29 @@ function subscriptionPicker(currentId, { manage = false, isNew = false } = {}) {
     }, "Preparazione dell'accesso…");
   }
 
+  /** Connects the account with a key: the one shown, or a new one when there is none to fix. */
+  const connectKey = (record) => (key) => action(async () => {
+    let id = record && !record.resident ? record.id : "";
+    if (id) await api(`/api/subscriptions/${id}/key`, { method: "POST", body: { key } });
+    else {
+      const created = await api("/api/subscriptions", { method: "POST", body: { provider, label: PROVIDER_SHORT[provider] } });
+      try { await api(`/api/subscriptions/${created.id}/key`, { method: "POST", body: { key } }); }
+      catch (failure) {
+        await api(`/api/subscriptions/${created.id}`, { method: "DELETE" }).catch(() => {});
+        throw failure;
+      }
+      id = created.id;
+    }
+    keyInput().value = "";
+    keyOpen = false;
+    selections.set(provider, id);
+    selectedId = id;
+    choosing = false;
+  }, "Verifica della chiave…");
+  const keyToggle = () => KEY_ACCOUNTS[provider] ? btn("Usa una chiave API", { icon: "key", cls: "ghost", onclick: () => { keyOpen = !keyOpen; draw(true); if (keyOpen) keyInput().focus(); } }) : null;
+  const keyForm = (record) => KEY_ACCOUNTS[provider] && keyOpen
+    ? subscriptionKeyForm(provider, keyInput(), { submit: connectKey(record), busy: requestBusy, cancel: () => { keyOpen = false; draw(true); } }) : null;
+
   function changeAccount() {
     choosing = !choosing;
     actionError = "";
@@ -2390,7 +3729,7 @@ function subscriptionPicker(currentId, { manage = false, isNew = false } = {}) {
     const records = all.filter((record) => !record.resident);
     const resident = !manage && S.data.settings.useResidentSubscriptions && all.find((record) => record.resident);
     const record = all.find((item) => item.id === selectedId) || (!selectedId && !choosing ? resident : null);
-    const next = JSON.stringify({ provider, selectedId, choosing, records: all.map(subscriptionDisplay), requestBusy, actionError });
+    const next = JSON.stringify({ provider, selectedId, choosing, keyOpen, records: all.map(subscriptionDisplay), requestBusy, actionError });
     if (!force && next === snapshot) return;
     snapshot = next;
     input.value = record?.resident ? "" : record?.id || "";
@@ -2439,7 +3778,10 @@ function subscriptionPicker(currentId, { manage = false, isNew = false } = {}) {
       }
       content.append(list, h("div", { class: "subscription-footer" },
         btn("Collega un altro account", { icon: "plus", onclick: connectNew }),
+        keyToggle(),
         record ? btn("Indietro", { cls: "ghost", onclick: changeAccount }) : null));
+      const form = keyForm(null);
+      if (form) content.append(form);
     } else if (record?.status === "ready") {
       authCode.value = "";
       content.append(h("span", { class: "subscription-source" }, record.resident ? "Account del server · predefinito" : raw(accountOwner(record))));
@@ -2472,10 +3814,15 @@ function subscriptionPicker(currentId, { manage = false, isNew = false } = {}) {
           h("div", { class: "subscription-footer" }, btn(tr("Collega {provider}", { provider: name }), { icon: "external", cls: "primary", onclick: connectNew }),
             records.length ? btn("Cambia account", { cls: "ghost", onclick: changeAccount }) : null,
             btn("Impostazioni", { cls: "ghost", href: `#/settings/${provider}` })));
-      } else content.append(h("div", { class: "subscription-footer" },
-        btn(requestBusy ? "Preparazione dell'accesso…" : tr("Collega {provider}", { provider: name }), { icon: requestBusy ? "refresh" : "external", cls: "primary", onclick: record
-          ? () => action(() => api(`/api/subscriptions/${record.id}/login`, { method: "POST" }), "Preparazione dell'accesso…") : connectNew }),
-        records.length ? btn("Cambia account", { cls: "ghost", onclick: changeAccount }) : null));
+      } else {
+        content.append(h("div", { class: "subscription-footer" },
+          btn(requestBusy ? "Preparazione dell'accesso…" : tr("Collega {provider}", { provider: name }), { icon: requestBusy ? "refresh" : "external", cls: "primary", onclick: record
+            ? () => action(() => api(`/api/subscriptions/${record.id}/login`, { method: "POST" }), "Preparazione dell'accesso…") : connectNew }),
+          keyToggle(),
+          records.length ? btn("Cambia account", { cls: "ghost", onclick: changeAccount }) : null));
+        const form = keyForm(record);
+        if (form) content.append(form);
+      }
       if (provider === "codex") content.append(subscriptionDeviceHelp());
     }
     if (choosing && record && !record.resident && !(S.data.agents || []).some((agent) => agent.subscriptionId === record.id)) {
@@ -2531,6 +3878,7 @@ function subscriptionPicker(currentId, { manage = false, isNew = false } = {}) {
         }
         actionError = "";
         authCode.value = "";
+        keyOpen = false;
       }
       draw();
     },
@@ -2549,10 +3897,16 @@ function subscriptionPicker(currentId, { manage = false, isNew = false } = {}) {
   };
 }
 
-function channelChips(selected, kind = S.data.transport) {
+/** The channels to choose from: the cora's, plus the private ones only this agent's own bot sees. */
+function agentChannels(agent) {
+  const known = new Set(S.data.channels.map((channel) => channel.id));
+  return [...S.data.channels, ...(agent?.ownChannels || []).filter((channel) => !known.has(channel.id))];
+}
+
+function channelChips(selected, kind = S.data.transport, agent = null) {
   const chosen = new Set(selected);
   const wrap = h("div", { class: "chips", "data-channels": "" });
-  const channels = S.data.channels.filter((channel) => (channel.kind || "discord") === kind);
+  const channels = agentChannels(agent).filter((channel) => (channel.kind || "discord") === kind);
   for (const channel of channels) {
     const chip = h("button", { type: "button", class: `chip${chosen.has(channel.id) ? " on" : ""}`, "data-id": channel.id }, icon(channel.kind === "telegram" ? "send" : "hash"), raw(channelChipLabel(channel).replace(/^#/, "")));
     chip.addEventListener("click", () => chip.classList.toggle("on"));
@@ -2568,7 +3922,7 @@ function channelChips(selected, kind = S.data.transport) {
  */
 function platformRow(agent, kind) {
   const on = !(agent.platformsOff || []).includes(kind);
-  const chips = channelChips(agent.channelIds || [], kind);
+  const chips = channelChips(agent.channelIds || [], kind, agent);
   const toggle = switchInput(`platform-${kind}`, "", on);
   const body = h("div", { class: "stack-sm" }, chips);
   body.hidden = !on;
@@ -2822,7 +4176,7 @@ function agentForm(agent, { only = "", knowledge = null } = {}) {
   const picture = avatarPicker(agent, colorInput);
   const genderInput = h("select", { name: "gender" },
     [["", "Non indicato"], ["female", "Femminile"], ["male", "Maschile"], ["neutral", "Neutro"]].map(([value, label]) => h("option", { value, selected: (agent.gender || "") === value }, label)));
-  const hidden = (agent.channelIds || []).filter((id) => !S.data.channels.some((channel) => channel.id === id));
+  const hidden = (agent.channelIds || []).filter((id) => !agentChannels(agent).some((channel) => channel.id === id));
   // Two choices, not one: who runs the loop, and which model thinks.
   let harness = harnessOf(agent.model || S.data.settings.defaultModel || "");
   const model = wantsBrain ? modelPicker("model", agent.model || "", { harness }) : null;
@@ -2830,11 +4184,12 @@ function agentForm(agent, { only = "", knowledge = null } = {}) {
     h("option", { value: key, selected: key === harness }, raw(harnessName(key))))) : null;
   const harnessHint = wantsBrain ? h("span", {}, tr(HARNESSES[harness].hint)) : null;
   const subscription = wantsBrain ? subscriptionPicker(agent.subscriptionId, { isNew }) : null;
+  const pickedNow = () => model.querySelector("input").value.trim() || model.querySelector("select").value || S.data.settings.defaultModel;
+  const effort = wantsBrain ? effortSelect(agent, pickedNow) : null;
   if (wantsBrain) {
     const syncSubscription = () => {
-      const select = model.querySelector("select");
-      const typed = model.querySelector("input");
-      subscription.setProvider((typed.value.trim() || select.value || S.data.settings.defaultModel).split("/")[0]);
+      subscription.setProvider(pickedNow().split("/")[0]);
+      effort.refresh();
     };
     model.addEventListener("change", syncSubscription);
     model.addEventListener("input", syncSubscription);
@@ -2864,7 +4219,7 @@ function agentForm(agent, { only = "", knowledge = null } = {}) {
         setRow("Harness", harnessHint, harnessPick),
         setRow("Modello", "Il modello che pensa, per l'harness scelto.", model, { stack: true }),
         h("div", { class: "set-row stack" }, subscription.node),
-        setRow("Ragionamento", "Quanto pensa prima di rispondere: più alto è più accurato ma più lento.", effortSelect(agent)),
+        setRow("Ragionamento", effort.note, effort.select),
         setRow("Usa il suo computer", "Un desktop Linux tutto suo, che vedi anche tu.", switchInput("tools", "", agent.tools ?? true)))) : null,
     isNew ? panel({ icon: "lock", title: "Isolamento" }, setRows(setRow("Agente sigillato",
       "Parte senza Brain condiviso. Ricorda solo le sue conversazioni e usa le risorse assegnate per nome. Computer e artefatti restano isolati.",
@@ -2921,6 +4276,7 @@ function agentForm(agent, { only = "", knowledge = null } = {}) {
   const savebar = form.lastElementChild;
   form.classList.add("agent-settings-save");
   form.replaceChildren(savebar);
+  const meetPane = agentMeetPane(agent);
   const exportPane = agentExportPane(agent);
   const duplicatePane = agentDuplicatePane(agent);
   const entries = [
@@ -2929,16 +4285,96 @@ function agentForm(agent, { only = "", knowledge = null } = {}) {
     ["ascolto", "Ascolto", "radio", "Canali e presenza", [listening]],
     ["voce", "Voce", "mic", "Lingua e risposte vocali", [voice]],
     ["sicurezza", "Sicurezza", "lock", "Isolamento e protezione", [agentSecurityPane(agent, knowledge), agentRemoteAccessPane(agent)]],
-    ["autorizzazioni", "Autorizzazioni", "shield", "Chi può farlo lavorare", [agentPermissionsPane(agent), owner].filter(Boolean)],
+    ["autorizzazioni", "Autorizzazioni", "shield", "Chi può farlo lavorare", [agentPermissionsPane(agent, owner)]],
     ...platformsOn().map((kind) => [kind, TRANSPORTS[kind].label, TRANSPORTS[kind].icon, "Account e collegamento", [kind === "slack" ? slackAccount(agent) : kind === "telegram" ? telegramAccount(agent) : discordAccount(agent)]]),
+    ["meet", "Google Meet", "mic", "Account e riunioni", [meetPane]],
     ["github", "GitHub", "github", "App e repository", [githubAccount(agent)]],
     ["duplica", "Duplica", "copy", "Una copia in questo spazio", [duplicatePane]],
     ["esporta", "Esporta", "download", "File o link per un altro spazio", [exportPane, exportPane.filePanel, exportPane.linkPanel]],
   ];
   controls = sectionWorkspace({ title: "Impostazioni", base: `#/agent/${agent.id}/impostazioni`, current: route()[3], entries,
-    onSelect: (id) => { form.hidden = !["identita", "carattere", "ascolto", "voce"].includes(id); if (id === "esporta") void exportPane.load(); if (id === "duplica") void duplicatePane.load(); } });
+    onSelect: (id) => { form.hidden = !["identita", "carattere", "ascolto", "voce"].includes(id); if (id === "meet") void meetPane.load(); if (id === "esporta") void exportPane.load(); if (id === "duplica") void duplicatePane.load(); } });
   controls.querySelector(".email-workspace-detail").append(form);
   return controls;
+}
+
+function agentMeetPane(agent) {
+  const endpoint = `/api/agents/${agent.id}/meet`;
+  const body = h("div", { class: "stack" });
+  const message = h("p", { class: "muted", role: "status", "aria-live": "polite" });
+  const node = panel({ icon: "mic", title: "Google Meet" }, body, message);
+  let busy = false, pollInFlight = false, afterPoll, timer, linkValue = "", folderValue = "", languageValue = "";
+  const phases = { starting: "Ingresso in corso", waiting: "In attesa di ammissione", joined: "In riunione", transcribing: "Trascrizione in corso", ended: "Riunione conclusa", failed: "Ingresso non riuscito" };
+  async function request(action = "", payload, method = "POST") {
+    if (busy) {
+      if (pollInFlight && method !== "GET") afterPoll = () => request(action, payload, method);
+      return;
+    }
+    busy = true;
+    clearTimeout(timer);
+    const refresh = method === "GET" && body.childElementCount > 0;
+    pollInFlight = refresh;
+    if (!refresh) { body.inert = true; message.textContent = tr("Caricamento…"); }
+    try {
+      const data = await api(endpoint + action, { method, body: payload });
+      if (action === "/join") linkValue = "";
+      render(data);
+      message.textContent = "";
+    } catch (error) {
+      message.textContent = error.message;
+      if (!body.childElementCount || method === "GET") message.append(" ", btn("Riprova", { onclick: node.load }));
+    } finally {
+      busy = pollInFlight = false;
+      body.inert = false;
+      const next = afterPoll;
+      afterPoll = null;
+      if (next && node.isConnected) void next();
+    }
+  }
+  function poll() {
+    timer = setTimeout(() => { if (node.isConnected && route()[3] === "meet") void node.load(); }, 4000);
+  }
+  function render(data) {
+    const enable = switchInput("meet-enabled", "Attiva Google Meet", data.enabled, "L’agente entra con microfono e videocamera spenti.");
+    const toggle = enable.querySelector("input");
+    toggle.disabled = Boolean(data.active) || !data.desktop || !data.onAir;
+    toggle.onchange = () => { const enabled = toggle.checked; toggle.checked = !enabled; void request("", { enabled }, "PUT"); };
+    body.replaceChildren(enable);
+    if (!data.desktop || !data.onAir) body.append(h("p", { class: "muted" }, "Accendi l’agente e il suo computer per usare Google Meet."));
+    if (!data.enabled) return;
+    const account = data.account?.email;
+    body.append(setRows(
+      setRow("Account condiviso", account ? raw([data.account.name, account].filter(Boolean).join(" · ")) : "Scegli il Gmail da usare per le riunioni.",
+        btn("Impostazioni Google Meet", { cls: "sm", href: "#/settings/google-meet" })),
+      data.alias ? setRow("Indirizzo per gli inviti", raw(data.alias), null) : null));
+    if (data.active) {
+      body.append(h("strong", { role: "status" }, phases[data.active.phase]), h("span", {}, data.active.link));
+      if (data.active.phase !== "transcribing") body.append(btn("Esci dalla riunione", { onclick: () => request("/leave", {}) }));
+      poll();
+    } else if (account) {
+      const link = h("input", { type: "url", required: true, value: linkValue, placeholder: "https://meet.google.com/abc-defg-hij", oninput: (event) => { linkValue = event.target.value; } });
+      const folder = h("select", { required: true, onchange: (event) => { folderValue = event.target.value; } }, h("option", { value: "" }, "Scegli una cartella"),
+        data.folders.map((item) => h("option", { value: item.path }, item.path)));
+      folder.value = folderValue;
+      const language = h("select", { onchange: (event) => { languageValue = event.target.value; } },
+        Object.entries(VOICE_LANGUAGE_NAMES).map(([value, label]) => h("option", { value }, label)));
+      language.value = languageValue || data.language;
+      body.append(h("form", { class: "stack", onsubmit: (event) => { event.preventDefault(); void request("/join", { link: link.value, folder: folder.value, language: language.value }); } },
+        field("Link della riunione", link, "Il partecipante appare con il nome dell’account condiviso."),
+        field("Lingua parlata", language),
+        field("Cartella della trascrizione", folder, data.folders.length ? "Riceverai il link nella chat dell’agente." : "Crea una cartella meetings/progetto negli Artefatti e concedi all’agente il permesso di caricare."),
+        btn("Entra in riunione", { type: "submit", cls: "primary", disabled: !data.folders.length })));
+    }
+    for (const call of data.recent) {
+      const row = h("div", { class: "stack" }, h("strong", {}, phases[call.phase]), h("span", {}, call.link));
+      if (call.transcript?.url) row.append(btn("Apri trascrizione", { href: call.transcript.url, cls: "sm" }));
+      if (call.error) row.append(h("p", { class: "err-text" }, call.error), btn("Riprova trascrizione", { disabled: Boolean(data.active), onclick: () => request("/retry", { id: call.id }) }));
+      else if (call.why) row.append(h("small", {}, call.why));
+      body.append(row);
+    }
+  }
+  node.load = () => request("", undefined, "GET");
+  return node;
 }
 
 const VOICE_LANGUAGE_NAMES = { it: "Italiano", en: "English", es: "Español", fr: "Français", de: "Deutsch", pt: "Português" };
@@ -3234,9 +4670,14 @@ function steps(...items) {
 
 function discordAccount(agent) {
   const bot = agent.bot || { configured: false, env: "" };
-  const actions = bot.user ? badge("Account suo", "on", "check") : badge("Via webhook", bot.configured ? "err" : "", "hash");
+  const off = bot.configured && !bot.user && bot.state === "off";
+  const actions = bot.user ? badge("Account suo", "on", "check") : off ? badge("Spento qui", "", "power") : badge("Via webhook", bot.configured ? "err" : "", "hash");
   const rows = [];
-  if (bot.user) {
+  if (off) {
+    rows.push(setRow("Bot suo", h("span", {}, "Token salvato in hush (", h("code", {}, bot.env), bot.app ? h("span", {}, ", bot ", h("b", {}, raw(bot.app.username))) : null,
+      "). ", h("b", {}, raw(agent.name)), " è spento: accendilo e il bot si collega, con il nome e la foto del pannello."),
+      bot.inviteUrl ? btn("Invita nel server", { icon: "external", href: bot.inviteUrl, target: "_blank", cls: "primary" }) : null));
+  } else if (bot.user) {
     rows.push(setRow("Bot suo", h("span", {}, "Collegato come ", h("b", {}, raw(bot.user.username)), ". ", bot.inGuild ? "È nel server." : "Non è ancora nel server."),
       bot.inGuild ? null : btn("Invita nel server", { icon: "external", href: bot.inviteUrl, target: "_blank", cls: "primary" })));
   } else {
@@ -3538,7 +4979,7 @@ function connectorsPane() {
   const filterButtons = new Map();
   let data = null, filter = "all", current = route()[2] || "";
   const modeChoice = new Map(), optionalOpen = new Set(), expandedConnectors = new Set();
-  let linearSetupOpen = false, linearEditingId = "";
+  let multiSetupOpen = false, multiEditingId = "";
   const services = () => data?.catalog || [];
   const serviceOf = (id) => services().find((service) => service.id === id) || null;
   const show = (id, update = true) => {
@@ -3547,11 +4988,17 @@ function connectorsPane() {
     if (update) history.replaceState(null, "", current ? `#/settings/connettori/${current}` : "#/settings/connettori");
   };
   const keyRecord = (id) => (data?.keyConnectors || []).find((item) => item.service === id) || null;
-  const connectorPath = (service, record = null, action = "") => `/api/connectors/keys/${service}${action}${service === "linear" && record?.id ? `?connection=${encodeURIComponent(record.id)}` : ""}`;
+  const connectorPath = (service, record = null, action = "") => `/api/connectors/keys/${service}${action}${serviceOf(service)?.multi && record?.id ? `?connection=${encodeURIComponent(record.id)}` : ""}`;
+  // Linear workspaces and Asana accounts: several connections, each with its own card.
+  const multiLabel = (service, record) => record?.[service.multi.param] || record?.workspace || record?.account || "";
+  const multiTexts = (service) => service.multi.noun === "account"
+    ? { count: "{count} account collegati", another: "Collega un altro account", pending: "Account da autorizzare" }
+    : { count: "{count} workspace collegati", another: "Collega un altro workspace", pending: "Workspace da autorizzare" };
   const serviceState = (id) => {
-    if (id === "linear") {
+    const multiService = serviceOf(id)?.multi ? serviceOf(id) : null;
+    if (multiService) {
       const connected = (data?.keyConnectors || []).filter((item) => item.service === id && item.status === "connected");
-      if (connected.length) return { connected: true, status: connected.length > 1 ? "{count} workspace collegati" : connected[0].workspace, count: connected.length };
+      if (connected.length) return { connected: true, status: connected.length > 1 ? multiTexts(multiService).count : multiLabel(multiService, connected[0]), count: connected.length };
     }
     if (serviceOf(id)?.kind === "google") {
       const count = data ? data.connections.length : 0;
@@ -3586,7 +5033,7 @@ function connectorsPane() {
       const state = serviceState(service.id);
       const status = state.status.includes("{count}") ? tr(state.status, { count: state.count }) : tr(state.status);
       return h("button", { type: "button", class: "connector-card", "aria-label": tr("Apri connettore {name}", { name: service.name }), onclick: () => { show(service.id); draw(); detail.querySelector(".connector-back")?.focus(); } },
-        h("span", { class: "connector-card-head" }, h("span", { class: "connector-mark", "aria-hidden": "true" }, icon(service.icon)), tag(status, state.connected ? "ok" : "agent")),
+        h("span", { class: "connector-card-head" }, h("span", { class: "connector-mark", "aria-hidden": "true" }, icon(service.icon)), Object.assign(tag(status, state.connected ? "ok" : "agent"), { title: status })),
         h("span", { class: "connector-card-name" }, service.name),
         h("span", { class: "connector-card-description" }, tr(service.description)),
         h("span", { class: "connector-card-meta" }, tr(service.meta)),
@@ -3632,6 +5079,28 @@ function connectorsPane() {
     return card;
   };
 
+  // The account may belong to many workspaces: the owner picks the one agents use when they name none.
+  const workspacePicker = (service, record) => {
+    const known = Array.isArray(record.workspaces) ? record.workspaces : null;
+    const status = h("p", { class: "muted", role: "status" });
+    const roles = { owner: "proprietario", admin: "admin", member: "membro", collaborator: "collaboratore", viewer: "lettore" };
+    const select = h("select", { "aria-label": tr("Workspace predefinito"), disabled: !data.canManage || !known?.length },
+      h("option", { value: "" }, tr(known?.length ? "Nessuno: l'agente lo sceglie ogni volta" : "Elenco da caricare")),
+      (known || []).map((item) => h("option", { value: item.id, selected: item.id === record.defaultWorkspace }, `${item.name || item.id}${item.role ? ` · ${tr(roles[item.role] || item.role)}` : ""}`)));
+    const save = async (body, done) => {
+      select.disabled = true; refresh.disabled = true;
+      try { await api(connectorPath(service.id, record), { method: "PUT", body }); await load(); toast(tr(done)); }
+      catch (error) { status.className = "err-text"; status.textContent = tr(error.message); select.value = record.defaultWorkspace || ""; select.disabled = !data.canManage || !known?.length; refresh.disabled = !data.canManage; }
+    };
+    select.addEventListener("change", () => save({ defaultWorkspace: select.value }, "Workspace predefinito salvato"));
+    const refresh = btn(known ? "Aggiorna elenco" : "Carica i workspace", { icon: "refresh", cls: "ghost", disabled: !data.canManage, onclick: () => save({ refreshWorkspaces: true }, "Elenco dei workspace aggiornato") });
+    const hint = !known
+      ? tr("Carica l'elenco dei workspace di questo account, poi scegli quello che gli agenti usano.")
+      : known.length === 1 ? tr("L'account vede un solo workspace: gli agenti usano quello.")
+        : tr("L'account vede {count} workspace. Gli agenti usano questo quando non ne indicano un altro; senza, devono sceglierlo a ogni chiamata.", { count: known.length });
+    return setRow("Workspace predefinito", hint, h("div", { class: "stack-sm connector-workspace" }, h("div", { class: "connector-workspace-pick" }, select, refresh), status), { stack: true });
+  };
+
   const connectedPanel = (service, record) => {
     const feedback = h("p", { class: "muted", role: "status" });
     const disconnect = armedButton("Scollega", "Conferma scollegamento", { icon: "power", onconfirm: async () => {
@@ -3639,10 +5108,14 @@ function connectorsPane() {
       try { const result = await api(connectorPath(service.id, record), { method: "DELETE" }); await load(); toast(result.revocationPending ? "Accesso rimosso, revoca da completare" : "Connettore scollegato"); }
       catch (error) { toast(error.message, true); disconnect.disabled = false; }
     } });
-    return connectedCard(`${service.id}:${record.id || record.workspace || "default"}`, { icon: service.icon, title: service.id === "linear" ? raw(record.workspace) : service.name, hint: tr(service.meta), actions: tag("Collegato", "ok") },
+    return connectedCard(`${service.id}:${record.id || record.workspace || "default"}`, { icon: service.icon, title: service.multi ? raw(multiLabel(service, record)) : service.name, hint: service.multi && record.workspace && record.workspace !== multiLabel(service, record) ? raw(`${service.name} · ${record.workspace}`) : tr(service.meta), actions: tag("Collegato", "ok") },
       h("p", {}, tr(service.intro)),
       setRows(
-        setRow("Workspace", h("span", {}, raw(record.workspace || record.account || "—"), record.account && record.workspace ? h("small", {}, raw(record.account)) : null), tag("Collegato", "ok")),
+        ...(service.workspacePicker
+          ? [setRow("Account collegato", h("span", {}, raw(record.accountName || record.account || "—"), record.accountName ? h("small", {}, raw(record.account)) : null), tag("Collegato", "ok")), workspacePicker(service, record)]
+          : [record.workspace || !record.account
+            ? setRow("Workspace", h("span", {}, raw(record.workspace || record.account || "—"), record.account && record.workspace ? h("small", {}, raw(record.account)) : null), tag("Collegato", "ok"))
+            : setRow("Account collegato", h("span", {}, raw(record.accountName || record.account), record.accountName ? h("small", {}, raw(record.account)) : null), tag("Collegato", "ok"))]),
         record.mode === "oauth" || record.mode === "quick"
           ? setRow("Autorizzazione", h("span", {}, "Token OAuth nella cassaforte come ", h("code", {}, raw(record.secretName || service.secret)), ". Cora lo rinnova da solo quando scade.", record.mode === "quick" ? h("small", { class: "muted" }, " ", tr("Per autorizzare di nuovo con l'accesso rapido, scollega e ricollega.")) : null), record.mode === "quick" ? null : authorizeButton(service, "Autorizza di nuovo", record))
           : setRow("Chiave", h("span", {}, "Nella cassaforte come ", h("code", {}, raw(record.secretName || service.secret)), ". Gli agenti autorizzati la prendono da lì, senza vederla.")),
@@ -3682,12 +5155,12 @@ function connectorsPane() {
   // One form for every key connector, drawn from the modes its module declares.
   const keyForm = (service, selected = undefined) => {
     const record = selected === undefined ? keyRecord(service.id) : selected;
-    const editing = service.id === "linear" && record?.id === linearEditingId;
+    const editing = Boolean(service.multi) && record?.id === multiEditingId;
     const feedback = h("p", { class: "connector-feedback", role: "status" });
     const submit = (label, run) => {
       const button = btn(label, { icon: "check", cls: "primary", disabled: !data.canManage, onclick: async () => {
         button.disabled = true; feedback.textContent = ""; feedback.classList.remove("err-text");
-        try { await run(); linearSetupOpen = false; linearEditingId = ""; await load(); } catch (error) { feedback.textContent = tr(error.message); feedback.classList.add("err-text"); button.disabled = false; }
+        try { await run(); multiSetupOpen = false; multiEditingId = ""; await load(); } catch (error) { feedback.textContent = tr(error.message); feedback.classList.add("err-text"); button.disabled = false; }
       } });
       return button;
     };
@@ -3734,7 +5207,7 @@ function connectorsPane() {
     if (service.oauth && mode.ready) {
       if (appReady && !editing) rows.push(setRow("Autorizzazione", tr("App salvata: autorizzala con il tuo account {name}. Cora salva i token nella cassaforte come {secret}.", { name: service.name, secret: service.secret }), authorizeButton(service, tr("Autorizza {name}", { name: service.name }), record)));
     }
-    return panel({ icon: service.icon, title: editing ? "Modifica app" : service.name, hint: tr(service.meta), cls: editing ? "connector-edit" : "", actions: editing ? btn("Annulla", { cls: "ghost sm", onclick: () => { linearSetupOpen = false; linearEditingId = ""; draw(); } }) : appReady ? tag("App pronta", "warn") : tag("Da collegare", "agent") },
+    return panel({ icon: service.icon, title: editing ? "Modifica app" : service.name, hint: tr(service.meta), cls: editing ? "connector-edit" : "", actions: editing ? btn("Annulla", { cls: "ghost sm", onclick: () => { multiSetupOpen = false; multiEditingId = ""; draw(); } }) : appReady ? tag("App pronta", "warn") : tag("Da collegare", "agent") },
       editing ? redirectValue(service) : h("p", {}, mode.intro || service.intro),
       toggle,
       mode.notice && !editing ? h("p", { role: "status", class: "notice warn" }, mode.notice) : null,
@@ -3760,24 +5233,26 @@ function connectorsPane() {
   const keyDetail = (id) => {
     const service = serviceOf(id);
     const record = keyRecord(id);
-    if (id === "linear") {
-      const records = (data.keyConnectors || []).filter((item) => item.service === id && item.id && ["connected", "app"].includes(item.status));
+    if (service.multi) {
+      const records = (data.keyConnectors || []).filter((item) => item.service === id && (item.id || item.status === "connected") && ["connected", "app", "revocation_pending"].includes(item.status));
+      const texts = multiTexts(service);
       if (!records.length) return [back(), keyForm(service, null)];
       const nodes = records.map((item) => {
-        if (item.id === linearEditingId) return keyForm(service, item);
+        if (item.id === multiEditingId) return keyForm(service, item);
         if (item.status === "connected") return connectedPanel(service, item);
+        if (item.status === "revocation_pending") return revocationPanel(service, item);
         const remove = armedButton("Rimuovi collegamento", "Conferma rimozione", { icon: "power", cls: "ghost danger", disabled: !data.canManage, onconfirm: async () => {
           remove.disabled = true;
-          try { await api(connectorPath(id, item), { method: "DELETE" }); if (linearEditingId === item.id) { linearSetupOpen = false; linearEditingId = ""; } await load(); }
+          try { await api(connectorPath(id, item), { method: "DELETE" }); if (multiEditingId === item.id) { multiSetupOpen = false; multiEditingId = ""; } await load(); }
           catch (error) { toast(error.message, true); remove.disabled = !data.canManage; }
         } });
-        return panel({ icon: service.icon, title: raw(item.workspaceHint || tr("Workspace da autorizzare")), hint: "App OAuth Linear", cls: "connector-pending", actions: tag("App pronta", "warn") },
+        return panel({ icon: service.icon, title: raw(item.workspaceHint || tr(texts.pending)), hint: tr("App OAuth {name}", { name: service.name }), cls: "connector-pending", actions: tag("App pronta", "warn") },
           redirectRow(service),
-          h("div", { class: "row connector-actions" }, authorizeButton(service, "Autorizza Linear", item), btn("Modifica app", { cls: "ghost", disabled: !data.canManage, onclick: () => { linearEditingId = item.id; linearSetupOpen = false; modeChoice.set(id, "oauth"); draw(); const editor = detail.querySelector(".connector-edit"); editor?.scrollIntoView({ block: "nearest" }); editor?.querySelector("input")?.focus({ preventScroll: true }); } }), remove));
+          h("div", { class: "row connector-actions" }, authorizeButton(service, tr("Autorizza {name}", { name: service.name }), item), btn("Modifica app", { cls: "ghost", disabled: !data.canManage, onclick: () => { multiEditingId = item.id; multiSetupOpen = false; modeChoice.set(id, "oauth"); draw(); const editor = detail.querySelector(".connector-edit"); editor?.scrollIntoView({ block: "nearest" }); editor?.querySelector("input")?.focus({ preventScroll: true }); } }), remove));
       });
-      return [back(), ...nodes, linearSetupOpen
-        ? h("div", { class: "stack" }, h("div", { class: "row end" }, btn("Annulla", { cls: "ghost", onclick: () => { linearSetupOpen = false; linearEditingId = ""; draw(); } })), keyForm(service, null))
-        : h("div", { class: "row end" }, btn("Collega un altro workspace", { icon: "plus", cls: "primary", disabled: !data.canManage, onclick: () => { linearSetupOpen = true; linearEditingId = ""; draw(); } }))];
+      return [back(), ...nodes, multiSetupOpen
+        ? h("div", { class: "stack" }, h("div", { class: "row end" }, btn("Annulla", { cls: "ghost", onclick: () => { multiSetupOpen = false; multiEditingId = ""; draw(); } })), keyForm(service, null))
+        : h("div", { class: "row end" }, btn(texts.another, { icon: "plus", cls: "primary", disabled: !data.canManage, onclick: () => { multiSetupOpen = true; multiEditingId = ""; draw(); } }))];
     }
     return [back(), record?.status === "revocation_pending" ? revocationPanel(service, record) : record?.status === "connected" ? connectedPanel(service, record) : keyForm(service)];
   };
@@ -3935,6 +5410,93 @@ function panelMcpPane() {
     finally { saving = false; for (const input of [name, days, readOnly.querySelector("input")]) input.disabled = false; submit.disabled = Boolean(token.value); }
   });
   root.readyMcp = Promise.resolve().then(load);
+  return root;
+}
+
+/** The device this panel page runs on, from the browser that opened it: the app opens it in Safari or its own sheet. */
+function appDevice() {
+  const agent = navigator.userAgent || "";
+  if (/iPhone|iPod/.test(agent)) return "iphone";
+  if (/iPad/.test(agent) || (/Macintosh/.test(agent) && navigator.maxTouchPoints > 1)) return "ipad";
+  if (/Macintosh|Mac OS X/.test(agent)) return "mac";
+  return "other";
+}
+
+const APP_DEVICE_TEXT = {
+  iphone: { authorize: "Autorizza questo iPhone", asking: "L’app Cora sul tuo iPhone chiede di collegarsi a questo spazio con l’account qui sotto." },
+  ipad: { authorize: "Autorizza questo iPad", asking: "L’app Cora sul tuo iPad chiede di collegarsi a questo spazio con l’account qui sotto." },
+  mac: { authorize: "Autorizza questo Mac", asking: "L’app Cora sul tuo Mac chiede di collegarsi a questo spazio con l’account qui sotto." },
+  other: { authorize: "Autorizza questo dispositivo", asking: "L’app Cora chiede di collegarsi a questo spazio con l’account qui sotto." },
+};
+
+/** Who the app will act as: the name, the address or the password login, and a warning when that account sees no agent. */
+function appAccountNotice(validState) {
+  const user = S.data?.currentUser;
+  if (!user) return null;
+  const agents = (S.data.agents || []).length;
+  const who = h("div", { class: "row app-account" }, userMark(user),
+    h("div", { class: "stack-sm" }, h("b", {}, raw(user.name || user.email)),
+      h("small", { class: "muted" }, user.email ? raw(user.email) : tr("Accesso con la password del pannello"))),
+    tag(agents === 1 ? tr("1 agente") : tr("{n} agenti", { n: agents }), agents ? "ok" : "err"));
+  const out = [setRows(setRow(validState ? "Autorizzi come" : "Account", "L’app vedrà quello che vede questo account nel pannello.", who, { stack: true }))];
+  if (!agents) out.push(h("p", { class: "notice warn", role: "alert" }, icon("alert"), h("span", {}, validState
+    ? tr("Questo account non ha agenti: l’app resterebbe vuota. Se i tuoi agenti sono su un altro account, esci dal pannello, rientra con quello e riapri il collegamento dall’app.")
+    : tr("Questo account non ha agenti: un’app collegata qui resterebbe vuota."))));
+  return out;
+}
+
+function macAppPane() {
+  const parameters = new URLSearchParams(location.hash.split("?")[1] || "");
+  const state = parameters.get("state") || "";
+  const challenge = parameters.get("panel_challenge") || "";
+  const validState = /^[A-Za-z0-9_-]{16,128}$/.test(state);
+  const opensPanel = validState && /^[A-Za-z0-9_-]{43}$/.test(challenge);
+  const device = appDevice(), text = APP_DEVICE_TEXT[device];
+  const feedback = h("p", { role: "status", class: "muted" });
+  const rows = h("div", { class: "mcp-token-list" }, h("p", { class: "muted", role: "status" }, "Carico i dispositivi collegati…"));
+  const open = btn(opensPanel ? "Autorizza il pannello su iPhone" : validState ? text.authorize : "Apri nell’app", { icon: "link", cls: "primary", onclick: async () => {
+    open.disabled = true; feedback.className = "muted"; feedback.textContent = tr("Apro l’app…");
+    try {
+      const data = await api("/api/app/pairings", { method: "POST", body: opensPanel ? { state, panelChallenge: challenge } : validState ? { state } : {} });
+      location.href = data.link;
+      feedback.textContent = tr("Se l’app non si apre, installala e riprova: il collegamento vale due minuti.");
+      if (!opensPanel) setTimeout(load, 4000);
+    } catch (error) { feedback.className = "err-text"; feedback.textContent = tr(error.message); }
+    finally { open.disabled = false; }
+  } });
+  if (opensPanel) return panel({ icon: "monitor", title: "App per iPhone" },
+    h("p", {}, "Questo iPhone potrà aprire il pannello con il tuo account e i tuoi permessi."), open, feedback);
+  const phone = device === "iphone" || device === "ipad";
+  const root = h("div", { class: "stack panel-mcp mac-app" },
+    panel({ icon: phone ? "phone" : "monitor", title: "App Cora", hint: phone ? "Agenti, quote e ragionamento dal vivo sul telefono." : "Agenti, quote e ragionamento dal vivo nella barra dei menu del Mac." },
+      validState ? h("p", {}, text.asking) : h("p", {}, "Collega l’app al tuo account: vedrà gli agenti, le quote e il lavoro che vedi qui, in sola lettura."),
+      appAccountNotice(validState),
+      h("p", { class: "muted" }, "L’app non modifica impostazioni e non vede risorse private di altre persone. Puoi scollegare ogni dispositivo quando vuoi."),
+      h("div", { class: "row" }, open, phone ? null : btn("Scarica l’app", { icon: "download", cls: "ghost", href: "https://github.com/digitaloracles/cora-app/releases/latest", target: "_blank" })),
+      feedback),
+    panel({ icon: "key", title: "Dispositivi collegati", hint: "Ogni dispositivo ha un accesso suo, valido 180 giorni.", actions: btn("Ricarica", { icon: "refresh", cls: "ghost", onclick: () => load() }) }, rows));
+  const date = value => value && Number.isFinite(Date.parse(value)) ? new Intl.DateTimeFormat(LOCALE, { dateStyle: "medium" }).format(new Date(value)) : "—";
+  async function load() {
+    try {
+      const data = await api("/api/app/devices");
+      if (!root.isConnected) return;
+      rows.replaceChildren(...(data.devices.length ? data.devices.map(device => {
+        let armed = false;
+        const revoke = btn("Scollega", { icon: "unlink", cls: "ghost danger", onclick: async () => {
+          if (!armed) { armed = true; revoke.textContent = tr("Conferma"); return; }
+          revoke.disabled = true;
+          try { await api(`/api/app/devices/${device.id}`, { method: "DELETE" }); await load(); }
+          catch (error) { feedback.className = "err-text"; feedback.textContent = tr(error.message); revoke.disabled = false; }
+        } });
+        const expired = !(Date.parse(device.expiresAt) > Date.now());
+        return h("article", { class: "mcp-token-row", "data-device-id": device.id },
+          h("div", { class: "stack-sm" }, h("b", {}, raw(device.name)), h("div", { class: "row" }, tag(expired ? "Scaduto" : "Collegato", expired ? "err" : "ok"), tag(device.platform)),
+            h("small", {}, raw(tr("Collegato il {date}", { date: date(device.createdAt) }))),
+            h("small", {}, device.lastUsedAt ? raw(tr("Ultimo accesso: {date}", { date: fmtTime(device.lastUsedAt, true) })) : tr("Mai usato"))), revoke);
+      }) : [h("p", { class: "muted" }, "Nessun dispositivo collegato. Premi «Apri nell’app» per collegare il primo.")]));
+    } catch (error) { rows.replaceChildren(h("p", { class: "err-text", role: "alert" }, raw(tr(error.message)))); }
+  }
+  root.readyApp = Promise.resolve().then(load);
   return root;
 }
 
@@ -4267,6 +5829,39 @@ function renderNew() {
   shell([pageHead("Nuovo agente", "Dagli un nome e un carattere."), agentForm({ enabled: true, tools: true })], { title: "Nuovo agente", back: "#/agenti" });
 }
 
+function agentChatWidget(agent) {
+  const title = tr("Chat con {name}", { name: agent.name });
+  const current = app.querySelector(".agent-chat-widget");
+  if (current?.dataset.agentId === agent.id && current.querySelector("summary").textContent === title) return current;
+
+  const launcher = h("summary", { class: "btn primary" }, icon("chat"), h("span", {}, raw(title)));
+  const slot = h("div", { class: "agent-chat-body" }, skeleton("chat"));
+  const close = () => { widget.open = false; launcher.focus({ preventScroll: true }); };
+  const widget = h("details", { class: "agent-chat-widget", "data-agent-id": agent.id,
+    onkeydown: (event) => {
+      if (event.key === "Escape" && widget.open) { event.preventDefault(); close(); }
+    } }, launcher,
+    h("section", { class: "agent-chat-window", "aria-label": title },
+      h("header", {}, h("strong", {}, raw(title)), h("span", { class: "agent-chat-tools" },
+        btn("", { icon: "maximize", title: "Apri la chat grande", cls: "sm ghost", href: `#/agent/${agent.id}/chat` }),
+        btn("", { icon: "close", title: "Chiudi", cls: "sm ghost", onclick: close }))),
+      slot));
+  let loading = false;
+  widget.addEventListener("toggle", async () => {
+    if (!widget.open || loading || slot.querySelector(".chat-compose")) return;
+    loading = true;
+    try {
+      const isCurrent = () => widget.isConnected && route()[1] === agent.id;
+      const chat = await chatPanel(`web-${agent.id}`, {
+        placeholder: tr("Scrivi a {name}…", { name: agent.name }), isCurrent,
+        connectLive: (listener) => { widget.onLiveEntry = listener; },
+      });
+      if (chat && isCurrent()) slot.replaceChildren(chat);
+    } finally { loading = false; }
+  });
+  return widget;
+}
+
 async function renderAgent() {
   const [, legacyAgent, legacyTab, legacyChat] = route();
   if (legacyTab === "chat" && legacyChat === "cifrata") history.replaceState(null, "", `#/agent/${legacyAgent}/chat`);
@@ -4295,7 +5890,7 @@ async function renderAgent() {
     }
   } });
   const compact = tab === "chat";
-  const workspaceTab = ["email", "memoria", "impostazioni", "cervello", "routine"].includes(tab);
+  const workspaceTab = ["email", "memoria", "impostazioni", "cervello", "routine", "skill", "embed"].includes(tab);
   shell([
     h("section", { class: `hero${compact ? " compact" : ""}`, vars: { "--ring": agent.color || "#f2a93b" } },
       avatar(agent, compact ? "" : "lg"),
@@ -4310,27 +5905,477 @@ async function renderAgent() {
         !compact && agent.mailbox?.status === "ready" ? h("a", { class: "agent-email", href: `#/agent/${agent.id}/email` }, icon("mail"), raw(agent.mailbox.email)) : null),
       toggle),
     h("nav", { class: "tabs" }, TABS.map(([key, label, name]) => {
-      const count = key === "memoria" ? agent.memoryCount : key === "routine" ? routines.length : null;
+      const count = key === "memoria" ? agent.memoryCount : key === "routine" ? routines.length : key === "skill" ? agent.skillCount : null;
       return h("a", { href: `#/agent/${agent.id}/${key}`, class: key === tab ? "active" : "" }, icon(name), h("span", {}, label), count ? h("i", { class: "count" }, count) : null);
     })),
-    slot,
+    slot, compact ? null : agentChatWidget(agent),
   ], { title: agent.name, back: workspaceTab && sub ? `#/agent/${agent.id}/${tab}` : sub ? `#/agent/${agent.id}/ragionamento` : "#/agenti", mode: compact ? "chat" : workspaceTab ? "email" : "" });
   document.querySelector(".tabs a.active")?.scrollIntoView({ block: "nearest", inline: "center" });
   const isCurrent = () => slot.isConnected && (workspaceTab ? location.hash.startsWith(`#/agent/${agent.id}/${tab}`) : location.hash === view);
   let body;
   if (tab === "memoria") body = await memoryTab(agent);
   else if (tab === "routine") body = await routineTab(agent, routines);
+  else if (tab === "skill") body = await skillsTab(agent);
   else if (tab === "desktop") body = await desktopTab(agent);
   else if (tab === "attivita") body = activityTab(agent);
   else if (tab === "chat") body = await chatPanel(`web-${agent.id}`, { placeholder: tr("Scrivi a {name}…", { name: agent.name }), hint: agent.enabled ? null : "È muto: accendilo per parlarci.", isCurrent });
   else if (tab === "ragionamento") body = sub ? await traceDetail(agent, sub, isCurrent) : await tracesTab(agent, isCurrent);
   else if (tab === "cervello") body = brainTab(agent);
   else if (tab === "email") body = await agentEmailTab(agent, isCurrent);
+  else if (tab === "embed") body = await embedTab(agent, isCurrent);
   else {
     const knowledge = await guard(api(`/api/agents/${agent.id}/knowledge`));
     body = agentForm(agent, { only: "profile", knowledge });
   }
   if (isCurrent()) slot.replaceChildren(...[body].flat().filter(Boolean));
+}
+
+/* ---------- embed agent (NOT-117) ---------- */
+function embedSnippet(agent, path, mode = "inline") {
+  if (mode === "floating") return `<script src="${location.origin}${path}/widget.js" async></script>`;
+  return `<iframe src="${location.origin}${path}" title="${tr("Chat con {name}", { name: agent.name }).replace(/"/g, "&quot;")}" width="380" height="600" style="border:0;border-radius:16px;max-width:100%" loading="lazy"></iframe>`;
+}
+
+async function embedTab(agent, isCurrent) {
+  const url = `/api/agents/${agent.id}/embed`;
+  let data = await guard(api(url));
+  if (!data) return panel({ icon: "alert", title: "Embed non disponibile" }, btn("Riprova", { icon: "refresh", onclick: renderAgent }));
+  if (data.encryptionRequired) return panel({ icon: "lock", title: "Embed non disponibile", hint: "Lo spazio è cifrato: le conversazioni dei visitatori non possono restare in chiaro." });
+  const root = h("div", { class: "embed-tab" });
+  const copy = (text) => navigator.clipboard?.writeText(text).then(() => toast("Copiato"), () => toast("Non riesco a copiare: selezionalo a mano", true));
+  let rows = {};
+  // Every field saves as it changes, like Settings: the row says «salvato», a refusal comes back as a toast.
+  const put = async (body, key, { redraw = false, quiet = false } = {}) => {
+    try {
+      data = await api(url, { method: "PUT", body });
+    } catch (error) {
+      if (!quiet) toast(tr(error.message), true);
+      return false;
+    }
+    if (redraw) draw(); else railHints();
+    flashSaved(rows[key]);
+    return true;
+  };
+  const ASK = [["name", "Nome"], ["email", "Email"], ["phone", "Cellulare"]];
+  const unlimited = (value) => value ? String(value) : tr("senza limite");
+  const messages = (count) => count === 1 ? tr("1 messaggio") : tr("{count} messaggi", { count });
+  const today = () => tr("Ultime 24 ore: {visitors}, {messages}.", { visitors: data.visitorsToday === 1 ? tr("1 visitatore") : tr("{count} visitatori", { count: data.visitorsToday }), messages: messages(data.messagesToday) });
+  // What each section of the rail says under its name: it follows every save.
+  const hints = () => ({
+    chat: data.enabled ? tr("Attiva · {mode}", { mode: tr(data.mode === "floating" ? "Flottante" : "Sempre aperta") }) : tr("Spenta"),
+    siti: data.domains.length === 1 ? tr("1 sito ammesso") : data.domains.length ? tr("{count} siti ammessi", { count: data.domains.length }) : tr("Qualsiasi sito"),
+    visitatore: ASK.some(([key]) => data.ask[key] !== "off") ? ASK.filter(([key]) => data.ask[key] !== "off").map(([, label]) => tr(label)).join(", ") : tr("Non chiede niente"),
+    limiti: tr("{perVisitor} a visitatore · {perAgent} all'agente", { perVisitor: unlimited(data.limits.perVisitorDay), perAgent: unlimited(data.limits.perAgentDay) }),
+    aspetto: tr("Come la vedono i visitatori"),
+    conversazioni: today(),
+  });
+  const railHints = () => { for (const [id, text] of Object.entries(hints())) { const small = root.querySelector(`#section-tab-${id} .rail-name small`); if (small) small.textContent = text; } };
+  // Text saves a moment after the last keystroke, and at once when the field is left.
+  const autosave = (control, key, body, { delay = 700, after = () => {}, ready = () => true } = {}) => {
+    // While typing a half-written value is not an error: only leaving the field reports a refusal.
+    let timer = 0, sent = control.value;
+    const flush = async (typing = false) => {
+      clearTimeout(timer);
+      const value = control.value;
+      if (value === sent || (typing && !ready(value))) return;
+      if (await put(body(value), key, { quiet: typing })) { sent = value; after(); }
+    };
+    control.addEventListener("input", () => { clearTimeout(timer); timer = setTimeout(() => flush(true), delay); });
+    control.addEventListener("change", () => flush(false));
+    return control;
+  };
+  const draw = () => {
+    if (!isCurrent()) return;
+    rows = {};
+    const row = (key, ...args) => (rows[key] = setRow(...args));
+    const link = `${location.origin}${data.path}`;
+    const snippet = embedSnippet(agent, data.path, data.mode);
+    const modes = h("div", { class: "segmented embed-mode", role: "radiogroup", "aria-label": tr("Come compare") }, [["inline", "Sempre aperta"], ["floating", "Flottante"]].map(([mode, text]) => h("button", {
+      type: "button", role: "radio", class: data.mode === mode ? "on" : "", "aria-checked": String(data.mode === mode),
+      onclick: () => data.mode !== mode && put({ mode }, "mode", { redraw: true }) }, tr(text))));
+    const enabled = switchInput("embed-enabled", "", data.enabled);
+    enabled.querySelector("input").addEventListener("change", async (event) => {
+      if (!(await put({ enabled: event.target.checked }, "enabled", { redraw: true }))) event.target.checked = data.enabled;
+    });
+    const code = h("textarea", { class: "embed-code", readonly: true, rows: 4, spellcheck: "false", "aria-label": tr("Codice da incollare"), onfocus: (event) => event.target.select() });
+    code.value = snippet;
+    const domains = h("textarea", { rows: 4, placeholder: "esempio.it\n*.esempio.it", spellcheck: "false", "aria-label": tr("Siti ammessi") });
+    domains.value = data.domains.join("\n");
+    autosave(domains, "domains", (value) => ({ domains: value.split(/[\s,]+/).filter(Boolean) }), {
+      ready: (value) => value.split(/[\s,]+/).filter(Boolean).every((host) => /^(https?:\/\/)?((\*\.)?([a-z0-9-]+\.)+[a-z]{2,}|localhost)(:\d+)?\/?$/i.test(host)),
+      after: () => { if (document.activeElement !== domains) domains.value = data.domains.join("\n"); } });
+    const brief = h("textarea", { rows: 10, maxlength: 6000, placeholder: tr("Chi siamo, cosa offriamo, orari, prezzi, come contattarci, che tono usare."), "aria-label": tr("Cosa sa per i visitatori") });
+    brief.value = data.brief;
+    autosave(brief, "brief", (value) => ({ brief: value }));
+    const privacy = h("input", { type: "url", inputmode: "url", placeholder: "https://esempio.it/privacy", spellcheck: "false", autocomplete: "off", value: data.privacyUrl || "", "aria-label": tr("Informativa privacy") });
+    autosave(privacy, "privacy", (value) => ({ privacyUrl: value.trim() }), { delay: 1200, ready: (value) => !value.trim() || /^https?:\/\/[^\s/]+\.[^\s/]+/i.test(value.trim()) });
+    const rotate = btn("Rigenera il link", { icon: "refresh", cls: "sm ghost", onclick: async () => {
+      if (!confirm(tr("Il codice già incollato nei siti smetterà di funzionare. Rigenerare il link?"))) return;
+      const next = await guard(api(`${url}/token`, { method: "POST" }), "Nuovo link pronto");
+      if (next) { data = next; draw(); }
+    } });
+    let theme = { ...data.theme };
+    const preview = data.enabled ? h("iframe", { src: data.path, title: tr("Chat con {name}", { name: agent.name }), loading: "lazy" }) : null;
+    const paint = () => preview?.contentWindow?.postMessage({ type: "cora-embed-theme", theme }, location.origin);
+    preview?.addEventListener("load", paint);
+    const COLORS = [["accent", "Accento", "Pulsante e messaggi del visitatore"], ["background", "Sfondo", "Dietro la conversazione"], ["card", "Fumetti", "Messaggi dell'agente e campo di scrittura"], ["text", "Testo", "Scritte e titoli"]];
+    const pickers = Object.fromEntries(COLORS.map(([key, label]) => [key, h("input", { type: "color", value: theme[key], "aria-label": tr(label) })]));
+    let themeTimer = 0;
+    const saveTheme = (delay) => { clearTimeout(themeTimer); themeTimer = setTimeout(() => put({ theme }, "theme"), delay); };
+    const setTheme = (next, delay = 500) => { theme = { ...theme, ...next }; for (const [key, input] of Object.entries(pickers)) input.value = theme[key]; paint(); saveTheme(delay); };
+    for (const [key, input] of Object.entries(pickers)) {
+      input.addEventListener("input", () => setTheme({ [key]: input.value }));
+      input.addEventListener("change", () => setTheme({ [key]: input.value }, 0));
+    }
+    const agentAccent = /^#[0-9a-f]{6}$/i.test(agent.color || "") ? agent.color.toLowerCase() : "#264cd6";
+    const PRESETS = [
+      ["Chiaro", { accent: "#264cd6", background: "#f5f3ec", card: "#ffffff", text: "#0f1a3d" }],
+      ["Scuro", { accent: "#7c9bff", background: "#0f1420", card: "#1b2232", text: "#eef1f8" }],
+      ["Colore dell'agente", { accent: agentAccent, background: "#f5f3ec", card: "#ffffff", text: "#0f1a3d" }],
+    ];
+    const MODES = [["off", "Non chiedere"], ["optional", "Facoltativo"], ["required", "Obbligatorio"]];
+    const askControl = (key, label) => h("div", { class: "segmented embed-ask", role: "radiogroup", "aria-label": tr(label) }, MODES.map(([mode, text]) => h("button", {
+      type: "button", role: "radio", class: data.ask[key] === mode ? "on" : "", "aria-checked": String(data.ask[key] === mode),
+      onclick: () => data.ask[key] !== mode && put({ ask: { [key]: mode } }, `ask-${key}`, { redraw: true }) }, tr(text))));
+    const asked = ASK.filter(([key]) => data.ask[key] !== "off");
+    const askHint = !asked.length ? "Oggi la chat non chiede niente: il visitatore scrive subito ed è anonimo."
+      : ASK.some(([key]) => data.ask[key] === "required") ? "Prima del primo messaggio il visitatore compila il modulo: senza i dati obbligatori non può scrivere."
+        : "Prima del primo messaggio il visitatore vede il modulo e può saltarlo.";
+    const LIMITS = [["perVisitorDay", "Messaggi al giorno per visitatore", "Quanti messaggi può mandare ogni visitatore in 24 ore. 0: nessun limite."], ["perAgentDay", "Messaggi al giorno per l'agente", "Quanti messaggi riceve l'agente in 24 ore da tutti i visitatori insieme. 0: nessun limite."]];
+    const limitInput = (key, label) => {
+      const input = h("input", { type: "number", class: "num embed-limit", min: "0", max: "100000", step: "1", inputmode: "numeric", value: String(data.limits[key]), "aria-label": tr(label) });
+      // An empty box is not a number: leaving it puts back the saved limit instead of sending it.
+      input.addEventListener("change", (event) => { if (input.value.trim() === "") { event.stopImmediatePropagation(); input.value = String(data.limits[key]); } });
+      autosave(input, `limit-${key}`, (value) => ({ limits: { [key]: Number(value) } }), {
+        ready: (value) => /^\d+$/.test(value.trim()),
+        after: () => { if (document.activeElement !== input) input.value = String(data.limits[key]); } });
+      return input;
+    };
+    const who = (item) => [item.name, item.email, item.phone].filter(Boolean);
+    const list = h("div", { class: "embed-convos" });
+    const openConversation = async (row, item) => {
+      const visitorName = item.name || tr("Visitatore");
+      if (row.nextElementSibling?.classList.contains("embed-log")) { row.nextElementSibling.remove(); row.setAttribute("aria-expanded", "false"); return; }
+      const log = await guard(api(`${url}/conversations/${item.visitor}`));
+      if (!log) return;
+      row.setAttribute("aria-expanded", "true");
+      row.after(h("div", { class: "embed-log" }, log.messages.map((message) => h("div", { class: `embed-line ${message.role}` },
+        h("small", {}, message.role === "visitor" ? visitorName : message.role === "agent" ? agent.name : "Errore", " · ", raw(fmtTime(message.at, true))),
+        message.role === "error" ? h("p", {}, "L'agente non è riuscito a rispondere.") : h("p", {}, raw(message.content))))));
+    };
+    list.append(...(data.conversations.length ? data.conversations.map((item) => {
+      const row = h("button", { type: "button", class: "embed-convo", "aria-expanded": "false" },
+        who(item).length ? h("span", { class: "embed-who" }, who(item).map((value) => h("span", {}, raw(value)))) : null,
+        h("span", { class: "embed-opener" }, raw(item.opener || "…")),
+        h("small", {}, raw(fmtTime(item.last, true)), " · ", messages(item.count),
+          item.consentAt ? [" · ", tr("consenso privacy {when}", { when: fmtTime(item.consentAt, true) })] : null));
+      row.addEventListener("click", () => openConversation(row, item));
+      return row;
+    }) : [h("p", { class: "muted" }, "Nessun visitatore ha ancora scritto.")]));
+    root.replaceChildren(sectionWorkspace({ title: "Embed", base: `#/agent/${agent.id}/embed`, current: route()[3], entries: [
+      ["chat", "Chat pubblica", "code", hints().chat, [
+        panel({ icon: "code", title: "Chat pubblica", hint: tr("La chat di {name} dentro qualsiasi sito: copia il codice e incollalo nella pagina.", { name: agent.name }) },
+          setRows(
+            row("enabled", "Chat pubblica attiva", agent.enabled === false ? "L'agente è muto: i visitatori vedono la chat ma non possono scrivere." : data.enabled ? "Chi apre il codice o il link parla con l'agente." : "Spenta: il codice e il link non aprono niente.", enabled),
+            row("mode", "Come compare", data.mode === "floating" ? "Un bottone in basso a destra apre e chiude la chat, su ogni pagina dove incolli il codice. Sul telefono si apre a tutto schermo." : "La chat resta aperta dentro la pagina, nel punto dove incolli il codice.", modes),
+            setRow("Codice da incollare", data.mode === "floating" ? "Una riga: incollala nell'HTML del sito, prima di </body>." : "Un iframe: incollalo nell'HTML della pagina, dove vuoi che compaia la chat.", h("div", { class: "embed-snippet" }, code, btn("Copia codice", { icon: "copy", cls: "sm", onclick: () => copy(snippet) })), { stack: true }),
+            setRow("Link diretto", "La stessa chat a pagina intera.", h("div", { class: "embed-row" }, codeLine(link), btn("Apri", { icon: "external", cls: "sm ghost", href: link, target: "_blank" })), { stack: true }),
+            setRow("Nuovo link", "Il codice già incollato smette di funzionare.", rotate)))]],
+      ["siti", "Siti e risposte", "globe", hints().siti, [
+        panel({ icon: "globe", title: "Siti e risposte", hint: "Dove può comparire la chat e cosa l'agente sa dire ai visitatori. Si salva mentre scrivi." },
+          setRows(
+            row("domains", "Siti ammessi", "Uno per riga. Vuoto: qualsiasi sito può mostrare la chat.", domains, { stack: true }),
+            row("brief", "Cosa sa per i visitatori", "Con i visitatori l'agente usa il suo carattere e questo testo, nient'altro: niente strumenti, memorie, Brain, file o altre chat.", brief, { stack: true })))]],
+      ["visitatore", "Dati e privacy", "user", hints().visitatore, [
+        panel({ icon: "user", title: "Dati del visitatore", hint: "Cosa chiedere a chi apre la chat, prima del primo messaggio. Li trovi nelle conversazioni." },
+          setRows(...ASK.map(([key, label]) => row(`ask-${key}`, label, null, askControl(key, label)))),
+          h("p", { class: "muted embed-ask-hint" }, tr(askHint))),
+        panel({ icon: "shield", title: "Privacy", hint: "Chi lascia i suoi dati deve accettare l'informativa: senza la spunta il modulo non parte. Data e informativa accettata restano con la conversazione." },
+          setRows(row("privacy", "Informativa privacy", "Il link della tua informativa, che il modulo apre accanto alla casella del consenso.", privacy, { stack: true })))]],
+      ["limiti", "Limiti", "clock", hints().limiti, [
+        panel({ icon: "clock", title: "Limiti giornalieri", hint: tr("Quanti messaggi accetta la chat pubblica in 24 ore. Oltre il limite il visitatore legge che ha finito i messaggi di oggi. {today}", { today: today() }) },
+          setRows(...LIMITS.map(([key, label, hint]) => row(`limit-${key}`, label, hint, limitInput(key, label)))))]],
+      ["aspetto", "Colori e anteprima", "eye", hints().aspetto, [
+        panel({ icon: "eye", title: "Colori e anteprima", hint: "Scegli i colori della chat: l'anteprima cambia subito e i siti li ricevono appena salvati." },
+          rows.theme = h("div", { class: "embed-look" },
+            h("div", { class: "embed-colors" },
+              h("div", { class: "set-text embed-theme-saved" }, h("b", {}, tr("Colori"), h("span", { class: "set-saved", "aria-live": "polite" }))),
+              h("div", { class: "embed-presets" }, PRESETS.map(([label, colors]) => btn(label, { cls: "sm ghost", onclick: () => setTheme(colors, 0) }))),
+              COLORS.map(([key, label, hint]) => h("label", { class: "embed-color" }, pickers[key], h("span", {}, h("b", {}, label), h("small", {}, hint))))),
+            preview ? h("div", { class: "embed-preview" }, preview) : h("p", { class: "muted embed-preview-off" }, "Attiva la chat pubblica per vederla qui.")))]],
+      ["conversazioni", "Conversazioni", "users", hints().conversazioni, [
+        panel({ icon: "users", title: "Conversazioni dei visitatori", hint: today() }, list)]],
+    ] }));
+  };
+  draw();
+  return root;
+}
+
+/* ---------- skills ---------- */
+const SKILL_RISK = { safe: "ok", low: "ok", medium: "warn", high: "err", critical: "err" };
+const SKILL_HARNESS_ALL = "Claude, Codex, Gemini, Grok, Kimi, Qwen, Mistral, Hermes, DeepSeek, Pi, Muse, Ollama";
+const SKILL_STATE = {
+  server: { ok: ["Integra", "ok"], broken: ["Danneggiata", "err"] },
+  desktop: { ok: ["Allineata", "ok"], changed: ["Diversa", "warn"], missing: ["Assente", "err"], off: ["Desktop spento", ""], error: ["Errore", "err"], disabled: ["Disattivata", ""], left: ["Ancora presente", "warn"] },
+  upstream: { current: ["Aggiornata", "ok"], behind: ["Da aggiornare", "warn"], gone: ["Sparita", "err"], unknown: ["Sconosciuta", ""], error: ["Non raggiungibile", "err"] },
+  link: { ok: ["collegata", "ok"], copy: ["altra copia", "warn"], other: ["altro link", "warn"], missing: ["manca", "err"] },
+};
+
+// The add pane is redrawn whenever the page comes back into view: the search lives in the session, per agent.
+function skillSearchMemory(agentId, patch) {
+  const key = `cora.skillSearch.${agentId}`;
+  let saved = {};
+  try { saved = JSON.parse(sessionStorage.getItem(key) || "{}") || {}; } catch {}
+  if (!patch) return saved;
+  const next = { ...saved, ...patch };
+  try { sessionStorage.setItem(key, JSON.stringify(next)); } catch {}
+  return next;
+}
+
+function skillState(kind, value) {
+  const [label, cls] = SKILL_STATE[kind]?.[value] || ["—", ""];
+  return h("span", { class: `skill-led ${cls}` }, h("i", { class: "dot" }), h("span", {}, label));
+}
+
+async function skillsTab(agent) {
+  const url = `/api/agents/${agent.id}/skills`;
+  let data = await guard(api(url));
+  if (!data) return panel({ icon: "alert", title: "Skill non disponibili" }, btn("Riprova", { icon: "refresh", onclick: renderAgent }));
+  const installedPane = h("div", { class: "stack" });
+  const addPane = h("div", { class: "stack" });
+  const checkPane = h("div", { class: "stack" });
+  const setCount = () => {
+    const tab = document.querySelector(`.tabs a[href="#/agent/${agent.id}/skill"]`);
+    if (!tab) return;
+    tab.querySelector(".count")?.remove();
+    if (data.skills.length) tab.append(h("i", { class: "count" }, data.skills.length));
+    agent.skillCount = data.skills.length;
+  };
+  const reload = async () => {
+    const next = await guard(api(url));
+    if (next) data = next;
+    draw();
+  };
+  const busy = async (button, work) => {
+    button.disabled = true;
+    button.classList.add("busy");
+    try { return await work(); } finally { button.disabled = false; button.classList.remove("busy"); }
+  };
+  const desktopNote = (desktop) => desktop?.off ? tr("Sul desktop la copierò quando sarà acceso ({reason}).", { reason: tr(desktop.reason || "spento") }) : desktop?.error ? tr("Desktop: {error}", { error: desktop.error }) : "";
+  const install = (source, skill, button) => busy(button, async () => {
+    const done = await guard(api(url, { method: "POST", body: { source, skill } }));
+    if (!done) return;
+    toast(tr(done.updated ? "{name} aggiornata" : "{name} installata", { name: done.skill.name }));
+    const note = desktopNote(done.desktop);
+    if (note) setTimeout(() => toast(note), 3300);
+    await reload();
+  });
+
+  function sourceLine(skill) {
+    if (!skill.source) return h("span", { class: "skill-source" }, icon("monitor"), "Presa dal desktop");
+    const href = `https://github.com/${skill.source}/tree/${encodeURIComponent(skill.ref)}${skill.path ? `/${skill.path.split("/").map(encodeURIComponent).join("/")}` : ""}`;
+    return h("a", { class: "skill-source", href, target: "_blank", rel: "noopener" }, icon("github"), raw(skill.source), skill.path ? h("span", { class: "faint" }, raw(` / ${skill.path}`)) : null);
+  }
+
+  function skillRow(skill) {
+    const result = data.check?.skills?.[skill.name];
+    const preview = h("div", { class: "skill-preview", hidden: true });
+    const read = btn("SKILL.md", { icon: "eye", cls: "sm ghost", onclick: async () => {
+      if (!preview.hidden) { preview.hidden = true; read.setAttribute("aria-expanded", "false"); return; }
+      const file = await guard(api(`${url}/${skill.name}/files`));
+      if (!file) return;
+      preview.replaceChildren(h("div", { class: "skill-files" }, file.files.map((path) => h("code", {}, raw(path)))), h("div", { class: "md skill-md" }, markdown(file.text.replace(/^---[\s\S]*?\n---\s*\n/, ""))));
+      preview.hidden = false;
+      read.setAttribute("aria-expanded", "true");
+    } });
+    read.setAttribute("aria-expanded", "false");
+    const update = result?.upstream === "behind" ? btn("Aggiorna", { icon: "upgrade", cls: "sm", onclick: (event) => busy(event.currentTarget, async () => {
+      const done = await guard(api(`${url}/${skill.name}/update`, { method: "POST" }), tr("{name} aggiornata", { name: skill.name }));
+      if (done) await reload();
+    }) }) : null;
+    const remove = armedButton("Rimuovi", "Conferma", { onconfirm: async () => {
+      const done = await guard(api(`${url}/${skill.name}`, { method: "DELETE" }), tr("{name} rimossa", { name: skill.name }));
+      if (done) await reload();
+    }, cls: "sm" });
+    const toggle = h("input", { type: "checkbox", checked: skill.enabled, "aria-label": tr("{name} attiva per {agent}", { name: skill.name, agent: agent.name }), onchange: async () => {
+      const enabled = toggle.checked;
+      toggle.disabled = true;
+      const done = await guard(api(`${url}/${skill.name}`, { method: "PATCH", body: { enabled } }));
+      toggle.disabled = false;
+      if (!done) { toggle.checked = !enabled; return; }
+      toast(tr(enabled ? "{name} attivata" : "{name} disattivata", { name: skill.name }));
+      const note = desktopNote(done.desktop);
+      if (note) setTimeout(() => toast(note), 3300);
+      await reload();
+    } });
+    const onOff = h("label", { class: "switch skill-switch", title: tr(skill.enabled ? "Attiva: nel prompt, in skill_read e sul desktop" : "Disattivata: resta installata, ma {agent} non la vede", { agent: agent.name }) },
+      toggle, h("span", { class: "rocker" }), h("span", { class: "switch-text" }, skill.enabled ? "Attiva" : "Spenta"));
+    const audits = Object.entries(result?.audit || {});
+    return h("li", { class: `skill-row${skill.enabled ? "" : " off"}` },
+      h("span", { class: "panel-ico" }, icon("skill")),
+      h("div", { class: "skill-text" },
+        h("div", { class: "skill-title" }, h("b", { class: "skill-name" }, raw(skill.name)), result && skill.source ? skillState("upstream", result.upstream) : null),
+        h("p", { class: "skill-desc" }, raw(skill.description)),
+        h("div", { class: "skill-meta" }, sourceLine(skill), h("span", {}, tr("{files} file · {size}", { files: skill.files, size: fmtBytes(skill.size) })),
+          h("span", {}, tr("aggiornata {when}", { when: fmtTime(new Date(skill.updatedAt).toISOString(), true) }))),
+        audits.length ? h("div", { class: "skill-audits" }, audits.map(([name, audit]) => h("span", { class: `tag ${SKILL_RISK[audit.risk] === "ok" ? "ok" : SKILL_RISK[audit.risk] === "err" ? "err" : SKILL_RISK[audit.risk] === "warn" ? "agent" : ""}`, title: tr("Audit {name} su skills.sh", { name }) }, raw(`${name} ${audit.risk}${audit.alerts ? ` · ${audit.alerts}` : ""}`)))) : null,
+        preview),
+      h("div", { class: "skill-actions row" }, onOff, read, update, remove));
+  }
+
+  function foundRow(found) {
+    const adopt = found.error ? null : btn("Prendi in Cora", { icon: "download", cls: "sm", onclick: (event) => busy(event.currentTarget, async () => {
+      const done = await guard(api(`${url}/${found.name}/adopt`, { method: "POST" }), tr("{name} ora è gestita da Cora", { name: found.name }));
+      if (done) await reload();
+    }) });
+    const remove = armedButton("Rimuovi dal desktop", "Conferma", { onconfirm: async () => {
+      const done = await guard(api(`${url}/${found.name}`, { method: "DELETE" }), tr("{name} rimossa dal desktop", { name: found.name }));
+      if (done) { await guard(api(`${url}/check`, { method: "POST" })); await reload(); }
+    }, cls: "sm" });
+    return h("li", { class: "skill-row" },
+      h("span", { class: "panel-ico" }, icon("monitor")),
+      h("div", { class: "skill-text" },
+        h("div", { class: "skill-title" }, h("b", { class: "skill-name" }, raw(found.name))),
+        found.description ? h("p", { class: "skill-desc" }, raw(found.description)) : null,
+        h("div", { class: "skill-meta" }, [...found.where, ...found.linked.map((dir) => `${dir} ↪`)].map((dir) => h("code", {}, raw(`~/${dir}`))), found.error ? h("span", { class: "tag err" }, raw(found.error)) : null)),
+      h("div", { class: "skill-actions row" }, adopt, remove));
+  }
+
+  function drawInstalled() {
+    const found = data.check?.found || [];
+    installedPane.replaceChildren(...[
+      panel({ icon: "skill", title: "Skill installate", hint: "Ognuna attiva arriva a tutti i modelli: nome e descrizione nel prompt, testo intero con skill_read, file sul desktop in ~/.agents/skills. Una skill spenta resta installata ma l'agente non la vede.",
+        actions: btn("Aggiungi", { icon: "plus", cls: "sm", onclick: () => workspace.selectSection("aggiungi") }) },
+        data.skills.length ? h("ul", { class: "skill-list" }, data.skills.map(skillRow))
+          : empty("skill", "Nessuna skill. Cercane una su skills.sh o incolla owner/repo da GitHub.", btn("Aggiungi una skill", { icon: "plus", onclick: () => workspace.selectSection("aggiungi") }))),
+      found.length ? panel({ icon: "monitor", title: "Sul desktop, fuori da Cora", hint: "Le leggono solo gli harness che guardano quella cartella. Prendile in Cora per darle a tutti i modelli." },
+        h("ul", { class: "skill-list" }, found.map(foundRow))) : null].filter(Boolean));
+  }
+
+  function drawAdd() {
+    const memory = skillSearchMemory(agent.id);
+    const query = h("input", { type: "search", placeholder: "pdf, react, playwright…", "aria-label": "Cerca una skill", autocomplete: "off", value: memory.q || "", oninput: () => skillSearchMemory(agent.id, { q: query.value }) });
+    const results = h("div", { class: "skill-results", "aria-live": "polite" });
+    const search = btn("Cerca", { icon: "search", type: "submit" });
+    const installedNames = new Set(data.skills.map((skill) => skill.name));
+    const resultRow = (item, { source = item.source, skill = item.skill, description = "", installs = item.installs, link = item.id ? `https://skills.sh/${item.id}` : "" } = {}) => {
+      const have = installedNames.has(item.name);
+      const button = btn(have ? "Reinstalla" : "Installa", { icon: "download", cls: `sm${have ? " ghost" : ""}`, onclick: (event) => install(source, skill, event.currentTarget) });
+      return h("li", { class: "skill-row result" },
+        h("div", { class: "skill-text" },
+          h("div", { class: "skill-title" }, h("b", { class: "skill-name" }, raw(item.name)), have ? h("span", { class: "tag ok" }, "installata") : null),
+          description ? h("p", { class: "skill-desc" }, raw(description)) : null,
+          h("div", { class: "skill-meta" }, link ? h("a", { class: "skill-source", href: link, target: "_blank", rel: "noopener" }, icon("external"), raw(source)) : h("span", { class: "skill-source" }, icon("github"), raw(source), item.path ? h("span", { class: "faint" }, raw(` / ${item.path}`)) : null),
+            installs ? h("span", {}, tr("{count} installazioni", { count: installs.toLocaleString(LOCALE) })) : null)),
+        h("div", { class: "skill-actions row" }, button));
+    };
+    const form = h("form", { class: "skill-search", onsubmit: async (event) => {
+      event.preventDefault();
+      const q = query.value.trim();
+      if (q.length < 2) { query.focus(); return; }
+      results.replaceChildren(skeleton("rows", 3));
+      const found = await busy(search, () => guard(api(`/api/skills/search?${new URLSearchParams({ q })}`)));
+      if (found) skillSearchMemory(agent.id, { q, searched: q, skills: found.skills });
+      showFound(q, found?.skills);
+    } }, query, search);
+    const showFound = (q, skills) => results.replaceChildren(!skills ? empty("alert", "skills.sh non ha risposto: riprova.")
+      : skills.length ? h("ul", { class: "skill-list" }, skills.map((item) => resultRow(item)))
+        : empty("search", tr("Nessuna skill per «{q}».", { q })));
+    if (memory.searched && Array.isArray(memory.skills)) showFound(memory.searched, memory.skills);
+    const sourceInput = h("input", { type: "text", placeholder: "owner/repo · owner/repo@skill · link GitHub o skills.sh", "aria-label": "Sorgente", autocomplete: "off", spellcheck: "false", class: "mono", value: memory.source || "", oninput: () => skillSearchMemory(agent.id, { source: sourceInput.value }) });
+    const listed = h("div", { class: "skill-results", "aria-live": "polite" });
+    const show = btn("Mostra le skill", { icon: "list", type: "submit" });
+    const sourceForm = h("form", { class: "skill-search", onsubmit: async (event) => {
+      event.preventDefault();
+      const source = sourceInput.value.trim();
+      if (!source) { sourceInput.focus(); return; }
+      listed.replaceChildren(skeleton("rows", 2));
+      const found = await busy(show, () => guard(api("/api/skills/discover", { method: "POST", body: { source } })));
+      if (!found) { listed.replaceChildren(); return; }
+      skillSearchMemory(agent.id, { source, discovered: found });
+      showListed(found);
+    } }, sourceInput, show);
+    const showListed = (found) => listed.replaceChildren(h("p", { class: "muted small" }, tr("{count} skill in {source} · {ref} @ {commit}", { count: found.skills.length, source: found.source, ref: found.ref, commit: found.commit.slice(0, 7) })),
+        h("ul", { class: "skill-list" }, found.skills.map((item) => resultRow(item, { source: `https://github.com/${found.source}/tree/${found.ref}${item.path ? `/${item.path}` : ""}`, skill: item.name, description: item.description, installs: 0, link: "" }))));
+    if (memory.discovered?.skills) showListed(memory.discovered);
+    const scroller = () => addPane.closest(".content");
+    addPane.addEventListener("click", (event) => {
+      if (event.target.closest("a[href^=\"http\"]")) skillSearchMemory(agent.id, { scroll: scroller()?.scrollTop || 0 });
+    });
+    if (memory.scroll) {
+      skillSearchMemory(agent.id, { scroll: 0 });
+      const until = Date.now() + 3000;
+      const restore = () => {
+        const content = scroller();
+        if (content && !addPane.closest("[role=tabpanel]")?.hidden) { if (!content.scrollTop) content.scrollTop = memory.scroll; return; }
+        if (Date.now() < until) requestAnimationFrame(restore);
+      };
+      requestAnimationFrame(restore);
+    }
+    addPane.replaceChildren(
+      panel({ icon: "search", title: "Cerca su skills.sh", hint: "Lo stesso registro di npx skills find, con le installazioni di ogni skill." }, form, results),
+      panel({ icon: "github", title: "Da GitHub", hint: "Un repository pubblico con uno o più SKILL.md. Va bene anche il comando npx skills add … --skill …" }, sourceForm, listed));
+  }
+
+  function drawCheck() {
+    const check = data.check;
+    const checkedAt = Number(check?.checkedAt || check?.scannedAt || 0);
+    const run = btn("Verifica ora", { icon: "refresh", cls: "sm", onclick: (event) => busy(event.currentTarget, async () => {
+      const done = await guard(api(`${url}/check`, { method: "POST" }), "Verifica completata");
+      if (done) await reload();
+    }) });
+    const repair = btn("Riscrivi sul desktop", { icon: "upload", cls: "sm ghost", disabled: !data.skills.length, onclick: (event) => busy(event.currentTarget, async () => {
+      const done = await guard(api(`${url}/sync`, { method: "POST" }));
+      if (!done) return;
+      toast(done.off ? tr("Desktop non disponibile ({reason})", { reason: tr(done.reason) }) : "Skill riscritte sul desktop");
+      await guard(api(`${url}/check`, { method: "POST" }));
+      await reload();
+    }) });
+    const homes = data.homes;
+    const desktopLine = !check ? null : check.desktop.state === "off" ? badge(tr("Desktop non verificato: {reason}", { reason: tr(check.desktop.reason) }), "", "monitor")
+      : check.desktop.state === "error" ? badge(raw(check.desktop.error), "err", "alert") : badge("Desktop verificato", "on", "monitor");
+    const matrix = data.skills.length && check ? h("div", { class: "skill-matrix-wrap" }, h("table", { class: "skill-matrix" },
+      h("thead", {}, h("tr", {}, h("th", { scope: "col" }, "Skill"), h("th", { scope: "col" }, "Server"), h("th", { scope: "col" }, "Desktop"),
+        h("th", { scope: "col" }, "Link degli harness"), h("th", { scope: "col" }, "Sorgente"))),
+      h("tbody", {}, data.skills.map((skill) => {
+        const result = check.skills[skill.name];
+        if (!result) return h("tr", {}, h("th", { scope: "row" }, raw(skill.name)), h("td", { colspan: "4" }, h("span", { class: "muted" }, "Installata dopo l'ultima verifica")));
+        const issues = [...(result.broken || []), ...(result.missing || []), ...(result.changed || [])];
+        return h("tr", {},
+          h("th", { scope: "row" }, raw(skill.name), issues.length ? h("small", {}, raw(issues.slice(0, 3).join(", "))) : null),
+          h("td", {}, skillState("server", result.server)),
+          h("td", {}, skillState("desktop", result.desktop)),
+          h("td", {}, result.links ? h("span", { class: "skill-links" }, homes.slice(1).map((home) => {
+            const [label, cls] = SKILL_STATE.link[result.links[home.dir]] || ["—", ""];
+            return h("span", { class: `skill-led ${cls}`, title: `~/${home.dir} · ${home.harnesses.join(", ")} · ${tr(label)}` }, h("i", { class: "dot" }), raw(home.dir.split("/")[0].slice(1)));
+          })) : h("span", { class: "muted" }, "—")),
+          h("td", {}, skill.source ? skillState("upstream", result.upstream) : h("span", { class: "skill-led" }, h("i", { class: "dot" }), h("span", {}, "Dal desktop"))));
+      })))) : null;
+    checkPane.replaceChildren(
+      panel({ icon: "check", title: "Verifica", hint: check && checkedAt ? tr("Ultima verifica {when}", { when: fmtTime(new Date(checkedAt).toISOString(), true) }) : "Controlla la copia sul server, quella sul desktop e i link di ogni harness, la sorgente su GitHub e gli audit di skills.sh.", actions: [repair, run] },
+        data.skills.length ? [desktopLine ? h("div", { class: "badges" }, desktopLine) : null, matrix || empty("check", "Non ancora verificate.", null)]
+          : empty("skill", "Nessuna skill da verificare.")),
+      panel({ icon: "layers", title: "Come le vede ogni harness" },
+        setRows(
+          setRow("Tutti i modelli", tr("{list}: nome e descrizione nel prompt, testo e file con skill_read. Non serve il desktop.", { list: SKILL_HARNESS_ALL })),
+          ...homes.map((home) => setRow(h("code", {}, raw(`~/${home.dir}`)), tr(home.dir === ".agents/skills" ? "Copia sul desktop per {list} e per gli script della skill." : "Link alla copia in ~/.agents/skills per {list}.", { list: home.harnesses.join(", ") }))))));
+  }
+
+  function draw() {
+    setCount();
+    drawInstalled();
+    drawCheck();
+  }
+
+  drawAdd();
+  draw();
+  const workspace = sectionWorkspace({ title: "Skill", base: `#/agent/${agent.id}/skill`, current: route()[3], entries: [
+    ["installate", "Installate", "skill", "Le skill di questo agente", [installedPane]],
+    ["aggiungi", "Aggiungi", "plus", "skills.sh o GitHub", [addPane]],
+    ["verifica", "Verifica", "check", "Integrità, desktop, aggiornamenti", [checkPane]],
+  ] });
+  workspace.classList.add("skills-workspace");
+  return workspace;
 }
 
 async function memoryTab(agent) {
@@ -4635,6 +6680,54 @@ function taskTime(iso) {
   return new Intl.DateTimeFormat(LOCALE, { timeZone: S.data.timezone, year: "numeric", month: "short", day: "numeric", hour: "2-digit", minute: "2-digit", timeZoneName: "short" }).format(new Date(iso));
 }
 
+// Built in, never written by the agent: its desktop cleans its own caches every day, and the space sweeps
+// old release backups and the folders CLI turns leave behind every night.
+function cleanupRow(agent) {
+  const detailsId = `routine-detail-cleanup-${agent.id}`;
+  const state = h("span", { class: "routine-state" }, tr("lettura…"));
+  const when = h("span", {});
+  const dot = h("span", { class: "routine-dot", "aria-hidden": "true" });
+  const facts = h("dl", { class: "routine-facts" });
+  const detail = h("div", { class: "routine-detail", id: detailsId, hidden: true },
+    h("div", { class: "routine-block" }, h("span", {}, "Compito"), h("pre", {}, tr("Automatica, la esegue Cora: ogni giorno il desktop dell'agente elimina le cache Go e Babel inutilizzate da oltre sette giorni e le node_modules dei progetti in ~/work fermi da sette giorni (si reinstallano dal lockfile); ogni notte lo space elimina i backup di rilascio più vecchi della conservazione scelta e le cartelle temporanee dei turni rimaste orfane. Le copie notturne e il lavoro dell'agente restano al loro posto."))),
+    facts,
+    S.data.currentUser?.role === "owner" ? h("div", { class: "routine-actions" }, h("a", { class: "btn sm", href: "#/settings/pulizia" }, tr("Impostazioni"))) : null);
+  const toggle = h("button", { type: "button", class: "routine-toggle", title: "Compito e ultimo risultato", "aria-expanded": "false", "aria-controls": detailsId, onclick: () => {
+    const open = toggle.getAttribute("aria-expanded") !== "true";
+    toggle.setAttribute("aria-expanded", String(open));
+    detail.hidden = !open;
+    article.classList.toggle("open", open);
+  } },
+    dot,
+    h("span", { class: "routine-main" },
+      h("b", { class: "routine-name" }, tr("Pulizia automatica")),
+      h("span", { class: "routine-times" }, state, when, h("span", { class: "routine-where" }, tr("Integrata in Cora")))),
+    icon("next"));
+  const article = h("article", { class: "routine routine-builtin" }, toggle, detail);
+  api(`/api/agents/${agent.id}/cleanup`).then((data) => {
+    const on = data.desktopEnabled || data.spaceEnabled;
+    const failed = Boolean(data.space?.error);
+    state.textContent = tr(failed ? "errore" : on ? "attiva" : "spenta");
+    state.className = `routine-state ${failed ? "err" : on ? "ok" : "off"}`;
+    dot.className = `routine-dot ${failed ? "err" : on ? "ok" : "off"}`;
+    article.classList.toggle("paused", !on);
+    when.textContent = data.spaceEnabled ? tr("ogni notte alle {time}", { time: data.time }) : "";
+    const rows = [];
+    if (data.desktop) rows.push(h("dt", {}, "Desktop"), h("dd", {}, fmtTime(new Date(data.desktop.completed).toISOString(), true), " · ",
+      tr("{count} file · {size}", { count: data.desktop.files, size: fmtBytes(data.desktop.bytes) })));
+    else rows.push(h("dt", {}, "Desktop"), h("dd", {}, tr(data.desktopEnabled ? "nessun giro ancora registrato" : "spenta")));
+    if (data.space?.error) rows.push(h("dt", {}, "Space"), h("dd", {}, fmtTime(data.space.at, true), " · ", raw(data.space.error)));
+    else if (data.space?.backups) rows.push(h("dt", {}, "Space"), h("dd", {}, fmtTime(data.space.at, true), data.space.preview ? [" · ", tr("Anteprima")] : null, " · ",
+      tr("{backups} backup di rilascio · {runs} cartelle temporanee · {size}", { backups: data.space.backups.entries, runs: data.space.runs.entries, size: fmtBytes(data.space.backups.bytes + data.space.runs.bytes) })));
+    else rows.push(h("dt", {}, "Space"), h("dd", {}, tr(data.spaceEnabled ? "primo giro stanotte alle {time}" : "spenta", { time: data.time })));
+    facts.replaceChildren(...rows);
+  }).catch((error) => {
+    state.textContent = tr("non disponibile");
+    facts.replaceChildren(h("dt", {}, "Stato"), h("dd", {}, raw(error.message)));
+  });
+  return article;
+}
+
 async function routineTab(agent, routines) {
   const params = new URLSearchParams(location.hash.split("?")[1] || "");
   const editing = params.get("edit");
@@ -4699,9 +6792,10 @@ async function routineTab(agent, routines) {
     return article;
   });
   const taskList = h("div", { class: "routine-list" });
+  const cleanup = cleanupRow(agent);
   function drawTasks() {
     const rows = items();
-    taskList.replaceChildren(...(rows.length ? rows : [empty("clock", "Nessuna attività in programma. Apri Nuova attività per crearne una.")]));
+    taskList.replaceChildren(cleanup, ...(rows.length ? rows : [empty("clock", "Nessuna attività in programma. Apri Nuova attività per crearne una.")]));
     const tab = [...document.querySelectorAll(".tabs a")].find((node) => node.getAttribute("href") === base);
     const count = tab?.querySelector(".count");
     if (!rows.length) count?.remove();
@@ -5088,7 +7182,7 @@ function chatMessage(item, answer) {
       choices));
 }
 
-async function chatPanel(room, { placeholder = "Scrivi…", hint = null, isCurrent = () => true } = {}) {
+async function chatPanel(room, { placeholder = "Scrivi…", hint = null, isCurrent = () => true, connectLive = (listener) => { S.live = listener; } } = {}) {
   const data = await guard(api(`/api/rooms/${room}/messages`));
   if (!isCurrent()) return null;
   if (!data) return panel({ icon: "alert", title: "Chat non disponibile" });
@@ -5158,7 +7252,7 @@ async function chatPanel(room, { placeholder = "Scrivi…", hint = null, isCurre
   if (!data.messages.length) log.append(empty("chat", "Ancora niente qui. Scrivi tu per primo."));
   for (const trace of data.running) card(trace);
 
-  S.live = (entry) => {
+  connectLive((entry) => {
     if (entry.type === "web-message" && entry.room === room) add(entry.item);
     if (entry.type !== "trace") return;
     if (entry.event === "start" && entry.trace.channelId === room) card(entry.trace);
@@ -5168,7 +7262,7 @@ async function chatPanel(room, { placeholder = "Scrivi…", hint = null, isCurre
       cards.delete(entry.trace.id);
       if (entry.trace.status !== "done" && entry.trace.kind === "chat") note(entry.trace);
     }
-  };
+  });
 
   const input = h("textarea", { class: "chat-input", rows: 1, maxlength: 3000, placeholder, enterkeyhint: "send" });
   const send = btn("", { icon: "send", type: "submit", cls: "primary send", title: "Invia" });
@@ -5250,6 +7344,411 @@ function renderSalotto() {
   });
 }
 
+/* ---------- threads in app ---------- */
+// The sidebar's latest threads: one node that lives across pages, refreshed in place.
+function sideThreadHref(thread) {
+  if (thread.room === "salotto") return "#/salotto";
+  if (thread.room === "private") return `#/agent/${thread.agents[0]?.id}/chat`;
+  if (thread.app) return `#/chat/${thread.id}`;
+  return threadHref(thread.id);
+}
+
+function sideThreadPlace(thread) {
+  if (thread.app) return thread.agents.map((agent) => agent.name).join(", ") || tr("In app");
+  if (thread.room === "private") return tr("Chat privata");
+  if (thread.room === "salotto") return tr("Tutti gli agenti");
+  return threadPlace(thread);
+}
+
+function sideThreadMark(thread) {
+  if (thread.room === "private" && thread.agents[0]) return avatar(S.data?.agents.find((agent) => agent.id === thread.agents[0].id) || thread.agents[0], "xs");
+  const name = thread.voice ? "mic" : thread.app || thread.kind === "web" ? "chat" : thread.kind === "slack" ? "slack" : thread.kind === "telegram" ? "send" : "hash";
+  return h("span", { class: `side-thread-ico${thread.app ? " in-app" : ""}` }, icon(name));
+}
+
+function sideThreads() {
+  if (!S.side) {
+    const list = h("div", { class: "side-thread-list" });
+    const pinList = h("div", { class: "side-thread-list side-pin-list" });
+    const pinHint = h("p", { class: "side-pin-hint" }, tr("Rilascia qui per fissarlo in alto"));
+    const pinBox = h("div", { class: "side-pins", hidden: true }, h("div", { class: "side-threads-head" }, h("span", { class: "label" }, "Fissati")), pinHint, pinList);
+    const search = h("input", { type: "search", class: "side-search", placeholder: tr("Cerca nei thread"), "aria-label": tr("Cerca nei thread"), autocomplete: "off", maxlength: "100" });
+    const none = h("p", { class: "side-none", hidden: true });
+    const latestHead = h("div", { class: "side-threads-head" }, h("span", { class: "label" }, "Ultimi thread"), h("a", { href: "#/thread" }, "Tutti"));
+    const node = h("section", { class: "side-threads", "aria-label": tr("Ultimi thread") },
+      btn("Nuovo thread", { icon: "plus", href: "#/chat/new", cls: "primary side-new" }),
+      h("label", { class: "side-search-box" }, icon("search"), search),
+      pinBox, latestHead, list, none);
+    S.side = { node, list, pinList, pinBox, latestHead, search, none, items: null, timer: 0 };
+    search.addEventListener("input", paintSideThreads);
+    search.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") { search.value = ""; paintSideThreads(); }
+      if (event.key === "Enter") { event.preventDefault(); node.querySelector(".side-thread")?.click(); }
+    });
+    sideThreadDrops();
+    setInterval(() => { if (!document.hidden && S.data) void refreshSideThreads(); }, 30000).unref?.();
+  }
+  paintSideThreads();
+  if (!S.side.items && !S.side.loading) void refreshSideThreads();
+  return S.side.node;
+}
+
+async function refreshSideThreads() {
+  if (!S.side || S.side.loading) return;
+  S.side.loading = true;
+  try {
+    S.side.items = (await api("/api/threads/recent?limit=200")).threads || [];
+    paintSideThreads();
+  } catch {} finally { S.side.loading = false; }
+}
+
+/** A message or a turn somewhere: the latest threads move, a moment later and once for a burst. */
+function pingSideThreads(entry) {
+  if (!S.side || !(entry.type === "web-message" || (entry.type === "trace" && ["start", "end"].includes(entry.event)))) return;
+  clearTimeout(S.side.timer);
+  S.side.timer = setTimeout(() => void refreshSideThreads(), 800);
+}
+
+function sidePinned() {
+  return (S.side?.items || []).filter((thread) => thread.pin !== undefined).sort((a, b) => a.pin - b.pin);
+}
+
+function sideThreadRow(thread, here) {
+  const href = sideThreadHref(thread);
+  const active = here === href;
+  const pinned = thread.pin !== undefined;
+  const label = pinned ? tr("Stacca {name}", { name: thread.name }) : thread.hidden ? tr("Mostra di nuovo {name}", { name: thread.name }) : tr("Nascondi {name}", { name: thread.name });
+  const row = h("div", { class: "side-row", draggable: "true", "data-id": thread.id, oncontextmenu: (event) => { event.preventDefault(); sideThreadMenu(thread, event.clientX, event.clientY); } },
+    h("a", { class: `side-thread${active ? " active" : ""}${!pinned && (thread.closed || thread.hidden) ? " closed" : ""}`, href, title: thread.name, draggable: "false", "aria-current": active ? "page" : null },
+      sideThreadMark(thread),
+      h("span", { class: "grow" }, h("b", {}, raw(thread.name)), h("small", {}, raw(sideThreadPlace(thread)))),
+      thread.working ? h("span", { class: "typing", title: tr("Sta rispondendo") }, h("i"), h("i"), h("i")) : null),
+    h("button", { type: "button", class: "side-thread-hide", title: label, "aria-label": label, onclick: () => void (pinned ? pinSideThread(thread, false) : hideSideThread(thread, !thread.hidden)) }, icon(pinned ? "pin-off" : thread.hidden ? "eye" : "close")));
+  row.addEventListener("dragstart", (event) => {
+    closeSideThreadMenu();
+    S.side.drag = { id: thread.id, pinned };
+    event.dataTransfer.effectAllowed = "move";
+    event.dataTransfer.setData("text/plain", thread.name);
+    requestAnimationFrame(() => { row.classList.add("dragged"); S.side.node.classList.add("dragging"); });
+  });
+  row.addEventListener("dragend", () => sideDragEnd());
+  return row;
+}
+
+function paintSideThreads() {
+  const side = S.side;
+  if (!side) return;
+  if (!side.items) {
+    if (!side.list.firstChild) side.list.replaceChildren(skeleton("rows"));
+    return;
+  }
+  if (side.drag) { side.repaint = true; return; }
+  const words = plainText(side.search.value).split(/\s+/).filter(Boolean);
+  // Pinned threads stay on top in the person's order; a closed or hidden thread leaves the latest threads,
+  // a search still finds it, and a new message brings it back.
+  const pins = words.length ? [] : sidePinned();
+  const open = side.items.filter((thread) => thread.pin === undefined && !thread.closed && !thread.hidden);
+  const matching = (words.length ? side.items : open).filter((thread) => !words.length || words.every((word) => plainText([thread.name, thread.parentName, sideThreadPlace(thread), ...thread.agents.map((agent) => agent.name)].join(" ")).includes(word)));
+  const shown = matching.slice(0, words.length ? 40 : 14);
+  const here = location.hash.split("?")[0];
+  // Drawn again only when what it shows changed: a refresh that brings nothing new leaves the list alone.
+  const sig = JSON.stringify([pins, shown, here]);
+  if (sig !== side.sig) {
+    side.sig = sig;
+    side.pinList.replaceChildren(...pins.map((thread) => sideThreadRow(thread, here)));
+    side.list.replaceChildren(...shown.map((thread) => sideThreadRow(thread, here)));
+  }
+  side.pinBox.hidden = !pins.length;
+  side.node.classList.toggle("has-pins", Boolean(pins.length));
+  side.node.classList.toggle("no-threads", !open.length && !pins.length && !words.length);
+  side.latestHead.hidden = !open.length && !words.length && Boolean(pins.length);
+  side.none.hidden = Boolean(shown.length) || (!words.length && Boolean(pins.length));
+  side.none.textContent = tr(words.length ? "Nessun thread con questo nome." : "Ancora nessun thread: aprine uno.");
+}
+
+/** Save the pinned order: optimistic, and back to the server's truth when it refuses. */
+async function saveSidePins(body, ok) {
+  paintSideThreads();
+  const result = await guard(api("/api/side-threads/pinned", { method: "POST", body }), ok);
+  if (!result) { void refreshSideThreads(); return; }
+  const order = new Map(result.pinned.map((id, index) => [id, index]));
+  for (const item of S.side.items || []) {
+    if (order.has(item.id)) item.pin = order.get(item.id);
+    else delete item.pin;
+  }
+  paintSideThreads();
+}
+
+/** Pin a thread on top of the sidebar (at index, default the end), or unpin it. */
+function pinSideThread(thread, pinned, index) {
+  closeSideThreadMenu();
+  const item = S.side?.items?.find((entry) => entry.id === thread.id);
+  if (!item) return;
+  const ids = sidePinned().map((entry) => entry.id).filter((id) => id !== thread.id);
+  if (pinned) { ids.splice(index ?? ids.length, 0, thread.id); delete item.hidden; }
+  for (const entry of S.side.items) if (ids.includes(entry.id)) entry.pin = ids.indexOf(entry.id);
+  if (!pinned) delete item.pin;
+  void saveSidePins({ id: thread.id, pinned, index }, pinned ? tr("«{name}» fissato in alto", { name: thread.name }) : tr("«{name}» staccato", { name: thread.name }));
+}
+
+/** A new order for the pinned threads. */
+function orderSidePins(ids) {
+  for (const entry of S.side.items) if (ids.includes(entry.id)) entry.pin = ids.indexOf(entry.id);
+  void saveSidePins({ ids });
+}
+
+function moveSidePin(thread, by) {
+  closeSideThreadMenu();
+  const ids = sidePinned().map((entry) => entry.id);
+  const from = ids.indexOf(thread.id);
+  const to = from + by;
+  if (from < 0 || to < 0 || to >= ids.length) return;
+  ids.splice(to, 0, ...ids.splice(from, 1));
+  orderSidePins(ids);
+}
+
+function sideDropMarks() {
+  for (const node of S.side.node.querySelectorAll(".drop-before, .drop-after, .drop-on")) node.classList.remove("drop-before", "drop-after", "drop-on");
+}
+
+function sideDragEnd() {
+  const side = S.side;
+  if (!side?.drag) return;
+  side.drag = null;
+  side.node.classList.remove("dragging");
+  side.node.querySelector(".side-row.dragged")?.classList.remove("dragged");
+  sideDropMarks();
+  if (side.repaint) { side.repaint = false; side.sig = ""; paintSideThreads(); }
+}
+
+/** Where a dragged thread lands among the pinned ones: before the first row whose middle is below the pointer. */
+function sidePinIndex(y) {
+  const rows = [...S.side.pinList.querySelectorAll(".side-row:not(.dragged)")];
+  const index = rows.findIndex((row) => { const box = row.getBoundingClientRect(); return y < box.top + box.height / 2; });
+  return { rows, index: index < 0 ? rows.length : index };
+}
+
+/** Drag and drop: into the pinned threads to pin or reorder, back to the latest threads to unpin. */
+function sideThreadDrops() {
+  const { pinBox, list, node } = S.side;
+  const overPins = (event) => {
+    if (!S.side.drag) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = "move";
+    sideDropMarks();
+    const { rows, index } = sidePinIndex(event.clientY);
+    if (!rows.length) pinBox.classList.add("drop-on");
+    else if (index < rows.length) rows[index].classList.add("drop-before");
+    else rows[rows.length - 1].classList.add("drop-after");
+  };
+  for (const target of [pinBox, node.querySelector(".side-search-box")]) {
+    target.addEventListener("dragover", overPins);
+    target.addEventListener("drop", (event) => {
+      const drag = S.side.drag;
+      if (!drag) return;
+      event.preventDefault();
+      const { index } = target === pinBox ? sidePinIndex(event.clientY) : { index: 0 };
+      const thread = S.side.items.find((entry) => entry.id === drag.id);
+      sideDragEnd();
+      if (!thread) return;
+      if (!drag.pinned) return pinSideThread(thread, true, index);
+      const ids = sidePinned().map((entry) => entry.id).filter((id) => id !== drag.id);
+      ids.splice(index, 0, drag.id);
+      orderSidePins(ids);
+    });
+  }
+  for (const target of [list, S.side.latestHead]) {
+    target.addEventListener("dragover", (event) => {
+      if (!S.side.drag?.pinned) return;
+      event.preventDefault();
+      event.dataTransfer.dropEffect = "move";
+      sideDropMarks();
+      list.classList.add("drop-on");
+    });
+    target.addEventListener("drop", (event) => {
+      const drag = S.side.drag;
+      if (!drag?.pinned) return;
+      event.preventDefault();
+      const thread = S.side.items.find((entry) => entry.id === drag.id);
+      sideDragEnd();
+      if (thread) pinSideThread(thread, false);
+    });
+  }
+  node.addEventListener("dragleave", (event) => { if (!node.contains(event.relatedTarget)) sideDropMarks(); });
+}
+
+/** Hide a thread from the latest threads (only for this person) or show it again; a new message from someone brings it back anyway. */
+async function hideSideThread(thread, hidden) {
+  closeSideThreadMenu();
+  const item = S.side?.items?.find((entry) => entry.id === thread.id);
+  if (!item) return;
+  item.hidden = hidden;
+  paintSideThreads();
+  if (await guard(api("/api/side-threads/hidden", { method: "POST", body: { id: thread.id, hidden } }), hidden ? tr("«{name}» nascosto dagli ultimi thread", { name: thread.name }) : tr("«{name}» di nuovo negli ultimi thread", { name: thread.name }))) return;
+  item.hidden = !hidden;
+  paintSideThreads();
+}
+
+function closeSideThreadMenu() {
+  const menu = S.side?.menu;
+  if (!menu) return;
+  S.side.menu = null;
+  menu.off();
+  menu.node.remove();
+}
+
+/** Right click on a thread of the sidebar: a small menu at the pointer. */
+function sideThreadMenu(thread, x, y) {
+  closeSideThreadMenu();
+  const pinned = thread.pin !== undefined;
+  const count = sidePinned().length;
+  const item = (name, label, onclick) => h("button", { type: "button", role: "menuitem", onclick }, icon(name), h("span", {}, tr(label)));
+  const items = [
+    item(pinned ? "pin-off" : "pin", pinned ? "Stacca" : "Fissa in alto", () => pinSideThread(thread, !pinned)),
+    pinned && thread.pin > 0 ? item("arrow-up", "Sposta su", () => moveSidePin(thread, -1)) : null,
+    pinned && thread.pin < count - 1 ? item("arrow-down", "Sposta giù", () => moveSidePin(thread, 1)) : null,
+    pinned ? null : item(thread.hidden ? "eye" : "eye-off", thread.hidden ? "Mostra di nuovo" : "Nascondi", () => void hideSideThread(thread, !thread.hidden)),
+  ].filter(Boolean);
+  const node = h("div", { class: "side-thread-menu", role: "menu", "aria-label": thread.name }, items);
+  document.body.append(node);
+  const box = node.getBoundingClientRect();
+  node.style.left = `${Math.max(8, Math.min(x, innerWidth - box.width - 8))}px`;
+  node.style.top = `${Math.max(8, Math.min(y, innerHeight - box.height - 8))}px`;
+  const away = (event) => {
+    if (event.type === "keydown" && event.key !== "Escape") return;
+    if (event.type === "pointerdown" && node.contains(event.target)) return;
+    closeSideThreadMenu();
+  };
+  const listeners = [[document, "pointerdown", true], [document, "keydown", true], [window, "resize", false], [window, "hashchange", false], [window, "blur", false], [S.side.list, "scroll", false], [S.side.pinList, "scroll", false]];
+  for (const [target, type, capture] of listeners) target.addEventListener(type, away, capture);
+  S.side.menu = { node, off: () => { for (const [target, type, capture] of listeners) target.removeEventListener(type, away, capture); } };
+  items[0].focus();
+}
+
+/** The agents of a thread to choose, one chip each with its picture. */
+function agentChips(agents, chosen, onchange) {
+  const box = h("div", { class: "chips app-thread-agents", role: "group", "aria-label": tr("Agenti") });
+  const paint = () => box.replaceChildren(...agents.map((agent) => {
+    const on = chosen.has(agent.id);
+    return h("button", { type: "button", class: `chip agent-chip${on ? " on" : ""}`, "aria-pressed": String(on), disabled: !agent.enabled, title: agent.enabled ? agent.name : tr("{name} è muto", { name: agent.name }), onclick: () => {
+      if (on) chosen.delete(agent.id); else chosen.add(agent.id);
+      paint();
+      onchange?.();
+    } }, avatar(S.data.agents.find((item) => item.id === agent.id) || agent, "xs"), h("span", {}, raw(agent.name)), on ? icon("check") : null);
+  }));
+  paint();
+  return box;
+}
+
+/** New thread in app: its agents, an optional name and the first message. */
+async function renderChatNew() {
+  S.live = null;
+  const slot = h("div", { class: "app-thread-new-slot" }, skeleton("rows"));
+  shell([pageHead("Nuovo thread", "Un thread nel pannello, senza Discord, Slack o Telegram. Scegli gli agenti: puoi invitarne altri in corsa con @Nome."), slot], { title: "Nuovo thread", back: "#/thread" });
+  const data = await guard(api("/api/app-threads"));
+  if (!slot.isConnected || !data) return;
+  const preset = new URLSearchParams(location.hash.split("?")[1] || "").get("agent");
+  const agents = data.agents;
+  const chosen = new Set(agents.some((agent) => agent.id === preset) ? [preset] : agents.length === 1 ? [agents[0].id] : []);
+  const name = h("input", { type: "text", placeholder: tr("Titolo (facoltativo: altrimenti il primo messaggio)"), "aria-label": tr("Titolo"), maxlength: "100" });
+  const text = h("textarea", { class: "app-thread-first", rows: 4, maxlength: 3000, placeholder: tr("Scrivi il primo messaggio…"), "aria-label": tr("Primo messaggio") });
+  const start = btn("Avvia il thread", { icon: "send", cls: "primary", type: "submit" });
+  const paint = () => { start.disabled = !chosen.size || !text.value.trim(); };
+  const chips = agentChips(agents, chosen, paint);
+  text.addEventListener("input", paint);
+  text.addEventListener("keydown", (event) => {
+    if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) { event.preventDefault(); form.requestSubmit(); }
+  });
+  const form = h("form", { class: "app-thread-new", onsubmit: async (event) => {
+    event.preventDefault();
+    if (!chosen.size || !text.value.trim()) return;
+    start.disabled = true;
+    const made = await guard(api("/api/app-threads", { method: "POST", body: { name: name.value.trim(), agentIds: [...chosen] } }));
+    if (!made) { paint(); return; }
+    const bytes = crypto.getRandomValues(new Uint8Array(12));
+    await guard(api(`/api/rooms/${made.id}/messages`, { method: "POST", body: { text: text.value.trim(), clientId: `c_${Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("")}` } }));
+    location.hash = `#/chat/${made.id}`;
+    void refreshSideThreads();
+  } },
+  h("div", { class: "field" }, h("span", { class: "label" }, "Agenti"), agents.length ? chips : empty("users", "Nessun agente da mettere in un thread.")),
+  field("Titolo", name),
+  field("Messaggio", text),
+  h("div", { class: "app-thread-new-foot" }, start));
+  paint();
+  slot.replaceChildren(panel({ icon: "chat", title: "Con chi parli", hint: "Senza @Nome scrivi a tutti gli agenti del thread." }, form));
+  (agents.length > 1 && !chosen.size ? chips.querySelector("button") : text)?.focus();
+}
+
+/** A thread in app: its agents at the top, who can be invited while it runs, and the chat. */
+async function renderAppThread(id) {
+  S.live = null;
+  const slot = h("div", { class: "chat-slot" }, skeleton("chat"));
+  const head = h("div", { class: "app-thread-head" });
+  shell([head, slot], { title: tr("Thread"), mode: "chat", back: "#/thread" });
+  const data = await guard(api("/api/app-threads"));
+  const current = () => slot.isConnected && route()[0] === "chat" && route()[1] === id;
+  if (!current() || !data) return;
+  let thread = data.threads.find((item) => item.id === id);
+  if (!thread) {
+    slot.replaceChildren(empty("chat", "Questo thread non c'è o non è tuo."));
+    return;
+  }
+  const drawHead = () => {
+    const bar = app.querySelector(".appbar h1");
+    if (bar) bar.textContent = thread.name;
+    const inside = new Set(thread.agents.map((agent) => agent.id));
+    const others = data.agents.filter((agent) => !inside.has(agent.id) && agent.enabled);
+    const invite = others.length ? h("details", { class: "app-thread-invite" },
+      h("summary", { class: "btn sm" }, icon("plus"), h("span", {}, "Invita")),
+      h("div", { class: "app-thread-invite-menu", role: "menu" }, others.map((agent) => h("button", { type: "button", role: "menuitem", onclick: async () => {
+        const changed = await guard(api(`/api/app-threads/${id}`, { method: "PATCH", body: { agentIds: [...thread.agents.map((item) => item.id), agent.id] } }), tr("{name} è nel thread", { name: agent.name }));
+        if (!changed) return;
+        thread = { ...thread, agents: [...thread.agents, agent] };
+        drawHead();
+        void refreshSideThreads();
+      } }, avatar(S.data.agents.find((item) => item.id === agent.id) || agent, "xs"), h("span", {}, raw(agent.name)))))) : null;
+    head.replaceChildren(h("div", { class: "page-head" },
+      h("div", { class: "page-title" },
+        threadName({ ...thread, thread: true, app: true }, { link: false, heading: true, onrenamed: (name) => { thread = { ...thread, name }; void refreshSideThreads(); } }),
+        h("p", { class: "app-thread-who" }, h("span", { class: "thread-agents" }, thread.agents.map((agent) => avatar(S.data.agents.find((item) => item.id === agent.id) || agent, "xs"))),
+          h("span", {}, raw(thread.agents.map((agent) => agent.name).join(", "))))),
+      h("div", { class: "page-actions" },
+        invite,
+        btn("", { icon: "bulb", cls: "sm ghost", href: threadHref(id), title: "Ragionamento" }),
+        thread.closed ? null : btn("", { icon: "stop", cls: "sm ghost", title: "Chiudi il thread", onclick: async () => {
+          if (!await guard(api(`/api/app-threads/${id}/close`, { method: "POST", body: {} }), "Thread chiuso")) return;
+          thread = { ...thread, closed: true };
+          drawHead();
+          void refreshSideThreads();
+        } }))));
+  };
+  drawHead();
+  const many = thread.agents.length > 1;
+  const chat = await chatPanel(id, {
+    placeholder: many ? tr("Scrivi agli agenti del thread… @Nome per uno solo") : tr("Scrivi a {name}… @Nome per invitare un altro agente", { name: thread.agents[0]?.name || "" }),
+    isCurrent: current,
+  });
+  if (!current() || !chat) return;
+  slot.replaceChildren(chat);
+  // An agent invited by name appears in the head once the message is in.
+  const listener = S.live;
+  S.live = (entry) => {
+    listener?.(entry);
+    if (entry.type === "web-message" && entry.room === id && entry.item.kind === "owner") {
+      setTimeout(async () => {
+        const fresh = await api("/api/app-threads").catch(() => null);
+        const next = fresh?.threads.find((item) => item.id === id);
+        if (!current() || !next) return;
+        data.agents = fresh.agents;
+        if (JSON.stringify([next.agents, next.name, next.closed]) !== JSON.stringify([thread.agents, thread.name, thread.closed]) && !head.contains(document.activeElement)) {
+          thread = next;
+          drawHead();
+        }
+      }, 300);
+    }
+  };
+}
+
 /* ---------- reasoning ---------- */
 function traceWhere(trace) {
   if (trace.kind === "sleep") return tr("memoria");
@@ -5294,9 +7793,50 @@ function goalGroup(agent, item) {
   return row;
 }
 
+/* ---------- OpenTelemetry ---------- */
+const OTEL_DOCS = "https://usecora.space/docs/#/opentelemetry";
+
+/** An OTLP/JSON file of a turn or a thread, fetched with the panel's session. */
+async function downloadOtlp(path, fileName) {
+  try {
+    const response = await fetch(path, { headers: { "X-Cora": "1" }, credentials: "same-origin" });
+    if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error || response.statusText);
+    const url = URL.createObjectURL(new Blob([await response.text()], { type: "application/json" }));
+    const anchor = h("a", { href: url, download: fileName });
+    document.body.append(anchor); anchor.click(); anchor.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    toast("File OpenTelemetry scaricato");
+  } catch (error) { toast(error.message, true); }
+}
+
+const otelTraceHref = (status, otelTraceId) => status?.traceUrl && otelTraceId ? status.traceUrl.replace("{traceId}", otelTraceId) : null;
+
+/** Where the turns go and how the export is doing; the collector's key never reaches the panel. */
+function otelPanel(status) {
+  if (!status) return null;
+  const docs = btn("Guida", { icon: "external", cls: "sm ghost", href: OTEL_DOCS, target: "_blank" });
+  const viewer = status.viewerUrl ? btn("Vedi le tracce dal vivo", { icon: "external", cls: "sm", href: status.viewerUrl, target: "_blank" }) : null;
+  const download = setRow("Scarica", "Ogni turno e ogni thread si scarica come file OTLP/JSON con «Scarica OpenTelemetry», anche con l'invio spento.");
+  if (!status.enabled) {
+    return panel({ icon: "share", title: "OpenTelemetry", hint: "Invio dei turni a un servizio di osservabilità.", actions: docs },
+      setRows(
+        setRow("Invio", status.error ? tr("Configurazione non valida: {error}", { error: status.error }) : "Spento. Per inviare ogni turno a un servizio OpenTelemetry (Langfuse, Grafana, Honeycomb, Jaeger) imposta OTEL_EXPORTER_OTLP_ENDPOINT sul server e riavvia Cora.", tag(tr(status.error ? "Errore" : "Spento"), status.error ? "err" : "")),
+        download));
+  }
+  const last = status.lastOkAt ? tr(status.exported === 1 ? "1 turno inviato · ultimo invio {time}" : "{count} turni inviati · ultimo invio {time}", { count: status.exported, time: fmtTime(status.lastOkAt, true) }) : tr("Nessun turno inviato dall'ultimo avvio: un turno parte quando finisce.");
+  const where = [status.endpoint, status.environment ? tr("ambiente {name}", { name: status.environment }) : null].filter(Boolean).join(" · ");
+  return panel({ icon: "share", title: "OpenTelemetry", hint: "Ogni turno finito va al servizio qui sotto, come traccia GenAI.", actions: h("span", { class: "badges" }, viewer, docs) },
+    setRows(
+      setRow("Invio", where, tag(tr(status.failing ? "In errore" : "Attivo"), status.failing ? "err" : "on")),
+      setRow("Turni", status.lost ? tr("{text} · {lost} persi", { text: last, lost: status.lost }) : last),
+      status.lastError ? setRow("Ultimo errore", tr("{error} · {time}", { error: status.lastError, time: fmtTime(status.lastErrorAt, true) })) : null,
+      setRow("Contenuti", status.content ? "Inviati anche messaggi, ragionamento e risultati degli strumenti." : "Solo tempi, strumenti, token ed esito. Messaggi e risultati restano in Cora."),
+      download));
+}
+
 async function tracesTab(agent, isCurrent = () => true) {
   const read = () => Promise.all([guard(api(`/api/agents/${agent.id}/traces`)), guard(api(`/api/agents/${agent.id}/goals`))]);
-  const initial = await read();
+  const [initial, otel] = await Promise.all([read(), api("/api/otel").catch(() => null)]);
   if (!isCurrent()) return null;
   const content = h("div", { class: "reasoning-list" });
   const totals = h("span", { class: "reasoning-totals" });
@@ -5349,7 +7889,7 @@ async function tracesTab(agent, isCurrent = () => true) {
     pending = setTimeout(() => { pending = null; if (isCurrent()) void refresh(); }, 1500);
   };
   const hint = "Un obiettivo raccoglie le esecuzioni di Cora. Ogni esecuzione può contenere molti passaggi del modello. I costi API si aggiornano con il consumo; i dati storici mancanti restano non disponibili.";
-  return panel({ icon: "bulb", title: "Ragionamento", hint, actions: totals }, content);
+  return [panel({ icon: "bulb", title: "Ragionamento", hint, actions: totals }, content), otelPanel(otel)];
 }
 
 function stepEl(step, startedAt) {
@@ -5372,7 +7912,7 @@ function stepEl(step, startedAt) {
 }
 
 async function traceDetail(agent, traceId, isCurrent = () => true) {
-  const trace = await guard(api(`/api/traces/${traceId}`));
+  const [trace, otel] = await Promise.all([guard(api(`/api/traces/${traceId}`)), api("/api/otel").catch(() => null)]);
   if (!isCurrent()) return null;
   if (!trace) return panel({ icon: "alert", title: "Ragionamento non trovato" }, btn("Tutti i turni", { icon: "back", href: `#/agent/${agent.id}/ragionamento` }));
   const startedAt = Date.parse(trace.startedAt);
@@ -5397,6 +7937,10 @@ async function traceDetail(agent, traceId, isCurrent = () => true) {
     };
   }
   const [label, cls] = TRACE_STATUS[trace.status] || [trace.status, ""];
+  const otelHref = otel?.enabled && trace.status !== "running" ? otelTraceHref(otel, trace.otelTraceId) : null;
+  const otelActions = h("div", { class: "page-actions trace-otel" },
+    btn("Scarica OpenTelemetry", { icon: "download", cls: "sm ghost", disabled: trace.status === "running", title: trace.status === "running" ? "Disponibile quando il turno finisce" : null, onclick: () => downloadOtlp(`/api/traces/${trace.id}/otlp`, `${trace.id}.otlp.json`) }),
+    otelHref ? btn("Apri nel servizio OpenTelemetry", { icon: "external", cls: "sm ghost", href: otelHref, target: "_blank" }) : null);
   const answer = trace.status === "error"
     ? h("p", { class: "err-text" }, raw(trace.error))
     : h("div", { class: "answer" }, trace.output ? raw(trace.output) : trace.status === "running" ? "…" : "(niente)");
@@ -5408,7 +7952,8 @@ async function traceDetail(agent, traceId, isCurrent = () => true) {
       h("h3", { class: "label" }, "Passi"),
       stepsLog,
       h("h3", { class: "label" }, trace.status === "pass" ? "Risposta (ha deciso di passare)" : "Risposta"),
-      answer),
+      answer,
+      otelActions),
     panel({ icon: "eye", title: "Cosa ha ricevuto", hint: "Il contesto del turno e le istruzioni di sistema." },
       h("details", { class: "raw" }, h("summary", {}, icon("chat"), h("span", {}, "Contesto del turno")), h("pre", {}, raw(trace.prompt))),
       h("details", { class: "raw" }, h("summary", {}, icon("shield"), h("span", {}, "Istruzioni di sistema")), h("pre", {}, raw(trace.system)))),
@@ -6049,6 +8594,10 @@ function renderBrain() {
   addButton.hidden = true;
   const live = h("div", { class: "brain-live" });
   live.hidden = true;
+  const context = contextBrowser(view === "contesto" ? slug : "");
+  const contextEntry = ["contesto", "Contesto degli agenti", "book", tr("istruzioni e file che tutti leggono"), [context.element]];
+  // The agents' context belongs to the space, not to the brain's database: it stays reachable when the brain is off or fails to load.
+  const contextOnly = (notice) => body.replaceChildren(notice, sectionWorkspace({ title: "Brain", base: "#/brain", current: view === "contesto" ? "contesto" : "", entries: [contextEntry], onSelect: () => context.open() }));
   let poll = null;
   let snapshot = null;
   let liveOpen = false;
@@ -6169,37 +8718,10 @@ function renderBrain() {
         drawAccount(value);
       }
     });
-    const backupsRow = setRow("Modelli di riserva", "Se il modello non risponde (scollegato, crediti finiti), il bibliotecario e il sonno degli agenti provano questi, in ordine. Valgono anche per le risposte di un agente il cui account non risponde.", null, { stack: true });
-    const backupsBox = h("div", { class: "brain-backups" });
-    backupsRow.append(h("div", { class: "set-control" }, backupsBox));
-    const drawBackups = () => {
-      const backups = (S.data.settings.brainBackups || []).map((entry) => ({ ...entry }));
-      const save = (next) => saveSettings({ brainBackups: next }, backupsRow).then(drawBackups);
-      const rows = backups.map((entry, index) => {
-        const picker = modelPicker(`brainBackup${index}`, entry.model, {});
-        const slot = h("div", { class: "brain-account" });
-        const drawSlot = (modelId) => {
-          const select = brainAccountSelect(modelId, entry, "Account della riserva");
-          slot.replaceChildren(...(select ? [select] : []));
-          select?.addEventListener("change", () => save(backups.map((item, at) => at === index ? { ...item, ...brainAccountChange(modelId, select.value, true) } : item)));
-        };
-        drawSlot(entry.model);
-        picker.addEventListener("change", () => {
-          const value = pickedOf(picker);
-          if (value && value !== entry.model) save(backups.map((item, at) => at === index ? { model: value, subscriptionId: "", credentialId: "" } : item));
-        });
-        return h("div", { class: "brain-backup" },
-          h("span", { class: "brain-backup-n", "aria-hidden": "true" }, String(index + 1)),
-          h("div", { class: "grow stack-sm" }, picker, slot),
-          btn("", { icon: "trash", cls: "ghost", title: tr("Togli questa riserva"), onclick: () => save(backups.filter((_, at) => at !== index)) }));
-      });
-      const add = backups.length < 3 ? btn("Aggiungi riserva", { icon: "plus", cls: backups.length ? "ghost" : "", onclick: () => {
-        const fallback = (S.data.models || []).find((item) => item.id !== (S.data.settings.brainModel || S.data.settings.defaultModel))?.id || S.data.settings.defaultModel;
-        if (fallback) save([...backups, { model: fallback, subscriptionId: "", credentialId: "" }]);
-      } }) : null;
-      backupsBox.replaceChildren(...rows, ...(rows.length ? [] : [h("p", { class: "muted" }, tr("Nessuna riserva: se il modello non risponde, il brain resta fermo."))]), ...(add ? [add] : []));
-    };
-    drawBackups();
+    const backupsRow = setRow("Modelli di riserva", "Se il modello non risponde (scollegato, crediti finiti), il bibliotecario e il sonno degli agenti provano questi, in ordine. Valgono anche per le risposte di un agente il cui account non risponde. Trascina la maniglia per cambiare l'ordine.", null, { stack: true });
+    backupsRow.append(h("div", { class: "set-control" }, modelBackups({ key: "brainBackups", name: "brainBackup", row: backupsRow, label: "Riserva del bibliotecario {number}",
+      empty: "Nessuna riserva: se il modello non risponde, il brain resta fermo.",
+      first: () => (S.data.models || []).find((item) => item.id !== (S.data.settings.brainModel || S.data.settings.defaultModel))?.id || S.data.settings.defaultModel })));
     const embed = h("input", { type: "text", class: "mono", value: settings.brainEmbedModel || "", autocomplete: "off", spellcheck: "false", "aria-label": tr("Modello per la ricerca") });
     const embedRow = setRow("Modello per la ricerca", "Un modello di embedding dell'Ollama di questa macchina, es. bge-m3. Vuoto: ricerca solo per parole.", embed);
     embed.addEventListener("change", () => saveSettings({ brainEmbedModel: embed.value.trim() }, embedRow));
@@ -6216,7 +8738,7 @@ function renderBrain() {
   };
   function draw() {
     if (!state.enabled) {
-      body.replaceChildren(panel({ icon: "bulb", title: "Il brain non è collegato" },
+      contextOnly(panel({ icon: "bulb", title: "Il brain non è collegato" },
         h("p", { class: "notice warn" }, icon("alert"), h("span", {}, "Questa Cora non ha ancora il suo database del brain: serve un Postgres con pgvector, in hush come CORA_BRAIN_DATABASE_URL."))));
       return;
     }
@@ -6237,12 +8759,14 @@ function renderBrain() {
       ["mappa", "Mappa", "graph", tr("Le pagine e i loro legami"), [h("div", { class: "brain-search" }, mapSearch, mapChips), mapBox]],
       ["diario", "Diario", "clock", tr("Cosa è cambiato, giorno per giorno"), [diary.element]],
       ...(configure ? [["bibliotecario", "Il bibliotecario", "sliders", state.running ? tr("al lavoro adesso") : failed ? tr("ultimo giro non riuscito") : lastRun ? tr("ultimo giro {when}", { when: fmtTime(lastRun.at, true) }) : tr("Modello, riserve e orari"), [settingsPanel(), ...(state.running ? [] : [brainLastRun(lastRun)].filter(Boolean))]]] : []),
+      contextEntry,
     ];
-    const current = ["elenco", "mappa", "diario", "bibliotecario"].includes(view) && entries.some(([id]) => id === view) ? view : "";
+    const current = ["elenco", "mappa", "diario", "bibliotecario", "contesto"].includes(view) && entries.some(([id]) => id === view) ? view : "";
     const workspace = sectionWorkspace({ title: "Brain", base: "#/brain", current, entries, onSelect: (id) => {
       if (id === "mappa") drawMap();
       else if (id === "diario") { if (!diary.loaded) diary.load(); if (diaryDay) history.replaceState(null, "", brainHref(`#/brain/diario/${diaryDay}`)); }
       else if (id === "elenco" && !listLoaded) pages();
+      else if (id === "contesto") context.open();
     } });
     body.replaceChildren(
       ...(scopeSelect ? [field("Brain aperto", scopeSelect)] : []),
@@ -6264,9 +8788,9 @@ function renderBrain() {
       if (!body.isConnected) return;
       listLoaded = false; map = null; mapBox.replaceChildren(skeleton("rows", 3));
       draw();
-    } catch (error) { body.replaceChildren(h("p", { class: "notice warn" }, icon("alert"), h("span", {}, raw(tr(error.message))))); }
+    } catch (error) { contextOnly(h("p", { class: "notice warn" }, icon("alert"), h("span", {}, raw(tr(error.message))))); }
   }
-  shell([pageHead("Brain", "Quello che sa l'azienda: clienti, progetti, persone, decisioni e procedure, con le fonti.", [reviewButton, runButton, addButton]), body], { title: "Brain" });
+  shell([pageHead("Brain", "Quello che sa il team: clienti, progetti, persone, decisioni e procedure, con le fonti.", [reviewButton, runButton, addButton]), body], { title: "Brain" });
   load();
 }
 
@@ -6661,6 +9185,13 @@ function renderArtifacts() {
     return panel({ icon: "folder", title: "Nuova cartella", hint: "Gli agenti la trovano nel brain e con artifact_folders: scrivi bene cosa ci va." }, form);
   }
 
+  /** Sets aside every commit the list shows: they leave the reviews, stay in each folder's history, and nobody is told. */
+  async function ignoreAll(shown) {
+    const result = await guard(api("/api/artifacts/reviews/ignore", { method: "POST", body: { ids: shown.map((commit) => commit.id) } }));
+    if (result) toast(result.skipped.length ? tr("Ignorati {done}, {left} non più in attesa", { done: result.ignored.length, left: result.skipped.length }) : tr("Ignorati {done} commit", { done: result.ignored.length }));
+    await load();
+  }
+
   function draw() {
     if (level) {
       foldersPane.replaceChildren(...[data.encryptionRequired && data.legacyFolders ? encryptionWarning() : null, creating ? newFolderForm() : null, h("div", { class: "art-search" }, search), list].filter(Boolean));
@@ -6679,7 +9210,8 @@ function renderArtifacts() {
         statCard({ icon: "radio", value: String(onAir), label: "in onda" }),
         statCard({ icon: "layers", value: raw(fmtBytes(data.quota.used)), label: "spazio", sub: raw(tr("di {limit}", { limit: fmtBytes(data.quota.limit) })), href: data.canManage ? "#/settings/spazio" : null })),
       reviews.length ? h("section", { class: "requests art-reviews", "aria-label": tr("Da rivedere") },
-        h("span", { class: "label" }, tr("Aspettano te"), h("i", { class: "count" }, raw(String(reviews.length)))),
+        h("div", { class: "label" }, h("span", {}, tr("Aspettano te")), h("i", { class: "count" }, raw(String(reviews.length))), h("span", { class: "spacer" }),
+          reviews.length > 1 ? armedButton("Ignora tutti", "Conferma", { icon: "eye", cls: "ghost sm", onconfirm: () => ignoreAll(reviews) }) : null),
         reviews.slice(0, 8).map((commit) => {
           const folder = data.folders.find((item) => item.id === commit.folderId);
           return h("a", { class: "art-review", href: `#/artefatti/${commit.folderId}/c/${commit.id}` },
@@ -7324,7 +9856,7 @@ function artifactFiles(data, head, dir = "") {
     for (const item of list.querySelectorAll(".art-file")) item.classList.toggle("on", item === row);
     preview.replaceChildren(skeleton("rows", 2));
     const shown = await artifactPreview(`/api/artifacts/commits/${head.id}/files/${artifactPath(file.path)}`, file.path, file.size, data.canUpload === false ? null : {
-      folder, head, canReview: data.canReview && !data.encryptionRequired,
+      folder, head, canReview: data.canPublish && !data.encryptionRequired,
       onSaved: (commit) => {
         if (commit.status !== "published") { location.hash = `#/artefatti/${folder.id}/c/${commit.id}`; return; }
         S.reopenFile = file.path;
@@ -7353,7 +9885,7 @@ function artifactFiles(data, head, dir = "") {
   const status = h("span", { class: "art-drop-status", role: "status" });
   const pick = h("input", { type: "file", multiple: true, hidden: true });
   const pickDir = h("input", { type: "file", multiple: true, webkitdirectory: true, hidden: true });
-  const verb = data.canReview ? "Carica qui" : "Proponi qui";
+  const verb = data.canPublish ? "Carica qui" : "Proponi qui";
   const send = async (items) => {
     if (data.encryptionRequired || data.canUpload === false || !items.length || drop.classList.contains("busy")) return;
     drop.classList.add("busy");
@@ -7377,12 +9909,12 @@ function artifactFiles(data, head, dir = "") {
   const drop = h("div", { class: "art-drop" },
     h("span", { class: "art-drop-ico" }, icon("upload")),
     h("span", { class: "grow art-drop-text" },
-      h("b", {}, tr(data.canReview ? "Trascina qui file o cartelle, oppure" : "Trascina qui file o cartelle da proporre, oppure")),
+      h("b", {}, tr(data.canPublish ? "Trascina qui file o cartelle, oppure" : "Trascina qui file o cartelle da proporre, oppure")),
       h("small", {}, tr("finiscono in"), " ", where, " ", status)),
     btn(verb, { icon: "upload", cls: "sm primary", onclick: () => pick.click() }),
     btn("Una cartella", { icon: "folder", cls: "sm ghost", onclick: () => pickDir.click() }),
     dir && data.canReview && data.shareHosting ? btn("Condividi questa cartella", { icon: "link", cls: "sm ghost", href: `#/artefatti/${folder.id}/condivisione?in=${encodeURIComponent(dir)}` }) : null,
-    dir && head && !fresh ? armedButton(data.canReview ? "Elimina questa cartella" : "Proponi di eliminarla", data.canReview ? "Elimina tutto quello che contiene" : "Proponi davvero", {
+    dir && head && !fresh ? armedButton(data.canPublish ? "Elimina questa cartella" : "Proponi di eliminarla", data.canPublish ? "Elimina tutto quello che contiene" : "Proponi davvero", {
       cls: "sm ghost", onconfirm: () => removeArtifactPaths(folder, head, [dir], parts.slice(0, -1).join("/")),
     }) : null,
     btn("Nuova cartella", { icon: "plus", cls: "sm ghost", onclick: () => {
@@ -8257,6 +10789,7 @@ function vaultLine(event) {
     case "send-proposed": return [by, " ", tr("chiede di mandare"), " ", name];
     case "send-approved": return [by, " ", tr("ha approvato l'invio di"), " ", name, mode];
     case "send-created": return [by, " ", tr("ha creato un link per"), " ", name, mode];
+    case "send-mailed": return [tr("Email a"), " ", h("b", { class: "log-who" }, raw(event.to || "")), " ", tr("per"), " ", name, h("span", { class: "faint" }, raw(` · ${tr(event.status === "sent" ? "mandata" : "non confermata")}`))];
     case "send-rejected": return [by, " ", tr("ha rifiutato l'invio di"), " ", name];
     case "send-revoked": return [by, " ", tr("ha revocato il link di"), " ", name];
     case "send-page": return [who, " ", tr("ha aperto il link di"), " ", name];
@@ -8345,11 +10878,11 @@ function renderSecrets() {
     const views = h("select", { name: "views", "aria-label": tr("Quante volte si apre") }, [1, 2, 3, 5, 10].map((n) => h("option", { value: n, selected: n === times }, n === 1 ? tr("Una volta") : tr("{count} volte", { count: n }))));
     const lasts = proposal?.days || 7;
     const days = h("select", { name: "days", "aria-label": tr("Scadenza") }, [[1, "Un giorno"], [7, "Una settimana"], [30, "Un mese"]].map(([n, label]) => h("option", { value: n, selected: n === lasts }, label)));
-    const note = h("input", { type: "text", name: "note", maxlength: 300, value: proposal?.note || "", placeholder: tr("Giulia, per il deploy di venerdì"), "aria-label": tr("Per chi è") });
+    const note = h("input", { type: "text", name: "note", maxlength: 300, value: proposal?.reason ?? proposal?.note ?? "", placeholder: tr("il deploy di venerdì"), "aria-label": tr("A cosa serve") });
     const el = h("form", { class: "share-new stack" },
       ...access.nodes,
       h("div", { class: "grid2" }, field("Quante volte si apre", views, "poi il link sparisce"), field("Scadenza", days)),
-      field("Per chi è", note, "resta nel registro: il link non lo mostra"),
+      field("A cosa serve", note, "resta nel registro; per persone precise è il motivo scritto nella loro email, il nome del segreto mai"),
       h("div", { class: "row" }, h("span", { class: "spacer" }), btn("Annulla", { cls: "ghost", onclick: () => { form = ""; draw(); } }),
         btn(proposal ? "Approva e crea il link" : "Crea il link", { icon: "link", cls: "primary", type: "submit" })));
     el.addEventListener("submit", async (event) => {
@@ -8358,7 +10891,8 @@ function renderSecrets() {
       const made = await guard(proposal ? api(`/api/secrets/sends/${proposal.id}/approve`, { method: "POST", body }) : api(`/api/secrets/${name}/sends`, { method: "POST", body }));
       if (!made) return;
       form = "";
-      shown = { title: tr("Il link per {name}", { name: made.name }), link: vaultLink(made.url, proposal ? tr("Mandalo tu a chi deve riceverlo: l'agente non lo vede.") : tr("Chi lo apre vede il segreto; poi il link sparisce. La chiave è nel link: la cassaforte non la conosce.")) };
+      const mailed = made.access?.mode === "people" && made.access.emails?.length ? tr("Cora ha mandato il link per email a {emails}, con chi lo manda e il motivo.", { emails: made.access.emails.join(", ") }) : "";
+      shown = { title: tr("Il link per {name}", { name: made.name }), link: vaultLink(made.url, mailed || (proposal ? tr("Mandalo tu a chi deve riceverlo: l'agente non lo vede.") : tr("Chi lo apre vede il segreto; poi il link sparisce. La chiave è nel link: la cassaforte non la conosce."))) };
       reload();
     });
     return panel({ icon: "send", title: proposal ? tr("Approva l'invio di {name}", { name }) : tr("Nuovo link per {name}", { name }),
@@ -8494,9 +11028,10 @@ function renderSecrets() {
   reload();
 }
 
-function renderContext() {
+function contextBrowser(initial = "") {
   const body = h("div", { class: "context-browser" }, h("p", { class: "muted", role: "status" }, "Caricamento…"));
-  let selectedId = route()[1] || "owner";
+  let selectedId = initial || "owner";
+  const fileHref = (id) => brainHref(`#/brain/contesto/${id}`);
   let data;
   let editor = null;
   let errorText = "";
@@ -8507,7 +11042,7 @@ function renderContext() {
     if (editor) { toast("Salva o annulla le modifiche prima di cambiare file.", true); return; }
     selectedId = id;
     errorText = "";
-    history.replaceState(null, "", `#/contesto/${id}`);
+    history.replaceState(null, "", fileHref(id));
     draw();
   };
   const begin = (document = null) => {
@@ -8547,7 +11082,7 @@ function renderContext() {
       const result = await operation();
       editor = null;
       selectedId = result?.id || "owner";
-      history.replaceState(null, "", `#/contesto/${selectedId}`);
+      history.replaceState(null, "", fileHref(selectedId));
       await load();
       toast(message);
     } catch (error) {
@@ -8661,11 +11196,12 @@ function renderContext() {
   const newButton = btn("Nuovo file", { icon: "plus", cls: "primary", onclick: () => begin() });
   const upload = btn("Carica file", { icon: "upgrade", onclick: () => fileInput.click() });
   const refresh = btn("Aggiorna", { icon: "refresh", cls: "ghost", onclick: load });
-  shell([btn("Impostazioni", { icon: "back", href: "#/settings", cls: "ghost sm back-link art-back" }),
-    pageHead("Contesto", "Le istruzioni del server e i file che tutti gli agenti leggono.", [upload, newButton, refresh]),
-    h("small", { class: "context-upload-hint" }, "File .md e .txt · 30.000 caratteri per file · 60.000 caratteri attivi in totale"), fileInput, body], { title: "Contesto", back: "#/settings" });
   newButton.disabled = upload.disabled = true;
-  load();
+  let loaded = false;
+  const element = h("div", { class: "stack context-pane" },
+    h("div", { class: "context-head" }, h("p", { class: "muted" }, "Le istruzioni del server e i file che tutti gli agenti leggono."), h("div", { class: "context-actions" }, upload, newButton, refresh)),
+    h("small", { class: "context-upload-hint" }, "File .md e .txt · 30.000 caratteri per file · 60.000 caratteri attivi in totale"), fileInput, body);
+  return { element, open() { if (!loaded) { loaded = true; load(); } } };
 }
 
 /* ---------- settings ---------- */
@@ -8674,36 +11210,104 @@ function subscriptionPlanLabel(plan) {
   return ({ free: "Free", pro: "Pro", plus: "Plus", max: "Max", team: "Team", enterprise: "Enterprise", business: "Business", self_serve_business_prolite: "Business" })[plan] || (/\s/.test(plan) ? plan : tr("Abbonamento attivo"));
 }
 
-/** Each agent's owner grants operational access independently of private panel access. */
-function agentPermissionsPane(agent) {
-  const body = h("div", { class: "stack" }, h("p", { class: "muted", role: "status" }, "Caricamento…"));
-  let data, busy = false;
+/**
+ * Who may put an agent to work, one tab per platform its people wrote from, and the agent's owners in a tab of their own.
+ * Each person is a row with a plain-words state: the owner of the space always may, the others have a switch.
+ */
+function agentPermissionsPane(agent, ownersPanel = null) {
+  const root = h("div", { class: "perm-page" });
+  const tabs = h("div", { class: "segmented perm-tabs", role: "tablist", "aria-label": tr("Autorizzazioni per piattaforma") });
+  const pane = h("div", { class: "perm-pane", role: "tabpanel" });
+  const list = panel({ icon: "shield", title: "Autorizzazioni", hint: tr("Chi può affidare lavori a {name}, piattaforma per piattaforma.", { name: agent.name }) }, pane);
+  root.append(tabs, list);
+  if (ownersPanel) { ownersPanel.hidden = true; root.append(ownersPanel); }
+  let data, current = "";
+  const saving = new Map();
+  const order = ["discord", "telegram", "slack"];
+  const platforms = () => [...new Set(data.people.map((person) => person.transport))].sort((a, b) => (order.indexOf(a) + 1 || 9) - (order.indexOf(b) + 1 || 9));
+  const on = (person) => person.inherent || (saving.has(person.id) ? saving.get(person.id) : person.allowed);
+  const stateText = (person) => saving.has(person.id) ? tr("Salvo…") : on(person) ? (person.inherent ? tr("Sempre autorizzato") : data.answersAll ? tr("Può affidargli lavori") : tr("Parla e affida lavori")) : data.answersAll ? tr("Solo conversazione") : tr("Non gli risponde");
+  const paint = (node, person) => {
+    node.classList.toggle("is-on", Boolean(on(person)));
+    node.classList.toggle("is-saving", saving.has(person.id));
+    node.setAttribute("aria-busy", String(saving.has(person.id)));
+    const state = node.querySelector(".perm-state");
+    state.className = `perm-state${on(person) ? " yes" : ""}`;
+    state.textContent = stateText(person);
+  };
+  const toggle = async (person, allowed, node, control) => {
+    const started = Date.now();
+    saving.set(person.id, allowed);
+    paint(node, person);
+    let ok = false;
+    try {
+      const answer = await api(`/api/agents/${agent.id}/permissions`, { method: "PUT", body: { id: person.id, allowed } });
+      const saved = answer.people?.find((item) => item.id === person.id);
+      person.allowed = saved ? Boolean(saved.allowed) : allowed;
+      ok = person.allowed === allowed;
+      if (!ok) throw new Error(tr("Il salvataggio non è stato confermato"));
+      toast(allowed ? tr("{name} può affidare lavori a {agent}", { name: person.name, agent: agent.name }) : tr("{name} non può più affidare lavori a {agent}", { name: person.name, agent: agent.name }));
+    } catch (error) { toast(error.message, true); }
+    await new Promise((resolve) => setTimeout(resolve, Math.max(0, 260 - (Date.now() - started))));
+    saving.delete(person.id);
+    if (!ok) control.checked = Boolean(on(person));
+    if ((ok && !saving.size) || !node.isConnected) return draw();
+    paint(node, person);
+  };
+  const row = (person, twins) => {
+    const userId = person.id.slice(person.transport.length + 1);
+    const who = person.spaceOwner ? tr("Proprietario dello spazio") : person.inherent ? tr("Referente dell'agente") : "";
+    const meta = [who, twins.has(person.name) ? `id …${userId.slice(-4)}` : "", person.last ? `${tr("ultimo messaggio")} ${new Date(person.last).toLocaleDateString(LOCALE)}` : tr("non ha ancora scritto")].filter(Boolean).join(" · ");
+    const initials = String(person.name || "?").split(/[\s@._-]+/).filter(Boolean).slice(0, 2).map((part) => part[0]).join("").toUpperCase() || "?";
+    const state = h("span", { class: "perm-state", "aria-live": "polite" });
+    let node;
+    if (person.inherent || !data.canManage) {
+      node = h("div", { class: `perm-row${person.inherent ? " is-locked" : ""}` },
+        h("span", { class: "perm-mark", "aria-hidden": "true" }, initials), h("span", { class: "perm-who" }, h("b", {}, raw(person.name)), h("small", {}, raw(meta))),
+        state, person.inherent ? h("span", { class: "perm-lock", title: tr("Non si può togliere") }, icon("lock")) : null);
+    } else {
+      const control = h("input", { type: "checkbox", checked: Boolean(on(person)), "aria-label": tr("Autorizza {name}", { name: person.name }) });
+      node = h("label", { class: "perm-row" },
+        h("span", { class: "perm-mark", "aria-hidden": "true" }, initials), h("span", { class: "perm-who" }, h("b", {}, raw(person.name)), h("small", {}, raw(meta))),
+        state, h("span", { class: "switch" }, control, h("span", { class: "rocker" })));
+      control.addEventListener("change", () => {
+        if (saving.has(person.id)) { control.checked = Boolean(on(person)); return; }
+        toggle(person, control.checked, node, control);
+      });
+    }
+    paint(node, person);
+    return node;
+  };
+  const show = (id) => { current = id; draw(); };
   const draw = () => {
-    body.replaceChildren(...[
-      h("p", { class: "lead agent-permission-note" }, "Le persone autorizzate possono conversare con questo agente, usare la sua memoria nelle risposte e affidargli lavori. Gli accessi privati al pannello restano al proprietario."),
-      data.people.length ? h("div", { class: "agent-permissions" }, data.people.map((person) => {
-        const control = h("input", { type: "checkbox", checked: person.inherent || person.allowed, disabled: busy || !data.canManage || person.inherent, "aria-label": tr("Autorizza {name}", { name: person.name }) });
-        control.addEventListener("change", async () => {
-          if (busy) return;
-          const allowed = control.checked;
-          busy = true;
-          draw();
-          try {
-            data = await api(`/api/agents/${agent.id}/permissions`, { method: "PUT", body: { id: person.id, allowed } });
-            toast("Permessi aggiornati");
-          } catch (error) { toast(error.message, true); }
-          busy = false;
-          draw();
-        });
-        return h("label", { class: "agent-permission" }, h("span", { class: "access-user-mark" }, icon(TRANSPORTS[person.transport]?.icon || "user")),
-          h("span", { class: "grow" }, h("b", {}, raw(person.name)), h("small", {}, raw(TRANSPORTS[person.transport]?.label || person.transport), person.inherent ? tr(" · referente dell'agente") : person.last ? raw(` · ${tr("ultimo messaggio")} ${new Date(person.last).toLocaleDateString(LOCALE)}`) : null)),
-          h("span", { class: "switch" }, control, h("span", { class: "rocker" })));
-      })) : h("p", { class: "access-no-rules" }, "Le persone compaiono dopo aver scritto in un canale dell'agente o al suo bot."),
+    const kinds = platforms();
+    if (!current || (current !== "owners" && !kinds.includes(current))) current = kinds[0] || (ownersPanel ? "owners" : "");
+    const tab = (id, label, iconName, count) => h("button", { type: "button", role: "tab", class: current === id ? "on" : "", "aria-selected": String(current === id), onclick: () => show(id) },
+      icon(iconName), h("span", {}, label), count == null ? null : h("span", { class: "perm-count" }, String(count)));
+    tabs.replaceChildren(...[...kinds.map((kind) => tab(kind, raw(TRANSPORTS[kind]?.label || kind), TRANSPORTS[kind]?.icon || "user", data.people.filter((person) => person.transport === kind && on(person)).length + "/" + data.people.filter((person) => person.transport === kind).length)),
+      ownersPanel ? tab("owners", tr("Proprietari"), "users") : null].filter(Boolean));
+    tabs.hidden = !kinds.length && !ownersPanel;
+    if (ownersPanel) ownersPanel.hidden = current !== "owners";
+    list.hidden = current === "owners";
+    if (current === "owners") return;
+    if (!kinds.length) return pane.replaceChildren(h("p", { class: "access-no-rules" }, "Le persone compaiono dopo aver scritto in un canale dell'agente o al suo bot."));
+    const people = data.people.filter((person) => person.transport === current)
+      .sort((a, b) => Number(Boolean(b.inherent)) - Number(Boolean(a.inherent)) || Number(on(b)) - Number(on(a)) || (b.last || 0) - (a.last || 0));
+    const names = people.map((person) => person.name), twins = new Set(names.filter((name, index) => names.indexOf(name) !== index));
+    const yes = people.filter(on), no = people.filter((person) => !on(person));
+    const label = TRANSPORTS[current]?.label || current;
+    pane.replaceChildren(...[
+      h("p", { class: "perm-lead" }, data.answersAll
+        ? tr("Chi è autorizzato su {platform} può affidare lavori a {name}, che li svolge con il suo computer e i suoi strumenti, e quello che dice entra nella sua memoria. Gli altri possono parlargli, ma non affidargli lavori.", { platform: label, name: agent.name })
+        : tr("Su {platform} {name} risponde solo a chi è autorizzato: può parlargli, affidargli lavori, e quello che dice entra nella sua memoria. Agli altri non risponde e dice chi può dare il permesso.", { platform: label, name: agent.name })),
+      yes.length ? h("div", { class: "perm-group" }, h("h3", {}, tr("Autorizzati"), h("span", {}, String(yes.length))), h("div", { class: "perm-list" }, yes.map((person) => row(person, twins)))) : null,
+      no.length ? h("div", { class: "perm-group" }, h("h3", {}, tr("Non autorizzati"), h("span", {}, String(no.length))), h("div", { class: "perm-list" }, no.map((person) => row(person, twins)))) : null,
       data.canManage ? null : h("p", { class: "access-note" }, icon("info"), "Solo il proprietario dell'agente cambia le autorizzazioni.")].filter(Boolean));
   };
+  pane.replaceChildren(h("p", { class: "muted", role: "status" }, "Caricamento…"));
   api(`/api/agents/${agent.id}/permissions`).then((value) => { data = value; draw(); })
-    .catch((error) => body.replaceChildren(h("p", { class: "notice warn" }, icon("alert"), raw(error.message))));
-  return panel({ icon: "shield", title: "Autorizzazioni", hint: tr("Chi può parlare e affidare lavori a {name}.", { name: agent.name }) }, body);
+    .catch((error) => pane.replaceChildren(h("p", { class: "notice warn" }, icon("alert"), raw(error.message))));
+  return root;
 }
 
 const REMOVED_LABELS = { email: "email", phone: "telefoni", id: "id", ip: "IP", link: "link", secret: "segreti", person: "persone" };
@@ -9013,11 +11617,13 @@ function instanceAccessPanel() {
 
 /** The connections, by name: what each account or key is for, and whether it works here. */
 const CONNECTION_KEYS = [
-  ["ollama", "Ollama", "globe"],
+  ["ollama", "Ollama", "brand:ollama"],
   ["orcarouter", "OrcaRouter", "share"],
-  ["deepseek", "DeepSeek", "search"],
-  ["typesafe", "TypeSafe", "shield"],
-  ["soniox", "Soniox", "mic"],
+  ["deepseek", "DeepSeek", "brand:deepseek"],
+  ["martllm", "MartLLM", "grid"],
+  ["mistral", "Mistral", "brand:mistral"],
+  ["typesafe", "TypeSafe", "brand:typesafe"],
+  ["soniox", "Soniox", "brand:soniox"],
 ];
 
 /**
@@ -9220,6 +11826,16 @@ function artifactSpacePanel() {
   return h("div", { class: "stack" }, panel({ icon: "layers", title: "Spazio", hint: "Lo spazio che usano gli artefatti su questa macchina." }, box, setRows(row)));
 }
 
+/** The row's «salvato» for a moment. */
+function flashSaved(row) {
+  const mark = row?.querySelector(".set-saved");
+  if (!mark) return;
+  mark.textContent = tr("salvato");
+  mark.classList.add("on");
+  clearTimeout(mark.timer);
+  mark.timer = setTimeout(() => { mark.classList.remove("on"); mark.textContent = ""; }, 1800);
+}
+
 async function saveSettings(changes, row = null) {
   try {
     S.data.settings = await api("/api/settings", { method: "PUT", body: changes });
@@ -9254,6 +11870,73 @@ function switchList(items, chosen, key, row) {
     }
   });
   return list;
+}
+
+function discordOwnersRow() {
+  const people = new Map();
+  const owners = h("div");
+  const select = h("select", { "aria-label": "Aggiungi un proprietario di Discord" });
+  const id = h("input", { class: "mono grow", type: "text", inputmode: "numeric", pattern: "[0-9]{5,25}", required: true, autocomplete: "off", "aria-label": "ID utente Discord", placeholder: "ID utente Discord" });
+  const manual = h("details", { class: "raw" }, h("summary", {}, "Aggiungi tramite ID"),
+    h("form", { class: "row" }, id, btn("Aggiungi", { type: "submit", cls: "ghost" })));
+  const status = h("p", { class: "muted", role: "status", hidden: true });
+  const controls = h("div", { hidden: true }, h("div", { class: "stack-sm" }, owners, select, manual));
+  const row = setRow("Proprietari", "Le persone selezionate possono far usare il computer agli agenti. Se l’elenco è vuoto, possono farlo tutti.", h("div", {}, status, controls), { stack: true });
+
+  const draw = () => {
+    const chosen = S.data.settings.ownerIds || [];
+    owners.hidden = chosen.length === 0;
+    owners.replaceChildren(chosen.length ? h("div", { class: "set-switches" }, chosen.map((personId) => {
+      const toggle = switchInput("discordOwner", raw(people.get(personId) || personId), true);
+      const input = toggle.querySelector("input");
+      toggle.title = personId;
+      input.addEventListener("change", () => save(chosen.filter((entry) => entry !== personId)));
+      return toggle;
+    })) : "");
+    const available = [...people].filter(([personId]) => !chosen.includes(personId)).sort((a, b) => a[1].localeCompare(b[1]));
+    const names = available.map(([, name]) => name);
+    const duplicateNames = new Set(names.filter((name, index) => names.indexOf(name) !== index));
+    select.replaceChildren(h("option", { value: "" }, "Scegli una persona…"),
+      ...available.map(([personId, name]) => h("option", { value: personId }, raw(duplicateNames.has(name) ? name + " · " + personId : name))));
+    select.disabled = available.length === 0;
+  };
+  const save = async (ids) => {
+    const fields = [...controls.querySelectorAll("input, select, button")].filter((field) => !field.disabled);
+    fields.forEach((field) => { field.disabled = true; });
+    const saved = await saveSettings({ ownerIds: ids }, row);
+    fields.forEach((field) => { field.disabled = false; });
+    draw();
+    return saved;
+  };
+  select.addEventListener("change", () => {
+    if (select.value) save([...S.data.settings.ownerIds, select.value]);
+  });
+  manual.querySelector("form").addEventListener("submit", async (event) => {
+    event.preventDefault();
+    if (S.data.settings.ownerIds.includes(id.value)) {
+      id.value = "";
+      return;
+    }
+    if (await save([...S.data.settings.ownerIds, id.value])) id.value = "";
+  });
+  let loading = false;
+  row.loadPeople = async () => {
+    if (loading) return;
+    loading = true;
+    status.hidden = false;
+    status.textContent = tr("Caricamento…");
+    try {
+      const data = await api("/api/settings/discord/people");
+      for (const person of data.people) people.set(person.id, person.name);
+      status.hidden = true;
+    } catch (error) {
+      status.textContent = error.message;
+      loading = false;
+    }
+    draw();
+    controls.hidden = false;
+  };
+  return row;
 }
 
 /** A text field of ids (the owners); the page saves it when it is left. */
@@ -9361,16 +12044,38 @@ const HARNESS_STATES = {
   failed: ["Aggiornamento non riuscito", "err", "alert"],
   self: ["Si aggiorna da solo", "on", "check"],
   missing: ["Non installato", "", "close"],
+  installing: ["Installazione…", "warn", "download"],
   unknown: ["Da controllare", "", "info"],
 };
+const HARNESS_PHASES = {
+  checking: "Controllo delle versioni",
+  waiting: "In attesa della fine dei turni",
+  stopping: "Fermo i turni in corso",
+  installing: "Installazione in corso",
+  restarting: "Riavvio dell’harness",
+  verifying: "Ricontrollo della versione",
+};
+
+function refreshHarnessPane() {
+  if (!S.harnessPane?.node.isConnected) return;
+  S.harnessPane.draw();
+  const entry = document.querySelector('.rail-item[data-page="harness"]');
+  if (!entry) return;
+  const [led, line] = harnessState();
+  entry.querySelector(".rail-name small").textContent = line;
+  entry.querySelector(".led").className = "led " + (led || "none");
+}
+
 const HARNESS_METHODS = { mise: "mise", npm: "npm", command: "aggiornamento proprio", self: "si aggiorna da solo", git: "checkout git", manual: "installato a mano" };
 
 /** The Settings line of the Harness entry: how many are behind, or that all are current. */
 function harnessState() {
   const list = (S.data.harnesses || []).filter((item) => item.state && item.state !== "missing");
+  if (S.data.harnessProgress?.active) return ["warn", tr("In aggiornamento")];
   const behind = list.filter((item) => ["outdated", "failed", "deferred"].includes(item.state)).length;
   if (!list.length) return [null, tr("versioni da controllare")];
   if (behind) return ["warn", behind === 1 ? tr("1 da aggiornare") : tr("{count} da aggiornare", { count: behind })];
+  if (list.some((item) => item.state === "unknown")) return [null, tr("versioni da controllare")];
   return ["on", S.data.settings.harnessAutoUpdate === false ? tr("aggiornamento automatico spento") : tr("tutti aggiornati")];
 }
 
@@ -9381,50 +12086,440 @@ function harnessState() {
 function harnessPane() {
   const manage = S.data.access?.canManage !== false;
   const rows = h("div", { class: "harness-list" });
+  const status = h("div", { class: "harness-progress", hidden: true });
+  const stage = h("span", { role: "status" });
+  const bar = h("progress", { "aria-label": tr("Avanzamento aggiornamento harness") });
+  status.append(stage, bar);
+  let submitting = false;
   const draw = () => {
+    const progress = S.data.harnessProgress;
     const list = (S.data.harnesses || []).slice().sort((a, b) => Number(a.state === "missing") - Number(b.state === "missing"));
+    const agentsByHarness = new Map();
+    for (const agent of S.data.agents || []) {
+      if (!agent.enabled) continue;
+      const model = agent.model || S.data.settings.defaultModel || "";
+      const provider = model.includes("/") ? model.split("/", 1)[0] : "ollama";
+      if (!agentsByHarness.has(provider)) agentsByHarness.set(provider, []);
+      agentsByHarness.get(provider).push(agent.name);
+    }
+    const active = progress?.active || submitting;
+    const product = list.find((item) => item.provider === progress?.provider)?.product;
+    const phase = tr(HARNESS_PHASES[progress?.phase] || "Controllo delle versioni");
+    const issues = list.some((item) => ["failed", "deferred", "outdated", "unknown"].includes(item.state));
+    const label = product && active ? product + " · " + phase
+      : active ? phase : tr(issues ? "Controllo concluso, controlla gli stati qui sotto" : "Controllo concluso");
+    status.hidden = !progress && !submitting;
+    if (stage.textContent !== label) stage.textContent = label;
+    bar.hidden = !active;
+    bar.max = progress?.total || 1;
+    bar.value = progress?.active ? progress.done : 0;
+    check.disabled = !manage || Boolean(active);
     rows.replaceChildren(...list.map((item) => {
-      const [label, cls, mark] = HARNESS_STATES[item.state] || HARNESS_STATES.unknown;
-      const behind = item.latest && item.latest !== item.version && ["outdated", "failed", "deferred"].includes(item.state);
+      const running = progress?.active && item.provider === progress.provider;
+      const [label, cls, mark] = running
+        ? [HARNESS_PHASES[progress.phase], "warn", "refresh"]
+        : HARNESS_STATES[item.state] || HARNESS_STATES.unknown;
+      const behind = item.latest && item.latest !== item.version && ["outdated", "failed", "deferred", "updating"].includes(item.state);
+      const names = agentsByHarness.get(item.provider);
       const meta = [
         item.method ? tr(HARNESS_METHODS[item.method] || item.method) : "",
         item.updatedAt && item.previous ? tr("da {previous} il {when}", { previous: item.previous, when: fmtTime(item.updatedAt, true) }) : "",
         item.checkedAt ? tr("controllato {when}", { when: fmtTime(item.checkedAt, true) }) : "",
       ].filter(Boolean).join(" · ");
+      const key = Object.keys(HARNESSES).find((name) => HARNESSES[name].providers[0] === item.provider) || item.provider;
       return h("div", { class: `harness-row${item.state === "missing" ? " off" : ""}`, "data-harness": item.provider },
+        harnessMark(key),
         h("div", { class: "harness-name" },
           h("b", {}, raw(item.product || item.provider)),
           h("span", { class: "harness-version mono" }, raw(item.version || "—"), behind ? h("span", { class: "harness-next" }, raw(` → ${item.latest}`)) : null),
+          h("span", { class: "harness-agents" }, names?.length
+            ? [h("span", {}, tr("Agenti")), " · ", raw(names.join(", "))]
+            : tr("Nessun agente attivo")),
           meta ? h("small", {}, raw(meta)) : null,
-          item.error ? h("small", { class: "harness-error" }, raw(item.error)) : null,
-          item.method === "git" && item.state === "outdated" ? h("small", {}, tr("Non si aggiorna da solo: l'aggiornamento può toccare modifiche locali.")) : null),
-        badge(tr(label), cls, mark));
+          item.state === "current" && item.verifiedVersion === item.version ? h("small", { class: "harness-verified" }, tr("Riavvio verificato")) : null,
+          item.error ? h("small", { class: "harness-error" }, raw(item.error)) : null),
+        item.state === "installing" ? harnessAction(key)
+          : item.state === "missing" && item.installable && manage ? btn(item.error ? "Riprova" : "Installa", { icon: "download", cls: "sm", onclick: () => installHarness(item.provider) })
+            : badge(tr(label), cls, mark));
     }));
   };
-  draw();
   const toggle = switchInput("harnessAutoUpdate", "", S.data.settings.harnessAutoUpdate !== false);
   const input = toggle.querySelector("input");
   input.disabled = !manage;
-  const autoRow = setRow("Aggiornamento automatico", "Ogni 6 ore Cora porta gli harness all'ultima versione. Chi è installato in place aspetta la fine dei turni in corso.", toggle);
+  const autoRow = setRow("Aggiornamento automatico", "Ogni 6 ore Cora porta gli harness all'ultima versione. Chi è installato in place aspetta la fine dei turni in corso; con Controlla e aggiorna i turni si fermano e ripartono sulla nuova versione.", toggle);
   input.addEventListener("change", async () => {
     input.disabled = true;
     if (!await saveSettings({ harnessAutoUpdate: input.checked }, autoRow)) input.checked = !input.checked;
     input.disabled = !manage;
   });
-  const check = btn("Controlla ora", { icon: "refresh", cls: "ghost sm", disabled: !manage, onclick: async () => {
-    check.disabled = true;
-    check.lastChild.textContent = tr("Controllo…");
-    const fresh = await guard(api("/api/harnesses/check", { method: "POST" }), "Harness controllati");
-    if (fresh) {
-      S.data.harnesses = fresh;
-      await guard(loadState());
-      draw();
-    }
-    check.lastChild.textContent = tr("Controlla ora");
-    check.disabled = !manage;
+  const check = btn("Controlla e aggiorna", { icon: "refresh", cls: "primary sm", disabled: !manage, onclick: async () => {
+    if (submitting || S.data.harnessProgress?.active) return;
+    submitting = true;
+    const previous = S.data.harnessProgress;
+    draw();
+    const accepted = await guard(api("/api/harnesses/check?background=1", { method: "POST" }));
+    if (accepted?.progress && S.data?.harnessProgress === previous) S.data.harnessProgress = accepted.progress;
+    submitting = false;
+    refreshHarnessPane();
   } });
-  return panel({ icon: "terminal", title: "Harness", hint: "I programmi che fanno lavorare gli agenti su questa macchina. Un harness indietro vede meno modelli.", actions: check },
-    setRows(autoRow), rows);
+  const node = panel({ cls: "harness-panel", icon: "terminal", title: "Harness", hint: "I programmi che fanno lavorare gli agenti su questa macchina. Un harness indietro vede meno modelli.", actions: check },
+    setRows(autoRow), status, rows);
+  S.harnessPane = { node, draw };
+  draw();
+  return node;
+}
+
+function storagePane() {
+  const root = h("div", { class: "stack" });
+  let busy = false;
+  let poll;
+  const active = () => root.isConnected && !root.closest(".rail-page")?.hidden;
+
+  async function load() {
+    clearTimeout(poll);
+    if (busy) return;
+    try { draw(await api("/api/storage")); }
+    catch (error) { root.replaceChildren(h("p", { class: "notice warn" }, error.message), btn("Riprova", { onclick: load })); }
+  }
+
+  async function send(path, method, body) {
+    if (busy) return;
+    busy = true;
+    clearTimeout(poll);
+    root.inert = true;
+    try { draw(await api(path, { method, body })); }
+    catch (error) { toast(error.message, true); }
+    finally { busy = false; root.inert = false; await load(); }
+  }
+
+  function draw({ settings, timezone, last, running, hours }) {
+    const save = (key, value) => send("/api/storage", "PUT", { [key]: value });
+    const toggle = (key, label, hint) => {
+      const input = h("input", { type: "checkbox", role: "switch", "aria-label": label, checked: settings[key], onchange: () => save(key, input.checked) });
+      return setRow(label, hint, h("label", { class: "switch" }, input, h("span", { class: "rocker" })));
+    };
+    const time = h("input", { type: "time", required: true, value: settings.time, "aria-label": "Ora della pulizia", onchange: () => time.reportValidity() && save("time", time.value) });
+    const keep = h("input", { type: "number", min: 1, max: 90, required: true, value: String(settings.keep), "aria-label": "Copie per tipo", onchange: () => keep.reportValidity() && save("keep", keep.valueAsNumber) });
+    const releaseDays = h("input", { type: "number", min: 1, max: 90, required: true, value: String(settings.releaseDays), "aria-label": "Giorni dei backup di rilascio", onchange: () => releaseDays.reportValidity() && save("releaseDays", releaseDays.valueAsNumber) });
+    const days = h("input", { type: "number", min: 1, max: 90, required: true, value: String(settings.sampleDays), "aria-label": "Giorni di storico", onchange: () => days.reportValidity() && save("sampleDays", days.valueAsNumber) });
+    const allTurns = h("input", { type: "checkbox", role: "switch", "aria-label": "Conserva tutti i turni", checked: settings.turns === 0, onchange: () => save("turns", allTurns.checked ? 0 : 300) });
+    const turns = h("input", { type: "number", min: 50, max: 100000, step: 1, required: true, value: String(settings.turns || 300), "aria-label": "Turni per agente", onchange: () => turns.reportValidity() && save("turns", turns.valueAsNumber) });
+    const policy = panel({ title: "Pulizia e backup", icon: "layers", hint: "Scegli quando intervenire e quali dati conservare." }, setRows(
+      setRow("Conserva tutti i turni", "Tieni lo storico completo dei turni degli agenti, con passi e strumenti. Il database cresce nel tempo.", h("label", { class: "switch" }, allTurns, h("span", { class: "rocker" }))),
+      settings.turns !== 0 && setRow("Turni per agente", "Da 50 a 100000. Oltre questo numero Cora cancella i turni più vecchi di ogni agente.", turns),
+      toggle("desktopCache", "Pulizia nei desktop", "Ogni desktop elimina ogni giorno i file di cache Go e Babel inutilizzati da oltre sette giorni e le node_modules dei progetti in ~/work che nessuno tocca da sette giorni e che hanno un lockfile, così si reinstallano con npm ci. I sorgenti restano al loro posto."),
+      toggle("automatic", "Pulizia automatica", "Esegui le operazioni selezionate a orari programmati."),
+      setRow("Ora della pulizia", timezone, time),
+      toggle("backups", "Ruota i backup", "Conserva le copie notturne verificate. Le copie di rilascio sono escluse."),
+      setRow("Copie per tipo", "Da 1 a 90 per database e Brain. Se la verifica fallisce, Cora conserva tutto.", keep),
+      toggle("leftovers", "Backup di rilascio e cartelle temporanee", "Elimina ogni notte i backup fatti prima dei rilasci più vecchi dei giorni scelti e le cartelle lasciate dai turni dei CLI interrotti. Le copie notturne restano."),
+      setRow("Giorni dei backup di rilascio", "Da 1 a 90.", releaseDays),
+      toggle("grok", "Deduplica Grok", "Su Btrfs condivide i blocchi identici mantenendo ogni eseguibile al suo posto."),
+      toggle("monitor", "Misura lo spazio ogni ora", "Usa il minuto scelto sopra per misurare host e desktop degli agenti."),
+      setRow("Giorni di storico", "Conserva una misura dello spazio per ora.", days)));
+    const task = (action, label) => {
+      const report = last[action], r = report?.result;
+      const run = preview => {
+        if (action === "backups" && !preview && !window.confirm(tr("Eliminare le copie notturne oltre la conservazione scelta, dopo la verifica?"))) return;
+        return send("/api/storage/run", "POST", { action, preview });
+      };
+      const actions = h("div", { class: "actions" },
+        action !== "monitor" && btn("Anteprima", { cls: "ghost", disabled: !!running, onclick: () => run(true) }),
+        btn(action === "monitor" ? "Misura ora" : "Esegui ora", { disabled: !!running, onclick: () => run(false) }));
+      const info = [];
+      if (running?.action === action) info.push(h("p", { role: "status" }, "In corso…"));
+      if (report) {
+        info.push(h("small", { class: "muted" }, raw(new Date(report.at).toLocaleString()), " · ", report.preview ? "Anteprima" : "Esecuzione"));
+        if (report.error) info.push(h("p", { class: "notice warn" }, raw(report.error)));
+        else if (action === "backups") info.push(tr("{count} copie verificate · {expired} oltre il limite · {size}", { count: r.validated, expired: r.expired, size: fmtBytes(r.bytes) }));
+        else if (action === "leftovers") info.push(tr("{backups} backup di rilascio · {runs} cartelle temporanee · {size}", { backups: r.backups.entries, runs: r.runs.entries, size: fmtBytes(r.backups.bytes + r.runs.bytes) }));
+        else if (action === "grok") info.push(r.supported ? tr("{count} copie identiche", { count: r.copies }) : tr("Deduplicazione disponibile sui volumi Btrfs con eseguibili Grok."));
+        else {
+          info.push(tr("{size} disponibili · {count} desktop misurati", { size: fmtBytes(r.available), count: Object.keys(r.scopes).length - 1 }));
+          if (r.warning) info.push(h("p", { class: "notice warn" }, raw(r.warning)));
+          const labels = { logs: "Log", backups: "Backup", cache: "Cache", work: "Directory di lavoro", traces: "Tracce", other: "Altro" };
+          for (const change of r.growth) info.push(h("small", {}, raw(change.scope + " · " + tr(labels[change.category]) + " +" + fmtBytes(change.delta))));
+          const breakdown = h("div", { class: "stack-sm" });
+          const show = sample => breakdown.replaceChildren(
+            ...Object.entries(sample.scopes).map(([name, stats]) => h("div", { class: "stack-sm" }, h("b", {}, raw(name)),
+              h("small", {}, raw(Object.entries(stats.bytes).map(([key, value]) => tr(labels[key]) + " " + fmtBytes(value)).join(" · "))),
+              stats.unreadable_count ? h("small", {}, tr("{count} directory inaccessibili", { count: stats.unreadable_count })) : null)),
+            ...sample.unavailable.map(name => h("p", {}, raw(name), " · ", "Non disponibile")));
+          show(r);
+          const history = h("select", { "aria-label": "Ora della misura" }, [...hours].reverse().map(hour =>
+            h("option", { value: hour }, raw(new Date(hour + ":00:00Z").toLocaleString()))));
+          history.addEventListener("change", async () => {
+            history.disabled = true;
+            try { show(await api("/api/storage/sample?hour=" + encodeURIComponent(history.value))); }
+            catch (error) { breakdown.replaceChildren(h("p", { class: "notice warn" }, raw(error.message))); }
+            finally { history.disabled = false; }
+          });
+          info.push(h("details", {}, h("summary", {}, "Dettaglio per host e desktop"), hours.length > 1 && history, breakdown));
+        }
+      }
+      return setRow(label, "", h("div", { class: "stack-sm" }, actions, ...info), { stack: true });
+    };
+    root.replaceChildren(policy, panel({ title: "Operazioni manuali", icon: "sliders", hint: "Avvia una singola operazione e controlla il risultato." },
+      setRows(task("backups", "Backup notturni"), task("leftovers", "Backup di rilascio e cartelle temporanee"), task("grok", "Eseguibili Grok"), task("monitor", "Spazio disco"))));
+    if (running) poll = setTimeout(() => { if (active()) load(); }, 1000);
+  }
+  root.load = load;
+  return root;
+}
+
+function sharedMeetSettings() {
+  const body = h("div", { class: "stack" });
+  const status = h("p", { role: "status", class: "muted", "aria-live": "polite" });
+  const pane = panel({ icon: "mic", title: "Google Meet" }, body, status);
+  const endpoint = "/api/settings/google-meet";
+  let rollCall = 0;
+
+  // Each agent with Meet switched on is read again from the server, one after the other, and its row says what was found.
+  function roster(seated, others, account) {
+    const progress = h("p", { class: "meet-roll-status", role: "status", "aria-live": "polite" });
+    const rows = seated.map((item) => {
+      const agent = S.data.agents.find((entry) => entry.id === item.id) || item;
+      const led = h("span", { class: "led", "aria-hidden": "true" });
+      const state = h("small", {}, "In attesa del controllo");
+      const row = h("li", { class: "meet-roll-row" }, led, avatar(agent, "sm"),
+        h("div", { class: "meet-roll-who" }, h("a", { href: `#/agent/${item.id}/impostazioni/meet` }, raw(item.name)), state),
+        item.alias ? codeLine(item.alias) : h("small", { class: "meet-roll-missing muted" }, "Collega l’account per vedere il suo indirizzo."));
+      return { item, row, led, state };
+    });
+    const again = btn("Ricontrolla", { cls: "sm ghost", icon: "refresh", onclick: () => void run() });
+    async function run() {
+      const token = ++rollCall;
+      again.disabled = true;
+      let ready = 0;
+      for (const entry of rows) { entry.led.className = "led"; entry.state.textContent = tr("In attesa del controllo"); }
+      for (const [index, entry] of rows.entries()) {
+        if (token !== rollCall) return;
+        entry.row.classList.add("checking");
+        entry.led.className = "led warn";
+        entry.state.textContent = tr("Controllo in corso…");
+        progress.textContent = tr("Controllo {name}: {n} di {total}", { name: entry.item.name, n: index + 1, total: rows.length });
+        try {
+          // Each row stays lit long enough for the eye to follow the roll call.
+          const [view] = await Promise.all([api(`/api/agents/${entry.item.id}/meet`), new Promise((done) => setTimeout(done, 450))]);
+          const [cls, text] = !view.onAir ? ["err", "Agente spento: accendilo per portarlo in riunione."]
+            : !view.desktop ? ["err", "Computer spento: accendi «Usa il suo computer» nel Cervello."]
+            : !view.account ? ["warn", "Manca l’account condiviso."]
+            : view.active ? ["on", "In riunione adesso."] : ["on", "Pronto per le riunioni."];
+          if (token !== rollCall) return;
+          entry.led.className = `led ${cls}`;
+          entry.state.textContent = tr(text);
+          if (cls === "on") ready++;
+        } catch (error) {
+          if (token !== rollCall) return;
+          entry.led.className = "led err";
+          entry.state.textContent = error.message;
+        }
+        entry.row.classList.remove("checking");
+      }
+      progress.textContent = tr("Controllo finito: {ready} di {total} pronti.", { ready, total: rows.length });
+      again.disabled = false;
+    }
+    const pageHint = "Si attiva dalla pagina dell’agente, in Impostazioni → Google Meet.";
+    const box = h("section", { class: "meet-roll-box", "aria-label": tr("Agenti con Google Meet") },
+      h("div", { class: "meet-roll-head" }, h("b", {}, "Agenti con Google Meet"), rows.length ? again : null),
+      rows.length ? [progress, h("ul", { class: "meet-roll" }, rows.map((entry) => entry.row))]
+        : h("p", { class: "muted" }, "Nessun agente ha ancora Google Meet attivo. ", pageHint),
+      rows.length && others.length ? h("p", { class: "muted small" }, "Senza Google Meet: ",
+        others.flatMap((item, index) => [index ? ", " : "", h("a", { href: `#/agent/${item.id}/impostazioni/meet` }, raw(item.name))]), ". ", pageHint) : null);
+    if (rows.length) queueMicrotask(() => void run());
+    return box;
+  }
+
+  // Invitations: whether the shared calendar is read, where their transcripts go, the last check and what it found.
+  function calendarRows(calendar, reconnect) {
+    if (!calendar?.on) {
+      return setRows(setRow("Ingresso da invito", "Spento: l’account è collegato senza il calendario. Ricollegalo e consenti a Google la lettura degli eventi: l’agente invitato entrerà da solo.",
+        btn("Ricollega con il calendario", { cls: "sm primary", onclick: reconnect })));
+    }
+    const checked = calendar.error ? h("small", { class: "meet-cal-error" }, calendar.error)
+      : h("small", {}, calendar.checkedAt ? tr("Ultimo controllo alle {time}.", { time: fmtTime(calendar.checkedAt) }) : tr("Primo controllo entro un minuto."));
+    const auto = setRow("Ingresso da invito", "Attivo: Cora legge il calendario ogni minuto. Quando un evento con link Meet invita l’indirizzo di un agente, l’agente entra da solo all’ora d’inizio.", h("span", { class: `meet-cal-state ${calendar.error ? "err" : "on"}` }, h("span", { class: "led", "aria-hidden": "true" }), tr(calendar.error ? "Errore" : "Attivo")));
+    auto.querySelector(".set-text").append(checked);
+    const folderRow = calendar.folders.length
+      ? setRow("Trascrizioni degli inviti", "La cartella in cui l’agente salva la trascrizione delle riunioni a cui entra da invito.", h("select", { "aria-label": tr("Trascrizioni degli inviti"), onchange: async (event) => {
+        try { await api(endpoint, { method: "PUT", body: { folder: event.target.value } }); flashSaved(folderRow); } catch (error) { toast(error.message, true); }
+      } }, calendar.folders.map((item) => h("option", { value: item.path, selected: item.path === calendar.folder }, raw(item.path)))))
+      : setRow("Trascrizioni degli inviti", "Nessuna cartella meetings/: creane una in Artefatti, per esempio meetings/team, altrimenti l’agente non entra.", btn("Apri Artefatti", { cls: "sm", href: "#/artefatti" }));
+    const rows = setRows(auto, folderRow);
+    if (calendar.invitations.length) {
+      rows.append(h("div", { class: "meet-cal-list" }, h("b", {}, "Inviti trovati"),
+        h("ul", {}, calendar.invitations.map((item) => h("li", {},
+          h("span", { class: "meet-cal-when" }, fmtTime(item.start, true)),
+          h("span", {}, h("b", {}, raw(item.agent)), " · ", raw(item.title || item.link)),
+          item.by ? h("small", {}, tr("da {name}", { name: item.by })) : null)))));
+    }
+    return rows;
+  }
+
+  function howTo(account, calendar) {
+    return h("section", { class: "meet-howto", "aria-label": tr("Come invitare un agente") },
+      h("b", {}, "Come invitare un agente"),
+      h("ol", {},
+        calendar?.on ? h("li", {}, tr("Una volta sola: nel Google Calendar di {email}, in Impostazioni → Generali → Impostazioni evento, metti «Aggiungi inviti al mio calendario» su «Da tutti». Altrimenti gli inviti di chi Google non conosce restano nella posta.", { email: account.email })) : null,
+        h("li", {}, tr("Copia il suo indirizzo e aggiungilo agli invitati dell’evento in Google Calendar insieme a {email}: Google mette l’evento nel calendario condiviso solo se tra gli invitati c’è anche {email}.", { email: account.email })),
+        h("li", {}, calendar?.on ? "All’ora d’inizio l’agente entra da solo e ti scrive nella sua chat. Puoi sempre mandarlo anche a mano: link di Meet in chat, oppure «Entra in riunione» nella sua pagina Google Meet."
+          : "Quando la riunione comincia, manda all’agente in chat il link di Meet e chiedigli di entrare, oppure usa «Entra in riunione» nella sua pagina Google Meet."),
+        h("li", {}, tr("In riunione compare con il nome dell’account condiviso ({name}). Se la riunione non ammette chi arriva da fuori, fallo entrare dalla sala d’attesa.", { name: account.name || account.email }))));
+  }
+
+  function browserCheck() {
+    const note = h("small", {}, "Verifica la sessione Google usata da tutti gli agenti.");
+    const check = btn("Verifica browser Meet", { cls: "sm", onclick: async () => {
+      check.disabled = true;
+      const started = Date.now();
+      const tick = () => { note.textContent = tr("Avvio il browser condiviso e controllo l’account Google… {s} s", { s: Math.round((Date.now() - started) / 1000) }); };
+      tick();
+      const timer = setInterval(tick, 1000);
+      try {
+        const result = await api(endpoint + "/browser", { method: "POST" });
+        note.textContent = tr(result.ready ? "Il browser usa l’account condiviso." : "Il browser non ha ancora la sessione Google: accedi una volta con l’account condiviso.");
+        status.replaceChildren(result.ready ? "" : btn("Accedi nel browser condiviso", { href: result.viewer, target: "_blank", cls: "primary" }));
+      } catch (error) { note.textContent = error.message; }
+      finally { clearInterval(timer); check.disabled = false; }
+    } });
+    const row = setRow("Browser delle riunioni", null, check);
+    row.querySelector(".set-text").append(note);
+    return setRows(row);
+  }
+
+  async function request(method = "GET") {
+    body.inert = true;
+    status.textContent = tr("Caricamento…");
+    try {
+      const data = await api(endpoint, { method });
+      if (method === "POST") { location.assign(data.url); return; }
+      const account = data.account;
+      const actions = h("div", { class: "actions" },
+        btn(account ? "Cambia account Google" : "Collega account Google", { cls: "sm primary", onclick: () => request("POST") }));
+      if (account) actions.append(btn("Scollega account", { cls: "sm ghost", onclick: () => request("DELETE") }));
+      const agents = data.agents || [];
+      body.replaceChildren(setRows(setRow("Account condiviso", account ? raw([account.name, account.email].filter(Boolean).join(" · ")) : "Scegli il Gmail da usare per le riunioni.", actions)));
+      if (account) body.append(calendarRows(data.calendar, () => request("POST")), browserCheck());
+      body.append(roster(agents.filter((item) => item.enabled), agents.filter((item) => !item.enabled), account));
+      if (account) body.append(howTo(account, data.calendar));
+      status.textContent = "";
+    } catch (error) { status.replaceChildren(error.message, " ", btn("Riprova", { onclick: () => request() })); }
+    finally { body.inert = false; }
+  }
+  pane.load = () => request();
+  return pane;
+}
+
+function serverUpdatesPane() {
+  const pane = h("div", { class: "stack" }, skeleton("rows", 3));
+  const path = "/api/server-updates";
+  const modes = { manual: "Manuale", notify: "Avvisami", automatic: "Automatico" };
+  let data;
+  let timeout;
+  let busy = false;
+  let awaitingRestart = false;
+  let observed = "";
+  const notice = h("p", { class: "notice server-update-status", role: "status", hidden: true });
+
+  const message = (text, warn = false) => {
+    notice.hidden = !text;
+    notice.classList.toggle("warn", warn);
+    notice.replaceChildren(icon(warn ? "alert" : "clock"), h("span", {}, text));
+  };
+  const display = (next) => {
+    const changed = data && (next.current.build !== data.current.build || next.current.commit !== data.current.commit);
+    data = next;
+    if (awaitingRestart && changed) {
+      location.reload();
+      return;
+    }
+    const fingerprint = JSON.stringify([data, busy]);
+    if (observed === fingerprint) return;
+    observed = fingerprint;
+    draw();
+  };
+  const poll = async () => {
+    clearTimeout(timeout);
+    if (!pane.isConnected) return;
+    try {
+      display(await api(path));
+    } catch (error) {
+      if (!data?.pending && !awaitingRestart) {
+        message(raw(error.message), true);
+        if (!data) pane.replaceChildren(panel({ icon: "download", title: "Aggiornamenti" }, notice));
+      }
+    } finally {
+      if (pane.isConnected && !pane.closest("[hidden]")) timeout = setTimeout(poll, data?.pending || awaitingRestart ? 2000 : 15000);
+    }
+  };
+  const submit = async (method, body) => {
+    if (busy) return;
+    busy = true;
+    draw();
+    try {
+      display(await api(path, { method, body }));
+      if (body.action === "install") awaitingRestart = true;
+    } catch (error) {
+      busy = false;
+      draw();
+      message(raw(error.message), true);
+    } finally {
+      busy = false;
+      draw();
+      clearTimeout(timeout);
+      timeout = setTimeout(poll, 1800);
+    }
+  };
+  function draw() {
+    if (!data) return;
+    const { current, latest, enabled, mode, pending, result, checkFailed } = data;
+    const hint = {
+      manual: "Verifichi e installi quando vuoi.",
+      notify: "Cora ti avvisa qui. L’installazione parte quando premi Aggiorna ora.",
+      automatic: "Cora installa gli aggiornamenti tra le 03:00 e le 04:00 ({timezone}).",
+    };
+    const modeControl = !mode ? null : h("select", { "aria-label": tr("Modalità di aggiornamento"), disabled: busy || Boolean(pending), onchange: (event) => submit("PUT", { mode: event.target.value }) },
+      Object.entries(modes).map(([key, label]) => h("option", { value: key, selected: key === mode }, label)));
+    const check = btn("Verifica aggiornamenti", { cls: "sm ghost", disabled: !enabled || busy || Boolean(pending), onclick: () => submit("POST", { action: "check" }) });
+    const install = data.available && latest ? btn("Aggiorna ora", {
+      icon: "download", cls: "sm primary", disabled: !enabled || busy || Boolean(pending),
+      onclick: () => submit("POST", { action: "install", version: latest.version, commit: latest.commit }),
+    }) : null;
+    const outcome = result && {
+      installed: tr("Installata la versione {version}.", { version: result.version }),
+      "rolled-back": tr("La versione {version} non si è avviata. Ripristinata la {restored}.", { version: result.version, restored: result.restored }),
+      failed: tr("Installazione della versione {version} non riuscita.", { version: result.version }),
+      "release-changed": tr("La release è cambiata. Controlla la nuova versione prima di installarla."),
+    }[result.outcome];
+
+    if (pending === "install") message(tr("Aggiornamento in corso. Cora si riavvia durante l’installazione."));
+    else if (pending === "check") message(tr("Verifica degli aggiornamenti in corso…"));
+    else if (outcome) message(outcome, result.outcome !== "installed");
+    else if (checkFailed) message(tr("Cora non riesce a leggere le release. Riprova con Verifica aggiornamenti."), true);
+    else message("");
+    if (!pending) awaitingRestart = false;
+
+    const release = latest
+      ? h("div", { class: "stack" },
+        setRow(data.available ? "Aggiornamento disponibile" : "Ultima release", raw("v" + latest.version), install),
+        h("details", { class: "server-release-notes", open: Boolean(pane.querySelector(".server-release-notes")?.open) },
+          h("summary", {}, "Note di rilascio"),
+          h("div", { class: "md" }, markdown(latest.notes || "")),
+          h("a", { href: latest.url, target: "_blank", rel: "noopener noreferrer" }, "Apri la release su GitHub")))
+      : setRow(data.checkedAt && !checkFailed ? "Nessun aggiornamento disponibile" : "Verifica delle release", null, null);
+    pane.replaceChildren(
+      panel({ icon: "monitor", title: "Versione server" },
+        setRows(setRow("Versione in uso", null, h("strong", {}, raw("v" + current.version))),
+          setRow("Build del pannello", null, h("code", {}, raw(current.build))),
+          setRow("Commit", null, current.commit ? h("code", { title: current.commit }, raw(current.commit.slice(0, 12))) : h("span", {}, "Commit non registrato")))),
+      panel({ icon: "download", title: "Aggiornamenti", actions: enabled ? check : null },
+        setRows(mode ? setRow("Modalità di aggiornamento", tr(hint[mode], { timezone: data.timezone || "" }), modeControl) : null,
+          !enabled ? setRow("Aggiornamenti dal pannello", "L’installazione degli aggiornamenti si gestisce da questo host.", null) : null,
+          release),
+        notice));
+  }
+  pane.load = poll;
+  return pane;
 }
 
 function renderSettings() {
@@ -9443,15 +12538,18 @@ function renderSettings() {
   const back = () => btn("Impostazioni", { icon: "back", cls: "sm ghost rail-back", onclick: () => show("") });
   const page = (id, ...content) => {
     const root = h("div", { class: "stack" }, back(), content);
-    const unchanged = ["regia", "modelli", "harness", "connettori", "mcp", "email", "server", "spazio", "cifratura", "accesso", "ssh", "controlli", "preferenze", ...ACCOUNT_HARNESSES].includes(id);
+    const unchanged = ["regia", "modelli", "harness", "connettori", "google-meet", "mcp", "app", "email", "server", "spazio", "cifratura", "accesso", "ssh", "controlli", "preferenze", "aspetto", "pulizia", "aggiornamenti", ...ACCOUNT_HARNESSES].includes(id);
     const configured = ["discord", "telegram", "slack"].includes(id) ? transportInfo(id).state !== "missing-token" || S.data.agents.some((agent) => id === "discord" ? agent.bot?.user : id === "telegram" ? agent.telegramBot?.user : agent.slackBot?.user)
       : true;
     pages.set(id, unchanged ? root : settingsDisclosures(root, id, expanded, configured));
   };
 
+  const sharedMeet = sharedMeetSettings();
+  page("google-meet", sharedMeet);
   page("email", emailChannelPane());
   page("connettori", connectorsPane());
   page("mcp", panelMcpPane());
+  page("app", macAppPane());
 
   /* ---------- Canali ---------- */
   const listenRow = (kind) => platformControls(kind);
@@ -9468,10 +12566,11 @@ function renderSettings() {
     return badge(raw(line), led === "on" ? "on" : led === "err" ? "err" : led === "busy" ? "warn" : "", led === "on" ? "radio" : led === "err" ? "alert" : TRANSPORTS[kind].icon);
   };
 
-  const discord = S.data.discord;
-  const guilds = discord.guilds;
+  const discord = S.data.discord || { state: "missing-token" };
+  const guilds = S.data.guilds || [];
   const listening = S.data.agents.find((agent) => agent.bot?.user && agent.bot.user.id === discord.user?.id);
   let guildRow;
+  const discordOwners = manage ? discordOwnersRow() : null;
   page("discord",
     panel({ icon: "hash", title: "Discord", hint: "Un bot ascolta i server accesi; ogni agente scrive col suo.", actions: channelBadge("discord") },
       setRows(listenRow("discord"),
@@ -9485,7 +12584,7 @@ function renderSettings() {
       setRows(
         guildRow = setRow("Server", guilds.length ? "Gli altri server vengono ignorati." : "Discord non è collegato adesso: i server compaiono quando lo è.",
           guilds.length ? switchList(guilds.map((guild) => ({ id: guild.id, name: guild.name, sub: guild.id, mono: true })), settings.guildIds, "guildIds", () => guildRow) : null, { stack: true }),
-        ownersRow("ownerIds", "ID utente Discord, separati da virgole. Solo loro possono far usare il computer agli agenti; vuoto = tutti."))));
+        discordOwners)));
 
   const telegram = S.data.telegram;
   let chatRow;
@@ -9601,7 +12700,7 @@ function renderSettings() {
           : provider === "pi" ? h("p", { class: "muted" }, "Pi entra nel tuo abbonamento Claude o ChatGPT. Con le chiavi DeepSeek e Ollama Cloud, e con l'abbonamento Kimi, Pi non ha bisogno di un account qui.")
           : h("div", { class: "set-section" }, h("span", { class: "label" }, "Su questo server"), residentSlots.get(provider)),
         h("div", { class: "set-section" }, h("span", { class: "label" }, managedOnly(provider) ? "Account" : "Altri account"),
-          h("p", { class: "muted" }, "Collegane quanti vuoi, dal browser: nel Cervello di ogni agente scegli quale usa."),
+          h("p", { class: "muted" }, KEY_ACCOUNTS[provider] ? "Collegane quanti vuoi, dal browser o con una chiave API: nel Cervello di ogni agente scegli quale usa." : "Collegane quanti vuoi, dal browser: nel Cervello di ogni agente scegli quale usa."),
           subscriptionAccounts(provider, { onChange: drawAccountStatus }))));
   }
   // doc runs on this machine or it does not: the page says which, and proves it on demand.
@@ -9639,7 +12738,7 @@ function renderSettings() {
       const result = await guard(api(`/api/providers/${provider}/key`, { method: "PUT", body: { key: value } }), "Chiave salvata");
       if (result) {
         if (provider === "deepseek") S.data.providers.deepseek = Boolean(S.data.providers.deepseekInstalled);
-        else if (provider !== "typesafe" && provider !== "soniox") S.data.providers[provider] = true;
+        else if (provider !== "typesafe" && provider !== "soniox" && provider !== "martllm" && provider !== "mistral") S.data.providers[provider] = true;
         S.data.keys = { ...S.data.keys, [provider]: true };
         S.data.keyHints = { ...S.data.keyHints, [provider]: result.keyHint || "" };
         hint.textContent = result.keyHint || "";
@@ -9658,6 +12757,8 @@ function renderSettings() {
     const about = provider === "typesafe" ? docStatus()
       : provider === "soniox" ? h("p", {}, "Gli agenti ascoltano i messaggi vocali e rispondono con una voce loro. La voce si sceglie in Impostazioni → Voce dell'agente.")
         : provider === "deepseek" ? h("p", {}, S.data.providers?.deepseekInstalled ? "La usa DeepSeek Harness, per gli agenti che scelgono quell'harness nel loro Cervello." : "La usa DeepSeek Harness, che su questa macchina non è ancora installato.")
+        : provider === "martllm" ? h("p", {}, "La usa Hermes per i modelli del marketplace MartLLM, per gli agenti che la scelgono nel loro Cervello. Ognuno può usare anche una chiave sua.")
+          : provider === "mistral" ? h("p", {}, "La usa Hermes per i modelli dell'API Mistral, quando un agente non sceglie una chiave sua. Mistral Vibe usa invece gli account Mistral in Impostazioni → Mistral.")
           : provider !== "ollama" ? h("p", {}, "La chiave vale per tutti gli agenti di questa istanza.")
             : h("div", { class: "stack-sm" },
               h("p", {}, "Serve solo per i modelli di Ollama Cloud. L'Ollama di questa macchina non ne ha bisogno."),
@@ -9688,7 +12789,7 @@ function renderSettings() {
   const unlimitedInput = unlimited.querySelector("input");
   unlimitedInput.setAttribute("aria-label", tr("∞ Nessun avviso"));
   unlimited.title = tr("∞ Nessun avviso");
-  const idleRow = setRow("Avviso di inattività", "Minuti senza messaggi prima di chiedere se restare in ascolto. Minimo 5; ∞ toglie l’avviso e mantiene l’ascolto.",
+  const idleRow = setRow("Avviso di inattività", "Minuti senza messaggi prima di chiedere se restare in ascolto. Minimo 5; ∞ toglie l’avviso.",
     h("div", { class: "inactivity-control" }, idleInput, unlimited));
   const syncIdle = () => {
     const value = S.data.settings.conversationIdleMinutes;
@@ -9715,6 +12816,39 @@ function renderSettings() {
     saveIdle(value);
   });
   unlimitedInput.addEventListener("change", () => saveIdle(unlimitedInput.checked ? null : idleMinutes));
+  let releaseHours = settings.conversationReleaseHours ?? 24;
+  const releaseInput = h("input", { type: "number", class: "num", min: 1, step: 1, value: releaseHours, inputmode: "numeric", "aria-label": tr("Ore senza messaggi") });
+  const endless = switchInput("conversationReleaseUnlimited", "∞", settings.conversationReleaseHours === null);
+  const endlessInput = endless.querySelector("input");
+  endlessInput.setAttribute("aria-label", tr("∞ Ascolto senza scadenza"));
+  endless.title = tr("∞ Ascolto senza scadenza");
+  const releaseRow = setRow("Fine dell’ascolto", "Ore senza messaggi dopo cui gli agenti smettono di ascoltare e la conversazione passa nello Storico. Chiamandoli tornano in ascolto. ∞ li tiene in ascolto finché non li congedi.",
+    h("div", { class: "inactivity-control" }, releaseInput, endless));
+  const syncRelease = () => {
+    const value = S.data.settings.conversationReleaseHours;
+    if (value !== null && value !== undefined) releaseHours = value;
+    releaseInput.value = releaseHours;
+    releaseInput.disabled = value === null;
+    endlessInput.checked = value === null;
+  };
+  const saveRelease = async (value) => {
+    releaseInput.disabled = true;
+    endlessInput.disabled = true;
+    await saveSettings({ conversationReleaseHours: value }, releaseRow);
+    syncRelease();
+    endlessInput.disabled = false;
+  };
+  syncRelease();
+  releaseInput.addEventListener("change", () => {
+    const value = Number(releaseInput.value);
+    if (!Number.isSafeInteger(value) || value < 1 || value > Math.floor(Number.MAX_SAFE_INTEGER / 3600000)) {
+      toast("Inserisci un numero intero di ore, almeno 1, oppure scegli ∞ Ascolto senza scadenza.", true);
+      syncRelease();
+      return;
+    }
+    saveRelease(value);
+  });
+  endlessInput.addEventListener("change", () => saveRelease(endlessInput.checked ? null : releaseHours));
   const goal = switchInput("goalMode", "", settings.goalMode);
   const goalRow = setRow("Obiettivi", "Ogni compito riceve un obiettivo, cioè cosa deve essere vero perché sia finito, e un altro modello controlla che lo sia davvero. Nel Ragionamento i turni si raggruppano per obiettivo.", goal);
   goal.querySelector("input").addEventListener("change", async (event) => {
@@ -9746,39 +12880,10 @@ function renderSettings() {
         drawAccount(value);
       }
     });
-    const backupsRow = setRow("Modelli di riserva", "Se il decisore non risponde, prova queste riserve in ordine. Modelli e account sono indipendenti dal bibliotecario. Un agente il cui account non risponde prova prima le riserve del bibliotecario, poi queste.", null, { stack: true });
-    const backupsBox = h("div", { class: "brain-backups" });
-    backupsRow.append(h("div", { class: "set-control" }, backupsBox));
-    const drawBackups = () => {
-      const backups = (S.data.settings.decisionBackups || []).map((entry) => ({ ...entry }));
-      const save = (next) => saveSettings({ decisionBackups: next }, backupsRow).then(drawBackups);
-      const rows = backups.map((entry, index) => {
-        const picker = modelPicker(`decisionBackup${index}`, entry.model, {});
-        picker.querySelector("select").setAttribute("aria-label", tr("Riserva del decisore {number}", { number: index + 1 }));
-        picker.querySelector("input").setAttribute("aria-label", tr("ID della riserva {number}", { number: index + 1 }));
-        const slot = h("div", { class: "brain-account" });
-        const drawSlot = (modelId) => {
-          const select = brainAccountSelect(modelId, entry, "Account della riserva");
-          slot.replaceChildren(...(select ? [select] : []));
-          select?.addEventListener("change", () => save(backups.map((item, at) => at === index ? { ...item, ...brainAccountChange(modelId, select.value, true) } : item)));
-        };
-        drawSlot(entry.model);
-        picker.addEventListener("change", () => {
-          const value = pickedOf(picker);
-          if (value && value !== entry.model) save(backups.map((item, at) => at === index ? { model: value, subscriptionId: "", credentialId: "" } : item));
-        });
-        return h("div", { class: "brain-backup" },
-          h("span", { class: "brain-backup-n", "aria-hidden": "true" }, String(index + 1)),
-          h("div", { class: "grow stack-sm" }, picker, slot),
-          btn("", { icon: "trash", cls: "ghost", title: tr("Togli questa riserva"), onclick: () => save(backups.filter((_, at) => at !== index)) }));
-      });
-      const add = backups.length < 3 ? btn("Aggiungi riserva", { icon: "plus", cls: backups.length ? "ghost" : "", onclick: () => {
-        const fallback = (S.data.models || []).find((item) => item.usable !== false && item.id !== S.data.settings.decisionModel)?.id || "ollama/gpt-oss:20b";
-        if (fallback) save([...backups, { model: fallback, subscriptionId: "", credentialId: "" }]);
-      } }) : null;
-      backupsBox.replaceChildren(...rows, ...(rows.length ? [] : [h("p", { class: "muted" }, tr("Nessuna riserva: resta disponibile lo sgancio esplicito dell’agente."))]), ...(add ? [add] : []));
-    };
-    drawBackups();
+    const backupsRow = setRow("Modelli di riserva", "Se il decisore non risponde, prova queste riserve in ordine. Modelli e account sono indipendenti dal bibliotecario. Un agente il cui account non risponde prova prima le riserve del bibliotecario, poi queste. Trascina la maniglia per cambiare l'ordine.", null, { stack: true });
+    backupsRow.append(h("div", { class: "set-control" }, modelBackups({ key: "decisionBackups", name: "decisionBackup", row: backupsRow, label: "Riserva del decisore {number}",
+      empty: "Nessuna riserva: resta disponibile lo sgancio esplicito dell’agente.",
+      first: () => (S.data.models || []).find((item) => item.usable !== false && item.id !== S.data.settings.decisionModel)?.id || "ollama/gpt-oss:20b" })));
     return panel({ icon: "chip", title: "Decisore", hint: "Scelte brevi sulla conversazione, con una configurazione propria." }, setRows(modelRow, backupsRow));
   };
   page("regia", panel({ icon: "sliders", title: "Regia", hint: "I turni degli agenti e la continuità delle conversazioni." },
@@ -9786,7 +12891,7 @@ function renderSettings() {
       setRow("Scambi tra agenti", "Continuano finché il lavoro avanza. Il Decisore ferma le ripetizioni senza progressi.", h("span", { class: "badge" }, tr("Senza tetto fisso"))),
       numberRow("maxRepliesPerRound", "Risposte per giro", "Quanti agenti parlano insieme.", 1, 6),
       numberRow("historySize", "Messaggi di contesto", "Quanta chat rileggono prima di rispondere.", 5, 100),
-      idleRow, goalRow)), decisionPanel());
+      idleRow, releaseRow, goalRow)), decisionPanel());
 
   const model = modelPicker("defaultModel", settings.defaultModel, { allowDefault: false });
   const modelNote = () => {
@@ -9830,16 +12935,22 @@ function renderSettings() {
   page("cifratura", h("div", { class: "stack" }, encryptedSetting(encryptedUI()), encryptedPasskeySettings(encryptedUI())));
   page("controlli", docChecksPane());
   page("preferenze", languagePanel(), notificationsPanel());
+  page("aspetto", appearancePane());
+  const storage = S.data.currentUser?.role === "owner" ? storagePane() : null;
+  if (storage) page("pulizia", storage);
+  const serverUpdates = S.data.currentUser?.role === "owner" ? serverUpdatesPane() : null;
+  if (serverUpdates) page("aggiornamenti", serverUpdates);
 
   /* ---------- the list ---------- */
   const doc = S.data.doc || {};
   const keyCount = settings.sshKeys.length;
   entries = [
-    { id: "contesto", group: "Contesto", label: "Contesto degli agenti", mark: "book", href: "#/contesto", state: () => [null, tr("istruzioni e file che tutti leggono")] },
-    ...["discord", "telegram", "slack"].map((kind) => ({ id: kind, group: "Canali", label: TRANSPORTS[kind].label, mark: TRANSPORTS[kind].icon, state: () => channelState(kind) })),
+    ...["discord", "telegram", "slack"].map((kind) => ({ id: kind, group: "Canali", label: TRANSPORTS[kind].label, mark: TRANSPORTS[kind].brand, state: () => channelState(kind) })),
+    { id: "google-meet", group: "Canali", label: "Google Meet", mark: "mic", state: () => [null, tr("Account condiviso")] },
     { id: "email", group: "Canali", label: "E-mail", mark: "mail", state: () => [null, tr("Ricezione e regole")] },
     { id: "connettori", group: "Connettori", label: "Connettori", mark: "link", state: () => [null, tr("Google e account esterni")] },
     { id: "mcp", group: "Connettori", label: "Agenti esterni (MCP)", mark: "terminal", state: () => [null, tr("Configura Cora da un altro agente")] },
+    { id: "app", group: "Connettori", label: "App Cora", mark: "phone", state: () => [null, tr("Agenti e quote su Mac e iPhone")] },
     { id: "server", group: "Intelligenza", label: "Account del server", mark: "monitor", state: () => [null, settings.useResidentSubscriptions ? tr("in uso per chi non sceglie") : tr("non usati")] },
     ...providers.map((provider) => ({ id: provider, group: "Intelligenza", label: SUBSCRIPTION_NAMES[provider], mark: SUBSCRIPTION_ICONS[provider], state: () => providerState(provider) })),
     { id: "harness", group: "Intelligenza", label: "Harness", mark: "terminal", state: harnessState },
@@ -9858,6 +12969,10 @@ function renderSettings() {
     } }] : []),
     { id: "cifratura", group: "Generale", label: "Spazio cifrato", mark: "lock", state: () => [null, tr("Passkeys e cartelle cifrate")] },
     { id: "controlli", group: "Generale", label: "Controlli di doc", mark: "shield", state: () => [doc.installed ? "on" : "off", doc.installed ? tr("doc attivo") : tr("doc non installato")] },
+    ...(serverUpdates ? [{ id: "aggiornamenti", group: "Generale", label: "Aggiornamenti", mark: "download", state: () => S.data.access?.serverUpdateAvailable
+      ? ["warn", tr("Aggiornamento disponibile")] : [null, tr("Versione server e release")] }] : []),
+    ...(storage ? [{ id: "pulizia", group: "Generale", label: "Pulizia e backup", mark: "layers", state: () => [null, tr("Conservazione e spazio disco")] }] : []),
+    { id: "aspetto", group: "Generale", label: "Aspetto", mark: "palette", state: () => [null, tr(S.data.appearance?.theme === "custom" ? "Personalizzata" : THEMES.find(([id]) => id === (S.data.appearance?.theme || "cora"))?.[1] || "Cora")] },
     { id: "preferenze", group: "Generale", label: "Lingua e notifiche", mark: "globe", state: () => [null, LANGS[LANG]] },
   ];
   function drawNav() {
@@ -9889,14 +13004,19 @@ function renderSettings() {
     root.classList.toggle("open", Boolean(current));
     drawNav();
     if (updateRoute) history.replaceState(null, "", current ? `#/settings/${current}` : "#/settings");
+    if (current === "pulizia") storage.load();
+    if (current === "aggiornamenti") requestAnimationFrame(serverUpdates.load);
+    if (current === "google-meet") sharedMeet.load();
     if (updateRoute && current === "connettori") pages.get(current).querySelector(".connectors-pane")?.openCatalog?.();
+    if ((current || fallback()) === "discord") discordOwners?.loadPeople();
   }
   // The addresses before the list: a tab, or Collegamenti and one of its entries.
   const [, first = "", second = ""] = route();
   const legacy = { collegamenti: second && second !== "panoramica" ? second : "server", canali: S.data.transport, agenti: "regia" };
   drawResidents();
   const requested = legacy[first] || first;
-  const keyRoute = CONNECTION_KEYS.some(([provider]) => provider === requested);
+  // Mistral is both an account page and an API key: its own address opens the account.
+  const keyRoute = CONNECTION_KEYS.some(([provider]) => provider === requested) && !providers.includes(requested);
   const retiredRoute = requested === "github";
   show(keyRoute ? "chiavi-api" : retiredRoute ? "" : requested, { updateRoute: keyRoute || retiredRoute });
   shell([pageHead("Impostazioni", "Canali, account e preferenze della tua Cora."), root], { title: "Impostazioni", mode: "rail" });
@@ -10035,7 +13155,7 @@ function threadFlow(flow) {
 
 /** The thread's name, renamed where it stands: a pencil beside it turns it into a field. */
 function threadName(thread, { link = true, heading = false, onrenamed = () => {} } = {}) {
-  const manage = (S.data?.currentUser?.role === "owner" || S.data?.access?.canManage) && thread.thread;
+  const manage = (S.data?.currentUser?.role === "owner" || S.data?.access?.canManage || thread.app) && thread.thread;
   const box = h("div", { class: `thread-title${heading ? " heading" : ""}` });
   const label = () => h(heading ? "h1" : "b", { class: /^\d{8,}$/.test(thread.name) ? "thread-id" : "" }, raw(thread.name));
   const show = () => {
@@ -10082,6 +13202,8 @@ function threadHref(id) {
 
 function threadPlace(thread) {
   const where = thread.kind === "slack" ? "Slack" : thread.kind === "web" ? tr("Pannello") : thread.kind === "telegram" ? "Telegram" : "Discord";
+  if (thread.voice) return tr("Chiamata vocale");
+  if (thread.app) return tr("In app");
   if (thread.direct) return `${where} · ${tr("privato")}`;
   if (!thread.thread) return `${where} · ${tr(thread.kind === "telegram" ? "gruppo" : "canale")}`;
   return thread.parentName ? `${where} · #${thread.parentName}` : where;
@@ -10148,7 +13270,7 @@ function threadCreator() {
   field("Canale", h("div", { class: "thread-picker" }, search, kinds, list, none)),
   field("Nome", nameInput),
   h("div", { class: "thread-create-foot" }, cancel, submit));
-  const node = panel({ icon: "plus", title: "Nuovo thread", hint: "Si apre sul canale e resta abbinato 1:1.", cls: "thread-new" }, form);
+  const node = panel({ icon: "plus", title: "Nuovo thread", hint: "Si apre sul canale e resta abbinato 1:1.", cls: "thread-new", actions: btn("In app", { icon: "chat", cls: "sm", href: "#/chat/new", title: "Un thread nel pannello, senza Discord, Slack o Telegram" }) }, form);
   const paint = () => {
     const platforms = [...new Set(parents.map((parent) => parent.kind))];
     if (!platforms.includes(kind)) kind = "";
@@ -10183,9 +13305,10 @@ function threadCreator() {
   return node;
 }
 
-const THREAD_PLATFORMS = [["", "Tutti"], ["discord", "Discord"], ["slack", "Slack"], ["telegram", "Telegram"]];
+const THREAD_PLATFORMS = [["", "Tutti"], ["web", "In app"], ["voice", "Vocali"], ["discord", "Discord"], ["slack", "Slack"], ["telegram", "Telegram"]];
 
 function threadPlatform(thread) {
+  if (thread.voice) return "voice";
   return ["slack", "telegram", "web"].includes(thread.kind) ? thread.kind : "discord";
 }
 
@@ -10247,19 +13370,20 @@ function threadCard(thread) {
   // A whole channel with agents listening stays live like a thread: between turns it is neither working nor finished.
   if (!flows.length && !(thread.open && (thread.thread || thread.kind === "telegram" || thread.listening?.length))) return null;
   const manage = S.data?.currentUser?.role === "owner" || S.data?.access?.canManage;
-  return h("article", { class: `thread-card${thread.closed ? " closed" : ""}` },
+  // A thread where agents only listen fits on one row: who is listening joins the place.
+  const idle = flows.length ? "" : thread.listening?.length ? tr("In ascolto: {names}", { names: thread.listening.map((agent) => agent.name).join(", ") }) : tr("Nessuna sessione attiva");
+  return h("article", { class: `thread-card${thread.closed ? " closed" : ""}${flows.length ? "" : " idle"}` },
     h("header", {},
-      h("span", { class: "thread-ico" }, icon(thread.kind === "slack" ? "slack" : thread.kind === "telegram" ? "send" : "hash")),
+      h("span", { class: "thread-ico" }, icon(thread.voice ? "mic" : thread.kind === "slack" ? "slack" : thread.kind === "telegram" ? "send" : thread.kind === "web" ? "chat" : "hash")),
       h("div", { class: "thread-head" },
         threadName(thread),
-        h("p", { class: "thread-meta" }, raw(threadPlace(thread)))),
+        h("p", { class: "thread-meta", title: [threadPlace(thread), idle].filter(Boolean).join(" · ") }, raw([threadPlace(thread), idle].filter(Boolean).join(" · ")))),
       h("div", { class: "thread-actions" },
         threadDiscord(thread),
-        manage && thread.thread ? btn("", { icon: "stop", cls: "sm ghost", title: "Chiudi il thread", onclick: () => guard(api("/api/threads/close", { method: "POST", body: { id: thread.id } }), "Thread chiuso").then(threadsRefresh) }) : null,
+        thread.app ? btn("", { icon: "chat", cls: "sm ghost", href: `#/chat/${thread.id}`, title: "Apri la chat" }) : null,
+        (manage || thread.app) && thread.thread ? btn("", { icon: "stop", cls: "sm ghost", title: "Chiudi il thread", onclick: () => guard(api("/api/threads/close", { method: "POST", body: { id: thread.id } }), "Thread chiuso").then(threadsRefresh) }) : null,
         btn("", { icon: "next", cls: "sm ghost", href: threadHref(thread.id), title: "Tutto il ragionamento" }))),
-    flows.length
-      ? h("div", { class: "thread-flows" }, flows.map((flow) => threadFlow({ ...flow, channelId: thread.id })))
-      : h("p", { class: "thread-meta thread-idle" }, thread.listening?.length ? tr("In ascolto: {names}", { names: thread.listening.map((agent) => agent.name).join(", ") }) : tr("Nessuna sessione attiva")));
+    flows.length ? h("div", { class: "thread-flows" }, flows.map((flow) => threadFlow({ ...flow, channelId: thread.id }))) : null);
 }
 
 /** One finished thread on one row: who worked there, when, and the last thing said. Opening it lists its sessions. */
@@ -10272,7 +13396,7 @@ function threadPast(thread, open) {
   const line = last.status === "error" && last.error ? last.error : last.reasoning;
   const details = h("details", { class: `thread-past${thread.closed ? " closed" : ""}`, open },
     h("summary", {},
-      h("span", { class: "thread-ico" }, icon(thread.kind === "slack" ? "slack" : thread.kind === "telegram" ? "send" : "hash")),
+      h("span", { class: "thread-ico" }, icon(thread.voice ? "mic" : thread.kind === "slack" ? "slack" : thread.kind === "telegram" ? "send" : thread.kind === "web" ? "chat" : "hash")),
       h("div", { class: "thread-head" },
         threadName(thread),
         h("p", { class: "thread-meta" }, raw([threadPlace(thread), `${total} ${tr(total === 1 ? "sessione" : "sessioni")}`, threadWhen(last.endedAt || last.startedAt)].join(" · "))),
@@ -10280,6 +13404,7 @@ function threadPast(thread, open) {
       h("div", { class: "thread-actions" },
         h("span", { class: "thread-agents" }, agents.slice(0, 4).map((agent) => avatar(agent, "xs"))),
         threadDiscord(thread),
+        thread.app ? btn("", { icon: "chat", cls: "sm ghost", href: `#/chat/${thread.id}`, title: "Apri la chat" }) : null,
         icon("next", "thread-chev"))),
     h("div", { class: "thread-past-body" },
       h("div", { class: "thread-flows" }, flows.map((flow) => threadFlow({ ...flow, channelId: thread.id }))),
@@ -10295,7 +13420,7 @@ function threadPast(thread, open) {
 async function renderThreads() {
   const view = route()[1] || "";
   if (view === "t" && route()[2]) return renderThreadPage(decodeURIComponent(route()[2]));
-  const section = view === "storico" || view === "attivi" ? view : "";
+  const section = ["attivi", "storico", "piani"].includes(view) ? view : "";
   const ticket = S.threadsTicket = (S.threadsTicket || 0) + 1;
   const listing = () => route()[0] === "thread" && route()[1] !== "t" && S.threadsTicket === ticket;
   let board = { threads: [], parents: [] };
@@ -10318,6 +13443,7 @@ async function renderThreads() {
   const refilter = () => { if (shownBoard) drawBoard(shownBoard, boardSig); };
   const liveFilter = threadFilter(refilter);
   const pastFilter = threadFilter(refilter);
+  const plans = threadPlansIndex();
   const banner = h("div", {});
   let parentsSig = "";
   let boardSig = "";
@@ -10373,20 +13499,24 @@ async function renderThreads() {
   const entries = [
     ["attivi", "Attivi", "hash", "Chi sta lavorando adesso", [create, load, liveFilter, liveList, liveEmpty, liveNone].filter(Boolean)],
     ["storico", "Storico", "clock", "Un thread per riga: aprilo per le sessioni", [pastFilter, pastList, pastEmpty, pastNone]],
+    ["piani", "Piani", "list", "Checklist dei thread", [plans.view]],
   ];
-  S.threadBack = `#/thread/${section || "attivi"}`;
-  const workspace = sectionWorkspace({ title: "Thread", base: "#/thread", current: section, entries, phoneSwitch: true, onSelect: (id) => { S.threadBack = `#/thread/${id || "attivi"}`; } });
+  const workspace = sectionWorkspace({ title: "Thread", base: "#/thread", current: section, entries, phoneSwitch: true, onSelect: (id) => {
+    S.threadBack = `#/thread/${id}`;
+    if (id === "piani") plans.refresh();
+  } });
+  workspace.classList.add("thread-index-workspace");
   draw(board, failed);
-  const plus = create ? btn("Nuovo thread", { icon: "plus", cls: "primary thread-plus", title: "Nuovo thread", onclick: () => {
+  const plus = !create ? btn("Nuovo thread", { icon: "plus", cls: "primary thread-plus", href: "#/chat/new" }) : btn("Nuovo thread", { icon: "plus", cls: "primary thread-plus", title: "Nuovo thread", onclick: () => {
     const opening = create.hidden;
     if (opening) workspace.selectSection("attivi");
     create.hidden = !opening;
     plus.setAttribute("aria-expanded", String(opening));
     if (opening) create.querySelector("input[type=search]")?.focus();
-  } }) : null;
-  plus?.setAttribute("aria-expanded", "false");
+  } });
+  if (create) plus.setAttribute("aria-expanded", "false");
   create?.addEventListener("thread-created", () => { create.hidden = true; plus.setAttribute("aria-expanded", "false"); threadsRefresh(); });
-  if (plus) workspace.querySelector(".email-workspace-nav").append(plus);
+  workspace.querySelector(".email-workspace-nav").append(plus);
   const heading = pageHead("Thread");
   heading.classList.add("thread-list-head");
   shell([
@@ -10404,13 +13534,365 @@ async function renderThreads() {
   };
   S.threadsRefresh = () => {
     if (!liveList.isConnected || !listing()) return false;
+    if (route()[1] === "piani") plans.refresh();
     void refresh();
     return true;
   };
   S.timers.push(setInterval(() => { if (!document.hidden) void refresh(); }, 4000));
 }
 
-function threadTurn(trace, open) {
+const THREAD_PLAN_STATUS = {
+  active: ["In corso", "agent"], blocked: ["Bloccato", "agent"], completed: ["Completato", "ok"], closed: ["Chiuso", ""],
+};
+
+function threadPlanStatus(plan) {
+  return plan.waitingOn?.length ? ["In attesa", "agent"] : THREAD_PLAN_STATUS[plan.status];
+}
+
+function threadPlansIndex() {
+  const group = (status, title, emptyLabel) => {
+    const list = h("div", { class: "thread-plan-list" });
+    const noPlans = empty("list", emptyLabel);
+    const problem = h("p", { class: "err-text", role: "alert", hidden: true });
+    const loading = h("p", { class: "muted", role: "status", hidden: true }, "Caricamento…");
+    const more = btn("Carica altri piani", { icon: "plus", cls: "sm ghost", onclick: () => load(cursor) });
+    const retry = btn("Riprova", { icon: "refresh", cls: "sm ghost" });
+    noPlans.hidden = more.hidden = retry.hidden = true;
+    const view = h("section", { class: "stack-sm" }, h("h3", { class: "label" }, title), list, noPlans, loading, problem, retry, more);
+    let plans = new Map();
+    let cursor = "";
+    let busy = false;
+    let again = false;
+    const load = async (before = "") => {
+      if (busy) {
+        if (!before) again = true;
+        return;
+      }
+      busy = more.disabled = retry.disabled = true;
+      loading.hidden = Boolean(plans.size);
+      noPlans.hidden = problem.hidden = retry.hidden = true;
+      const params = new URLSearchParams({ status });
+      if (before) params.set("before", before);
+      try {
+        const page = await api(`/api/plans?${params}`);
+        if (!before) plans = new Map();
+        for (const plan of page.plans) plans.set(plan.id, plan);
+        cursor = page.next || "";
+        keyedChildren(list, [...plans.values()].map((plan) => ({
+          key: plan.id, sig: JSON.stringify([plan.revision, plan.agentName, plan.threadName, plan.waitingOn]),
+          build: () => {
+            const [label, cls] = threadPlanStatus(plan);
+            return h("a", { class: "thread-plan thread-plan-index-row", href: threadPlanLink(plan.channelId, "piani", plan.id) },
+              h("span", { class: "thread-plan-title" }, h("strong", {}, raw(plan.name)),
+                h("small", {}, raw(`${plan.threadName || plan.channelId} · ${plan.agentName}`))),
+              h("span", { class: "thread-plan-progress" }, h("span", {}, raw(tr("{done} di {total}", { done: plan.done, total: plan.items.length }))), tag(label, cls)),
+              icon("next", "thread-turn-chev"));
+          },
+        })), () => false);
+        noPlans.hidden = Boolean(plans.size);
+        more.hidden = !cursor;
+      } catch (error) {
+        problem.textContent = tr(error.message);
+        problem.hidden = retry.hidden = false;
+        more.hidden = true;
+        retry.onclick = () => load(before);
+      } finally {
+        busy = more.disabled = retry.disabled = false;
+        loading.hidden = true;
+        if (again) { again = false; void load(); }
+      }
+    };
+    return { view, load };
+  };
+  const open = group("open", "Piani aperti", "Nessun piano aperto.");
+  const history = group("history", "Storico dei piani", "Nessun piano nello storico.");
+  return {
+    view: panel({ icon: "list", title: "Piani", cls: "thread-plans-panel" }, h("div", { class: "stack" }, open.view, history.view)),
+    refresh: () => { void open.load(); void history.load(); },
+  };
+}
+
+function threadPlanLink(threadId, section, planId, taskId) {
+  const query = new URLSearchParams({ plan: planId });
+  if (taskId) query.set("task", taskId);
+  return `${threadHref(threadId)}/${section}?${query}`;
+}
+
+function threadDependencyTree(threadId, plans) {
+  const byId = new Map(plans.map((plan) => [plan.id, plan]));
+  const nodes = new Map();
+  const nodeFor = (planId, taskId) => {
+    const key = planId + "/" + (taskId || "");
+    if (!nodes.has(key)) {
+      const plan = byId.get(planId);
+      const index = taskId && plan ? plan.items.findIndex(({ id }) => id === taskId) : -1;
+      const visible = plan && (!taskId || index >= 0);
+      const waiting = visible && taskId && index === plan.done && plan.waitingOn?.length;
+      const status = !visible ? ["Non disponibile", ""]
+        : !taskId ? threadPlanStatus(plan)
+        : index < plan.done ? ["Completato", "ok"]
+        : waiting ? ["In attesa", "agent"]
+        : index === plan.done && plan.status === "blocked" ? THREAD_PLAN_STATUS.blocked
+        : index + 1 === plan.next ? ["Pronto", "agent"]
+        : plan.status === "closed" ? THREAD_PLAN_STATUS.closed : ["Passo da fare", ""];
+      nodes.set(key, { plan, index, status, key, title: visible ? plan.items[index]?.text || plan.name : tr("Prerequisito non disponibile"),
+        href: visible ? threadPlanLink(threadId, "piani", planId, taskId) : "", prerequisites: [], dependents: [] });
+    }
+    return nodes.get(key);
+  };
+  for (const plan of plans) {
+    for (const edge of plan.dependencies || []) {
+      const dependent = nodeFor(plan.id, edge.itemId);
+      const prerequisite = nodeFor(edge.planId, edge.taskId);
+      dependent.prerequisites.push(prerequisite);
+      if (dependent.prerequisites.length === 1) prerequisite.dependents.push(dependent);
+    }
+  }
+  if (!nodes.size) return null;
+
+  const rendered = new Set();
+  const renderBranch = (node, depth = 0) => {
+    if (rendered.has(node.key)) return null;
+    rendered.add(node.key);
+    const [label, cls] = node.status;
+    const caption = node.href && (node.index >= 0 ? node.plan.name + " · " + node.plan.agentName : node.plan.agentName);
+    const title = h("span", { class: "thread-plan-title" }, h("strong", {}, raw(node.title)), caption ? h("small", {}, raw(caption)) : null);
+    const row = h(node.href ? "a" : "span", { href: node.href || null, class: "thread-dependency-node" }, title, tag(label, cls));
+    const alsoNeeds = node.prerequisites.slice(1);
+    return h("li", {}, row,
+      alsoNeeds.length ? h("div", { class: "thread-dependency-extra" }, h("span", {}, "Richiede anche"),
+        alsoNeeds.map((other) => h(other.href ? "a" : "span", { href: other.href || null }, raw(other.title)))) : null,
+      node.dependents.length ? h("ul", { class: depth < 4 ? "thread-dependency-branch" : "thread-dependency-branch shallow" },
+        node.dependents.map((child) => renderBranch(child, depth + 1))) : null);
+  };
+  const roots = [...nodes.values()].filter((node) => !node.prerequisites.length);
+  const branches = roots.map((node) => renderBranch(node));
+  for (const node of nodes.values()) if (!rendered.has(node.key)) branches.push(renderBranch(node));
+  return h("ul", { class: "thread-dependency-roots", "aria-label": "Albero delle dipendenze" }, branches);
+}
+
+function threadPlansPanel(threadId, apiRoot, refresh) {
+  const active = h("div", { class: "thread-plan-list" });
+  const dependencyRoots = h("div", {});
+  const dependencyTree = h("section", { class: "thread-dependency-tree", hidden: true },
+    h("h3", { class: "label" }, "Dipendenze"), dependencyRoots);
+  const past = h("div", { class: "thread-plan-list" });
+  const history = h("div", { class: "thread-plan-history", hidden: true }, h("h3", { class: "label" }, "Storico dei piani"), past);
+  const noPlans = empty("list", "Nessun piano in questo thread.");
+  const name = h("input", { name: "name", required: true, maxlength: 120 });
+  const agent = h("select", { name: "agentId", required: true });
+  const items = h("textarea", { name: "items", rows: 5, required: true });
+  const problem = h("p", { class: "err-text", role: "alert", hidden: true });
+  let saving = false;
+  const submit = btn("Crea piano", { icon: "check", cls: "primary", type: "submit" });
+  const form = h("form", { class: "thread-plan-form stack-sm", hidden: true, onsubmit: async (event) => {
+    event.preventDefault();
+    if (saving || submit.disabled) return;
+    problem.hidden = true;
+    const checklist = items.value.split("\n").map((item) => item.trim()).filter(Boolean);
+    const failure = !checklist.length ? "Aggiungi almeno un passo."
+      : checklist.length > 24 ? "Il piano può contenere fino a 24 passi."
+      : checklist.some((item) => item.length > 300) ? "Ogni passo può contenere fino a 300 caratteri." : "";
+    if (failure) {
+      problem.hidden = false;
+      problem.textContent = tr(failure);
+      items.focus();
+      return;
+    }
+    saving = submit.disabled = true;
+    try {
+      await api(`${apiRoot}/plans`, { method: "POST", body: { name: name.value, agentId: agent.value, items: checklist } });
+      form.reset();
+      form.hidden = true;
+      await refresh();
+      toast("Piano creato");
+    } catch (error) {
+      problem.hidden = false;
+      problem.textContent = tr(error.message);
+    } finally {
+      saving = false;
+      submit.disabled = !agent.options.length;
+    }
+  } },
+  field("Nome del piano", name), field("Agente", agent),
+  field("Checklist", items, "Scrivi un passo per riga, nell’ordine in cui va eseguito."), problem,
+  h("div", { class: "thread-plan-actions" }, btn("Annulla", { cls: "ghost", onclick: () => {
+    form.hidden = true;
+    noPlans.hidden = Boolean(active.children.length || past.children.length);
+    add.hidden = !agent.options.length;
+    add.focus();
+  } }), submit));
+  const add = btn("Nuovo piano", { icon: "plus", cls: "sm primary", onclick: () => {
+    form.hidden = !form.hidden;
+    noPlans.hidden = !form.hidden || Boolean(active.children.length || past.children.length);
+    add.hidden = true;
+    name.focus();
+  } });
+  const view = panel({ icon: "list", title: "Piani", cls: "thread-plans-panel", actions: add }, form, dependencyTree, active, noPlans, history);
+  let agentsSignature = "", dependencySignature = "";
+  const closeButton = (plan) => {
+    let armed = false, busy = false;
+    return btn("Chiudi piano", { icon: "stop", cls: "sm ghost", onclick: async (event) => {
+      if (busy) return;
+      const button = event.currentTarget;
+      const label = button.querySelector("span");
+      if (!armed) {
+        armed = true;
+        button.classList.add("danger");
+        label.textContent = tr("Conferma chiusura");
+        return;
+      }
+      busy = button.disabled = true;
+      try {
+        await api(`${apiRoot}/plans/${plan.id}/close`, { method: "POST", body: { revision: plan.revision } });
+        await refresh();
+        toast("Piano chiuso");
+      } catch (error) {
+        toast(error.message, true);
+        await refresh();
+      } finally { busy = button.disabled = false; }
+    } });
+  };
+  const card = (plan, old, isOpen) => {
+    const [status, cls] = threadPlanStatus(plan);
+    const reasoned = new Set(plan.tasksWithReasoning.map((item) => item.id));
+    const taskRow = (item, index = -1) => {
+      const done = index >= 0 && index < plan.done;
+      const next = index + 1 === plan.next;
+      const waiting = index === plan.done && Boolean(plan.waitingOn?.length);
+      const title = done ? "Passo completato" : next ? "Passo corrente" : index < 0 ? "Passo rimosso" : waiting ? "In attesa" : "Passo da fare";
+      return h("li", { class: `thread-plan-step${done ? " done" : ""}${next ? " next" : ""}`, "data-task": item.id, "aria-current": next ? "step" : null },
+        h("span", { class: "thread-plan-mark", title, "aria-label": title }, done ? icon("check") : index < 0 ? icon("minus") : raw(String(index + 1))),
+        h("span", { class: "thread-plan-text" }, raw(item.text),
+          waiting ? h("small", { class: "thread-dependency-note" }, plan.waitingOn.some((edge) => edge.status === "unavailable")
+            ? "Prerequisito non disponibile" : "In attesa di un prerequisito") : null),
+        reasoned.has(item.id) ? btn("", { icon: "bulb", cls: "sm ghost", title: tr("Ragionamento del passo: {step}", { step: item.text }), href: threadPlanLink(threadId, "ragionamento", plan.id, item.id) }) : null);
+    };
+    const removed = plan.tasksWithReasoning.filter((item) => !plan.items.some(({ id }) => id === item.id));
+    return h("details", { class: "thread-plan", open: old ? old.open : isOpen, "data-plan": plan.id },
+      h("summary", {},
+        h("span", { class: "thread-plan-title" }, h("strong", {}, raw(plan.name)), h("small", {}, raw(plan.agentName))),
+        h("span", { class: "thread-plan-progress" }, h("span", {}, raw(tr("{done} di {total}", { done: plan.done, total: plan.items.length }))), tag(status, cls)),
+        icon("next", "thread-turn-chev")),
+      h("div", { class: "thread-plan-body" },
+        plan.blockedReason ? h("p", { class: "notice warn" }, raw(plan.blockedReason)) : null,
+        h("ol", { class: "thread-plan-checklist", "aria-label": "Checklist" }, plan.items.map(taskRow)),
+        removed.length ? h("div", {}, h("h4", { class: "label" }, "Passi rimossi"), h("ul", { class: "thread-plan-checklist" }, removed.map((item) => taskRow(item)))) : null,
+        isOpen && plan.canClose ? h("div", { class: "thread-plan-actions" }, closeButton(plan)) : null));
+  };
+  let selected = "";
+  const draw = (detail, params) => {
+    const plans = detail.plans || [];
+    const open = plans.filter((plan) => ["active", "blocked"].includes(plan.status));
+    const closed = plans.filter((plan) => !open.includes(plan));
+    const renderCards = (slot, records, isOpen) => keyedChildren(slot, records.map((plan) => ({
+      key: plan.id, sig: JSON.stringify([plan.revision, plan.agentName, plan.canClose, plan.waitingOn, plan.tasksWithReasoning.map(({ id }) => id)]), build: (old) => card(plan, old, isOpen),
+    })), () => false);
+    const dependencies = JSON.stringify(plans.map(({ id, revision, agentName, waitingOn }) => [id, revision, agentName, waitingOn]));
+    if (dependencySignature !== dependencies) {
+      dependencySignature = dependencies;
+      const focused = dependencyRoots.contains(document.activeElement) ? document.activeElement.getAttribute("href") : null;
+      const tree = threadDependencyTree(threadId, plans);
+      dependencyTree.hidden = !tree;
+      dependencyRoots.replaceChildren(...(tree ? [tree] : []));
+      if (focused) [...dependencyRoots.querySelectorAll("a")].find((link) => link.getAttribute("href") === focused)?.focus({ preventScroll: true });
+    }
+    renderCards(active, open, true);
+    renderCards(past, closed, false);
+    noPlans.hidden = plans.length > 0 || !form.hidden;
+    history.hidden = !closed.length;
+    const agents = detail.planAgents || [];
+    const options = JSON.stringify(agents);
+    if (options !== agentsSignature) {
+      agentsSignature = options;
+      const previous = agent.value;
+      agent.replaceChildren(...agents.map(({ id, name }) => h("option", { value: id, selected: previous === id }, raw(name))));
+    }
+    add.hidden = !agents.length || !form.hidden;
+    submit.disabled = saving || !agents.length;
+    const planId = params.get("plan"), taskId = params.get("task");
+    const selection = `${planId}:${taskId || ""}`;
+    if (planId && selected !== selection) {
+      const found = [...view.querySelectorAll("[data-plan]")].find((node) => node.dataset.plan === planId);
+      const row = taskId && [...(found?.querySelectorAll("[data-task]") || [])].find((node) => node.dataset.task === taskId);
+      if (found && (!taskId || row)) {
+        selected = selection;
+        found.open = true;
+        if (row) row.classList.add("selected");
+        requestAnimationFrame(() => (row || found.querySelector("summary")).scrollIntoView({ block: "nearest" }));
+      }
+    }
+  };
+  return { view, draw };
+}
+
+function threadTaskPanel(threadId, apiRoot, isCurrent) {
+  const content = h("div", { class: "stack-sm" });
+  const view = panel({ icon: "bulb", title: "Ragionamento del passo", cls: "thread-task-panel" }, content);
+  const steps = h("div", { class: "steps-log thread-task-steps" });
+  let cursor = null, loading = false, paged = false;
+  const older = btn("Carica i passi precedenti", { icon: "clock", cls: "sm ghost", onclick: () => load(cursor) });
+  older.hidden = true;
+  const events = new Map();
+  const title = h("h3", { class: "thread-task-title" });
+  const back = h("div", { class: "thread-task-links" });
+  const nothing = empty("bulb", "Nessun ragionamento registrato per questo passo.");
+  const error = h("p", { class: "err-text", role: "alert", hidden: true });
+  content.append(back, title, error, nothing, steps, older);
+  let target = null;
+  async function load(before = null) {
+    if (!target || loading || !isCurrent(target)) return;
+    loading = older.disabled = true;
+    const { plan, task } = target;
+    try {
+      const url = `${apiRoot}/plans/${encodeURIComponent(plan)}/tasks/${encodeURIComponent(task)}${before ? `?before=${before}` : ""}`;
+      const data = await api(url);
+      if (!isCurrent(target)) return;
+      error.hidden = true;
+      const href = threadPlanLink(threadId, "piani", plan, task);
+      back.replaceChildren(btn(raw(data.plan.name), { icon: "back", cls: "sm ghost", href }),
+        btn("Tutti i turni", { cls: "sm ghost", href: `${threadHref(threadId)}/ragionamento` }));
+      title.textContent = data.task.text;
+      for (const entry of data.events) events.set(entry.seq, entry);
+      if (before || !paged) cursor = data.next;
+      if (before) paged = true;
+      older.hidden = !cursor;
+      nothing.hidden = Boolean(events.size);
+      const turns = Map.groupBy([...events.values()].sort((a, b) => b.seq - a.seq), (event) => event.traceId);
+      keyedChildren(steps, [...turns].map(([traceId, entries]) => ({
+        key: traceId, sig: JSON.stringify([entries[0].startedAt, entries.map(({ seq }) => seq)]),
+        build: (old) => {
+          const expanded = new Set([...(old?.querySelectorAll("details[open][data-seq]") || [])].map((step) => step.dataset.seq));
+          const startedAt = entries[0].startedAt;
+          const stamp = startedAt ? Date.parse(startedAt) : entries.at(-1).step.at;
+          return h("section", { class: "thread-task-event" },
+            h("div", { class: "thread-task-meta" }, h("time", { datetime: new Date(stamp).toISOString() }, raw(fmtTime(stamp, true))),
+              startedAt ? btn("Turno", { icon: "external", cls: "sm ghost", href: `#/agent/${data.plan.agentId}/ragionamento/${traceId}` }) : null),
+            h("div", { class: "steps-log" }, entries.map(({ seq, step }) => {
+              const row = stepEl(step, stamp);
+              row.dataset.seq = String(seq);
+              if (row.tagName === "DETAILS") row.open = expanded.has(row.dataset.seq);
+              return row;
+            })));
+        },
+      })));
+    } catch (failure) {
+      if (!isCurrent(target)) return;
+      error.hidden = false;
+      error.textContent = tr(failure.message);
+      if (failure.status === 403 || failure.status === 404) {
+        events.clear();
+        steps.replaceChildren();
+        title.textContent = "";
+        back.replaceChildren();
+        older.hidden = nothing.hidden = true;
+      }
+    } finally { loading = older.disabled = false; }
+  }
+  return { view, open: (plan, task) => { target = { plan, task }; nothing.hidden = true; return load(); }, refresh: load };
+}
+
+function threadTurn(trace, open, threadId) {
   const startedAt = Date.parse(trace.startedAt);
   const steps = h("div", { class: "steps-log" });
   let lastHidden = false;
@@ -10439,6 +13921,8 @@ function threadTurn(trace, open) {
     h("div", { class: "thread-turn-body" },
       h("h3", { class: "label" }, trace.status === "pass" ? "Risposta (ha deciso di passare)" : "Risposta"),
       answer,
+      trace.planTasks?.length ? h("div", { class: "thread-task-links thread-turn-plan-links" }, trace.planTasks.map(({ planId, taskId, text }) =>
+        btn(raw(text), { icon: "list", cls: "sm ghost", href: threadPlanLink(threadId, "piani", planId, taskId) }))) : null,
       h("h3", { class: "label" }, "Passi, dal più recente"),
       steps,
       h("div", { class: "thread-turn-foot" },
@@ -10450,11 +13934,13 @@ function threadTurn(trace, open) {
 
 /** What a turn shows once it is over; while it runs its steps arrive live and do not redraw it. */
 function turnSig(trace) {
-  return JSON.stringify([trace.status, trace.output || "", trace.error || "", trace.tokensIn || 0, trace.tokensOut || 0, trace.endedAt || "", trace.status === "running" ? 0 : (trace.steps || []).length, trace.agentName, trace.model || ""]);
+  return JSON.stringify([trace.status, trace.output || "", trace.error || "", trace.tokensIn || 0, trace.tokensOut || 0, trace.endedAt || "", trace.status === "running" ? 0 : (trace.steps || []).length, trace.agentName, trace.model || "", trace.planTasks || []]);
 }
 
 async function renderThreadPage(id) {
-  const key = location.hash;
+  let key = location.hash;
+  const apiRoot = `/api/threads/${encodeURIComponent(id)}`;
+  const params = () => new URLSearchParams(location.hash.split("?")[1] || "");
   const back = S.threadBack || "#/thread/attivi";
   const known = S.threadNames?.get(id);
   shell([
@@ -10466,7 +13952,7 @@ async function renderThreadPage(id) {
   ], { title: known?.name || "Thread", back });
   let detail = null;
   let failed = "";
-  try { detail = await api(`/api/threads/${encodeURIComponent(id)}`); }
+  try { detail = await api(apiRoot); }
   catch (error) { failed = error.message; }
   if (location.hash !== key) return;
   if (!detail) {
@@ -10496,6 +13982,24 @@ async function renderThreadPage(id) {
   } });
   const reasoning = panel({ icon: "bulb", title: "Ragionamento", hint: "Ogni turno, dal più recente.", actions: toggleAll }, chipsSlot, list, listEmpty);
   const hint = reasoning.querySelector(".panel-title p");
+  const plans = threadPlansPanel(id, apiRoot, () => refresh());
+  const taskPanel = threadTaskPanel(id, apiRoot, ({ plan, task }) =>
+    location.hash === key && route()[3] === "ragionamento" && params().get("plan") === plan && params().get("task") === task);
+  const setReasoningView = () => {
+    const query = params();
+    const task = route()[3] === "ragionamento" && query.has("plan") && query.has("task");
+    reasoning.hidden = task;
+    taskPanel.view.hidden = !task;
+  };
+  const workspace = sectionWorkspace({ title: thread.thread ? "Thread" : "Canale", base: threadHref(id), current: route()[3] || "ragionamento", phoneSwitch: true,
+    entries: [
+      ["ragionamento", "Ragionamento", "bulb", "Ogni turno, dal più recente.", [reasoning, taskPanel.view]],
+      ["piani", "Piani", "list", "Checklist", [plans.view]],
+    ], onSelect: () => {
+      key = location.hash;
+      setReasoningView();
+      app.querySelector(".appbar a.icon-btn")?.setAttribute("href", back);
+    } });
   const sigs = { agents: "", flows: "", manage: "", head: "" };
   const draw = (next) => {
     thread = next.thread;
@@ -10511,7 +14015,9 @@ async function renderThreadPage(id) {
       place.textContent = threadPlace(thread);
       linkSlot.replaceChildren(...[
         thread.link ? btn(thread.kind === "slack" ? "Apri su Slack" : "Apri su Discord", { icon: "external", cls: "ghost", href: thread.link, target: "_blank" }) : null,
-        manage && thread.thread && !thread.closed ? btn("Chiudi", { icon: "stop", cls: "ghost", onclick: () => guard(api("/api/threads/close", { method: "POST", body: { id: thread.id } }), "Thread chiuso").then(() => refresh()) }) : null,
+        thread.app ? btn("Apri la chat", { icon: "chat", cls: "primary", href: `#/chat/${thread.id}` }) : null,
+        btn("Scarica OpenTelemetry", { icon: "download", cls: "ghost", onclick: () => downloadOtlp(`${apiRoot}/otlp`, `thread-${String(thread.id).replace(/[^\w.-]+/g, "-")}.otlp.json`) }),
+        (manage || thread.app) && thread.thread && !thread.closed ? btn("Chiudi", { icon: "stop", cls: "ghost", onclick: () => guard(api("/api/threads/close", { method: "POST", body: { id: thread.id } }), "Thread chiuso").then(() => refresh()) }) : null,
       ].filter(Boolean));
       linkSlot.hidden = !linkSlot.children.length;
       const appTitle = app.querySelector(".appbar h1, .appbar .title");
@@ -10547,13 +14053,14 @@ async function renderThreadPage(id) {
     keyedChildren(list, traces.map((trace, index) => ({
       key: trace.id,
       sig: turnSig(trace),
-      build: (old) => threadTurn(trace, old ? old.open : first ? index < 2 : true),
+      build: (old) => threadTurn(trace, old ? old.open : first ? index < 2 : true, id),
     })), () => false);
     for (const card of list.children) card.hidden = Boolean(only) && card.dataset.agent !== only;
     if (traces.length) listEmpty.remove();
     else list.after(listEmpty);
     toggleAll.hidden = traces.length <= 2;
     if (hint) hint.textContent = tr(traces.length >= 60 ? "Gli ultimi 60 turni, dal più recente." : "Ogni turno, dal più recente.");
+    plans.draw(next, params());
   };
   draw(detail);
   shell([
@@ -10561,17 +14068,26 @@ async function renderThreadPage(id) {
     h("div", { class: "page-head" }, h("div", { class: "page-title" }, title, place), linkSlot),
     sum,
     flowsSlot,
-    reasoning,
+    workspace,
   ], { title: thread.name, back });
+  if (!taskPanel.view.hidden) void taskPanel.open(params().get("plan"), params().get("task"));
   let loading = false;
   let again = false;
   const refresh = async () => {
     if (loading) { again = true; return; }
     loading = true;
     try {
-      const next = await api(`/api/threads/${encodeURIComponent(id)}`);
-      if (location.hash === key && list.isConnected) draw(next);
-    } catch {}
+      const next = await api(apiRoot);
+      if (location.hash === key && list.isConnected) {
+        draw(next);
+        if (!taskPanel.view.hidden) void taskPanel.refresh();
+      }
+    } catch (error) {
+      if ((error.status === 403 || error.status === 404) && location.hash === key && list.isConnected) {
+        shell([btn("Thread", { icon: "back", href: back, cls: "ghost sm back-link thread-back" }),
+          panel({ icon: "alert", title: "Thread non trovato", hint: error.message })], { title: "Thread", back });
+      }
+    }
     finally {
       loading = false;
       if (again) { again = false; void refresh(); }
@@ -10584,7 +14100,15 @@ async function renderThreadPage(id) {
   };
   S.live = (entry) => {
     if (entry.type !== "trace") return;
-    if (entry.event === "step" && entry.channelId === thread.id) list.querySelector(`[data-trace="${CSS.escape(String(entry.traceId))}"]`)?.addStep?.(entry.step);
+    if (entry.event === "step" && entry.channelId === thread.id) {
+      list.querySelector(`[data-trace="${CSS.escape(String(entry.traceId))}"]`)?.addStep?.(entry.step);
+      if (entry.step.planTask || String(entry.step.name || "").startsWith("thread_plan_")) {
+        if (!S.threadPlanReload) S.threadPlanReload = setTimeout(() => {
+          S.threadPlanReload = null;
+          if (location.hash === key && list.isConnected) void refresh();
+        }, 600);
+      }
+    }
     if ((entry.event === "start" || entry.event === "end") && entry.trace?.channelId === thread.id) {
       clearTimeout(S.threadReload);
       S.threadReload = setTimeout(() => { if (location.hash === key) void refresh(); }, entry.event === "end" ? 600 : 200);
@@ -10602,6 +14126,21 @@ async function render() {
     history.replaceState(null, "", "#/settings/domini");
     page = "settings";
   }
+  if (page === "contesto") {
+    const file = route()[1];
+    history.replaceState(null, "", `#/brain/contesto${file ? `/${file}` : ""}`);
+    page = "brain";
+  }
+  // A preview space opens on its first agent's chat: the company came to talk to its agents.
+  if (S.data.preview && page === "agenti" && !location.hash.replace(/^#\/?/, "") && S.data.agents[0]) {
+    history.replaceState(null, "", `#/agent/${S.data.agents[0].id}/chat`);
+    page = "agent";
+  }
+  if (page === "app") {
+    const query = location.hash.split("?")[1];
+    history.replaceState(null, "", `#/settings/app${query ? `?${query}` : ""}`);
+    page = "settings";
+  }
   S.live = null;
   if (page === "agent") await renderAgent();
   else if (page === "banco") await renderDashboard();
@@ -10609,12 +14148,17 @@ async function render() {
   else if (page === "new") renderNew();
   else if (page === "importa") renderImport();
   else if (page === "archivio") renderRoutineArchive();
-  else if (page === "contesto") renderContext();
   else if (page === "brain") renderBrain();
   else if (page === "thread") await renderThreads();
   else if (page === "artefatti") renderArtifacts();
   else if (page === "settings") renderSettings();
   else if (page === "salotto") renderSalotto();
+  else if (page === "chat") {
+    const id = route()[1] || "";
+    if (/^web-t-[a-f0-9]{12}$/.test(id)) await renderAppThread(id);
+    else if (id === "new") await renderChatNew();
+    else { S.threadFilter = { ...(S.threadFilter || { q: "" }), kind: "web" }; history.replaceState(null, "", "#/thread/attivi"); await renderThreads(); }
+  }
   else renderAgents();
 }
 
@@ -10629,13 +14173,13 @@ function bootSkeleton() {
   const title = BOOT_TITLES[section] || "Agenti";
   if (title === "Agenti") {
     const heading = pageHead("Agenti"); heading.classList.add("agents-page-head");
+    const toggles = () => [btn("Per agente", { icon: "users", cls: "agent-usage-toggle", disabled: true }), btn("", { icon: "swap", title: "Alterna consumi e quote", cls: "ghost usage-toggle", disabled: true })];
     return [[
       heading,
-      usageOverviewMode() === "quotas"
-        ? panel({ icon: "chart", title: "Quote e saldi", hint: "Aggiornamento ogni minuto.", cls: "subscription-usage", actions: btn("", { icon: "swap", title: "Alterna consumi e quote", cls: "ghost usage-toggle", disabled: true }) }, skeleton("quotas"))
-        : panel({ icon: "chart", title: "Consumi globali", actions: btn("", { icon: "swap", title: "Alterna consumi e quote", cls: "ghost usage-toggle", disabled: true }) }, skeleton("heat")),
+      h("div", { class: "usage-overview" }, usageOverviewMode() === "quotas"
+        ? panel({ icon: "chart", title: "Quote e saldi", hint: "Aggiornamento ogni minuto.", cls: "subscription-usage", actions: toggles() }, skeleton("quotas"))
+        : panel({ icon: "chart", title: "Consumi globali", actions: toggles() }, skeleton("heat"))),
       panel({ icon: "users", title: "Gli agenti", cls: "agent-roster", actions: btn("", { icon: "plus", title: "Nuovo agente", cls: "primary only-icon", disabled: true }) }, skeleton()),
-      panel({ icon: "chart", title: "Consumi per agente" }, skeleton("heat")),
     ], title];
   }
   if (section === "salotto" || section === "agent") return [[pageHead(title, skeletonLine("sk-caption")), skeleton("chat", 4)], title];

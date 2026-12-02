@@ -10,6 +10,7 @@ import { LOVABLE_LOOPBACK } from "../src/connectors/lovable.js";
 
 const LINEAR_KEY = "lin_api_fixture_turinglabs";
 const ASANA_TOKEN = "asana_fixture_pat";
+const ASANA_OTHER_TOKEN = "asana_fixture_other_pat";
 const LINEAR_APP_TOKEN = "lin_oauth_fixture_app";
 const OTHER_APP_TOKEN = "lin_oauth_fixture_other_app";
 
@@ -25,6 +26,7 @@ async function fakeServices(t) {
     const send = (status, value) => { res.writeHead(status, { "Content-Type": "application/json" }); res.end(JSON.stringify(value)); };
     if (req.url === "/linear") {
       linear.push({ authorization: req.headers.authorization, body });
+      if (/^Bearer lin_api_/.test(String(req.headers.authorization || ""))) return send(400, { errors: [{ message: "It looks like you're trying to use an API key as a Bearer token. Remove the Bearer prefix from the Authorization header." }] });
       const token = String(req.headers.authorization || "").replace(/^Bearer /, "");
       if ([LINEAR_APP_TOKEN, OTHER_APP_TOKEN].includes(token)) {
         const other = token === OTHER_APP_TOKEN;
@@ -33,7 +35,7 @@ async function fakeServices(t) {
         if (/commentCreate/.test(body.query)) return send(200, { data: { commentCreate: { success: true, comment: { id: "c-1", url: "https://linear.app/c", user: { name: "Cora" } } } } });
         return send(200, { data: null, errors: [{ message: "fixture: no answer" }] });
       }
-      if (token !== LINEAR_KEY) return send(401, { errors: [{ message: "Authentication required" }] });
+      if (token !== LINEAR_KEY) return send(401, { errors: [{ message: "Authentication required, not authenticated" }] });
       if (/issueCreate/.test(body.query)) return send(200, { data: { issueCreate: { success: true, issue: { identifier: "TL-7", title: body.variables?.input?.title } } } });
       if (/broken/.test(body.query)) return send(400, { errors: [{ message: "Cannot query field broken" }] });
       return send(200, { data: { viewer: { name: "Sebastiano", email: "seb@example.test", organization: { name: "Turing Labs", urlKey: "turinglabs" } } } });
@@ -50,14 +52,16 @@ async function fakeServices(t) {
       }
       return send(400, { error: "invalid_grant" });
     }
+    const asanaOther = req.headers.authorization === `Bearer ${ASANA_OTHER_TOKEN}`;
+    const asanaKnown = asanaOther || req.headers.authorization === `Bearer ${ASANA_TOKEN}`;
     if (req.url === "/asana/users/me") {
-      if (req.headers.authorization !== `Bearer ${ASANA_TOKEN}`) return send(401, {});
-      return send(200, { data: { gid: "1", name: "Sebastiano" } });
+      if (!asanaKnown) return send(401, {});
+      return send(200, { data: asanaOther ? { gid: "9", name: "Marta", email: "marta@zonzolab.test" } : { gid: "1", name: "Sebastiano" } });
     }
     if (req.url.startsWith("/asana/projects?")) {
       asanaQueries.push(req.url.split("?")[1]);
-      if (req.headers.authorization !== `Bearer ${ASANA_TOKEN}`) return send(401, {});
-      return send(200, { data: [{ gid: "31", name: "Dopamina", query: req.url.split("?")[1] }] });
+      if (!asanaKnown) return send(401, {});
+      return send(200, { data: [{ gid: asanaOther ? "81" : "31", name: asanaOther ? "Guide" : "Dopamina", query: req.url.split("?")[1] }] });
     }
     if (req.url === "/asana/tasks" && req.method === "POST") {
       asana.push({ method: req.method, body });
@@ -67,8 +71,8 @@ async function fakeServices(t) {
     if (req.url === "/asana/tasks/404") return send(404, { errors: [{ message: "task: Unknown object: 404" }] });
     if (req.url === "/asana/echo") return send(200, { data: { header: req.headers.authorization } });
     if (req.url === "/asana/workspaces") {
-      if (req.headers.authorization !== `Bearer ${ASANA_TOKEN}`) return send(401, {});
-      return send(200, { data: [{ gid: "2", name: "Turing Labs" }] });
+      if (!asanaKnown) return send(401, {});
+      return send(200, { data: [asanaOther ? { gid: "8", name: "ZonzoLab" } : { gid: "2", name: "Turing Labs" }] });
     }
     return send(404, {});
   });
@@ -90,7 +94,7 @@ test("key connectors verify the service, keep values in the vault and authorise 
   const f = await connectorWorld(t);
   const initial = await f.call("/api/connectors");
   assert.equal(initial.status, 200);
-  assert.deepEqual(initial.data.keyConnectors.map((item) => [item.service, item.status]), [["linear", "new"], ["asana", "new"], ["canva", "new"], ["lovable", "new"], ["firecrawl", "new"]]);
+  assert.deepEqual(initial.data.keyConnectors.map((item) => [item.service, item.status]), [["outlook", "new"], ["ubercal", "new"], ["linear", "new"], ["asana", "new"], ["canva", "new"], ["lovable", "new"], ["firecrawl", "new"], ["earendil", "new"], ["higgsfield", "new"]]);
 
   assert.equal((await f.call("/api/connectors/keys/linear", { method: "POST", body: { workspace: "turinglabs" } })).status, 400);
   const wrong = await f.call("/api/connectors/keys/linear", { method: "POST", body: { workspace: "otherspace", token: LINEAR_KEY } });
@@ -102,6 +106,7 @@ test("key connectors verify the service, keep values in the vault and authorise 
   assert.equal(connected.data.record.status, "connected");
   assert.equal(connected.data.record.workspace, "turinglabs");
   assert.equal(connected.data.record.account, "Sebastiano");
+  assert.equal(f.services.linear.at(-1).authorization, LINEAR_KEY, "the personal API key is verified bare, as Linear requires");
   assert.doesNotMatch(JSON.stringify(connected.data), new RegExp(LINEAR_KEY));
   const secret = f.app.vault.list().find((item) => item.name === "CORA_LINEAR_KEY");
   assert.ok(secret, "the API key is in the vault");
@@ -145,7 +150,7 @@ test("key connectors explain a service that refuses the credential and one that 
   const f = await connectorWorld(t);
   const refused = await f.call("/api/connectors/keys/linear", { method: "POST", body: { workspace: "turinglabs", token: "lin_api_wrong" } });
   assert.equal(refused.status, 400);
-  assert.match(refused.data.error, /rifiuta questa credenziale/);
+  assert.match(refused.data.error, /Linear non ha riconosciuto la chiave.*Authentication required, not authenticated/);
   assert.equal((await f.call("/api/connectors/keys/asana", { method: "POST", body: { mode: "pat", token: "wrong" } })).status, 400);
   f.app.keyConnectors.asanaApi = "http://127.0.0.1:9/asana";
   const down = await f.call("/api/connectors/keys/asana", { method: "POST", body: { mode: "pat", token: ASANA_TOKEN } });
@@ -162,7 +167,7 @@ test("the connectors page shows Linear, Asana and Canva with their instructions 
   const node = panel.run("(() => {const node = connectorsPane(); app.append(node); return node;})()");
   await node.readyConnectors;
   const cards = node.querySelectorAll(".connector-card");
-  assert.deepEqual(cards.map((card) => card.querySelector(".connector-card-name").textContent), ["Google", "Linear", "Asana", "Canva", "Lovable", "Firecrawl"]);
+  assert.deepEqual(cards.map((card) => card.querySelector(".connector-card-name").textContent), ["Google", "Outlook", "Ubercal", "Linear", "Asana", "Canva", "Lovable", "Firecrawl", "Eärendil studio", "Higgsfield"]);
   cards.find((card) => /Linear/.test(card.textContent)).click();
   assert.match(node.querySelector(".connector-detail").textContent, /workspace/);
   assert.match(node.querySelector(".connector-detail").textContent, /CORA_LINEAR_KEY/);
@@ -268,6 +273,94 @@ test("authorised agents work on Linear and Asana through their Cora tools, and n
   assert.ok(connectors.toolsFor(f.agent).every((tool) => tool.name.startsWith("asana_")), "a disconnected service takes its tools away");
 });
 
+test("Asana holds several accounts, each with its own token, agents, routing and disconnect", async (t) => {
+  const f = await connectorWorld(t);
+  const connectors = f.app.keyConnectors;
+  const panel = panelHarness({ hash: "#/settings/connettori/asana", fetch: async (path, options = {}) => {
+    const response = await f.call(path, { method: options.method || "GET", body: options.body ? JSON.parse(options.body) : undefined });
+    return { ok: response.status < 400, status: response.status, json: async () => response.data };
+  } });
+  const node = panel.run("(() => {const node = connectorsPane(); app.append(node); return node;})()");
+  await node.readyConnectors;
+  const password = () => node.querySelector(".connector-detail").querySelectorAll("input").find((input) => input.getAttribute("type") === "password");
+  password().value = ASANA_TOKEN;
+  node.querySelectorAll("button").find((button) => /Verifica e collega/.test(button.textContent)).click();
+  await waitFor(() => connectors.connections("asana").length === 1 && !/Verifica e collega/.test(node.textContent));
+  const first = connectors.connections("asana")[0];
+  assert.equal(first.secretName, "CORA_ASANA_TOKEN");
+  assert.equal(first.accountId, "1");
+
+  const another = () => node.querySelectorAll("button").find((button) => button.textContent === "Collega un altro account");
+  assert.ok(another(), "a connected Asana offers another account");
+  another().click();
+  password().value = ASANA_TOKEN;
+  node.querySelectorAll("button").find((button) => /Verifica e collega/.test(button.textContent)).click();
+  await waitFor(() => /già collegato/.test(node.textContent));
+  assert.equal(connectors.connections("asana").length, 1, "the same Asana account is not connected twice");
+  password().value = ASANA_OTHER_TOKEN;
+  node.querySelectorAll("button").find((button) => /Verifica e collega/.test(button.textContent)).click();
+  await waitFor(() => connectors.connections("asana").length === 2 && !/Verifica e collega/.test(node.textContent));
+  const second = connectors.connections("asana").find((item) => item.id !== first.id);
+  assert.equal(second.account, "marta@zonzolab.test");
+  assert.equal(second.workspace, "ZonzoLab");
+  assert.match(second.secretName, /^CORA_ASANA_TOKEN_[0-9A-F]{12}$/);
+  assert.equal(f.app.store.vaultSecret("CORA_ASANA_TOKEN") && f.app.store.vaultSecret(second.secretName) ? 2 : 0, 2);
+  const cards = node.querySelector(".connector-detail").querySelectorAll(".connector-connected");
+  assert.equal(cards.length, 2);
+  assert.match(cards[0].querySelector("summary").textContent, /Sebastiano/);
+  assert.match(cards[1].querySelector("summary").textContent, /marta@zonzolab\.test/);
+  assert.match(cards[1].querySelector("summary").textContent, /Asana · ZonzoLab/);
+  node.querySelector(".connector-back").click();
+  assert.match(node.querySelector(".connector-catalog").textContent, /2 account collegati/);
+
+  assert.equal((await f.call(`/api/connectors/keys/asana?connection=${first.id}`, { method: "PUT", body: { agents: [f.agent.id] } })).status, 200);
+  let tools = connectors.toolsFor(f.agent).filter((tool) => tool.name.startsWith("asana_"));
+  assert.ok(tools.length > 10);
+  assert.ok(tools.every((tool) => !tool.parameters.properties.account), "with one authorised account nothing changes");
+  assert.match(tools.find((tool) => tool.name === "asana_workspaces").description, /Turing Labs \(gid 2\)/);
+  assert.deepEqual(JSON.parse((await connectors.runTool(f.agent, "asana_list_projects", {})).text).map((item) => item.name), ["Dopamina"]);
+  assert.match((await connectors.runTool(f.agent, "asana_list_projects", { account: "marta@zonzolab.test" })).text, /^error: you are not authorised for that Asana account/);
+
+  assert.equal((await f.call(`/api/connectors/keys/asana?connection=${second.id}`, { method: "PUT", body: { agents: [f.agent.id] } })).status, 200);
+  assert.deepEqual(f.app.store.vaultSecret(second.secretName).agents, [f.agent.id]);
+  tools = connectors.toolsFor(f.agent).filter((tool) => tool.name.startsWith("asana_"));
+  for (const tool of tools) {
+    assert.deepEqual(tool.parameters.properties.account.enum, ["Sebastiano", "marta@zonzolab.test"], tool.name);
+    assert.ok(tool.parameters.required.includes("account"), tool.name);
+    assert.match(tool.description, /Available accounts: Sebastiano \(workspace Turing Labs\); marta@zonzolab\.test \(workspace ZonzoLab\)/);
+  }
+  assert.doesNotMatch(tools.find((tool) => tool.name === "asana_workspaces").description, /gid 2/, "the description names no single account");
+  assert.match((await connectors.runTool(f.agent, "asana_list_projects", {})).text, /^error: choose account explicitly: Sebastiano, marta@zonzolab\.test/);
+  assert.deepEqual(JSON.parse((await connectors.runTool(f.agent, "asana_list_projects", { account: "marta@zonzolab.test" })).text).map((item) => item.name), ["Guide"]);
+  assert.match(f.services.asanaQueries.at(-1), /workspace=8/, "the second account works in its own workspace");
+  assert.deepEqual(JSON.parse((await connectors.runTool(f.agent, "asana_list_projects", { account: "sebastiano" })).text).map((item) => item.name), ["Dopamina"]);
+  assert.match(f.services.asanaQueries.at(-1), /workspace=2/);
+
+  assert.equal((await f.call("/api/connectors/keys/asana", { method: "PUT", body: { agents: [] } })).status, 400, "with two accounts the panel names the connection");
+  assert.equal((await f.call(`/api/connectors/keys/asana?connection=${second.id}`, { method: "DELETE" })).status, 200);
+  assert.equal(f.app.store.vaultSecret(second.secretName), null);
+  assert.ok(f.app.store.vaultSecret("CORA_ASANA_TOKEN"), "the other account keeps its token");
+  tools = connectors.toolsFor(f.agent).filter((tool) => tool.name.startsWith("asana_"));
+  assert.ok(tools.every((tool) => !tool.parameters.properties.account));
+  assert.deepEqual(JSON.parse((await connectors.runTool(f.agent, "asana_list_projects", {})).text).map((item) => item.name), ["Dopamina"]);
+});
+
+test("an Asana connection saved before connection ids keeps working when a second account joins", async (t) => {
+  const f = await connectorWorld(t);
+  const connectors = f.app.keyConnectors;
+  await f.call("/api/connectors/keys/asana", { method: "POST", body: { mode: "pat", token: ASANA_TOKEN } });
+  const { id, accountId, ...legacy } = connectors.connections("asana")[0];
+  connectors.save([{ ...legacy, agents: [f.agent.id], account: "Sebastiano" }]);
+  await f.app.vault.update("CORA_ASANA_TOKEN", { agents: [f.agent.id] }, null);
+  assert.equal((await f.call("/api/connectors/keys/asana", { method: "POST", body: { mode: "pat", token: ASANA_TOKEN } })).status, 409, "the old account is recognised by its name");
+  assert.equal((await f.call("/api/connectors/keys/asana", { method: "POST", body: { mode: "pat", token: ASANA_OTHER_TOKEN } })).status, 200);
+  const records = connectors.connections("asana");
+  assert.equal(records.length, 2);
+  assert.ok(records.every((item) => /^kc_/.test(item.id)), "the old connection got an id the panel can address");
+  assert.equal(records.find((item) => item.account === "Sebastiano").secretName || "CORA_ASANA_TOKEN", "CORA_ASANA_TOKEN");
+  assert.deepEqual(JSON.parse((await connectors.runTool(f.agent, "asana_list_projects", {})).text).map((item) => item.name), ["Dopamina"], "the agent keeps its only account without naming it");
+});
+
 test("a connector tool runs inside an agent turn only for an authorised request", async (t) => {
   const f = await connectorWorld(t);
   await f.call("/api/connectors/keys/linear", { method: "POST", body: { workspace: "turinglabs", token: LINEAR_KEY } });
@@ -296,13 +389,13 @@ test("the panel draws the catalogue and the forms from src/connectors, so a new 
     return { ok: response.status < 400, status: response.status, json: async () => response.data };
   } });
   const served = (await f.call("/api/connectors")).data.catalog;
-  assert.deepEqual(served.map((item) => [item.id, item.kind, item.tools[0]]), [["google", "google", "gmail_accounts"], ["linear", "key", "linear_teams"], ["asana", "key", "asana_workspaces"], ["canva", "key", "canva_me"], ["lovable", "key", "lovable_me"], ["firecrawl", "key", undefined]]);
+  assert.deepEqual(served.map((item) => [item.id, item.kind, item.tools[0]]), [["google", "google", "gmail_accounts"], ["outlook", "key", "outlook_search"], ["ubercal", "key", undefined], ["linear", "key", "linear_teams"], ["asana", "key", "asana_workspaces"], ["canva", "key", "canva_me"], ["lovable", "key", "lovable_me"], ["firecrawl", "key", undefined], ["earendil", "key", undefined], ["higgsfield", "key", undefined]]);
   assert.ok(served.find((item) => item.id === "asana").tools.length > 10, "the catalogue lists every Asana action");
   assert.equal(served.find((item) => item.id === "linear").secret, "CORA_LINEAR_KEY");
   const node = panel.run("(() => {const node = connectorsPane(); app.append(node); return node;})()");
   await node.readyConnectors;
   const cards = node.querySelectorAll(".connector-card");
-  assert.deepEqual(cards.map((card) => card.querySelector(".connector-card-name").textContent), ["Google", "Linear", "Asana", "Canva", "Lovable", "Firecrawl", "Acme"]);
+  assert.deepEqual(cards.map((card) => card.querySelector(".connector-card-name").textContent), ["Google", "Outlook", "Ubercal", "Linear", "Asana", "Canva", "Lovable", "Firecrawl", "Eärendil studio", "Higgsfield", "Acme"]);
   cards.find((card) => /Acme/.test(card.textContent)).click();
   const detail = node.querySelector(".connector-detail");
   assert.match(detail.textContent, /Serve la chiave di Acme/);
@@ -514,6 +607,48 @@ test("Lovable quick access registers Cora as a loopback client and connects from
   assert.deepEqual(connectors.toolsFor(f.agent), []);
 });
 
+test("Lovable: the owner picks the default workspace among the account's, agents use it and the list can be read again", async (t) => {
+  const f = await lovableWorld(t);
+  const connectors = f.app.keyConnectors;
+  f.l.state.workspaces = [{ id: "ws1", name: "NoCodeLab", role: "owner" }, { id: "ws2", name: "TheHoost Projects", role: "collaborator" }];
+  const state = new URL((await f.call("/api/connectors/keys/lovable/authorize?mode=quick", { method: "POST" })).data.url).searchParams.get("state");
+  const done = await f.call("/api/connectors/keys/lovable", { method: "POST", body: { mode: "quick", returned: `${LOVABLE_LOOPBACK}?code=good-code&state=${state}` } });
+  assert.equal(done.status, 200, JSON.stringify(done.data));
+  assert.deepEqual(done.data.record.workspaces, f.l.state.workspaces);
+  assert.equal(done.data.record.defaultWorkspace, "", "two workspaces: no guess");
+  await f.call("/api/connectors/keys/lovable", { method: "PUT", body: { agents: [f.agent.id] } });
+  assert.deepEqual(connectors.toolsFor(f.agent).find((tool) => tool.name === "lovable_list_projects").parameters.required, ["workspace"]);
+  assert.match((await connectors.runTool(f.agent, "lovable_list_projects")).text, /^error: workspace is required/);
+
+  const wrong = await f.call("/api/connectors/keys/lovable", { method: "PUT", body: { defaultWorkspace: "elsewhere" } });
+  assert.equal(wrong.status, 400);
+  const picked = await f.call("/api/connectors/keys/lovable", { method: "PUT", body: { defaultWorkspace: "ws2" } });
+  assert.equal(picked.status, 200);
+  assert.deepEqual([picked.data.record.defaultWorkspace, picked.data.record.workspace, picked.data.record.agents], ["ws2", "TheHoost Projects", [f.agent.id]], "picking a workspace leaves the agents alone");
+  const tool = connectors.toolsFor(f.agent).find((item) => item.name === "lovable_list_projects");
+  assert.equal(tool.parameters.required, undefined);
+  assert.match(tool.description, /Default workspace: TheHoost Projects \(ws2\)/);
+  assert.equal(JSON.parse((await connectors.runTool(f.agent, "lovable_list_projects")).text).projects[0].workspace_id, "ws2");
+  assert.equal(JSON.parse((await connectors.runTool(f.agent, "lovable_list_projects", { workspace: "nocodelab" })).text).projects[0].workspace_id, "ws1");
+
+  f.l.state.workspaces = [...f.l.state.workspaces, { id: "ws3", name: "People Obsessed", role: "member" }];
+  const refreshed = await f.call("/api/connectors/keys/lovable", { method: "PUT", body: { refreshWorkspaces: true } });
+  assert.equal(refreshed.status, 200, JSON.stringify(refreshed.data));
+  assert.deepEqual([refreshed.data.record.workspaces.length, refreshed.data.record.defaultWorkspace], [3, "ws2"]);
+  f.l.state.workspaces = f.l.state.workspaces.filter((item) => item.id !== "ws2");
+  const gone = await f.call("/api/connectors/keys/lovable", { method: "PUT", body: { refreshWorkspaces: true } });
+  assert.deepEqual([gone.data.record.defaultWorkspace, gone.data.record.workspace], ["", "NoCodeLab, People Obsessed"], "a workspace the account left is no longer the default");
+  const cleared = await f.call("/api/connectors/keys/lovable", { method: "PUT", body: { defaultWorkspace: "ws3" } });
+  assert.equal(cleared.data.record.defaultWorkspace, "ws3");
+  assert.equal((await f.call("/api/connectors/keys/lovable", { method: "PUT", body: { defaultWorkspace: "" } })).data.record.defaultWorkspace, "");
+
+  const old = connectors.records().map((item) => item.service === "lovable" ? { ...item, workspaces: undefined, defaultWorkspace: undefined, workspace: "NoCodeLab, People Obsessed" } : item);
+  connectors.save(old);
+  assert.equal((await f.call("/api/connectors/keys/lovable", { method: "PUT", body: { defaultWorkspace: "ws1" } })).status, 400, "a record from before has to load its list first");
+  assert.equal((await f.call("/api/connectors/keys/lovable", { method: "PUT", body: { refreshWorkspaces: true } })).data.record.workspaces.length, 2);
+  assert.equal((await f.call("/api/connectors/keys/lovable", { method: "PUT", body: { defaultWorkspace: "ws1" } })).data.record.workspace, "NoCodeLab");
+});
+
 test("Lovable through a workspace OAuth client returns to Cora's callback", async (t) => {
   const f = await lovableWorld(t);
   const connectors = f.app.keyConnectors;
@@ -561,6 +696,34 @@ test("the Lovable card offers quick access with a new tab and a paste field", as
   node.querySelectorAll("button").find((button) => /Completa il collegamento/.test(button.textContent)).click();
   await waitFor(() => f.app.keyConnectors.record("lovable")?.status === "connected" && /CORA_LOVABLE_TOKEN/.test(node.textContent));
   assert.match(node.textContent, /scollega e ricollega/);
+});
+
+test("the connected Lovable card picks the default workspace from a select and loads the list for older connections", async (t) => {
+  const f = await lovableWorld(t);
+  f.l.state.workspaces = [{ id: "ws1", name: "NoCodeLab", role: "owner" }, { id: "ws2", name: "TheHoost Projects", role: "collaborator" }];
+  const state = new URL((await f.call("/api/connectors/keys/lovable/authorize?mode=quick", { method: "POST" })).data.url).searchParams.get("state");
+  await f.call("/api/connectors/keys/lovable", { method: "POST", body: { mode: "quick", returned: `${LOVABLE_LOOPBACK}?code=good-code&state=${state}` } });
+  const connectors = f.app.keyConnectors;
+  connectors.save(connectors.records().map((item) => item.service === "lovable" ? { ...item, workspaces: undefined } : item));
+  const panel = panelHarness({ hash: "#/settings/connettori/lovable", fetch: async (path, options = {}) => {
+    const response = await f.call(path, { method: options.method || "GET", body: options.body ? JSON.parse(options.body) : undefined });
+    return { ok: response.status < 400, status: response.status, json: async () => response.data };
+  } });
+  const node = panel.run("(() => {const node = connectorsPane(); app.append(node); return node;})()");
+  await node.readyConnectors;
+  assert.match(node.textContent, /Workspace predefinito/);
+  assert.match(node.textContent, /seb@example\.test/);
+  const pick = () => node.querySelectorAll("select").find((select) => select.getAttribute("aria-label") === "Workspace predefinito");
+  const locked = () => pick().getAttribute("disabled") === "" || pick().disabled === true;
+  assert.equal(locked(), true, "nothing to pick before the list is loaded");
+  node.querySelectorAll("button").find((button) => /Carica i workspace/.test(button.textContent)).click();
+  await waitFor(() => pick() && !locked() && pick().querySelectorAll("option").length === 3);
+  assert.deepEqual(pick().querySelectorAll("option").map((option) => option.textContent), ["Nessuno: l'agente lo sceglie ogni volta", "NoCodeLab · proprietario", "TheHoost Projects · collaboratore"]);
+  assert.match(node.textContent, /L'account vede 2 workspace/);
+  pick().value = "ws2";
+  pick().dispatch("change");
+  await waitFor(() => connectors.record("lovable").defaultWorkspace === "ws2" && pick()?.value === "ws2");
+  assert.equal(connectors.record("lovable").workspace, "TheHoost Projects");
 });
 
 test("Lovable connects with a workspace API key checked on the MCP server", async (t) => {

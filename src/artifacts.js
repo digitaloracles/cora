@@ -445,6 +445,11 @@ export class Artifacts {
     return this.memberPermission(folder, user) === "write";
   }
 
+  /** A person who may write to a folder publishes what they change at once: reviews are for agents' pushes. */
+  canPublish(folder, user) {
+    return this.canUpload(folder, user);
+  }
+
   checkMember(folder, userId, write = false) {
     if (userId && !(write ? this.canUpload(folder, this.store.panelUser(userId)) : this.canReadMember(folder, this.store.panelUser(userId)))) throw new ArtifactError(write ? "non puoi caricare o modificare file in questa cartella" : "non hai accesso a questa cartella", 403);
   }
@@ -709,7 +714,7 @@ export class Artifacts {
    * folder does not hold yet, and record a commit — proposed, or published at once
    * where the folder says so.
    */
-  async push({ agent, folder: folderRef, path, to = "", message = "", mirror = false, create = null, requester = null, memberUserId = "", channelId = "", traceId = "" }) {
+  async push({ agent, folder: folderRef, path, to = "", message = "", mirror = false, create = null, requester = null, memberUserId = "", channelId = "", traceId = "", announceToChannel = true }) {
     if (encryptedOnly(this.store, agent)) throw new ArtifactError("Encrypted-only mode: plaintext filesystem access is disabled.", 409);
     if (encryptedFolder(this.store, this.findFolder(folderRef)?.id)) throw Object.assign(new Error("Encrypted folder: plaintext pushes are disabled."), { status: 409 });
     if (!this.boxes) throw new ArtifactError("there are no desktops here");
@@ -835,7 +840,7 @@ export class Artifacts {
       let published = null;
       if (this.publishingPolicy(this.store.artifactFolder(folder.id)) === "direct") published = this.publishLocked(folder, commit, { by: { kind: "agent", id: agent.id, name: agent.name } });
       const final = this.store.artifactCommit(commit.id);
-      this.announce(folder, final, { agent, channelId, published: final.status === "published" });
+      this.announce(folder, final, { agent, channelId: announceToChannel ? channelId : "", published: final.status === "published" });
       return { folder, commit: final, published, manifest, send, files, created };
     });
   }
@@ -963,7 +968,7 @@ export class Artifacts {
     });
   }
 
-  /** A change made from the panel, as a commit on the version it started from: published at once by a reviewer, proposed otherwise. */
+  /** A change made from the panel, as a commit on the version it started from: published at once by anyone who may write there. */
   panelCommit(folder, user, { base, to = "", sent = 0, uploaded = false, change, unchanged, message, said }) {
     this.assertPlaintextAllowed(folder.id);
     const by = { kind: "user", id: user.id, name: user.name || user.email || "Owner" };
@@ -971,7 +976,7 @@ export class Artifacts {
       this.assertPlaintextAllowed(folder.id);
       const current = this.store.artifactFolder(folder.id);
       if (!this.canUpload(current, user)) throw new ArtifactError("non puoi caricare o modificare file in questa cartella", 403);
-      const review = this.canReview(current, user);
+      const review = this.canPublish(current, user);
       const known = base === undefined || base === null ? current.head || "" : String(base);
       if (known && this.store.artifactCommit(known)?.folderId !== folder.id) throw new ArtifactError("versione di partenza sconosciuta", 409);
       const start = this.treeOf(known);
@@ -1109,6 +1114,24 @@ export class Artifacts {
     if (result.ignored) this.log({ type: "artifact", text: `${by.name} ha ignorato ${short(commit.id)} in ${folder.path}` });
     else this.announceReview(folder, commit, { by, note, result });
     return { ...result, commit: this.commitView(commitId) };
+  }
+
+  /**
+   * Ignores, in one go, the pending commits the reviewer saw in their list: only the ids sent, and only those
+   * still waiting on them, so a commit pushed in the meantime stays for them to see.
+   */
+  async ignoreReviews(ids, user) {
+    if (!Array.isArray(ids) || !ids.length) throw new ArtifactError("manca l'elenco dei commit da ignorare");
+    if (ids.length > 200) throw new ArtifactError("al massimo 200 commit alla volta");
+    const pending = new Set(this.reviewsFor(user).map((commit) => commit.id));
+    const ignored = [];
+    const skipped = [];
+    for (const id of [...new Set(ids.map(String))]) {
+      if (!pending.has(id)) { skipped.push({ id, error: "non aspetta più una tua decisione" }); continue; }
+      try { await this.review(id, { decision: "ignore", user }); ignored.push(id); }
+      catch (error) { skipped.push({ id, error: error.message }); }
+    }
+    return { ignored, skipped, left: this.reviewsFor(user).length };
   }
 
   /** Publishes an older version again as a new commit on top of the current head, after saving the head as a backup. */
@@ -1563,13 +1586,11 @@ export class Artifacts {
   /* ---------- housekeeping ---------- */
 
   /** Removes files no commit points at any more, once they are older than the backups. */
-  collect() {
+  collect(retainedTrees = []) {
     const keep = new Set();
-    for (const tree of this.store.artifactTrees()) {
+    for (const tree of new Set([...retainedTrees, ...this.store.artifactTrees()])) {
       keep.add(tree);
-      try {
-        for (const file of this.readTree(tree).values()) keep.add(file.sha);
-      } catch {}
+      for (const file of this.readTree(tree).values()) keep.add(file.sha);
     }
     const cutoff = Date.now() - GC_GRACE_MS;
     let removed = 0;

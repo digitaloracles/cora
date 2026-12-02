@@ -23,14 +23,16 @@ function clipArgs(args) {
  * Saved in SQLite for the panel and streamed live while the turn runs.
  */
 export class Traces {
-  constructor({ store, emit = () => {} }) {
+  constructor({ store, emit = () => {}, exporter = null }) {
     this.store = store;
     this.emit = emit;
+    // Finished turns also go to an OpenTelemetry collector, when one is configured (src/otel.js).
+    this.exporter = exporter;
     this.live = new Map();
   }
 
-  start({ agentId, kind, channelId = null, model = "", system = "", prompt = "" }) {
-    const trace = new Trace(this, { agentId, kind, channelId, model, system: clip(system, 120000), prompt: clip(prompt, 120000) });
+  start({ agentId, kind, channelId = null, model = "", system = "", prompt = "", requestOrigin = null }) {
+    const trace = new Trace(this, { agentId, kind, channelId, model, system: clip(system, 120000), prompt: clip(prompt, 120000), requestOrigin });
     this.live.set(trace.id, trace);
     this.store.saveTrace(trace);
     this.emit({ type: "trace", event: "start", trace: trace.summary() });
@@ -82,6 +84,10 @@ class Trace {
     if (entry.text !== undefined) entry.text = clip(entry.text);
     if (entry.result !== undefined) entry.result = clip(entry.result);
     if (entry.args !== undefined) entry.args = clipArgs(entry.args);
+    if (this.planTask) {
+      entry.planTask = this.planTask;
+      this.owner.store.plans.record(this.id, this.planTask, entry);
+    }
     this.steps.push(entry);
     if (this.steps.length > MAX_STEPS) {
       this.steps.shift();
@@ -104,6 +110,12 @@ class Trace {
     this.owner.live.delete(this.id);
     this.owner.store.saveTrace(this);
     this.owner.emit({ type: "trace", event: "end", trace: this.summary() });
+    try { this.owner.exporter?.add(this.finished()); } catch {}
+  }
+
+  /** What an exporter needs of a finished turn: no system prompt, which never leaves. */
+  finished() {
+    return { ...this.summary(), output: this.output, steps: this.steps, dropped: this.dropped, requestOrigin: this.requestOrigin || null };
   }
 
   summary() {

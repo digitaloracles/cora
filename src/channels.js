@@ -1,5 +1,6 @@
-import { SALOTTO, isWebRoom, isSalotto, roomLabel } from "./rooms.js";
+import { SALOTTO, isAppThread, isWebRoom, isSalotto, roomLabel } from "./rooms.js";
 import { isDirectChannel } from "./slack.js";
+import { L } from "./prompt-lang.js";
 
 /** How each transport is named to people. */
 export const TRANSPORT_LABELS = { discord: "Discord", telegram: "Telegram", slack: "Slack", web: "pannello" };
@@ -256,10 +257,17 @@ export class Channels {
    * ("in #general") and the `place` the cora is in right now.
    */
   info(id) {
+    if (isAppThread(id)) {
+      const record = this.store.value("appThreads", {})[id];
+      const names = (record?.agentIds || []).map((agentId) => this.store.agent(agentId)?.name).filter(Boolean);
+      const name = record?.name || "thread";
+      return { id, kind: "web", web: true, app: true, thread: true, name, where: L`nel thread in app «${name}» del pannello`, place: L`nel pannello web di cora`,
+        note: names.length > 1 ? L`è un thread aperto nel pannello web di cora, senza Discord, Slack o Telegram: ci siete ${names.join(", ")}; la persona vi scrive da lì` : L`è un thread aperto nel pannello web di cora, senza Discord, Slack o Telegram: ci sei solo tu con la persona che ti scrive da lì; rispondile sempre` };
+    }
     if (isWebRoom(id)) {
       return isSalotto(id)
-        ? { id, kind: "web", web: true, name: "salotto", where: "nel salotto del pannello", place: "nel pannello web di cora", note: "il proprietario vi scrive dal pannello web di cora, ci siete tutti voi agenti" }
-        : { id, kind: "web", web: true, name: "chat privata", where: "nella chat privata del pannello", place: "nel pannello web di cora", note: "ci siete solo tu e il proprietario, che ti scrive dal pannello web di cora: rispondigli sempre" };
+        ? { id, kind: "web", web: true, name: "salotto", where: L`nel salotto del pannello`, place: L`nel pannello web di cora`, note: L`il proprietario vi scrive dal pannello web di cora, ci siete tutti voi agenti` }
+        : { id, kind: "web", web: true, name: "chat privata", where: L`nella chat privata del pannello`, place: L`nel pannello web di cora`, note: L`ci siete solo tu e il proprietario, che ti scrive dal pannello web di cora: rispondigli sempre` };
     }
     const chatId = telegramChatId(id);
     if (chatId) {
@@ -268,8 +276,8 @@ export class Channels {
       const direct = chat?.type === "private" || Boolean(telegramBotAgent(id));
       return {
         id, kind: "telegram", telegram: true, chatId, name: title, guildId: null, guildName: title,
-        where: direct ? "nella chat privata Telegram" : `nella chat Telegram "${title}"`,
-        place: direct ? "su Telegram, in chat privata con il proprietario" : `su Telegram, nel gruppo "${title}"`,
+        where: direct ? L`nella chat privata Telegram` : L`nella chat Telegram "${title}"`,
+        place: direct ? L`su Telegram, in chat privata con il proprietario` : L`su Telegram, nel gruppo "${title}"`,
       };
     }
     const slack = slackIds(id);
@@ -278,19 +286,23 @@ export class Channels {
       const name = info?.name || slack.channelId;
       const team = info?.guildName || this.slack?.team?.name || "Slack";
       const direct = Boolean(info?.direct) || isDirectChannel(slack.channelId);
-      const where = direct ? "in un messaggio diretto su Slack" : slack.threadTs ? `in un thread di #${name} su Slack` : `nel canale #${name} di Slack`;
+      const where = direct ? L`in un messaggio diretto su Slack` : slack.threadTs ? L`in un thread di #${name} su Slack` : L`nel canale #${name} di Slack`;
       return {
         id, kind: "slack", slack: true, channelId: slack.channelId, threadTs: slack.threadTs,
         name, guildId: info?.guildId || "", guildName: team,
         parentId: slack.threadTs ? slackChannel(slack.channelId) : null,
         direct,
         where,
-        place: direct ? "su Slack, in un messaggio diretto" : `su Slack, nello spazio "${team}"`,
+        place: direct ? L`su Slack, in un messaggio diretto` : L`su Slack, nello spazio "${team}"`,
       };
     }
     const info = this.discordInfo(id);
-    if (!info) return { id, kind: "discord", name: id, guildId: null, guildName: "", parentId: null, where: `in #${id}`, place: "su Discord" };
-    return { ...info, kind: "discord", where: `in #${info.name}`, place: `su Discord, nel server "${info.guildName}"` };
+    if (!info) return { id, kind: "discord", name: id, guildId: null, guildName: "", parentId: null, where: `in #${id}`, place: L`su Discord` };
+    const parent = info.parentId ? this.discordInfo(info.parentId) : null;
+    const parentName = parent?.name || "";
+    return { ...info, kind: "discord", parentName, thread: Boolean(info.parentId),
+      where: info.parentId ? L`in #${info.name}, thread del canale ${parentName ? `#${parentName}` : info.parentId}` : `in #${info.name}`,
+      place: L`su Discord, nel server "${info.guildName}"` };
   }
 
   label(id) {
@@ -302,10 +314,50 @@ export class Channels {
       return info.threadTs ? `thread in #${info.name} (Slack)` : `#${info.name} (Slack)`;
     }
     const info = this.discordInfo(id);
-    return info ? `#${info.name}` : `#${id}`;
+    if (!info) return `#${id}`;
+    const parent = info.parentId ? this.discordInfo(info.parentId) : null;
+    return parent?.name ? `#${parent.name} › ${info.name}` : `#${info.name}`;
   }
 
   status() {
     return { active: this.active, enabled: this.enabled, discord: this.discord.status(), telegram: this.telegram.status(), slack: this.slack ? this.slack.status() : null };
   }
+}
+
+/** The guild, channel and optional message of a discord.com/channels link, or null. */
+export function discordLink(text) {
+  const match = /https?:\/\/(?:www\.|ptb\.|canary\.)?discord(?:app)?\.com\/channels\/(\d{5,30}|@me)\/(\d{5,30})(?:\/(\d{5,30}))?/.exec(String(text || ""));
+  return match ? { guildId: match[1] === "@me" ? "" : match[1], channelId: match[2], messageId: match[3] || "", url: match[0] } : null;
+}
+
+/**
+ * The conversation, message and thread of a <team>.slack.com/archives link, or null. A reply's link
+ * carries its thread in ?thread_ts=; a link to a channel alone has no message.
+ */
+export function slackLink(text) {
+  const match = /https?:\/\/[a-z0-9-]+\.(?:enterprise\.)?slack\.com\/archives\/([A-Z0-9]{5,})(?:\/p(\d{10})(\d{6}))?(\?[^\s)>|]*)?/i.exec(String(text || ""));
+  if (!match) return null;
+  const threadTs = /[?&]thread_ts=(\d{10}\.\d{1,8})/.exec(match[4] || "")?.[1] || "";
+  return { channelId: match[1].toUpperCase(), messageTs: match[2] ? `${match[2]}.${match[3]}` : "", threadTs, url: match[0] };
+}
+
+/** Every distinct Slack message or channel link in a text, in order. */
+export function slackLinks(text) {
+  const found = new Map();
+  for (const [url] of String(text || "").matchAll(/https?:\/\/[a-z0-9-]+\.(?:enterprise\.)?slack\.com\/archives\/[A-Z0-9]{5,}(?:\/p\d{16})?(?:\?[^\s)>|]*)?/gi)) {
+    const link = slackLink(url);
+    const key = link && `${link.channelId}/${link.threadTs}/${link.messageTs}`;
+    if (link && !found.has(key)) found.set(key, link);
+  }
+  return [...found.values()];
+}
+
+/** Every distinct discord.com/channels link in a text, in order. */
+export function discordLinks(text) {
+  const found = new Map();
+  for (const [url] of String(text || "").matchAll(/https?:\/\/(?:www\.|ptb\.|canary\.)?discord(?:app)?\.com\/channels\/(?:\d{5,30}|@me)\/\d{5,30}(?:\/\d{5,30})?/g)) {
+    const link = discordLink(url);
+    if (link && !found.has(`${link.channelId}/${link.messageId}`)) found.set(`${link.channelId}/${link.messageId}`, link);
+  }
+  return [...found.values()];
 }
