@@ -9,7 +9,8 @@ import { setTimeout as wait } from "node:timers/promises";
  * Where each harness comes from. A CLI that is behind its provider sees fewer models
  * (Codex lists gpt-6.2 only to new clients), so Cora keeps them current by itself:
  * npm packages through whatever installed them, self-updating CLIs through their own
- * command, and a git checkout through its own updater, which keeps local edits.
+ * command, a git checkout through its own updater, which keeps local edits, and a PyPI
+ * tool (Mistral Vibe) through its maker's installer, which upgrades what it installed.
  */
 export const HARNESS_SOURCES = {
   claude: { product: "Claude Code", package: "@anthropic-ai/claude-code" },
@@ -19,6 +20,7 @@ export const HARNESS_SOURCES = {
   muse: { product: "Muse Code", self: true },
   kimi: { product: "Kimi Code", package: "@moonshot-ai/kimi-code" },
   qwen: { product: "Qwen Code", package: "@qwen-code/qwen-code" },
+  mistral: { product: "Mistral Vibe", pypi: "mistral-vibe" },
   pi: { product: "Pi", package: "@earendil-works/pi-coding-agent" },
   hermes: { product: "Hermes", git: true },
   deepseek: { product: "DeepSeek Harness", package: "@deepseek-ai/dsh" },
@@ -33,6 +35,9 @@ export const HARNESS_INSTALLERS = {
   hermes: { script: "https://raw.githubusercontent.com/NousResearch/hermes-agent/main/scripts/install.sh", args: ["--non-interactive", "--skip-browser", "--skip-computer-use"] },
   // Google's installer for macOS and Linux: agy goes where the server already looks.
   gemini: { script: "https://antigravity.google/cli/install.sh", args: (prefix) => ["--dir", join(prefix, "bin")] },
+  // Mistral's installer: uv (installed first when missing) puts vibe where the server already looks.
+  // Run again over a uv or Homebrew install, it upgrades it.
+  mistral: { script: "https://mistral.ai/vibe/install.sh", args: [], env: (prefix) => ({ UV_INSTALL_DIR: join(prefix, "bin"), UV_TOOL_BIN_DIR: join(prefix, "bin") }) },
 };
 
 const lastLine = (text) => String(text || "").trim().split("\n").map((line) => line.trim()).filter(Boolean).pop() || "";
@@ -97,7 +102,7 @@ export class HarnessUpdates {
    * runs it with, which are stopped before it is rewritten; `changed(provider)` is told after a
    * new version is in place, so the model catalogs are read again with it.
    */
-  constructor({ store, bins, busy = () => false, interrupt = () => 0, homes = {}, changed = () => {}, emit = () => {}, fetchImpl = fetch, registry = "https://registry.npmjs.org", env = process.env, grokHome = "", checkMs = CHECK_MS, retryMs = RETRY_MS, commandTimeoutMs = 10 * 60 * 1000, stopMs = 30000, procRoot = "/proc" }) {
+  constructor({ store, bins, busy = () => false, interrupt = () => 0, homes = {}, changed = () => {}, emit = () => {}, fetchImpl = fetch, registry = "https://registry.npmjs.org", pypi = "https://pypi.org/pypi", env = process.env, grokHome = "", checkMs = CHECK_MS, retryMs = RETRY_MS, commandTimeoutMs = 10 * 60 * 1000, stopMs = 30000, procRoot = "/proc" }) {
     this.store = store;
     this.bins = bins;
     this.busy = busy;
@@ -109,6 +114,7 @@ export class HarnessUpdates {
     this.emit = emit;
     this.fetchImpl = fetchImpl;
     this.registry = registry.replace(/\/$/, "");
+    this.pypi = pypi.replace(/\/$/, "");
     this.env = env;
     this.grokHome = grokHome || env.GROK_HOME || join(homedir(), ".grok");
     this.checkMs = checkMs;
@@ -195,7 +201,8 @@ export class HarnessUpdates {
     writeFileSync(file, await response.text(), { mode: 0o700 });
     try {
       const args = typeof recipe.args === "function" ? recipe.args(this.prefix) : recipe.args;
-      return await this.run("/bin/bash", [file, ...args], { timeoutMs: this.commandTimeoutMs, env: { TERM: "dumb" } });
+      const env = typeof recipe.env === "function" ? recipe.env(this.prefix) : recipe.env || {};
+      return await this.run("/bin/bash", [file, ...args], { timeoutMs: this.commandTimeoutMs, env: { TERM: "dumb", ...env } });
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -283,6 +290,12 @@ export class HarnessUpdates {
     if (source.self) return { kind: "self" };
     if (source.git) return { kind: "git" };
     if (source.selfUpdate) return { kind: "command" };
+    if (source.pypi) {
+      // The maker's installer upgrades what uv or Homebrew installed; a pip or pipx copy is the owner's.
+      const target = real(path);
+      const name = source.pypi.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+      return new RegExp(`/uv/tools/${name}/|/Cellar/${name}/`).test(target) ? { kind: "installer" } : { kind: "manual" };
+    }
     const text = head(path);
     const wrapped = /\bmise\s+(?:x|exec)\s+(?:--\s+)?["']?([^"'\s]+)["']?\s+--/.exec(text)?.[1];
     if (wrapped) return { kind: "mise", tool: wrapped };
@@ -318,6 +331,11 @@ export class HarnessUpdates {
 
   async latest(provider) {
     const source = HARNESS_SOURCES[provider];
+    if (source.pypi) {
+      const response = await this.fetchImpl(`${this.pypi}/${source.pypi}/json`, { signal: AbortSignal.timeout(15000) });
+      if (!response.ok) throw new Error(`PyPI risponde ${response.status}`);
+      return parseVersion((await response.json())?.info?.version);
+    }
     if (!source.package) return "";
     const response = await this.fetchImpl(`${this.registry}/${source.package.replace("/", "%2f")}/latest`, { signal: AbortSignal.timeout(15000) });
     if (!response.ok) throw new Error(`npm risponde ${response.status}`);
@@ -333,6 +351,7 @@ export class HarnessUpdates {
       return this.run("npm", args, { timeoutMs });
     }
     if (method.kind === "command") return this.run(this.states[provider]?.path || this.bins[provider], source.selfUpdate, { timeoutMs });
+    if (method.kind === "installer") return this.scriptInstall(provider, HARNESS_INSTALLERS[provider]);
     return { code: -1, output: "nessun modo noto per aggiornarlo" };
   }
 
@@ -452,14 +471,15 @@ export class HarnessUpdates {
     }
     const version = await this.readVersion(provider, path);
     const method = await this.method(provider, path);
-    this.set(provider, { path, version, method: method.kind, checkedAt, auto: ["mise", "npm", "command", "git"].includes(method.kind) });
+    this.set(provider, { path, version, method: method.kind, checkedAt, auto: ["mise", "npm", "command", "git", "installer"].includes(method.kind) });
     if (method.kind === "self") {
       this.set(provider, { state: "self", latest: "", error: "" });
       return this.states[provider];
     }
     if (method.kind === "git") return this.updateCheckout(provider, path, version, { update, interrupt });
     let latest = "";
-    if (source.package) {
+    const versioned = Boolean(source.package || source.pypi);
+    if (versioned) {
       try { latest = await this.latest(provider); } catch (error) {
         this.set(provider, { state: "unknown", latest: "", error: `ultima versione non letta: ${error.message}` });
         return this.states[provider];
@@ -472,7 +492,7 @@ export class HarnessUpdates {
     }
     if (!update || method.kind === "manual") {
       if (method.kind === "manual" && latest) this.set(provider, { error: "installato a mano: aggiornalo sul server" });
-      if (!source.package) this.set(provider, { state: "unknown", latest: "" });
+      if (!versioned) this.set(provider, { state: "unknown", latest: "" });
       return this.states[provider];
     }
     // A versioned install (mise) leaves the running turns on their own copy; anything rewritten in place holds them.
@@ -494,7 +514,7 @@ export class HarnessUpdates {
       const now = started && await this.readVersion(provider, path);
       const advanced = now && (!version || compareVersions(now, version) > 0);
       const verified = now && now === started && (!latest || compareVersions(now, latest) >= 0);
-      const noChange = !source.package && result.code === 0 && now === version;
+      const noChange = !versioned && result.code === 0 && now === version;
       if (!verified || (!advanced && !noChange)) {
         const detail = result.code !== 0
           ? result.output.trim().split("\n").filter(Boolean).pop() || "uscito con codice " + result.code

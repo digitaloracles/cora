@@ -44,6 +44,7 @@ const PROVIDERS = {
   gemini: "Gemini (abbonamento)",
   kimi: "Kimi (abbonamento)",
   qwen: "Qwen (abbonamento)",
+  mistral: "Mistral (abbonamento o chiave)",
   ollama: "Ollama Cloud",
   orcarouter: "OrcaRouter",
   hermes: "Hermes Agent",
@@ -61,6 +62,7 @@ const HARNESSES = {
   gemini: { label: "Antigravity CLI", hint: "Gemini usa l'abbonamento Google AI dell'account scelto qui sotto.", providers: ["gemini"] },
   kimi: { label: "Kimi Code", hint: "Kimi Code guida sé stesso con l'abbonamento Kimi scelto qui sotto.", providers: ["kimi"] },
   qwen: { label: "Qwen Code", hint: "Qwen Code guida sé stesso con l'abbonamento Qwen scelto qui sotto.", providers: ["qwen"] },
+  mistral: { label: "Mistral Vibe", hint: "Mistral Vibe guida sé stesso con l'account Mistral scelto qui sotto, collegato con l'accesso Mistral o con una chiave API.", providers: ["mistral"] },
   pi: { label: "Pi", hint: "Pi guida sé stesso: con una chiave DeepSeek o Ollama Cloud, o con un abbonamento Kimi, Claude o ChatGPT.", providers: ["pi"] },
   hermes: { label: "Hermes", hint: "Hermes guida sé stesso: su questa macchina, su Ollama Cloud, su DeepSeek, su MartLLM o con l'abbonamento Kimi.", providers: ["hermes"] },
   deepseek: { label: "DeepSeek Harness", hint: "dsh, l'harness di DeepSeek, guida sé stesso con la tua chiave DeepSeek o quella dello space.", providers: ["deepseek"] },
@@ -117,6 +119,7 @@ const HARNESS_MARKS = {
   gemini: { maker: "Google", brand: "antigravity" },
   kimi: { maker: "Moonshot AI", brand: "kimi" },
   qwen: { maker: "Alibaba", brand: "qwen" },
+  mistral: { maker: "Mistral AI", brand: "mistral" },
   pi: { maker: "Earendil", brand: "pi" },
   hermes: { maker: "Nous Research", brand: "hermes" },
   deepseek: { maker: "DeepSeek", brand: "deepseek" },
@@ -155,6 +158,7 @@ const CONNECTIONS = [
   ["gemini", "Antigravity CLI"],
   ["kimi", "Kimi Code"],
   ["qwen", "Qwen Code"],
+  ["mistral", "Mistral Vibe"],
   ["hermes", "Hermes Agent"],
   ["pi", "Pi"],
   ["deepseek", "DeepSeek Harness"],
@@ -167,6 +171,7 @@ const PROVIDER_HINTS = {
   gemini: "Antigravity CLI non trovato su questa macchina",
   kimi: "Kimi Code non trovato su questa macchina",
   qwen: "Qwen Code non trovato su questa macchina",
+  mistral: "Mistral Vibe non trovato su questa macchina",
   pi: "Pi non trovato su questa macchina",
   ollama: "questa macchina non è collegata a Ollama Cloud, e manca CORA_OLLAMA_API_KEY in hush",
   ollamaLocal: "nessun Ollama in ascolto su questa macchina",
@@ -175,11 +180,11 @@ const PROVIDER_HINTS = {
   hermes: "Hermes non trovato su questa macchina",
   deepseek: "serve dsh su questa macchina e una chiave DeepSeek, tua o dello space",
 };
-const PROVIDER_SHORT = { claude: "Claude", codex: "ChatGPT", grok: "Grok", muse: "Meta", gemini: "Gemini", kimi: "Kimi", qwen: "Qwen", pi: "Pi", ollama: "Ollama", orcarouter: "OrcaRouter", hermes: "Hermes", deepseek: "DeepSeek" };
+const PROVIDER_SHORT = { claude: "Claude", codex: "ChatGPT", grok: "Grok", muse: "Meta", gemini: "Gemini", kimi: "Kimi", qwen: "Qwen", mistral: "Mistral", pi: "Pi", ollama: "Ollama", orcarouter: "OrcaRouter", hermes: "Hermes", deepseek: "DeepSeek" };
 /** Each subscription's mark, so two accounts are told apart at a glance. */
-const SUBSCRIPTION_ICONS = { claude: "brand:claude", codex: "brand:openai", grok: "brand:grok", muse: "brand:meta", gemini: "brand:gemini", kimi: "brand:kimi", qwen: "brand:qwen", pi: "brand:pi", ollama: "brand:ollama", deepseek: "brand:deepseek" };
+const SUBSCRIPTION_ICONS = { claude: "brand:claude", codex: "brand:openai", grok: "brand:grok", muse: "brand:meta", gemini: "brand:gemini", kimi: "brand:kimi", qwen: "brand:qwen", mistral: "brand:mistral", pi: "brand:pi", ollama: "brand:ollama", deepseek: "brand:deepseek" };
 /** The account's name and the program that uses it, as Settings lists them. */
-const SUBSCRIPTION_NAMES = { claude: "Claude", codex: "ChatGPT / Codex", grok: "Grok / Grok Build", muse: "Meta / Muse Code", gemini: "Gemini / Antigravity", kimi: "Kimi / Kimi Code", qwen: "Qwen / Qwen Code", pi: "Pi" };
+const SUBSCRIPTION_NAMES = { claude: "Claude", codex: "ChatGPT / Codex", grok: "Grok / Grok Build", muse: "Meta / Muse Code", gemini: "Gemini / Antigravity", kimi: "Kimi / Kimi Code", qwen: "Qwen / Qwen Code", mistral: "Mistral / Mistral Vibe", pi: "Pi" };
 /** The services a Pi account signs in to itself, as the server names them. */
 const PI_SERVICES = { anthropic: "Claude", "openai-codex": "ChatGPT" };
 const PRESETS = [
@@ -1485,7 +1490,7 @@ function subscriptionUsagePanel() {
   const body = h("div", { class: "quota-accounts" });
   const tabs = h("div", { class: "quota-tabs", role: "tablist", "aria-label": "Abbonamenti" });
   const slots = new Map(), snapshots = new Map(), buttons = new Map();
-  const labels = { claude: "Claude", codex: "ChatGPT", gemini: "Gemini", grok: "Grok", muse: "Muse", kimi: "Kimi", qwen: "Qwen", pi: "Pi", ollama: "Ollama", deepseek: "DeepSeek" };
+  const labels = { claude: "Claude", codex: "ChatGPT", gemini: "Gemini", grok: "Grok", muse: "Muse", kimi: "Kimi", qwen: "Qwen", mistral: "Mistral", pi: "Pi", ollama: "Ollama", deepseek: "DeepSeek" };
   const names = { ...SUBSCRIPTION_NAMES, ollama: "Ollama Cloud", deepseek: "DeepSeek API" };
   const date = (value) => Number.isFinite(Date.parse(value)) ? new Date(value).toLocaleString(LOCALE, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "";
   const foot = (data) => [h("span", {}, data.fetchedAt ? tr("Lettura {date}", { date: date(data.fetchedAt) }) : tr("Nessuna lettura disponibile")),
@@ -1703,6 +1708,7 @@ const HARNESS_NEEDS = {
   gemini: "Antigravity CLI non è installato su questa macchina: installalo sul server con l'utente di Cora.",
   kimi: "Kimi Code non è installato su questa macchina: installalo sul server con l'utente di Cora (npm i -g @moonshot-ai/kimi-code).",
   qwen: "Qwen Code non è installato su questa macchina: installalo sul server con l'utente di Cora (npm i -g @qwen-code/qwen-code).",
+  mistral: "Mistral Vibe non è installato su questa macchina: installalo dal pannello o sul server con l'utente di Cora (curl -LsSf https://mistral.ai/vibe/install.sh | bash).",
   pi: "Pi non è installato su questa macchina: installalo sul server con l'utente di Cora (npm i -g @earendil-works/pi-coding-agent).",
   hermes: "Hermes non è installato su questa macchina: installalo sul server con l'utente di Cora.",
   deepseek: "DeepSeek Harness ha bisogno di dsh sul server (npm i -g @deepseek-ai/dsh) e di una chiave DeepSeek: la tua, oppure quella dello space in Impostazioni → DeepSeek.",
@@ -1724,7 +1730,7 @@ const HERMES_MIN_CONTEXT = 64000;
 const HERMES_TOO_SHORT = "troppo poco contesto per Hermes, che ne vuole almeno 64K";
 
 /** The harnesses that run on someone's subscription: the account is part of the choice. */
-const SUBSCRIPTION_HARNESSES = ["claude", "codex", "grok", "muse", "gemini", "kimi", "qwen"];
+const SUBSCRIPTION_HARNESSES = ["claude", "codex", "grok", "muse", "gemini", "kimi", "qwen", "mistral"];
 /** Every account Settings lists, Pi's own sign-ins included. */
 const ACCOUNT_HARNESSES = [...SUBSCRIPTION_HARNESSES, "pi"];
 
@@ -1755,11 +1761,11 @@ const usableModel = (id) => {
  * default that belongs to a different one, and it cannot be saved half-chosen.
  */
 
-/** Hermes or Pi on a keyed endpoint: `hermes|pi/ollama/<model>`, `hermes|pi/deepseek/<model>` or `hermes/martllm/<vendor>/<model>`. */
+/** Hermes or Pi on a keyed endpoint: `hermes|pi/ollama/<model>`, `hermes|pi/deepseek/<model>`, `hermes/martllm/<vendor>/<model>` or `hermes/mistral/<model>`. */
 function hermesBackendOf(model) {
   const parts = String(model || "").split("/");
   if ((parts[0] !== "hermes" && parts[0] !== "pi") || parts.length < 3) return "";
-  if (parts[0] === "hermes" && parts[1] === "martllm") return "martllm";
+  if (parts[0] === "hermes" && (parts[1] === "martllm" || parts[1] === "mistral")) return parts[1];
   return parts[1] === "ollama" || parts[1] === "deepseek" ? parts[1] : "";
 }
 
@@ -1769,6 +1775,7 @@ const KEYED_ENDS = {
   deepseek: { via: "DeepSeek", placeholder: "deepseek-flash", empty: "I modelli compaiono appena la chiave risponde.", slashes: false },
   // MartLLM names keep their vendor: deepseek/deepseek-v4.1-flash.
   martllm: { via: "MartLLM", placeholder: "deepseek/deepseek-v4.1-flash", empty: "I modelli compaiono appena la chiave risponde.", slashes: true },
+  mistral: { via: "Mistral", placeholder: "mistral-medium-latest", empty: "I modelli compaiono appena la chiave risponde.", slashes: false },
 };
 
 /** The key a model id needs: a keyed Hermes or Pi end, or DeepSeek Harness itself. */
@@ -1813,6 +1820,7 @@ const HERMES_PLACES = {
   ollama: ["Ollama Cloud", "I modelli cloud di Ollama, con la tua chiave o quella dello space.", "layers"],
   deepseek: ["DeepSeek", "I modelli DeepSeek, con la tua chiave o quella dello space.", "spark"],
   martllm: ["MartLLM", "I modelli del marketplace MartLLM, con la tua chiave o quella dello space.", "grid"],
+  mistral: ["Mistral", "I modelli dell'API Mistral, con la tua chiave o quella dello space.", "spark"],
   orcarouter: ["OrcaRouter", "I modelli del router, con la chiave dello space.", "swap"],
   kimi: ["Kimi", "I modelli dell'abbonamento Kimi, con l'account scelto qui sotto.", "layers"],
 };
@@ -1841,15 +1849,15 @@ function brainPanel(agent) {
   let problem = "";
   // "" is the space key. A key_* id is the person's own key for that endpoint.
   // null means the person has not chosen yet: their own key if they have one, otherwise the space key.
-  const keyChoice = { ollama: null, deepseek: null, martllm: null };
+  const keyChoice = { ollama: null, deepseek: null, martllm: null, mistral: null };
   const startedOn = keyBackendOf(agent.model);
   if (startedOn) keyChoice[startedOn] = agent.credentialId || "";
-  const remoteModels = { ollama: [], deepseek: [], martllm: [] };
-  const remoteStamp = { ollama: "", deepseek: "", martllm: "" };
+  const remoteModels = { ollama: [], deepseek: [], martllm: [], mistral: [] };
+  const remoteStamp = { ollama: "", deepseek: "", martllm: "", mistral: "" };
   let remoteNote = "";
   let draftSecret = "";
   let draftLabel = "";
-  const addOpen = { ollama: false, deepseek: false, martllm: false };
+  const addOpen = { ollama: false, deepseek: false, martllm: false, mistral: false };
   // The key the agent runs on now, as saved: "" the space key, a key_* id its own, null not on this endpoint.
   const savedKey = (backend) => (startedOn === backend ? agent.credentialId || "" : null);
   let modelQuery = "";
@@ -2456,7 +2464,7 @@ function brainPanel(agent) {
       }
       out.push(h("div", { class: "field" }, h("span", { class: "label" }, "Dove gira"), switcher, h("small", {}, tr(PI_PLACES[place][1]))));
     } else if (harness === "hermes") {
-      const ends = ["local", "ollama", "deepseek", "martllm"];
+      const ends = ["local", "ollama", "deepseek", "martllm", "mistral"];
       if (S.data.providers?.kimi) ends.push("kimi");
       if ((S.data.models || []).some((model) => String(model.id).startsWith("hermes/orcarouter/"))) ends.push("orcarouter");
       if (!ends.includes(place)) place = ends.includes(hermesPlaceOf(chosen || fallback)) ? hermesPlaceOf(chosen || fallback) : "local";
@@ -2495,9 +2503,10 @@ function brainPanel(agent) {
     else if (harness === "hermes" && place === "ollama") out.push(...keyedSide("ollama"));
     else if (harness === "hermes" && place === "deepseek") out.push(...keyedSide("deepseek"));
     else if (harness === "hermes" && place === "martllm") out.push(...keyedSide("martllm"));
+    else if (harness === "hermes" && place === "mistral") out.push(...keyedSide("mistral"));
     else if (harness === "hermes" && place === "orcarouter") out.push(...routerSide());
     else out.push(...(place === "local" ? localSide() : cloudSide()));
-    const keyedHermes = (harness === "hermes" && (place === "ollama" || place === "deepseek" || place === "martllm" || place === "kimi")) || harness === "pi";
+    const keyedHermes = (harness === "hermes" && (place === "ollama" || place === "deepseek" || place === "martllm" || place === "mistral" || place === "kimi")) || harness === "pi";
     if (!keyedHermes || custom.value.trim()) out.push(h("details", { class: "brain-custom" }, h("summary", {}, tr("Scrivi tu l'id del modello")),
       h("div", { class: "stack-sm" }, custom, h("small", { class: "muted" }, "Se lo scrivi, vince su quello scelto qui sopra."))));
     right.replaceChildren(...out.filter(Boolean));
@@ -2781,7 +2790,7 @@ function modelChain(agent) {
       return true;
     }) : [];
     const place = places.includes(entry.place) ? entry.place : places.includes(placeOf(entry.model)) ? placeOf(entry.model) : places[0] || "";
-    const placeTabs = places.length > 1 ? h("div", { class: `segmented hermes-places${places.length > 3 ? " four" : ""}${places.length > 4 ? " five" : ""}`, role: "tablist", "aria-label": tr(first ? "Dove gira il modello principale" : "Dove gira la riserva {number}", { number: index }) },
+    const placeTabs = places.length > 1 ? h("div", { class: `segmented hermes-places${places.length > 3 ? " four" : ""}${places.length > 4 ? " five" : ""}${places.length > 5 ? " six" : ""}`, role: "tablist", "aria-label": tr(first ? "Dove gira il modello principale" : "Dove gira la riserva {number}", { number: index }) },
       ...places.map((each) => h("button", { type: "button", role: "tab", class: `hermes-end${place === each ? " on" : ""}`, "aria-selected": String(place === each), onclick: () => {
         if (each === place) return;
         const firstModel = (S.data.models || []).find((model) => model.tools !== false && model.usable !== false && harnessOf(model.id) === key && (key === "hermes" ? hermesPlaceOf(model.id) : key === "pi" ? piPlaceOf(model.id) : placeOf(model.id)) === each);
@@ -3016,12 +3025,12 @@ function pickedModel(data, name) {
 }
 
 /** The program each subscription runs through, which is what has to be installed. */
-const CLI_NAMES = { claude: "Claude Code", codex: "Codex", grok: "Grok Build", muse: "Muse Code", gemini: "Antigravity CLI", kimi: "Kimi Code", qwen: "Qwen Code", pi: "Pi" };
+const CLI_NAMES = { claude: "Claude Code", codex: "Codex", grok: "Grok Build", muse: "Muse Code", gemini: "Antigravity CLI", kimi: "Kimi Code", qwen: "Qwen Code", mistral: "Mistral Vibe", pi: "Pi" };
 const SUBSCRIPTION_STATES = { disconnected: "Da collegare", connecting: "Accesso in corso", ready: "Collegata", error: "Accesso non riuscito" };
 
 function subscriptionDisplay(record) {
-  const { id, provider, resident, email, label, status, installed, issue, connectedBy, login } = record;
-  return { id, provider, resident, email, label, status, installed, issue, connectedBy, login };
+  const { id, provider, resident, email, label, plan, status, installed, issue, connectedBy, login } = record;
+  return { id, provider, resident, email, label, plan, status, installed, issue, connectedBy, login };
 }
 
 async function refreshSubscriptions(provider) {
@@ -3098,6 +3107,39 @@ function subscriptionLoginSteps(record, name, { authCode, act, busy = false }) {
   return out;
 }
 
+/** The harnesses whose account is an API key: signed in from the browser or pasted (Mistral). */
+const KEY_ACCOUNTS = { mistral: { page: "https://console.mistral.ai/api-keys", where: "console.mistral.ai → API Keys" } };
+
+/**
+ * The key form of an account that is an API key, beside the browser sign-in: a password field with
+ * «Incolla» and «Collega», kept across redraws. `submit(key)` sends it; Mistral checks it first.
+ */
+function subscriptionKeyForm(provider, input, { submit, busy = false, cancel = null }) {
+  const info = KEY_ACCOUNTS[provider];
+  const button = btn(busy ? "Verifica della chiave…" : "Collega", { icon: busy ? "refresh" : "check", cls: "primary subscription-key-submit", disabled: busy || !input.value.trim(), onclick: () => {
+    if (!input.value.trim()) { input.focus(); return; }
+    submit(input.value.trim());
+  } });
+  input.disabled = busy;
+  if (!input.keyBound) {
+    input.keyBound = true;
+    input.addEventListener("keydown", (event) => {
+      if (event.key !== "Enter") return;
+      event.preventDefault();
+      input.closest(".subscription-key")?.querySelector(".subscription-key-submit")?.click();
+    });
+  }
+  return h("div", { class: "subscription-key" },
+    h("p", { class: "subscription-description" }, tr("Incolla una chiave API {provider} ({where}): Cora la verifica con {provider} prima di salvarla.", { provider: PROVIDER_SHORT[provider], where: info.where }), " ",
+      h("a", { href: info.page, target: "_blank", rel: "noopener" }, "Apri la pagina delle chiavi", icon("external"))),
+    h("div", { class: "input-row token" }, pasteField(input, { confirm: button, ready: () => !busy }), button),
+    cancel ? h("div", { class: "subscription-footer" }, btn("Annulla", { cls: "ghost", disabled: busy, onclick: cancel })) : null);
+}
+
+function subscriptionKeyInput(provider) {
+  return h("input", { type: "password", autocomplete: "off", autocapitalize: "off", spellcheck: "false", "aria-label": tr("Chiave API {provider}", { provider: PROVIDER_SHORT[provider] }), placeholder: tr("Chiave API {provider}", { provider: PROVIDER_SHORT[provider] }) });
+}
+
 /**
  * Every account of one subscription harness, as Settings manages them: whose
  * it is, its state, which agents use it, a check and a removal, and
@@ -3108,6 +3150,9 @@ function subscriptionAccounts(provider, { onChange = () => {} } = {}) {
   const name = PROVIDER_SHORT[provider];
   const root = h("div", { class: "accounts", "data-provider": provider });
   const codes = new Map();
+  // An account that is a key: the field and whose key it becomes ("new" for one more account).
+  const keyInput = KEY_ACCOUNTS[provider] ? subscriptionKeyInput(provider) : null;
+  let keyFor = "";
   let busy = false;
   let progress = "";
   let error = "";
@@ -3129,6 +3174,19 @@ function subscriptionAccounts(provider, { onChange = () => {} } = {}) {
     const record = await api("/api/subscriptions", { method: "POST", body: { provider, label: service ? `Pi · ${PI_SERVICES[service]}` : name, ...(service ? { service } : {}) } });
     await api(`/api/subscriptions/${record.id}/login`, { method: "POST" });
   }, "Preparazione dell'accesso…");
+  const submitKey = (key) => act(async () => {
+    if (keyFor && keyFor !== "new") await api(`/api/subscriptions/${keyFor}/key`, { method: "POST", body: { key } });
+    else {
+      const record = await api("/api/subscriptions", { method: "POST", body: { provider, label: name } });
+      try { await api(`/api/subscriptions/${record.id}/key`, { method: "POST", body: { key } }); }
+      catch (failure) {
+        await api(`/api/subscriptions/${record.id}`, { method: "DELETE" }).catch(() => {});
+        throw failure;
+      }
+    }
+    keyInput.value = "";
+    keyFor = "";
+  }, "Verifica della chiave…");
   function draw(force = false) {
     const records = (S.data.subscriptions || []).filter((item) => item.provider === provider && !item.resident);
     for (const [id, code] of codes) {
@@ -3136,7 +3194,8 @@ function subscriptionAccounts(provider, { onChange = () => {} } = {}) {
       if (!record || record.status === "ready" || record.status === "disconnected") code.value = "";
       if (!record) codes.delete(id);
     }
-    const next = JSON.stringify({ records: records.map(subscriptionDisplay), busy, progress, error, usage: (S.data.agents || []).map((agent) => [agent.id, agent.subscriptionId]) });
+    if (keyFor && keyFor !== "new" && !records.some((record) => record.id === keyFor)) keyFor = "";
+    const next = JSON.stringify({ records: records.map(subscriptionDisplay), busy, progress, error, keyFor, usage: (S.data.agents || []).map((agent) => [agent.id, agent.subscriptionId]) });
     if (!force && next === snapshot) return;
     snapshot = next;
     root.setAttribute("aria-busy", String(busy || records.some((record) => record.login?.phase === "verifying")));
@@ -3150,13 +3209,17 @@ function subscriptionAccounts(provider, { onChange = () => {} } = {}) {
         h("div", { class: "account-row" },
           h("span", { class: `subscription-option-dot ${record.status}`, "aria-hidden": "true" }),
           h("div", { class: "grow" }, h("b", {}, raw(record.email || record.label || name)),
-            h("small", {}, raw(`${accountOwner(record)} · `), SUBSCRIPTION_STATES[record.status] || raw(record.status),
+            // An account that is a key has no address to tell it apart: its plan does.
+            h("small", {}, raw(`${accountOwner(record)} · `), KEY_ACCOUNTS[provider] && record.plan ? raw(`${record.plan} · `) : null, SUBSCRIPTION_STATES[record.status] || raw(record.status),
               used ? raw(` · ${used === 1 ? tr("Usato da un agente") : tr("Usato da {count} agenti", { count: used })}`) : null)),
           h("div", { class: "account-actions" },
             record.status === "ready" ? btn("", { icon: "refresh", cls: "sm ghost", title: "Verifica collegamento", disabled: busy, onclick: () => act(() => api(`/api/subscriptions/${record.id}/check`, { method: "POST" })) }) : null,
             record.status === "disconnected" || record.status === "error"
               ? btn("Ricollega", { icon: "external", cls: "sm", title: "Ricollega", disabled: busy, onclick: () => act(() => api(`/api/subscriptions/${record.id}/login`, { method: "POST" }), "Preparazione dell'accesso…") }) : null,
+            keyInput && (record.status === "disconnected" || record.status === "error")
+              ? btn("Usa una chiave", { icon: "key", cls: "sm ghost", disabled: busy, onclick: () => { keyFor = keyFor === record.id ? "" : record.id; draw(true); keyInput.focus(); } }) : null,
             remove)),
+        keyInput && keyFor === record.id ? subscriptionKeyForm(provider, keyInput, { submit: submitKey, busy, cancel: () => { keyFor = ""; draw(true); } }) : null,
         record.status === "error" ? h("p", { class: "subscription-error", role: "alert" }, icon("alert"), record.issue === "isolation"
           ? "Questa istanza non supporta ancora il collegamento. Aggiorna Claude Code sul server e riprova."
           : "L'accesso non è stato completato. Riprova quando vuoi.") : null,
@@ -3170,7 +3233,9 @@ function subscriptionAccounts(provider, { onChange = () => {} } = {}) {
           : tr("{cli} non è installato su questa macchina, quindi non c'è ancora niente da collegare. Installalo sul server con l'utente di Cora e questa scheda si accende da sola.", { cli: CLI_NAMES[provider] || name })),
       installed ? h("div", { class: "accounts-add" }, provider === "pi"
         ? Object.entries(PI_SERVICES).map(([service, label]) => btn(tr("Collega {provider}", { provider: label }), { icon: "plus", cls: rows.length ? "" : "primary", disabled: busy, onclick: () => add(service) }))
-        : btn("Aggiungi account", { icon: "plus", cls: rows.length ? "" : "primary", disabled: busy, onclick: () => add() })) : null,
+        : [btn(keyInput ? tr("Accedi con {provider}", { provider: name }) : "Aggiungi account", { icon: keyInput ? "external" : "plus", cls: rows.length ? "" : "primary", disabled: busy, onclick: () => add() }),
+          keyInput ? btn("Usa una chiave API", { icon: "key", cls: "ghost", disabled: busy, onclick: () => { keyFor = keyFor === "new" ? "" : "new"; draw(true); if (keyFor) keyInput.focus(); } }) : null]) : null,
+      installed && keyInput && keyFor === "new" ? subscriptionKeyForm(provider, keyInput, { submit: submitKey, busy, cancel: () => { keyFor = ""; draw(true); } }) : null,
     ].filter(Boolean));
     onChange();
   }
@@ -3204,6 +3269,10 @@ function subscriptionPicker(currentId, { manage = false, isNew = false } = {}) {
   let actionError = "";
   let snapshot = "";
   const selections = new Map();
+  // An account that is a key (Mistral): its field per provider, kept across redraws, and whether it is open.
+  const keyInputs = new Map();
+  const keyInput = () => keyInputs.get(provider) || keyInputs.set(provider, subscriptionKeyInput(provider)).get(provider);
+  let keyOpen = false;
   const input = h("input", { type: "hidden", name: "subscriptionId" });
   const content = h("div", { class: "subscription-content" });
   const root = h("section", { class: "subscription-picker", "aria-label": "Account del modello" }, input, content);
@@ -3244,6 +3313,29 @@ function subscriptionPicker(currentId, { manage = false, isNew = false } = {}) {
     }, "Preparazione dell'accesso…");
   }
 
+  /** Connects the account with a key: the one shown, or a new one when there is none to fix. */
+  const connectKey = (record) => (key) => action(async () => {
+    let id = record && !record.resident ? record.id : "";
+    if (id) await api(`/api/subscriptions/${id}/key`, { method: "POST", body: { key } });
+    else {
+      const created = await api("/api/subscriptions", { method: "POST", body: { provider, label: PROVIDER_SHORT[provider] } });
+      try { await api(`/api/subscriptions/${created.id}/key`, { method: "POST", body: { key } }); }
+      catch (failure) {
+        await api(`/api/subscriptions/${created.id}`, { method: "DELETE" }).catch(() => {});
+        throw failure;
+      }
+      id = created.id;
+    }
+    keyInput().value = "";
+    keyOpen = false;
+    selections.set(provider, id);
+    selectedId = id;
+    choosing = false;
+  }, "Verifica della chiave…");
+  const keyToggle = () => KEY_ACCOUNTS[provider] ? btn("Usa una chiave API", { icon: "key", cls: "ghost", onclick: () => { keyOpen = !keyOpen; draw(true); if (keyOpen) keyInput().focus(); } }) : null;
+  const keyForm = (record) => KEY_ACCOUNTS[provider] && keyOpen
+    ? subscriptionKeyForm(provider, keyInput(), { submit: connectKey(record), busy: requestBusy, cancel: () => { keyOpen = false; draw(true); } }) : null;
+
   function changeAccount() {
     choosing = !choosing;
     actionError = "";
@@ -3255,7 +3347,7 @@ function subscriptionPicker(currentId, { manage = false, isNew = false } = {}) {
     const records = all.filter((record) => !record.resident);
     const resident = !manage && S.data.settings.useResidentSubscriptions && all.find((record) => record.resident);
     const record = all.find((item) => item.id === selectedId) || (!selectedId && !choosing ? resident : null);
-    const next = JSON.stringify({ provider, selectedId, choosing, records: all.map(subscriptionDisplay), requestBusy, actionError });
+    const next = JSON.stringify({ provider, selectedId, choosing, keyOpen, records: all.map(subscriptionDisplay), requestBusy, actionError });
     if (!force && next === snapshot) return;
     snapshot = next;
     input.value = record?.resident ? "" : record?.id || "";
@@ -3304,7 +3396,10 @@ function subscriptionPicker(currentId, { manage = false, isNew = false } = {}) {
       }
       content.append(list, h("div", { class: "subscription-footer" },
         btn("Collega un altro account", { icon: "plus", onclick: connectNew }),
+        keyToggle(),
         record ? btn("Indietro", { cls: "ghost", onclick: changeAccount }) : null));
+      const form = keyForm(null);
+      if (form) content.append(form);
     } else if (record?.status === "ready") {
       authCode.value = "";
       content.append(h("span", { class: "subscription-source" }, record.resident ? "Account del server · predefinito" : raw(accountOwner(record))));
@@ -3337,10 +3432,15 @@ function subscriptionPicker(currentId, { manage = false, isNew = false } = {}) {
           h("div", { class: "subscription-footer" }, btn(tr("Collega {provider}", { provider: name }), { icon: "external", cls: "primary", onclick: connectNew }),
             records.length ? btn("Cambia account", { cls: "ghost", onclick: changeAccount }) : null,
             btn("Impostazioni", { cls: "ghost", href: `#/settings/${provider}` })));
-      } else content.append(h("div", { class: "subscription-footer" },
-        btn(requestBusy ? "Preparazione dell'accesso…" : tr("Collega {provider}", { provider: name }), { icon: requestBusy ? "refresh" : "external", cls: "primary", onclick: record
-          ? () => action(() => api(`/api/subscriptions/${record.id}/login`, { method: "POST" }), "Preparazione dell'accesso…") : connectNew }),
-        records.length ? btn("Cambia account", { cls: "ghost", onclick: changeAccount }) : null));
+      } else {
+        content.append(h("div", { class: "subscription-footer" },
+          btn(requestBusy ? "Preparazione dell'accesso…" : tr("Collega {provider}", { provider: name }), { icon: requestBusy ? "refresh" : "external", cls: "primary", onclick: record
+            ? () => action(() => api(`/api/subscriptions/${record.id}/login`, { method: "POST" }), "Preparazione dell'accesso…") : connectNew }),
+          keyToggle(),
+          records.length ? btn("Cambia account", { cls: "ghost", onclick: changeAccount }) : null));
+        const form = keyForm(record);
+        if (form) content.append(form);
+      }
       if (provider === "codex") content.append(subscriptionDeviceHelp());
     }
     if (choosing && record && !record.resident && !(S.data.agents || []).some((agent) => agent.subscriptionId === record.id)) {
@@ -3396,6 +3496,7 @@ function subscriptionPicker(currentId, { manage = false, isNew = false } = {}) {
         }
         actionError = "";
         authCode.value = "";
+        keyOpen = false;
       }
       draw();
     },
@@ -5595,7 +5696,7 @@ async function embedTab(agent, isCurrent) {
 
 /* ---------- skills ---------- */
 const SKILL_RISK = { safe: "ok", low: "ok", medium: "warn", high: "err", critical: "err" };
-const SKILL_HARNESS_ALL = "Claude, Codex, Gemini, Grok, Kimi, Qwen, Hermes, DeepSeek, Pi, Muse, Ollama";
+const SKILL_HARNESS_ALL = "Claude, Codex, Gemini, Grok, Kimi, Qwen, Mistral, Hermes, DeepSeek, Pi, Muse, Ollama";
 const SKILL_STATE = {
   server: { ok: ["Integra", "ok"], broken: ["Danneggiata", "err"] },
   desktop: { ok: ["Allineata", "ok"], changed: ["Diversa", "warn"], missing: ["Assente", "err"], off: ["Desktop spento", ""], error: ["Errore", "err"], disabled: ["Disattivata", ""], left: ["Ancora presente", "warn"] },
@@ -11122,6 +11223,7 @@ const CONNECTION_KEYS = [
   ["orcarouter", "OrcaRouter", "share"],
   ["deepseek", "DeepSeek", "brand:deepseek"],
   ["martllm", "MartLLM", "grid"],
+  ["mistral", "Mistral", "brand:mistral"],
   ["typesafe", "TypeSafe", "brand:typesafe"],
   ["soniox", "Soniox", "brand:soniox"],
 ];
@@ -12088,7 +12190,7 @@ function renderSettings() {
           : provider === "pi" ? h("p", { class: "muted" }, "Pi entra nel tuo abbonamento Claude o ChatGPT. Con le chiavi DeepSeek e Ollama Cloud, e con l'abbonamento Kimi, Pi non ha bisogno di un account qui.")
           : h("div", { class: "set-section" }, h("span", { class: "label" }, "Su questo server"), residentSlots.get(provider)),
         h("div", { class: "set-section" }, h("span", { class: "label" }, managedOnly(provider) ? "Account" : "Altri account"),
-          h("p", { class: "muted" }, "Collegane quanti vuoi, dal browser: nel Cervello di ogni agente scegli quale usa."),
+          h("p", { class: "muted" }, KEY_ACCOUNTS[provider] ? "Collegane quanti vuoi, dal browser o con una chiave API: nel Cervello di ogni agente scegli quale usa." : "Collegane quanti vuoi, dal browser: nel Cervello di ogni agente scegli quale usa."),
           subscriptionAccounts(provider, { onChange: drawAccountStatus }))));
   }
   // doc runs on this machine or it does not: the page says which, and proves it on demand.
@@ -12126,7 +12228,7 @@ function renderSettings() {
       const result = await guard(api(`/api/providers/${provider}/key`, { method: "PUT", body: { key: value } }), "Chiave salvata");
       if (result) {
         if (provider === "deepseek") S.data.providers.deepseek = Boolean(S.data.providers.deepseekInstalled);
-        else if (provider !== "typesafe" && provider !== "soniox" && provider !== "martllm") S.data.providers[provider] = true;
+        else if (provider !== "typesafe" && provider !== "soniox" && provider !== "martllm" && provider !== "mistral") S.data.providers[provider] = true;
         S.data.keys = { ...S.data.keys, [provider]: true };
         S.data.keyHints = { ...S.data.keyHints, [provider]: result.keyHint || "" };
         hint.textContent = result.keyHint || "";
@@ -12146,6 +12248,7 @@ function renderSettings() {
       : provider === "soniox" ? h("p", {}, "Gli agenti ascoltano i messaggi vocali e rispondono con una voce loro. La voce si sceglie in Impostazioni → Voce dell'agente.")
         : provider === "deepseek" ? h("p", {}, S.data.providers?.deepseekInstalled ? "La usa DeepSeek Harness, per gli agenti che scelgono quell'harness nel loro Cervello." : "La usa DeepSeek Harness, che su questa macchina non è ancora installato.")
         : provider === "martllm" ? h("p", {}, "La usa Hermes per i modelli del marketplace MartLLM, per gli agenti che la scelgono nel loro Cervello. Ognuno può usare anche una chiave sua.")
+          : provider === "mistral" ? h("p", {}, "La usa Hermes per i modelli dell'API Mistral, quando un agente non sceglie una chiave sua. Mistral Vibe usa invece gli account Mistral in Impostazioni → Mistral.")
           : provider !== "ollama" ? h("p", {}, "La chiave vale per tutti gli agenti di questa istanza.")
             : h("div", { class: "stack-sm" },
               h("p", {}, "Serve solo per i modelli di Ollama Cloud. L'Ollama di questa macchina non ne ha bisogno."),
@@ -12427,7 +12530,8 @@ function renderSettings() {
   const legacy = { collegamenti: second && second !== "panoramica" ? second : "server", canali: S.data.transport, agenti: "regia" };
   drawResidents();
   const requested = legacy[first] || first;
-  const keyRoute = CONNECTION_KEYS.some(([provider]) => provider === requested);
+  // Mistral is both an account page and an API key: its own address opens the account.
+  const keyRoute = CONNECTION_KEYS.some(([provider]) => provider === requested) && !providers.includes(requested);
   const retiredRoute = requested === "github";
   show(keyRoute ? "chiavi-api" : retiredRoute ? "" : requested, { updateRoute: keyRoute || retiredRoute });
   shell([pageHead("Impostazioni", "Canali, account e preferenze della tua Cora."), root], { title: "Impostazioni", mode: "rail" });

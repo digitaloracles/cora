@@ -99,6 +99,16 @@ export function qwenEfforts(option) {
   return { efforts, ...(efforts.includes(current) && current !== "none" ? { defaultEffort: current } : {}) };
 }
 
+/**
+ * A Mistral Vibe model's thinking levels, as its catalog lists them ("off" for the catalog's
+ * "none"): Vibe starts a model on high when it has it, else on its last level.
+ */
+export function mistralEfforts(levels) {
+  const efforts = orderEfforts(levels);
+  if (!efforts.length) return { efforts: [] };
+  return { efforts, defaultEffort: efforts.includes("high") ? "high" : efforts.at(-1) };
+}
+
 const GEMINI_LEVEL = /^(.+)-(low|medium|high|xhigh)$/i;
 const GEMINI_LABEL = /^(.+?)\s*\((low|medium|high|xhigh)\)\s*$/i;
 

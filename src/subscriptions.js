@@ -8,6 +8,7 @@ import { HARNESSES, PI_SERVICES, SUBSCRIPTION_PROVIDERS, codexCredentialStore } 
 import { kimiAccessToken, kimiAccount, kimiEnds, kimiModels, kimiSignedIn, kimiUsage } from "./kimi-auth.js";
 import { geminiScope, prepareGeminiProfile } from "./gemini-profile.js";
 import { qwenAccount, qwenAuthorizeUrl, qwenDevice, qwenPoll, qwenSaveLogin } from "./qwen-auth.js";
+import { mistralAccount, mistralCheckKey, mistralKeyShape, mistralModels, mistralSaveKey, mistralSignIn, mistralSignInKey, mistralUsage } from "./mistral-auth.js";
 import { geminiQuotaMessage } from "./gemini-quota.js";
 import { nodeCli } from "./cli.js";
 import { VERSION } from "./version.js";
@@ -60,6 +61,13 @@ export function subscriptionEnvironment(provider, directory, source = process.en
   }
   if (provider === "pi") env.PI_TELEMETRY = "0";
   if (provider === "qwen") env.QWEN_TELEMETRY_ENABLED = "false";
+  if (provider === "mistral") {
+    // The account's key lives in its own .env: never in the machine's keyring, where every home would share it.
+    env.PYTHON_KEYRING_BACKEND = "keyring.backends.null.Keyring";
+    env.VIBE_ENABLE_TELEMETRY = "false";
+    env.VIBE_ENABLE_UPDATE_CHECKS = "false";
+    env.VIBE_ENABLE_AUTO_UPDATE = "false";
+  }
   if (provider === "gemini") {
     env.ANTIGRAVITY_CREDENTIAL_SCOPE = geminiScope(directory);
     env.AGY_CLI_DISABLE_AUTO_UPDATE = "1";
@@ -72,9 +80,9 @@ export function subscriptionEnvironment(provider, directory, source = process.en
 function allowedLoginUrl(value, provider) {
   try {
     const url = new URL(value);
-    const { loginHosts, deviceParam } = HARNESSES[provider];
+    const { loginHosts, deviceParam, loginTokens = [] } = HARNESSES[provider];
     if (url.protocol !== "https:" || !loginHosts.includes(url.hostname) || url.username || url.password) return "";
-    if ([...url.searchParams.keys()].some((key) => /token|secret/i.test(key))) return "";
+    if ([...url.searchParams.keys()].some((key) => /token|secret/i.test(key) && !loginTokens.includes(key))) return "";
     // A device page may carry the code it shows; any other code in a link is an authorization code.
     if (url.searchParams.has("code") && deviceParam !== "code" && url.searchParams.get("code") !== "true") return "";
     return url.href;
@@ -179,14 +187,14 @@ export function qwenQuotaMessage({ quota, language = "it", timezone = "UTC" }) {
 }
 
 export class Subscriptions {
-  constructor({ store, claudeBin, codexBin, grokBin = "grok", museBin = "muse", geminiBin = "agy", kimiBin = "kimi", qwenBin = "qwen", piBin = "pi", timezone = "UTC", residentDirectories = {}, ownerScoped = false, emit = () => {}, fetchImpl = null }) {
+  constructor({ store, claudeBin, codexBin, grokBin = "grok", museBin = "muse", geminiBin = "agy", kimiBin = "kimi", qwenBin = "qwen", mistralBin = "vibe", piBin = "pi", timezone = "UTC", residentDirectories = {}, ownerScoped = false, emit = () => {}, fetchImpl = null }) {
     this.fetchImpl = fetchImpl;
     this.store = store;
     this.ownerScoped = Boolean(ownerScoped);
     this.timezone = timezone;
     this.residentOverrides = residentDirectories;
     this.residentDirectories = Object.fromEntries(SUBSCRIPTION_PROVIDERS.map((provider) => [provider, residentDirectories[provider] || HARNESSES[provider].resident()]));
-    this.bins = { claude: claudeBin, codex: codexBin, grok: grokBin, muse: museBin, gemini: geminiBin, kimi: kimiBin, qwen: qwenBin, pi: piBin };
+    this.bins = { claude: claudeBin, codex: codexBin, grok: grokBin, muse: museBin, gemini: geminiBin, kimi: kimiBin, qwen: qwenBin, mistral: mistralBin, pi: piBin };
     this.emit = emit;
     this.logins = new Map();
     this.stopping = new Map();
@@ -259,6 +267,7 @@ export class Subscriptions {
     return {
       ...record,
       installed: this.installed(record.provider),
+      ...(HARNESSES[record.provider]?.keyLogin ? { keyLogin: true } : {}),
       ...(login ? { login: { url: login.url, userCode: login.userCode, manualCode: ["claude", "gemini"].includes(record.provider) || Boolean(record.provider === "pi" && PI_SERVICES[record.service]?.manualCode), expiresAt: login.expiresAt,
         phase: login.codeSubmitted ? "verifying" : login.url ? "authorizing" : "preparing" } } : {}),
     };
@@ -480,6 +489,26 @@ export class Subscriptions {
             if (this.logins.get(id) === login) this.finish(id, details ? "ready" : "error", details || {});
           })
           .catch(() => { if (this.logins.get(id) === login) this.finish(id, "error"); });
+      } else if (record.provider === "mistral") {
+        // Mistral Vibe signs in through the browser: the console makes a key for the account's
+        // plan once the owner confirms. Cora runs that sign-in and keeps the key where the CLI does.
+        const fetchImpl = this.fetchImpl || fetch;
+        const stop = new AbortController();
+        login.close = () => stop.abort();
+        const attempt = await mistralSignIn({ fetchImpl, signal: stop.signal });
+        if (this.logins.get(id) !== login) return this.view(id);
+        login.url = allowedLoginUrl(attempt.url, "mistral");
+        if (!login.url) throw new Error("invalid sign-in page");
+        login.expiresAt = new Date(Math.min(attempt.expiresAt, Date.now() + LOGIN_MS)).toISOString();
+        ready();
+        mistralSignInKey(attempt, { fetchImpl, signal: stop.signal })
+          .then(async (key) => {
+            if (this.logins.get(id) !== login) return;
+            mistralSaveKey(directory, key);
+            const details = await this.readMistral(record);
+            if (this.logins.get(id) === login) this.finish(id, details ? "ready" : "error", details || {});
+          })
+          .catch(() => { if (this.logins.get(id) === login) this.finish(id, "error"); });
       } else if (record.provider === "pi") {
         // Pi asks in a terminal: a device page and code for ChatGPT, a page whose code is pasted back for Claude.
         if (!PI_SERVICES[record.service]) throw new Error("Pi account without a service");
@@ -588,6 +617,35 @@ export class Subscriptions {
     return this.view(id);
   }
 
+  /**
+   * An account that is an API key (Mistral): the key is checked with the provider, kept where
+   * the CLI keeps it, and the account is ready. A sign-in still waiting is dropped.
+   */
+  async submitKey(id, value, actor = null) {
+    await this.stopping.get(id);
+    const record = this.require(id);
+    if (!HARNESSES[record.provider]?.keyLogin) throw new ValidationError("questo account non si collega con una chiave");
+    if (record.resident) throw new ValidationError("le subscription residenti si gestiscono sul server");
+    if (this.closed) throw new ValidationError("Cora si sta fermando");
+    const key = mistralKeyShape(value);
+    if (!key) throw new ValidationError("chiave API non valida");
+    if (this.busy.has(id) || this.running.has(id)) throw new ValidationError("subscription in uso: attendi la fine del lavoro");
+    if (this.logins.has(id)) {
+      this.finish(id, "disconnected");
+      await this.stopping.get(id);
+    }
+    this.busy.add(id);
+    try {
+      try { await mistralCheckKey(key, { fetchImpl: this.fetchImpl || fetch }); }
+      catch (error) { throw new ValidationError(error.code === "MISTRAL_AUTH" ? "Mistral non accetta questa chiave" : "Mistral non risponde: riprova tra poco"); }
+      mistralSaveKey(this.directory(record), key);
+      const details = await this.readMistral(record).catch(() => null);
+      this.changed(id, { status: details ? "ready" : "error", email: "", plan: "", ...(details || {}), ...(actor ? { connectedBy: actor } : {}) });
+    } finally { this.busy.delete(id); }
+    this.forgetCatalog(record.provider);
+    return this.view(id);
+  }
+
   async cancel(id) {
     this.require(id);
     this.finish(id, "disconnected");
@@ -621,6 +679,10 @@ export class Subscriptions {
       const account = await this.readQwen(record).catch(() => { throw unavailable(); });
       if (!account) throw unavailable("AUTH_REQUIRED");
       return qwenUsage({ plan: account.plan || record.plan, quota: this.store.value(qwenQuotaKey(id), null), now: Date.now() });
+    }
+    if (record.provider === "mistral") {
+      try { return await mistralUsage(this.mistralHome(record), { kind: /^API\b/.test(record.plan || "") ? "api" : "chat", fetchImpl: this.fetchImpl || fetch }); }
+      catch (error) { throw unavailable(error.code === "MISTRAL_AUTH" ? "AUTH_REQUIRED" : "UNAVAILABLE"); }
     }
     if (record.provider === "kimi") {
       try { return await kimiUsage(this.kimiHome(record), { fetchImpl: this.fetchImpl || fetch }); }
@@ -660,6 +722,7 @@ export class Subscriptions {
     if (record.provider === "gemini") return this.readGemini(record, signal);
     if (record.provider === "kimi") return this.readKimi(record);
     if (record.provider === "qwen") return this.readQwen(record);
+    if (record.provider === "mistral") return this.readMistral(record);
     if (record.provider === "pi") return this.readPi(record, signal);
     const args = record.provider === "grok" ? ["models"] : ["usage"];
     return new Promise((resolve, reject) => {
@@ -684,6 +747,17 @@ export class Subscriptions {
     const home = record.resident ? resolvePath(this.residentDirectories.qwen) : this.directory(record);
     try { return await qwenAccount(home, { fetchImpl: this.fetchImpl || fetch }); }
     catch (error) { if (error.code === "QWEN_AUTH") return null; throw error; }
+  }
+
+  /** The Vibe home a Mistral account's key lives in. */
+  mistralHome(record) {
+    return record.resident ? resolvePath(this.residentDirectories.mistral) : this.directory(record);
+  }
+
+  /** Who a Mistral account is: the plan its key bills against, from Mistral's own whoami. */
+  async readMistral(record) {
+    try { return await mistralAccount(this.mistralHome(record), { fetchImpl: this.fetchImpl || fetch }); }
+    catch (error) { if (error.code === "MISTRAL_AUTH") return null; throw error; }
   }
 
   /** The Kimi home a record's login lives in. */
@@ -923,6 +997,8 @@ export class Subscriptions {
       });
     }
     if (provider === "kimi") return kimiModels(this.kimiHome(record), { fetchImpl: this.fetchImpl || fetch });
+    // Mistral's own Vibe catalog, the list the CLI builds its models from: each model with its thinking levels.
+    if (provider === "mistral") return mistralModels(this.mistralHome(record), { fetchImpl: this.fetchImpl || fetch });
     if (provider === "qwen") {
       // Qwen Code's ACP session lists the account's models, and for each model the reasoning levels it takes.
       const models = [];

@@ -73,6 +73,7 @@ const STATIC = {
   "/assets/brand-antigravity.svg": ["brand-antigravity.svg", "image/svg+xml"],
   "/assets/brand-kimi.svg": ["brand-kimi.svg", "image/svg+xml"],
   "/assets/brand-qwen.svg": ["brand-qwen.svg", "image/svg+xml"],
+  "/assets/brand-mistral.svg": ["brand-mistral.svg", "image/svg+xml"],
   "/assets/brand-pi.svg": ["brand-pi.svg", "image/svg+xml"],
   "/assets/brand-hermes.svg": ["brand-hermes.svg", "image/svg+xml"],
   "/assets/brand-deepseek.svg": ["brand-deepseek.svg", "image/svg+xml"],
@@ -1556,8 +1557,8 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
         harnessProgress: harnessUpdates?.progress || null,
         ollamaCloud: llm.cloudAccount || { signedIn: false, signinUrl: "" },
         // Which keys are stored, apart from whether the thing they unlock is reachable some other way.
-        keys: { ollama: Boolean(llm.ollamaKey), orcarouter: Boolean(llm.routers.orcarouter.key), typesafe: Boolean(brain.doc?.key), soniox: Boolean(voice?.enabled), deepseek: Boolean(llm.deepseek?.key), martllm: Boolean(llm.martllmKey) },
-        keyHints: user.role === "owner" ? Object.fromEntries(Object.entries({ ollama: llm.ollamaKey, orcarouter: llm.routers.orcarouter.key, typesafe: brain.doc?.key, soniox: voice?.key, deepseek: llm.deepseek?.key, martllm: llm.martllmKey }).map(([provider, value]) => [provider, keyHint(value)])) : {},
+        keys: { ollama: Boolean(llm.ollamaKey), orcarouter: Boolean(llm.routers.orcarouter.key), typesafe: Boolean(brain.doc?.key), soniox: Boolean(voice?.enabled), deepseek: Boolean(llm.deepseek?.key), martllm: Boolean(llm.martllmKey), mistral: Boolean(llm.mistralKey) },
+        keyHints: user.role === "owner" ? Object.fromEntries(Object.entries({ ollama: llm.ollamaKey, orcarouter: llm.routers.orcarouter.key, typesafe: brain.doc?.key, soniox: voice?.key, deepseek: llm.deepseek?.key, martllm: llm.martllmKey, mistral: llm.mistralKey }).map(([provider, value]) => [provider, keyHint(value)])) : {},
         doc: { installed: Boolean(brain.doc?.installed), ...(brain.doc?.installed ? brain.doc.activity() : {}) },
         subscriptions: subscriptions.list().filter((entry) => !knowledge?.ownerMemory || entry.connectedBy?.id === user.id),
         credentials: credentials ? credentials.list(user) : [],
@@ -1597,7 +1598,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       if (store.subscriptions().length >= 50) throw new HttpError(409, "troppe subscription: rimuovi quelle inutilizzate");
       return send(res, 201, store.createSubscription({ provider: body.provider, label: body.label, service: typeof body.service === "string" ? body.service : "", connectedBy: { id: user.id, name: user.name || user.email } }));
     }
-    const subscriptionMatch = /^\/api\/subscriptions\/(sub_[a-f0-9]{12})(?:\/(login|code|cancel|check|usage))?$/.exec(path);
+    const subscriptionMatch = /^\/api\/subscriptions\/(sub_[a-f0-9]{12})(?:\/(login|code|key|cancel|check|usage))?$/.exec(path);
     if (subscriptionMatch) {
       const [, id, action] = subscriptionMatch;
       if (action === "usage" && method === "GET") {
@@ -1615,6 +1616,11 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
         const body = await readJson(req, 8192);
         return send(res, 202, subscriptions.submitCode(id, body.code));
       }
+      // An account that is an API key (Mistral) can be connected with the key itself.
+      if (action === "key" && method === "POST") {
+        const body = await readJson(req, 8192);
+        return send(res, 200, await subscriptions.submitKey(id, body.key, { id: user.id, name: user.name || user.email }));
+      }
       if (action === "cancel" && method === "POST") return send(res, 200, await subscriptions.cancel(id));
       if (action === "check" && method === "POST") return send(res, 200, await subscriptions.check(id));
     }
@@ -1623,7 +1629,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       if (user.role !== "owner" || !canReadQuota(subscriptions.usage.record(`provider_${providerUsageMatch[1]}`), user)) throw new HttpError(404, "collegamento non trovato");
       return send(res, 200, subscriptions.usage.get(`provider_${providerUsageMatch[1]}`));
     }
-    const providerKeyMatch = /^\/api\/providers\/(ollama|orcarouter|typesafe|soniox|deepseek|martllm)\/key$/.exec(path);
+    const providerKeyMatch = /^\/api\/providers\/(ollama|orcarouter|typesafe|soniox|deepseek|martllm|mistral)\/key$/.exec(path);
     if (providerKeyMatch && method === "PUT") {
       if (user.role !== "owner") throw new HttpError(403, "Solo il proprietario gestisce le chiavi dello spazio.");
       const body = await readJson(req, 4096);
@@ -1647,7 +1653,12 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
         try { await llm.listHermesKeyModels("martllm", key); }
         catch (error) { throw new HttpError(error.status || 400, error.message); }
       }
-      try { await storeSecret({ ollama: "CORA_OLLAMA_API_KEY", orcarouter: "CORA_ORCAROUTER_API_KEY", typesafe: "CORA_TYPESAFE_API_KEY", soniox: "CORA_SONIOX_API_KEY", deepseek: "CORA_DEEPSEEK_API_KEY", martllm: "CORA_MARTLLM_API_KEY" }[provider], key); }
+      // And a Mistral key, against the models it can run.
+      if (provider === "mistral") {
+        try { await llm.listHermesKeyModels("mistral", key); }
+        catch (error) { throw new HttpError(error.status || 400, error.message); }
+      }
+      try { await storeSecret({ ollama: "CORA_OLLAMA_API_KEY", orcarouter: "CORA_ORCAROUTER_API_KEY", typesafe: "CORA_TYPESAFE_API_KEY", soniox: "CORA_SONIOX_API_KEY", deepseek: "CORA_DEEPSEEK_API_KEY", martllm: "CORA_MARTLLM_API_KEY", mistral: "CORA_MISTRAL_API_KEY" }[provider], key); }
       catch { throw new HttpError(502, "impossibile salvare la chiave in modo sicuro"); }
       if (provider === "soniox") {
         voice.setKey(key);
@@ -1661,6 +1672,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       if (provider === "ollama") llm.ollamaKey = key;
       else if (provider === "deepseek") llm.deepseek.key = key;
       else if (provider === "martllm") llm.martllmKey = key;
+      else if (provider === "mistral") llm.mistralKey = key;
       else llm.routers.orcarouter.key = key;
       if (["ollama", "deepseek"].includes(provider)) subscriptions.usage.invalidate(`provider_${provider}`);
       llm.cache = { at: 0, models: [] };

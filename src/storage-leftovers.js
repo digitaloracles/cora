@@ -1,9 +1,10 @@
-import { existsSync, lstatSync, readdirSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import { removeTree } from "./remove-tree.js";
 
 const DAY = 86400000;
 const nightly = /^(?:cora-\d{4}-\d{2}-\d{2}\.db(?:-wal|-shm|-journal)?|brain-\d{4}-\d{2}-\d{2}\.json)$/;
-const runFolder = /^(?:grok|gemini|kimi|qwen|pi)-[0-9a-f]{12}$/;
+const runFolder = /^(?:grok|gemini|kimi|qwen|mistral|pi)-[0-9a-f]{12}$/;
 const runFile = /^(?:mcp|codex|muse|dsh|hermes-usage)-[0-9a-f]{12}\.(?:json|txt|md|yml)$/;
 
 // Size and newest change of a tree, without following links.
@@ -27,7 +28,7 @@ function sweep(candidates, cutoff, preview) {
     let size;
     try { size = measure(path); } catch { continue; }
     if (size.newest >= cutoff) continue;
-    if (!preview) rmSync(path, { recursive: true, force: true });
+    if (!preview) removeTree(path);
     report.entries += 1;
     report.bytes += size.bytes;
   }

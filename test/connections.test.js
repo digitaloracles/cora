@@ -26,6 +26,8 @@ async function fixture(t, { storeSecret, harnesses = ["claude", "codex"] } = {})
     // Grok and Muse are not installed unless a test asks for them.
     grokBin: harnesses.includes("grok") ? identity.grok : "/missing/grok", museBin: harnesses.includes("muse") ? identity.muse : "/missing/muse",
     geminiBin: harnesses.includes("gemini") ? identity.gemini : "/missing/agy",
+    // A Vibe installed on this machine is not the fixture's: its real ~/.vibe account never leaks in.
+    mistralBin: "/missing/vibe",
     grokHome: join(home, "grok-home"),
     docker: fakeDocker().path, startBoxes: false, schedulerTickMs: 3600000, ownerInstructions: "/missing/instructions", sshAuthorizedKeys: "/missing/keys", storeSecret,
   });
@@ -293,7 +295,7 @@ test("an account says whose it is, and a member's new agent starts on the accoun
   assert.match(connections.codex, /ChatGPT \/ Codex2 accounts/, "the server's account and Sara's, both ready");
   assert.deepEqual([connections.open, connections.className], [["codex"], "rail open"]);
   assert.deepEqual([connections.after, connections.active], [["chiavi-api"], ["chiavi-api"]]);
-  assert.deepEqual(connections.keys, ["Ollama", "OrcaRouter", "DeepSeek", "MartLLM", "TypeSafe", "Soniox"]);
+  assert.deepEqual(connections.keys, ["Ollama", "OrcaRouter", "DeepSeek", "MartLLM", "Mistral", "TypeSafe", "Soniox"]);
 
   // A harness's page lists every account it has, and "Add account" connects one more.
   const accounts = await (async () => {
