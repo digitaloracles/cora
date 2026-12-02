@@ -1513,7 +1513,7 @@ const [command, sub] = args;
 if (command === "pull") {
   const image = args.at(-1);
   const config = process.env.DOCKER_CONFIG || "";
-  appendFileSync(join(DIR, "pulls.log"), JSON.stringify({ image, config, content: config && existsSync(join(config, "config.json")) ? readFileSync(join(config, "config.json"), "utf8") : null }) + "\\n");
+  appendFileSync(join(DIR, "pulls.log"), JSON.stringify({ image, config, content: config && existsSync(join(config, "config.json")) ? readFileSync(join(config, "config.json"), "utf8") : null, auth: process.env.DOCKER_AUTH_CONFIG ?? null }) + "\\n");
   if (image.includes("private")) { console.error("Error response from daemon: pull access denied for " + image.split(":")[0] + ", repository does not exist or may require 'docker login'"); process.exit(1); }
   const digest = /@(sha256:[a-f0-9]{64})$/.exec(image)?.[1] || "sha256:" + createHash("sha256").update(image).digest("hex");
   console.log(image.split(/[:@]/)[0] + ": Pulling from fixture");

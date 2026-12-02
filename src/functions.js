@@ -698,7 +698,7 @@ export class Functions {
   async pull(image) {
     const known = this.pins.get(image);
     if (known && Date.now() - known.at < PIN_MS && (await this.run(["image", "inspect", known.ref, "--format", "{{.Id}}"], { timeoutMs: 20000 })).code === 0) return known.ref;
-    const pulled = await this.run(["pull", image], { timeoutMs: PULL_MS, env: { DOCKER_CONFIG: this.anonymousConfig() } });
+    const pulled = await this.run(["pull", image], { timeoutMs: PULL_MS, env: { DOCKER_CONFIG: this.anonymousConfig(), DOCKER_AUTH_CONFIG: "" } });
     if (pulled.code !== 0) throw new FunctionError(`could not pull the image ${image} from its public registry: ${lastLines(pulled.stderr, 3) || `exit ${pulled.code}`}`, 502);
     const digest = /^Digest: (sha256:[a-f0-9]{64})\s*$/m.exec(pulled.stdout.toString("utf8"))?.[1];
     const asked = /@(sha256:[a-f0-9]{64})$/.exec(image)?.[1];

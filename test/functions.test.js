@@ -229,6 +229,9 @@ async function fixture(t, { home = tempHome(), docker = null, keep = false } = {
 
 test("a static site with a function.json becomes dynamic on its own link, under the link's access", async (t) => {
   const { app, port, call, put, publish, docker, owner } = await fixture(t);
+  const hostAuth = process.env.DOCKER_AUTH_CONFIG;
+  process.env.DOCKER_AUTH_CONFIG = JSON.stringify({ auths: { "ghcr.io": { auth: "host-credentials" } } });
+  t.after(() => { if (hostAuth === undefined) delete process.env.DOCKER_AUTH_CONFIG; else process.env.DOCKER_AUTH_CONFIG = hostAuth; });
   put("site/index.html", "<h1>Demo</h1>");
   put("site/server.js", SERVER);
   put("site/function.json", JSON.stringify({ image: "node:22-alpine", command: ["node", "server.js"] }));
@@ -341,6 +344,7 @@ test("a static site with a function.json becomes dynamic on its own link, under 
   const pulls = docker.pulls().filter((pull) => pull.image === "node:22-alpine");
   assert.equal(pulls.length, 1, JSON.stringify(docker.pulls()));
   assert.ok(pulls[0].config.endsWith(join("functions", "docker-anonymous")) && pulls[0].content === "{}\n", "pulled without the host's credentials");
+  assert.equal(pulls[0].auth, "", "the host's DOCKER_AUTH_CONFIG never reaches the pull");
   assert.ok(run.includes("API_KEY") && !line.includes("sekret-value-123456"), "a secret goes by name, never on the command line");
   assert.ok(docker.calls().some((args) => new RegExp(`^rm -f -v cora-fn-${folderId}-[ab]$`).test(args.join(" "))), "the image's own volumes go with the container");
   // The guard outlives the function's containers: restarts, crashes and new versions reuse it.
