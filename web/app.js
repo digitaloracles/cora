@@ -2661,7 +2661,7 @@ function searchSelect(select, { placeholder = "Cerca" } = {}) {
     pop.hidden = true;
     button.setAttribute("aria-expanded", "false");
     wrap.classList.remove("open");
-    document.removeEventListener("pointerdown", outside, true);
+    listen(false);
     if (focus) button.focus();
   };
   const choose = (option) => {
@@ -2694,18 +2694,38 @@ function searchSelect(select, { placeholder = "Cerca" } = {}) {
     if (terms.length) active = Math.max(0, items.findIndex((entry) => !entry.option.disabled));
     highlight();
   };
-  const outside = (event) => { if (!wrap.contains(event.target)) close(false); };
-  const open = () => {
+  // A finger on the page may be scrolling it to bring the rest of the list into view: on touch
+  // only a tap outside closes the list (a scroll ends in pointercancel, not pointerup).
+  let touchOutside = null;
+  const outside = (event) => {
+    if (wrap.contains(event.target)) return;
+    if (event.pointerType !== "touch") { if (event.type === "pointerdown") close(false); return; }
+    if (event.type === "pointerdown") touchOutside = event.pointerId;
+    else if (event.type === "pointerup" && event.pointerId === touchOutside) close(false);
+    else touchOutside = null;
+  };
+  const listen = (on) => ["pointerdown", "pointerup", "pointercancel"].forEach((type) => (on ? document.addEventListener(type, outside, true) : document.removeEventListener(type, outside, true)));
+  // Opened by a finger, the search field does not take the focus: on a phone that raises the keyboard over the list.
+  // The list comes into view instead; the keyboard rises only when the search field is tapped.
+  const open = ({ search = true } = {}) => {
     if (select.disabled) return;
     input.value = "";
     pop.hidden = false;
     wrap.classList.add("open");
     button.setAttribute("aria-expanded", "true");
     draw();
-    input.focus();
-    document.addEventListener("pointerdown", outside, true);
+    touchOutside = null;
+    if (search) input.focus();
+    else pop.scrollIntoView({ block: "nearest" });
+    listen(true);
   };
-  button.addEventListener("click", () => (pop.hidden ? open() : close()));
+  let opener = "";
+  button.addEventListener("pointerdown", (event) => { opener = event.pointerType || ""; });
+  button.addEventListener("click", () => {
+    const touch = opener === "touch";
+    opener = "";
+    if (pop.hidden) open({ search: !touch }); else close();
+  });
   button.addEventListener("keydown", (event) => { if (["ArrowDown", "ArrowUp"].includes(event.key)) { event.preventDefault(); open(); } });
   input.addEventListener("input", draw);
   input.addEventListener("keydown", (event) => {
