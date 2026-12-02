@@ -2,6 +2,20 @@
 
 Release entries are copied into GitHub Releases. See the [public changelog](https://usecora.space/docs/changelog).
 
+## 0.7.0
+
+All changes since 0.6.0: [v0.6.0...v0.7.0](https://github.com/digitaloracles/cora/compare/v0.6.0...v0.7.0).
+
+### Improved
+
+- **Model and account from pick lists.** In an agent's **Brain → Model and account**, after the harness each link is chosen from lists: where it runs (for harnesses that run in more than one place), the model and the account. The **Account** list ends with **Connect another account** (and **Use an API key** for Mistral, or **Add your key** for a model on a key): the sign-in or the key form opens under the list, and the new account or key is chosen as soon as it is ready. See [Fallback chain](https://usecora.space/docs/models#fallback-chain) and [Subscriptions](https://usecora.space/docs/subscriptions).
+- **Order by dragging a grip.** The links of an agent's model chain, the librarian's backups (**Brain → Librarian**) and the decision model's backups (**Settings → Direction**) are reordered by dragging their grip with a mouse or a finger, or with the arrow keys. The chain's new order takes effect with **Save**; the backups' is saved at once. See [Company brain](https://usecora.space/docs/company-brain) and [Listening](https://usecora.space/docs/listening).
+- **Qwen Code and Antigravity CLI** offer their models in the Brain before an account is connected, from a built-in list, as Claude Code, Codex and Mistral Vibe already did. See [Models](https://usecora.space/docs/models).
+
+### Upgrade notes
+
+- No step is required after updating.
+
 ## 0.6.0
 
 All changes since 0.5.0: [v0.5.0...v0.6.0](https://github.com/digitaloracles/cora/compare/v0.5.0...v0.6.0).
