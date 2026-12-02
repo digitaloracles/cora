@@ -1,3 +1,4 @@
+import { pagesUser, loopbackAddress } from "./app-pages.js";
 import { encryptedSpaceFor, encryptedOnly, encryptedFolder, ENCRYPTED_CHAT_TOOLS } from "./encrypted-space.js";
 import { randomBytes } from "node:crypto";
 import { basename } from "node:path";
@@ -35,7 +36,7 @@ export const MEMORY_TOOLS = new Set(["say", "list_channels", "channel_read", "li
  * changing, pausing or deleting one touches nothing else — so they are not
  * locked behind the computer, which only opens when the owner is the one asking.
  */
-export const OWN_TOOLS = new Set(["encrypted_request", ...MEMORY_TOOLS, ...THREAD_PLAN_TOOLS, "read_attachment", "skill_read", "skill_install", "thread_open", "voice_join", "voice_leave", "list_routines", "set_routine", "set_reminder", "delete_routine", "routine_history", "artifact_folders", "artifact_log", "secret_list", "secret_request", "email_inbox", "email_read", "email_draft", "email_send", "email_cancel", "email_settings", "create_file"]);
+export const OWN_TOOLS = new Set(["app_browser", "encrypted_request", ...MEMORY_TOOLS, ...THREAD_PLAN_TOOLS, "read_attachment", "skill_read", "skill_install", "thread_open", "voice_join", "voice_leave", "list_routines", "set_routine", "set_reminder", "delete_routine", "routine_history", "artifact_folders", "artifact_log", "secret_list", "secret_request", "email_inbox", "email_read", "email_draft", "email_send", "email_cancel", "email_settings", "create_file"]);
 
 export const TOOL_DEFS = [
   ...PLAN_TOOLS,
@@ -100,6 +101,28 @@ export const TOOL_DEFS = [
         keys: { type: "string", description: "xdotool key combo for action=key, e.g. 'ctrl+l', 'Return', 'ctrl+shift+t'" },
         direction: { type: "string", enum: ["up", "down"], description: "scroll direction" },
         amount: { type: "number", description: "scroll clicks (default 5)" },
+      },
+      required: ["action"],
+    },
+  },
+  {
+    name: "app_browser",
+    description: "Drive the browser beside the panel in the Cora app on the owner's Mac: the owner's own browser, on their screen, not your desktop. Use it whenever they ask you to open, show, look at or click something in the browser beside the panel, in the app or on their side: they watch your cursor, in your color, move and click. Only on the owner's request in this conversation. tabs lists what is open; open loads a url in a new tab (an address on 127.0.0.1 or localhost is your desktop's: Cora brings it to their app; from mac for one on their Mac); read returns a tab's text and its numbered controls; snapshot shows you the tab as it looks (a desktop or a canvas too); click, type and key act on a control by its number (ref), its visible text or x/y in the page; scroll, back, reload, close; eval runs JavaScript in the page and returns its value.",
+    parameters: {
+      type: "object",
+      properties: {
+        action: { type: "string", enum: ["tabs", "open", "read", "snapshot", "click", "type", "key", "scroll", "back", "reload", "eval", "close"] },
+        tab: { type: "number", description: "the tab's number from tabs (default the one shown)" },
+        url: { type: "string", description: "open: the address" },
+        from: { type: "string", enum: ["desktop", "mac"], description: "open: whose 127.0.0.1 or localhost it is (default desktop, yours)" },
+        ref: { type: "number", description: "click, type: the control's number from read" },
+        text: { type: "string", description: "click: the visible text to click; type: what to write" },
+        x: { type: "number", description: "click: page x in CSS pixels (with y), for canvases such as a desktop" },
+        y: { type: "number" },
+        key: { type: "string", description: "key: e.g. Enter, Escape, Tab, ArrowDown; type: true submit presses Enter after" },
+        submit: { type: "boolean", description: "type: press Enter after writing" },
+        dy: { type: "number", description: "scroll: pixels down (negative up), default one screen" },
+        script: { type: "string", description: "eval: JavaScript whose value is returned" },
       },
       required: ["action"],
     },
@@ -490,6 +513,7 @@ export function summarizeArgs(name, args) {
   if (name === "artifact_folder_update") return String(args.folder || "");
   if (name === "artifact_share") return `${[args.folder, args.subfolder].filter(Boolean).map(String).join("/")} → ${String(args.label || "")} (${String(args.access || "people")})`;
   if (name === "secret_import" || name === "secret_request" || name === "secret_send") return String(args.name || "");
+  if (name === "app_browser") return [args.action, args.tab !== undefined ? `#${args.tab}` : "", args.url || "", args.ref !== undefined ? `[${args.ref}]` : "", args.text ? String(args.text).slice(0, 60) : "", args.key || ""].filter(Boolean).join(" ");
   if (name === "notify") return String(args.message || "").slice(0, 200);
   if (name === "say") return String(args.text || "").slice(0, 200);
   if (name === "thread_open") return String(args.name || "").slice(0, 100);
@@ -668,6 +692,37 @@ export async function executeTool(call, ctx) {
         }
         const result = await boxes.run(agent.id, argv);
         return { text: result.code === 0 ? `ok (${action})` : `error: ${result.output}` };
+      }
+      case "app_browser": {
+        if (!ctx.appPages) return { text: "error: the pages beside the panel are not available here" };
+        if (ctx.requester?.kind !== "owner") return { text: "error: you drive the owner's pages only when the owner asks you in this conversation" };
+        // The app of the person asking when they are in the panel, the space owner's when they write from a chat.
+        const owner = pagesUser(store, ctx.requester);
+        if (!owner) return { text: "error: this space has no owner signed in to the panel" };
+        const { action, from, ...rest } = args;
+        let routed = "";
+        const loop = action === "open" && from !== "mac" ? loopbackAddress(rest.url) : null;
+        if (loop) {
+          // The agent's own 127.0.0.1: its desktop's port, opened on the owner's Mac when the space runs there.
+          if (!ctx.appPages.local || !ctx.appPages.boxPorts || !ctx.boxes) return { text: `error: the owner's Cora app is not on the computer this space runs on, so your desktop's ${loop.host} cannot open there; share what it serves as a link with artifact_share` };
+          if (ctx.boxes.sealed?.(agent.id)) return { text: "error: your desktop is sealed: its ports do not open outside it" };
+          const state = await ctx.boxes.inspect(agent.id);
+          if (!state.running) return { text: "error: your desktop is not running" };
+          if (!(await ctx.appPages.boxPorts.listening(agent.id, loop.port))) return { text: `error: nothing answers on port ${loop.port} of your desktop: start the site first` };
+          const port = await ctx.appPages.boxPorts.forward(agent.id, loop.port);
+          rest.url = `http://127.0.0.1:${port}${loop.path}`;
+          routed = `Your desktop's ${loop.host} opened on their Mac as 127.0.0.1:${port}. `;
+        }
+        try {
+          const result = await ctx.appPages.command(owner.id, { agent, action: String(action || ""), args: rest });
+          if (action === "snapshot" && result?.png) {
+            const raw = Buffer.from(String(result.png), "base64");
+            return { text: `Tab ${result.tab} as it looks now (${result.width}x${result.height}): ${result.title || ""} ${result.url || ""}`.trim(), image: raw.toString("base64"), raw };
+          }
+          return { text: (routed + (typeof result === "string" ? result : JSON.stringify(result))).slice(0, 60000) };
+        } catch (error) {
+          return { text: `error: ${error.message}` };
+        }
       }
       case "browser": {
         await boxes.ensure(agent);
