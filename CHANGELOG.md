@@ -2,6 +2,33 @@
 
 Release entries are copied into GitHub Releases. See the [public changelog](https://usecora.space/docs/changelog).
 
+## 0.8.0
+
+All changes since 0.7.0: [v0.7.0...v0.8.0](https://github.com/digitaloracles/cora/compare/v0.7.0...v0.8.0).
+
+### New
+
+- **Desk tabs.** The Desk has three tabs: **Overview** (banners, figures, the owner's disk space and the agents' cards), **Activity** (everything that happens, live) and **Latest reasoning** (the last 20 turns). Values change in place as they arrive: the page no longer redraws itself every 30 seconds, and cards and desktop pictures that did not change stay as they are. The page head, the channel card and the unavailable-providers banner are gone. See [Panel](https://usecora.space/docs/panel#main-sections).
+- **Permissions by channel.** An agent's **Settings → Permissions** has an **In app** tab, where each panel person is **Owner** or **No access**, then one tab for each chat platform the agent is on, where every person has one role, saved at once: **Owner**, **Gives work**, **Chat only** or **No answer**. **Chat only** is new: the agent answers them and the librarian reads what they say, but the agent takes no work from them. See [Whom an agent answers to](https://usecora.space/docs/ownership-and-permissions#whom-an-agent-answers-to).
+- **MartLLM credit.** Agents → Quotas and balances, and the macOS and iOS apps, show the USD credit left on the space's MartLLM account and the agents that use the space key. See [Quotas and balances](https://usecora.space/docs/subscriptions#quotas-and-balances).
+
+### Improved
+
+- **Update now while agents work.** **Update now** in Settings → Updates installs the release even while agents are working. Turns interrupted by the restart resume in their own conversation once the new version is healthy. Automatic updates still wait for an idle space in the nightly window. See [Choosing a space's update mode](https://usecora.space/docs/versioning#choosing-a-space-s-update-mode).
+- **One model chain everywhere.** The librarian's model (Brain → Librarian), the decision model (Settings → Direction) and the default model (Settings → Models and sleep) use the same chain as an agent's Brain: harness, where it runs, model and account, then up to three backups ordered with the grip. The default model is a single link without an account. Each change is saved at once, and a change the server refuses puts the chain back as it was. See [Fallback chain](https://usecora.space/docs/models#fallback-chain).
+- **Logos in «Where it runs».** In an agent's Brain, each place in the «Where it runs» list, and the chosen one in the closed field, shows its maker's logo or its own icon.
+
+### Fixed
+
+- **`ask_owner` tags the person who asked.** A question goes to the person who started the request, following hand-offs between agents back to them, when they may decide for the agent and are in the conversation; otherwise to the agent's owner if they are in the conversation; otherwise to the owner of the space. Their written answer settles the question like the owner's. See [When an agent needs you](https://usecora.space/docs/requests-and-notifications#when-an-agent-needs-you).
+- Agents tag only people who wrote or were tagged in the current channel or thread, no longer anyone seen elsewhere on the server or workspace.
+- An agent's reasoning levels follow the main model picked in its chain without reloading the page.
+
+### Upgrade notes
+
+- Spaces on 0.6.0 to 0.7.0 have an updater that waits for idle turns: they take this update when no agent is working, or the tagged bundle is installed from the host. From 0.8.0, **Update now** no longer waits.
+- `PUT /api/agents/:id/permissions` and the panel MCP tool `cora_agent_permission_set` take a role (`owner`, `work`, `talk`, `none`); the older `{ id, allowed }` body still works.
+
 ## 0.7.0
 
 All changes since 0.6.1: [v0.6.1...v0.7.0](https://github.com/digitaloracles/cora/compare/v0.6.1...v0.7.0).
