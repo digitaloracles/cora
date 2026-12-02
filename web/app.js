@@ -248,6 +248,7 @@ const ICONS = {
   plus: '<path d="M12 5v14M5 12h14"/>',
   minus: '<path d="M5 12h14"/>',
   list: '<path d="M9 6h11.5M9 12h11.5M9 18h11.5"/><circle cx="4.5" cy="6" r="1"/><circle cx="4.5" cy="12" r="1"/><circle cx="4.5" cy="18" r="1"/>',
+  grip: '<circle cx="9" cy="6" r="1.15" fill="currentColor" stroke="none"/><circle cx="15" cy="6" r="1.15" fill="currentColor" stroke="none"/><circle cx="9" cy="12" r="1.15" fill="currentColor" stroke="none"/><circle cx="15" cy="12" r="1.15" fill="currentColor" stroke="none"/><circle cx="9" cy="18" r="1.15" fill="currentColor" stroke="none"/><circle cx="15" cy="18" r="1.15" fill="currentColor" stroke="none"/>',
   graph: '<circle cx="6" cy="7" r="2.5"/><circle cx="17.5" cy="5.5" r="2"/><circle cx="16" cy="17" r="3"/><circle cx="5.5" cy="18" r="1.8"/><path d="M8.3 7.9 13.4 15M8.4 6.6l7.2-.9M17.2 7.5l-.8 6.5M7.3 17.6l5.7-.4"/>',
   trash: '<path d="M3.5 6h17M9 6V4h6v2M18.5 6l-.9 13.1a2 2 0 0 1-2 1.9H8.4a2 2 0 0 1-2-1.9L5.5 6"/>',
   edit: '<path d="M4 20h4L19.5 8.5a2.1 2.1 0 0 0-4-4L4 16z"/>',
@@ -2784,12 +2785,25 @@ const chainHarnesses = () => Object.keys(HARNESSES).filter((key) => (key === "co
  */
 function modelChain(agent) {
   const FALLBACKS = 4;
-  const links = (agent.fallbacks || []).map((entry) => ({ ...entry, open: false }));
-  const primary = { model: agent.model || "", subscriptionId: agent.subscriptionId || "", credentialId: agent.credentialId || "", open: !agent.model };
+  let links = (agent.fallbacks || []).map((entry) => ({ ...entry, open: false }));
+  let primary = { model: agent.model || "", subscriptionId: agent.subscriptionId || "", credentialId: agent.credentialId || "", open: !agent.model };
   const box = h("div", { class: "model-chain", role: "list", "aria-label": tr("Catena dei modelli") });
   let watcher = () => {};
   // An account or key still being added for a link is dropped when the link moves elsewhere.
   const endJoin = (entry) => { entry.join?.abandon(); entry.join = null; };
+  // The chain is a list of entries: moving one keeps its own state with it, and the first one answers.
+  const move = (from, to) => {
+    if (from === to) return false;
+    const order = [primary, ...links];
+    if (from < 0 || from >= order.length || to < 0 || to >= order.length) return false;
+    const [moved] = order.splice(from, 1);
+    order.splice(to, 0, moved);
+    primary = order[0];
+    links = order.slice(1);
+    watcher();
+    draw();
+    return true;
+  };
 
   const summary = (index, entry, extra = []) => {
     const key = harnessOf(entry.model || (index === 0 ? S.data.settings.defaultModel : "") || "");
@@ -2915,8 +2929,55 @@ function modelChain(agent) {
     const node = h("div", { class: `chain-link${entry.open ? " open" : ""}${first ? " primary" : ""}`, role: "listitem" });
     const remove = !first ? btn("", { icon: "trash", cls: "ghost sm only-icon", title: tr("Togli questa riserva"), onclick: () => { endJoin(entry); links.splice(index - 1, 1); draw(); } }) : null;
     remove?.setAttribute("aria-label", tr("Togli la riserva {number}", { number: index }));
-    const up = index > 1 ? h("button", { type: "button", class: "btn ghost sm only-icon", title: tr("Prima nella catena"), "aria-label": tr("Sposta prima la riserva {number}", { number: index }), onclick: () => { links.splice(index - 2, 0, links.splice(index - 1, 1)[0]); draw(); } }, icon("arrowUp")) : null;
+    const up = index > 1 ? h("button", { type: "button", class: "btn ghost sm only-icon", title: tr("Prima nella catena"), "aria-label": tr("Sposta prima la riserva {number}", { number: index }), onclick: () => move(index, index - 1) }, icon("arrowUp")) : null;
+    const grip = entry.model ? h("button", { type: "button", class: "chain-drag", title: tr("Trascina per riordinare, o usa le frecce"), "aria-label": tr("Sposta il modello {number} nella catena", { number: index + 1 }) }, icon("grip")) : null;
+    grip?.addEventListener("keydown", (event) => {
+      const step = event.key === "ArrowUp" ? -1 : event.key === "ArrowDown" ? 1 : 0;
+      if (!step) return;
+      event.preventDefault();
+      if (move(index, index + step)) box.querySelectorAll(".chain-drag")[index + step]?.focus();
+    });
+    grip?.addEventListener("pointerdown", (event) => {
+      if (event.pointerType === "mouse" && event.button > 0) return;
+      event.preventDefault();
+      grip.focus?.();
+      const rows = [...box.querySelectorAll(".chain-link")];
+      const place = (y) => {
+        for (let at = 0; at < rows.length; at += 1) {
+          const rect = rows[at].getBoundingClientRect?.();
+          if (rect && y < rect.top + rect.height / 2) return at;
+        }
+        return rows.length;
+      };
+      const mark = (at) => {
+        for (const row of rows) row.classList.remove("drop-before", "drop-after");
+        if (at < rows.length) rows[at].classList.add("drop-before");
+        else rows[rows.length - 1]?.classList.add("drop-after");
+      };
+      let to = index;
+      node.classList.add("dragging");
+      try { grip.setPointerCapture(event.pointerId); } catch {}
+      const moved = (moving) => {
+        const at = place(moving.clientY);
+        to = at > index ? at - 1 : at;
+        if (to === index) for (const row of rows) row.classList.remove("drop-before", "drop-after");
+        else mark(at);
+      };
+      const done = () => {
+        grip.removeEventListener("pointermove", moved);
+        grip.removeEventListener("pointerup", done);
+        grip.removeEventListener("pointercancel", done);
+        node.classList.remove("dragging");
+        for (const row of rows) row.classList.remove("drop-before", "drop-after");
+        if (!move(index, to)) draw();
+      };
+      moved(event);
+      grip.addEventListener("pointermove", moved);
+      grip.addEventListener("pointerup", done);
+      grip.addEventListener("pointercancel", done);
+    });
     const head = h("div", { class: "chain-row" },
+      grip,
       h("button", { type: "button", class: "chain-head", "aria-expanded": String(entry.open), onclick: () => { entry.open = !entry.open; draw(); } },
         summary(index, entry, first ? [badge("Principale", "on")] : []),
         h("span", { class: `chain-toggle${entry.open ? " open" : ""}`, "aria-hidden": "true", title: tr(entry.open ? "Chiudi" : "Modifica") }, icon("next"))),
@@ -2949,7 +3010,7 @@ function modelChain(agent) {
   };
   draw();
   const node = h("div", { class: "stack-sm" },
-    h("p", { class: "muted chain-hint" }, tr("Il primo risponde. Se va in limite o in errore, anche a metà lavoro, passa al successivo con quello che è già stato fatto.")),
+    h("p", { class: "muted chain-hint" }, tr("Il primo risponde. Se va in limite o in errore, anche a metà lavoro, passa al successivo con quello che è già stato fatto. Trascina la maniglia per cambiare l'ordine.")),
     box);
   return {
     node,

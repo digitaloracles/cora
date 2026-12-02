@@ -192,3 +192,19 @@ test("an action row of a pick list survives the search, is never taken by Enter,
   assert.deepEqual(seen, ["+add"], "the action is asked for");
   assert.equal(select.value, "a", "and the list keeps its value");
 });
+
+test("each link of the chain has a grip that moves it: a reserve can answer first, and the main one can go back down", () => {
+  const chained = { ...SEB, fallbacks: [{ model: "mistral/mistral-large-4-0", subscriptionId: "sub_aaaaaaaaaaaa", credentialId: "" }] };
+  const { chain } = brain(CLAUDE, chained);
+  const grips = () => all(chain.node, (node) => node.className.split(" ").includes("chain-drag"));
+  assert.equal(grips().length, 2, "one grip for every link of the chain");
+  assert.equal(grips()[0].tagName, "button", "the grip is a button, so it takes the focus and the arrow keys");
+  assert.match(grips()[0].getAttribute("aria-label"), /modello 1/);
+  assert.equal(chain.primary().model, "claude/claude-opus-5-5");
+  grips()[1].dispatch("keydown", { key: "ArrowUp" });
+  assert.equal(chain.primary().model, "mistral/mistral-large-4-0", "the reserve moved to the top answers first");
+  assert.deepEqual(Array.from(chain.fallbacks(), (item) => item.model), ["claude/claude-opus-5-5"], "the main one follows it as a reserve");
+  grips()[0].dispatch("keydown", { key: "ArrowDown" });
+  assert.equal(chain.primary().model, "claude/claude-opus-5-5", "and it goes back down");
+  assert.deepEqual(Array.from(chain.fallbacks(), (item) => item.model), ["mistral/mistral-large-4-0"]);
+});
