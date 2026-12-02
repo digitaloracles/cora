@@ -293,8 +293,9 @@ The discovered Gemini and Claude families advertise vision; GPT-OSS does not. Vi
 
 ## Testing before a merge or deploy
 
-Two owner's rules (2/12/2026) come before everything else here:
+Three owner's rules (2/12/2026) come before everything else here:
 
+- **Not on the Mac Pro, for anything.** The owner's Mac Pro is not used to develop Cora at all (owner's rule, 2/12/2026): no checkouts or worktrees to work in, no builds, scripts, test runs, deploy worktrees or deploys from there. Work on your own computer; packages are built in CI; `deploy/linux.sh` and `deploy/macos.sh` run from your own computer towards the host.
 - **Only on your own computer.** Tests run on the agent's own Cora desktop. Never on the Mac Pro, never on a machine that serves a Cora space (notseb, a customer's host), not even in a deploy worktree there: a release package is built and tested on your own computer, and the host only receives the files. A run that hangs is stopped; no test process outlives your turn.
 - **Never the whole suite.** Nobody runs every test file: not for a change, a gate, a release or a comparison with main. A gate runs the tests that cover the PR's changes, on the PR and on its base with the same files. `npm test` is `scripts/test-affected.mjs`, and the script stops rather than fall back to everything.
 
