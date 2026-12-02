@@ -125,6 +125,8 @@ export class Artifacts {
   constructor({ store, home, boxes = null, companyBrain = null, push = null, log = () => {}, notice = null, instanceUrl = "", shareSuffix = "", localShares = null }) {
     // "--<space>.<domain>": where shares answer, when this space is reached through the cloud.
     this.shareSuffix = shareSuffix;
+    // Passwords already checked, by a digest of the link, its stored hash and the password: a script sends one on every request.
+    this.opened = new Map();
     // A space that runs on this computer alone: { names, port, dir }. Its links answer on this machine and its files sit in the Finder.
     this.localShares = shareSuffix ? null : localShares;
     this.localQueue = Promise.resolve();
@@ -1294,13 +1296,25 @@ export class Artifacts {
     return { mode, emails, domains, members };
   }
 
-  /** Whether a password opens a password share. */
+  /**
+   * Whether a password opens a password share. A password that opened it in the last ten minutes
+   * opens it again without scrypt, which would hold every request of Cora for tens of milliseconds;
+   * a wrong one always goes through scrypt, and a new password on the link forgets the old one.
+   */
   passwordOpens(share, password) {
     const stored = share?.access?.mode === "password" ? share.access.password : null;
     if (!stored) return false;
+    const key = createHash("sha256").update(`${share.id}\0${stored.salt}\0${stored.hash}\0${password}`).digest("hex");
+    const now = Date.now();
+    if (now - (this.opened.get(key) || 0) < 10 * 60000) return true;
     const given = Buffer.from(hashPassword(password, stored.salt).hash, "hex");
     const expected = Buffer.from(stored.hash, "hex");
-    return given.length === expected.length && timingSafeEqual(given, expected);
+    const opens = given.length === expected.length && timingSafeEqual(given, expected);
+    if (opens) {
+      if (this.opened.size >= 1000) this.opened.clear();
+      this.opened.set(key, now);
+    }
+    return opens;
   }
 
   validLabel(label) {
