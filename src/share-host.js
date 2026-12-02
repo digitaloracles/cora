@@ -3,6 +3,8 @@ import { readFileSync } from "node:fs";
 import { BRAND_CARD, BRAND_FONTS, BRAND_ICON, brandMark } from "./brand-page.js";
 import { verifyPass } from "./pass.js";
 import { readText, sendPage } from "./send-pages.js";
+import { encryptedFolder } from "./encrypted-space.js";
+import { routeMatches } from "./functions.js";
 import { browse, viewer as viewPage, writeZip, ZIP_LIMIT } from "./share-drive.js";
 
 /**
@@ -98,7 +100,7 @@ function fmtBytes(value) {
 // The script that opens a send in the browser, the same one the instance serves at /assets/send.js.
 const SEND_SCRIPT = readFileSync(new URL("../web/send.js", import.meta.url));
 
-export function shareHosts({ config, store, artifacts, vault = null, cloud, firstUse, sessionKey, activity = () => {} }) {
+export function shareHosts({ config, store, artifacts, vault = null, functions = null, cloud, firstUse, sessionKey, activity = () => {} }) {
   // Wrong passwords per link and visitor: ten in ten minutes, then a pause.
   const attempts = new Map();
   const tooMany = (key) => {
@@ -164,6 +166,62 @@ export function shareHosts({ config, store, artifacts, vault = null, cloud, firs
     res.writeHead(302, headers({ Location: location, ...extra }));
     res.end();
   };
+
+  const json = (res, status, body) => {
+    res.writeHead(status, headers({ "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" }));
+    res.end(JSON.stringify(body));
+  };
+
+  /**
+   * Whether a path on this host goes to a folder's function: the folder's own link at its
+   * published version, or a level's link under the folder's path. A preview or an older
+   * version only says the function is not there.
+   */
+  async function functionRoute(target, pathname) {
+    const routes = (parsed) => parsed.spec?.routes || ["/api/*"];
+    if (target.kind === "preview") {
+      const parsed = target.commit ? await functions.specFor(artifacts.readTree(target.commit.tree)) : null;
+      return parsed && routeMatches(routes(parsed), pathname) ? { blocked: "functions run only on the published version: publish this commit to try it", status: 409 } : null;
+    }
+    if (target.kind !== "share" || !target.commit) return null;
+    if (!target.share.prefix) {
+      if (target.root) return null;
+      const parsed = await functions.specFor(artifacts.readTree(target.commit.tree));
+      if (!parsed || !routeMatches(routes(parsed), pathname)) return null;
+      if (target.folder.sealedAgentId || encryptedFolder(store, target.folder.id)) return { blocked: "functions are not available in this folder", status: 403 };
+      if (target.commit.id !== target.folder.head) return { blocked: "this link shows an older version: functions run only on the published one", status: 409 };
+      return { folder: target.folder, commit: target.commit, parsed, path: pathname };
+    }
+    const prefix = `${target.share.prefix}/`;
+    const folders = artifacts.groupFolders(target.share.prefix).sort((a, b) => b.path.length - a.path.length);
+    for (const folder of folders) {
+      const base = `/${folder.path.slice(prefix.length)}`;
+      if (!pathname.startsWith(`${base}/`) || !folder.head || folder.sealedAgentId || encryptedFolder(store, folder.id) || !artifacts.groupGrants(target.share, folder)) continue;
+      const commit = store.artifactCommit(folder.head);
+      if (!commit) continue;
+      const parsed = await functions.specFor(artifacts.readTree(commit.tree));
+      const path = pathname.slice(base.length);
+      if (parsed && routeMatches(routes(parsed), path)) return { folder, commit, parsed, path };
+    }
+    return null;
+  }
+
+  /** A request for a function, past the link's access: same-origin writes from a browser, then the container. */
+  function runFunction(req, res, { fn, url, host, identity, scripted, mode }) {
+    if (fn.blocked) return json(res, fn.status || 409, { error: fn.blocked });
+    if (fn.parsed.error) return json(res, 502, { error: fn.parsed.error });
+    if (!["GET", "HEAD", "OPTIONS"].includes(req.method) && mode !== "public" && !scripted) {
+      const site = req.headers["sec-fetch-site"];
+      const origin = req.headers.origin;
+      if ((site && site !== "same-origin" && site !== "none") || (origin && origin !== `https://${host}` && origin !== `http://${req.headers.host}`)) {
+        return json(res, 403, { error: "requests that change data are accepted only from the same site" });
+      }
+    }
+    return functions.proxy(req, res, {
+      folder: fn.folder, commit: fn.commit, spec: fn.parsed.spec, path: fn.path, search: url.search,
+      access: mode, email: mode === "people" ? identity?.email || "" : "", host, proto: secure ? "https" : "http",
+    });
+  }
 
   const cookieLine = (value, maxAge) => `${COOKIE}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${secure ? "; Secure" : ""}`;
 
@@ -359,7 +417,10 @@ export function shareHosts({ config, store, artifacts, vault = null, cloud, firs
     // The path as sent: "//x/" stays a path here, never an authority.
     const url = new URL(`https://${host}${String(req.url).startsWith("/") ? "" : "/"}${req.url}`);
     const passwordForm = url.pathname === "/_cora/password";
-    if (req.method !== "GET" && req.method !== "HEAD" && !((passwordForm || url.pathname === "/_cora/open") && req.method === "POST")) {
+    const coraPath = url.pathname.startsWith("/_cora/");
+    const unsafe = req.method !== "GET" && req.method !== "HEAD" && !((passwordForm || url.pathname === "/_cora/open") && req.method === "POST");
+    // Any method may reach a function; everything else on a share host only reads.
+    if (unsafe && (coraPath || !functions)) {
       res.writeHead(405, headers({ Allow: "GET, HEAD" }));
       return res.end();
     }
@@ -376,6 +437,11 @@ export function shareHosts({ config, store, artifacts, vault = null, cloud, firs
     const target = artifacts.resolveHost(label) || vault?.resolveHost?.(label) || null;
     if (!target) return page(req, res, 404, words(req, "gone"));
     if (target.kind === "raw") return rawFile(req, res, target, url, host);
+    const fn = functions && !coraPath ? await functionRoute(target, url.pathname) : null;
+    if (unsafe && !fn) {
+      res.writeHead(405, headers({ Allow: "GET, HEAD" }));
+      return res.end();
+    }
     if (url.pathname === "/_cora/logout") return page(req, res, 200, words(req, "out"), "", cookieLine("", 0));
     const mode = target.kind === "share" ? target.share.access.mode || "people" : target.kind === "send" ? target.share.access.mode || "public" : "people";
     if (passwordForm && mode === "password" && target.kind !== "send") {
@@ -423,10 +489,34 @@ export function shareHosts({ config, store, artifacts, vault = null, cloud, firs
       return redirect(res, safeNext(url.searchParams.get("next")), { "Set-Cookie": admit(target, identity) });
     }
     if (target.kind === "send") return sendHost(req, res, target, url, host, mode);
-    if (mode === "password" && !viewer(req, target)) return redirect(res, `/_cora/password?${new URLSearchParams({ next: safeNext(url.pathname + url.search) })}`);
+    // A script opens a password link with the password in a header, on every request.
+    let scripted = null;
+    const given = req.headers["x-cora-password"];
+    if (given !== undefined && mode === "password" && target.kind === "share") {
+      const ip = String(req.headers["x-forwarded-for"] || req.socket.remoteAddress || "").split(",")[0].trim();
+      const key = `${target.share.id}:${ip}`;
+      if (tooMany(key)) return fn ? json(res, 429, { error: "too many wrong passwords: try again in ten minutes" }) : page(req, res, 429, words(req, "locked"));
+      if (!artifacts.passwordOpens(target.share, String(given))) {
+        attempts.get(key).push(Date.now());
+        record(req, target, "refused", { detail: "password" });
+        return fn ? json(res, 401, { error: "wrong password" }) : page(req, res, 401, words(req, "locked"));
+      }
+      attempts.delete(key);
+      scripted = { email: "", via: "password" };
+      record(req, target, "enter", { identity: scripted });
+    }
+    const seen = scripted || viewer(req, target);
+    if (mode === "password" && !seen) {
+      if (fn) return json(res, 401, { error: "this link needs its password: open it in a browser first, or send the password in the X-Cora-Password header" });
+      return redirect(res, `/_cora/password?${new URLSearchParams({ next: safeNext(url.pathname + url.search) })}`);
+    }
     // Here nobody signs in through usecora.space: a link for people opens on this computer only, which is already who may use it.
-    if (mode === "people" && !local && !viewer(req, target)) return redirect(res, `${cloud.url}/share?${new URLSearchParams({ to: host, next: safeNext(url.pathname + url.search) })}`);
+    if (mode === "people" && !local && !seen) {
+      if (fn) return json(res, 401, { error: "sign in through the link first" });
+      return redirect(res, `${cloud.url}/share?${new URLSearchParams({ to: host, next: safeNext(url.pathname + url.search) })}`);
+    }
     if (!target.commit) return page(req, res, 404, words(req, "empty"));
+    if (fn) return runFunction(req, res, { fn, url, host, identity: seen, scripted: Boolean(scripted), mode });
     // A link for a subfolder serves only what is under it, as if it were the whole folder.
     const tree = artifacts.subtree(target.tree || artifacts.readTree(target.commit.tree), target.root || "");
     const title = target.root ? `${target.folder.title} · ${target.root.split("/").at(-1)}` : target.folder.title;

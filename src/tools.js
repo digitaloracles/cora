@@ -36,7 +36,7 @@ export const MEMORY_TOOLS = new Set(["say", "list_channels", "channel_read", "li
  * changing, pausing or deleting one touches nothing else — so they are not
  * locked behind the computer, which only opens when the owner is the one asking.
  */
-export const OWN_TOOLS = new Set(["app_browser", "encrypted_request", ...MEMORY_TOOLS, ...THREAD_PLAN_TOOLS, "read_attachment", "skill_read", "skill_install", "thread_open", "voice_join", "voice_leave", "list_routines", "set_routine", "set_reminder", "delete_routine", "routine_history", "artifact_folders", "artifact_log", "secret_list", "secret_request", "email_inbox", "email_read", "email_draft", "email_send", "email_cancel", "email_settings", "create_file"]);
+export const OWN_TOOLS = new Set(["app_browser", "encrypted_request", ...MEMORY_TOOLS, ...THREAD_PLAN_TOOLS, "read_attachment", "skill_read", "skill_install", "thread_open", "voice_join", "voice_leave", "list_routines", "set_routine", "set_reminder", "delete_routine", "routine_history", "artifact_folders", "artifact_log", "artifact_function_logs", "artifact_function_call", "secret_list", "secret_request", "email_inbox", "email_read", "email_draft", "email_send", "email_cancel", "email_settings", "create_file"]);
 
 export const TOOL_DEFS = [
   ...PLAN_TOOLS,
@@ -348,6 +348,26 @@ export const TOOL_DEFS = [
     parameters: { type: "object", properties: { folder: { type: "string", description: "the folder path, e.g. clienti/acme/report-q3" }, limit: { type: "number" } }, required: ["folder"] },
   },
   {
+    name: "artifact_function_logs",
+    description: "The function of a dynamic site (a folder whose published version has a function.json): its state, its latest requests with status and duration, its output and its build's, with secrets masked. Only for folders you may push to.",
+    parameters: { type: "object", properties: { folder: { type: "string", description: "the folder path, e.g. progetti/invo" }, lines: { type: "number", description: "output lines, default 100" } }, required: ["folder"] },
+  },
+  {
+    name: "artifact_function_call",
+    description: "Send one HTTP request to the published function of a folder you may push to, without a link, and read its answer (64 KB at most). It starts the function when it is off; the function sees X-Cora-Access: agent.",
+    parameters: {
+      type: "object",
+      properties: {
+        folder: { type: "string" },
+        method: { type: "string", enum: ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"] },
+        path: { type: "string", description: "path and query, e.g. /api/items?limit=5" },
+        body: { type: "string" },
+        content_type: { type: "string", description: "default application/json when there is a body" },
+      },
+      required: ["folder", "path"],
+    },
+  },
+  {
     name: "artifact_push",
     description: "Upload a file or a folder from /home/agent/work to an artifact folder on the Cora server as a commit, like git: only files the server does not have yet travel. In most folders the commit is PROPOSED and is served only after the owner or a reviewer approves it: never say it is published unless the receipt says PUBLISHED. If the folder does not exist yet, do not choose one yourself: ask the person who asked you which folder to use, proposing a path (e.g. clienti/acme/sito) and what goes in it, and push with create only after they confirm. Files that look like secrets (.env, keys, tokens) are refused.",
     parameters: {
@@ -509,6 +529,8 @@ export function summarizeArgs(name, args) {
   if (name === "share_file") return `${String(args.path || "")} → ${String(args.agent || "")}`;
   if (name === "artifact_push") return `${String(args.path || "")} → ${String(args.folder || "")}${args.create ? " (nuova)" : ""}`;
   if (name === "artifact_pull" || name === "artifact_log") return String(args.folder || "");
+  if (name === "artifact_function_logs") return String(args.folder || "");
+  if (name === "artifact_function_call") return `${String(args.method || "GET")} ${String(args.folder || "")}${String(args.path || "")}`.slice(0, 200);
   if (name === "artifact_folders") return String(args.query || "");
   if (name === "artifact_folder_update") return String(args.folder || "");
   if (name === "artifact_share") return `${[args.folder, args.subfolder].filter(Boolean).map(String).join("/")} → ${String(args.label || "")} (${String(args.access || "people")})`;
@@ -998,6 +1020,34 @@ export async function executeTool(call, ctx) {
       case "artifact_log": {
         if (!ctx.artifacts) return { text: "error: artifacts are not available here" };
         return { text: JSON.stringify(ctx.artifacts.history(args.folder, args.limit)) };
+      }
+      case "artifact_function_logs":
+      case "artifact_function_call": {
+        if (!ctx.artifacts || !ctx.functions) return { text: "error: functions are not available here" };
+        const folder = ctx.artifacts.findFolder(args.folder);
+        if (!folder) return { text: "error: folder not found" };
+        if (!ctx.artifacts.canWrite(folder, agent)) return { text: "error: a folder's function is used only by the agents who may push to it" };
+        if (call.name === "artifact_function_logs") {
+          const status = await ctx.functions.status(folder);
+          if (!status.enabled) return { text: `${folder.path} has no function: its published version has no function.json` };
+          const lines = Math.max(1, Math.min(300, Math.floor(Number(args.lines)) || 100));
+          return { text: JSON.stringify({ ...status, requests: status.requests.slice(0, 30), output: status.output.split("\n").slice(-lines).join("\n") }) };
+        }
+        const commit = folder.head ? store.artifactCommit(folder.head) : null;
+        const parsed = commit ? await ctx.functions.specFor(ctx.artifacts.readTree(commit.tree)) : null;
+        if (!parsed) return { text: `error: ${folder.path} has no function: publish a version with a function.json first` };
+        if (parsed.error) return { text: `error: ${parsed.error}` };
+        const method = String(args.method || "GET").toUpperCase();
+        if (!["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"].includes(method)) return { text: "error: method is GET, HEAD, POST, PUT, PATCH, DELETE or OPTIONS" };
+        const path = String(args.path || "/");
+        if (!path.startsWith("/") || /[\s#]/.test(path) || path.length > 2000) return { text: "error: path starts with / and has no spaces, e.g. /api/items?limit=5" };
+        const body = args.body === undefined || args.body === null ? "" : typeof args.body === "string" ? args.body : JSON.stringify(args.body);
+        try {
+          const answer = await ctx.functions.call(folder, commit, parsed.spec, { method, path, body, headers: body ? { "content-type": String(args.content_type || "application/json") } : {}, agent: agent.name });
+          return { text: JSON.stringify(answer) };
+        } catch (error) {
+          return { text: `error: ${error.message}` };
+        }
       }
       case "artifact_push": {
         if (!ctx.artifacts) return { text: "error: artifacts are not available here" };

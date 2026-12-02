@@ -98,9 +98,14 @@ the function: output, errors and the request log.
 - **Panel**, folder page, **Function** tab (when the published version has a
   `function.json`): state, version, the last 100 requests (time, method, path, status,
   duration), the program's output (last 300 lines), **Restart**, and the secret bindings.
-- **Agents**: they push with `artifact_push` as for any folder. `function_logs` returns the
-  requests and output of a folder's function; `function_call` sends one request to the
-  published function, for the agents who may push to that folder.
+- **Agents**: they push with `artifact_push` as for any folder. `artifact_function_logs`
+  returns the state, requests and output of a folder's function; `artifact_function_call`
+  sends one request to the published function (it sees `X-Cora-Access: agent`). Both only
+  for the agents who may push to that folder.
+- **API** (panel session, owner and reviewers of the folder):
+  `GET /api/artifacts/folders/:id/function` (state, requests, output, build log, backups),
+  `POST /api/artifacts/folders/:id/function/restart`, and for the owner alone
+  `PUT /api/artifacts/folders/:id/function/secrets` with `{ "secrets": ["NAME"] }`.
 
 ## Not in this version
 

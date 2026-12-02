@@ -589,6 +589,7 @@ export class Artifacts {
     const folder = this.store.artifactFolder(id);
     if (!folder) throw new ArtifactError("cartella non trovata", 404);
     this.store.deleteArtifactFolder(id);
+    this.onDeleted?.(id);
     this.syncBrain();
     return folder;
   }
@@ -1089,6 +1090,8 @@ export class Artifacts {
     Object.assign(next, { status: "published", publishedAt: Date.now(), conflicts: [], review: { by, at: Date.now(), note: String(note || "").slice(0, 500), decision: force ? "force" : "approve" } });
     this.store.writeArtifactCommit(next);
     this.syncLocalShares();
+    // A dynamic site's function runs the version on air: the next request starts this one.
+    this.onPublished?.(folder.id, next.id);
     return { published: next.id };
   }
 

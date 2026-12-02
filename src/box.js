@@ -54,7 +54,8 @@ with os.fdopen(fd,'rb') as src:
 `;
 
 export const SEALED_NETWORK_POLICY = "sealed-v2";
-export const SEALED_FIREWALL = `set -eu
+/** The firewall of a sealed network namespace: internet out, nothing private, inbound only on `ports`. */
+export const sealedFirewall = (ports = [22, 6080]) => `set -eu
 iptables-restore <<'RULES'
 *filter
 :INPUT DROP [0:0]
@@ -62,7 +63,7 @@ iptables-restore <<'RULES'
 :OUTPUT DROP [0:0]
 -A INPUT -i lo -j ACCEPT
 -A INPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
--A INPUT -p tcp -m multiport --dports 22,6080 -j ACCEPT
+-A INPUT -p tcp -m multiport --dports ${ports.map(Number).join(",")} -j ACCEPT
 -A OUTPUT -o lo -j ACCEPT
 -A OUTPUT -m conntrack --ctstate ESTABLISHED,RELATED -j ACCEPT
 ${["0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8", "169.254.0.0/16", "172.16.0.0/12", "192.0.0.0/24", "192.0.2.0/24", "192.168.0.0/16", "198.18.0.0/15", "198.51.100.0/24", "203.0.113.0/24", "224.0.0.0/4", "240.0.0.0/4"].map((net) => `-A OUTPUT -d ${net} -j REJECT`).join("\n")}
@@ -83,6 +84,7 @@ RULES
 touch /run/cora-network-ready
 exec sleep infinity
 `;
+export const SEALED_FIREWALL = sealedFirewall();
 
 const OUTPUT_LIMIT = 24000;
 const MEET_SCRIPT = readFileSync(new URL("./desktop-meet.mjs", import.meta.url), "utf8");
@@ -302,9 +304,9 @@ function lastLine(text, fallback) {
   return String(text || "").trim().split("\n").at(-1).slice(0, 300) || fallback;
 }
 
-export function runProcess(command, args, { input, timeoutMs = 60000, maxBytes = 20 * 1024 * 1024 } = {}) {
+export function runProcess(command, args, { input, timeoutMs = 60000, maxBytes = 20 * 1024 * 1024, env = null } = {}) {
   return new Promise((resolve) => {
-    const child = spawn(command, args, { stdio: ["pipe", "pipe", "pipe"] });
+    const child = spawn(command, args, { stdio: ["pipe", "pipe", "pipe"], ...(env ? { env: { ...process.env, ...env } } : {}) });
     const stdout = [];
     const stderr = [];
     let size = 0;
