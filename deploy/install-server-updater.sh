@@ -7,7 +7,6 @@ DATA=${CORA_HOME:-"$HOME/.cora"}
 NODE=${CORA_NODE:-$(command -v node)}
 PORT=${PORT:-4370}
 TIMEZONE=${CORA_TZ:-Europe/Rome}
-LOCK=${CORA_SERVER_UPDATE_MODE_LOCK:-}
 UNIT=${CORA_SERVER_SERVICE:-cora.service}
 BOX_IMAGE=${CORA_BOX_IMAGE:-cora-box:latest}
 
@@ -19,8 +18,6 @@ if [ -L "$ROOT" ] || [ -e "$ROOT/.git" ] || [ ! -f "$ROOT/package.json" ] || [ !
   echo "Install the updater next to a deployed Cora server with Node 22.13 or later" >&2
   exit 1
 fi
-if [ -n "$LOCK" ] && [ "$LOCK" != notify ]; then exit 1; fi
-
 STATE="$DATA/server-updates"
 RUNNER="$STATE/runner"
 umask 077
@@ -28,13 +25,19 @@ mkdir -p "$RUNNER"
 export PATH="$(dirname "$NODE"):$PATH"
 "$NODE" --disable-warning=ExperimentalWarning -e '
   const fs = require("node:fs");
-  const [file, root, port, timezone, lock, unit, boxImage] = process.argv.slice(1);
+  const [file, previous, root, port, timezone, unit, boxImage] = process.argv.slice(1);
   if (!Number.isInteger(+port) || +port < 1 || +port > 65535) throw new Error("Invalid port");
   new Intl.DateTimeFormat("en", { timeZone: timezone });
+  const installation = { root, port: +port, timezone, unit, boxImage };
+  try {
+    if (JSON.parse(fs.readFileSync(previous, "utf8"))?.lockedMode === "notify") installation.lockedMode = "notify";
+  } catch (error) {
+    if (error.code !== "ENOENT") throw error;
+  }
   const temp = file + "." + process.pid;
-  fs.writeFileSync(temp, JSON.stringify({ root, port: +port, timezone, lockedMode: lock || null, unit, boxImage }) + "\n", { flag: "wx" });
+  fs.writeFileSync(temp, JSON.stringify(installation) + "\n", { flag: "wx" });
   fs.renameSync(temp, file);
-' "$STATE/installation.pending.json" "$ROOT" "$PORT" "$TIMEZONE" "$LOCK" "$UNIT" "$BOX_IMAGE"
+' "$STATE/installation.pending.json" "$STATE/installation.json" "$ROOT" "$PORT" "$TIMEZONE" "$UNIT" "$BOX_IMAGE"
 cp "$ROOT/src/server-update-state.js" "$ROOT/src/server-update-worker.js" "$RUNNER/"
 cat > "$RUNNER/package.json" <<'JSON'
 {"type":"module"}

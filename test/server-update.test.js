@@ -59,7 +59,9 @@ function fixture(t, { lockedMode = null } = {}) {
       throw new Error("expected fixture failure");
     }
   };
-  const tick = (now = nightly, options = {}) => serverUpdateTick({ home, installation, source, service, checkHealth, now, ...options });
+  const tick = (now = nightly, options = {}) => serverUpdateTick({
+    home, installation: readJsonFile(paths.installation), source, service, checkHealth, now, ...options,
+  });
   return { root, home, paths, actions, panel, tick, dbPath, release: (entry) => { latest = entry; } };
 }
 
@@ -92,15 +94,16 @@ test("a confirmed release installs, and a failed candidate restores the code and
   assert.equal(existsSync(f.paths.transaction), false);
 });
 
-test("notify policy overrides a stored automatic mode and preserves manual updates", async (t) => {
+test("a legacy notification lock stays effective until the owner selects a mode", async (t) => {
   const f = fixture(t, { lockedMode: "notify" });
   writeJsonFile(f.paths.policy, { mode: "automatic" });
   await f.tick();
   assert.equal(f.panel.view().mode, "notify");
   assert.equal(f.panel.view().available, true);
   assert.deepEqual(f.actions, []);
-  assert.throws(() => f.panel.setMode("automatic"), { status: 409 });
-  f.panel.request("install", releaseTwo);
+  f.panel.setMode("automatic");
+  assert.equal(f.panel.view().mode, "automatic");
+  assert.equal(Object.hasOwn(readJsonFile(f.paths.installation), "lockedMode"), false);
   await f.tick();
   assert.deepEqual(f.actions, ["stop", "start"]);
 });

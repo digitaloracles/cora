@@ -145,8 +145,9 @@ Set `CORA_NODE`, `CORA_HOME`, `CORA_INSTALL_ROOT`, `PORT`, `CORA_TZ`, `CORA_BOX_
 (on Linux) `CORA_SERVER_SERVICE` if they differ from the service defaults. The installed timer
 or launch agent runs separately from Cora.
 
-Space owners can manage releases from **Settings → Updates**. Install the updater for notseb
-with `CORA_SERVER_UPDATE_MODE_LOCK=notify`. The updater downloads from the public Cora GitHub
+Space owners can choose **Manual**, **Notify**, or **Automatic** in **Settings → Updates**.
+The default is **Notify**. The first change from the panel also replaces any notification-only
+policy inherited from an older installation. The updater downloads from Cora's public GitHub
 Releases and checks the bundle digest and tag commit. It keeps copies of the previous source
 and database in Cora's usual backup directory. If the candidate fails its `/healthz` check,
 the updater restores the previous release and database.
