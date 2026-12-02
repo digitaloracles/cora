@@ -3203,6 +3203,86 @@ describe("panel auth", () => {
     }
   });
 
+  test("Banco opens on its tabs and takes live state in place instead of redrawing", async () => {
+    const agent = app.store.createAgent({ name: "Sportello", model: "ollama/test-model", enabled: false, tools: false });
+    const trace = app.traces.start({ agentId: agent.id, kind: "chat", channelId: "web", model: agent.model });
+    trace.spent({ in: 12, out: 3 });
+    trace.finish({ status: "done", output: "Turno chiuso." });
+    const paths = [];
+    const source = await fetch(`${base}/assets/app.js`).then((response) => response.text());
+    const panel = panelHarness({ source, language: "en", hash: "#/banco", fetch: async (path, options) => {
+      paths.push(path);
+      return fetch(`${base}${path}`, { ...options, headers: { ...options?.headers, Cookie: cookie } });
+    } });
+    try {
+      const boot = panel.run("boot()");
+      assert.deepEqual(panel.app.querySelector(".banco-tabs").querySelectorAll("span").map((node) => node.textContent), ["Overview", "Activity", "Latest reasoning"], "the outline already shows the tabs");
+      await boot;
+      const root = panel.app.querySelector(".banco");
+      const tabs = () => root.querySelector(".banco-tabs").querySelectorAll("a");
+      const shown = () => root.querySelectorAll(".banco-pane").map((pane) => !pane.hidden);
+      assert.deepEqual(tabs().map((tab) => [tab.textContent, tab.getAttribute("aria-selected")]), [["Overview", "true"], ["Activity", "false"], ["Latest reasoning", "false"]]);
+      assert.deepEqual(shown(), [true, false, false]);
+      assert.equal(panel.app.querySelector(".page-head"), null, "no title and no Archive, Lounge or New agent buttons");
+      assert.doesNotMatch(panel.app.textContent, /Teletype|Providers not available|Lives on/);
+      assert.deepEqual(root.querySelectorAll(".stat").map((node) => node.querySelector(".label").textContent), ["agents on air", "desktops on", "scheduled tasks"], "no channel card");
+      assert.ok(!paths.some((path) => path.startsWith("/api/traces")), "the reasoning waits for its tab");
+
+      tabs()[1].click();
+      assert.equal(panel.app.querySelector(".banco"), root, "a tab changes in place");
+      assert.deepEqual(shown(), [false, true, false]);
+      assert.equal(panel.run("location.hash"), "#/banco/attivita");
+      assert.equal(root.querySelectorAll(".banco-pane")[1].querySelector("h2").textContent, "Activity", "the teletype is called Activity");
+
+      const card = root.querySelector(".agent-card"), stats = root.querySelector(".banco-stats");
+      const picture = () => root.querySelector(".agent-card").querySelector(".monitor").querySelector("img")?.getAttribute("src") ?? null;
+      const shot = picture();
+      assert.equal(panel.run("S.bancoRefresh()"), true);
+      assert.equal(root.querySelector(".agent-card"), card, "an unchanged card stays the same node");
+      assert.equal(root.querySelector(".banco-stats"), stats, "unchanged figures stay the same node");
+      assert.deepEqual(shown(), [false, true, false], "the open tab survives the refresh");
+
+      app.store.updateAgent(agent.id, { name: "Sportello due" });
+      await panel.run("loadState().then(() => S.bancoRefresh())");
+      assert.equal(panel.app.querySelector(".banco"), root, "the page is not rebuilt");
+      assert.notEqual(root.querySelector(".agent-card"), card, "the changed card is replaced");
+      assert.match(root.querySelector(".agent-card").textContent, /Sportello due/);
+      assert.ok(root.querySelector(".agent-grid").className.includes("settled"), "a replaced card does not rise again");
+      assert.equal(picture(), shot, "the new card shows the picture already loaded, without fetching another");
+
+      const other = app.store.createAgent({ name: "Retro", model: "ollama/test-model", enabled: false, tools: false });
+      try {
+        await panel.run("loadState().then(() => S.bancoRefresh())");
+        const keyed = () => new Map(root.querySelectorAll(".agent-card").map((node) => [node.dataset.key, node]));
+        const before = keyed();
+        assert.ok(before.has(other.id), "a new agent gets its card");
+        panel.run("S.data.agents.reverse(); S.bancoRefresh()");
+        const after = keyed();
+        assert.deepEqual(root.querySelectorAll(".agent-card").map((node) => node.dataset.key), [...before.keys()].reverse(), "the cards follow the new order");
+        assert.ok([...before].every(([key, node]) => after.get(key) === node), "a card that only moved stays the same node");
+      } finally {
+        app.store.deleteAgent(other.id);
+        await panel.run("loadState().then(() => S.bancoRefresh())");
+      }
+
+      tabs()[2].click();
+      assert.deepEqual(shown(), [false, false, true]);
+      await waitFor(() => root.querySelector(".banco-traces").querySelector(".rows"));
+      assert.ok(paths.includes("/api/traces?limit=20"));
+      const row = root.querySelector(".banco-traces").querySelector(".row-link");
+      assert.match(root.querySelector(".banco-traces").textContent, /Turno chiuso\./);
+      panel.run("S.bancoRefresh()");
+      await waitFor(() => paths.filter((path) => path === "/api/traces?limit=20").length === 2);
+      await sleep(20);
+      assert.equal(root.querySelector(".banco-traces").querySelector(".row-link"), row, "an unchanged turn stays put");
+
+      await panel.navigate("#/banco/ragionamenti");
+      assert.deepEqual(panel.app.querySelector(".banco").querySelectorAll(".banco-pane").map((pane) => !pane.hidden), [false, false, true], "a link opens its tab");
+    } finally {
+      app.store.deleteAgent(agent.id);
+    }
+  });
+
   test("opens Agents with skeletons, global usage above the roster and individual usage on request", async () => {
     const first = app.store.createAgent({ name: "Memoria", model: "ollama/test-model", enabled: false, tools: false });
     const second = app.store.createAgent({ name: "Pannello", model: "ollama/test-model", enabled: false, tools: false });

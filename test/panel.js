@@ -6,6 +6,16 @@ import * as encryptedMemory from "../web/encrypted-memory.js";
 import * as encryptedPasskeys from "../web/encrypted-passkeys.js";
 import * as encryptedSpace from "../web/encrypted-space.js";
 
+/** Inline custom properties land in the `style` attribute, as in a browser, so node comparisons see them. */
+class Style {
+  constructor(element) { this.element = element; this.properties = new Map(); }
+  setProperty(name, value) {
+    this.properties.set(name, String(value));
+    this.element.attributes.style = [...this.properties].map(([key, each]) => `${key}: ${each};`).join(" ");
+  }
+  getPropertyValue(name) { return this.properties.get(name) ?? ""; }
+}
+
 class Element {
   constructor(tag = "", text = "") {
     this.tagName = tag;
@@ -13,7 +23,7 @@ class Element {
     this.attributes = {};
     this.children = [];
     this.listeners = {};
-    this.style = { setProperty() {} };
+    this.style = new Style(this);
     // A browser's text fields start empty, never undefined.
     if (tag === "input") this.value = "";
   }
@@ -62,6 +72,8 @@ class Element {
   get isConnected() { return this.tagName === "document" || Boolean(this.parent?.isConnected); }
   setAttribute(key, value) { this.attributes[key] = String(value); }
   getAttribute(key) { return this.attributes[key] ?? null; }
+  hasAttribute(key) { return key in this.attributes; }
+  removeAttribute(key) { delete this.attributes[key]; }
   addEventListener(type, handler) { (this.listeners[type] ||= []).push(handler); }
   removeEventListener(type, handler) { this.listeners[type] = (this.listeners[type] || []).filter((each) => each !== handler); }
   /** What a real click does to the panel, so a test can follow a choice through. */
@@ -148,6 +160,13 @@ class Element {
     return this.children.flatMap((child) => [...(matches(child) ? [child] : []), ...child.querySelectorAll(selector)]);
   }
   querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
+  /** Same tag, attributes, text and children, as a browser compares two nodes (listeners aside). */
+  isEqualNode(other) {
+    if (!other || other.tagName !== this.tagName || other.text !== this.text || other.children.length !== this.children.length) return false;
+    const keys = Object.keys(this.attributes);
+    if (keys.length !== Object.keys(other.attributes).length || keys.some((key) => other.attributes[key] !== this.attributes[key])) return false;
+    return this.children.every((child, index) => child.isEqualNode(other.children[index]));
+  }
 }
 
 /** What a browser submits for a form: enabled fields, checked boxes, a select's chosen option. */
