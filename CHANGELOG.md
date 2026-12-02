@@ -2,6 +2,25 @@
 
 Release entries are copied into GitHub Releases. See the [public changelog](https://usecora.space/docs/changelog).
 
+## 0.7.0
+
+All changes since 0.6.1: [v0.6.1...v0.7.0](https://github.com/digitaloracles/cora/compare/v0.6.1...v0.7.0).
+
+### New
+
+- **Disk space on the Banco.** The space owner's Banco shows the free disk space, warns when it runs low, and runs a cleanup preview or the cleanup itself right away. The rules stay in Settings → Pulizia e backup.
+- **Share links on a space that runs on your Mac.** The local space of the macOS app now makes share links. A link opens at `http://<label>.cora.local:<port>/` on that Mac only, and the version it serves is also copied to the Finder in `~/Cora/Condivisi/<label>`. Access is *On this computer* or *With password*; *Show in Finder* opens the folder. Spaces on usecora.space or on their own domain are unchanged. See [Sharing links](https://usecora.space/docs/sharing#links-on-a-space-on-your-mac).
+- **Agents work in the pages beside the panel.** On the owner's request, an agent can use the new `app_browser` tool to open, read, click, type and scroll in the pages open beside the panel in the owner's Cora app, which shows the agent's cursor. A site the agent runs on its own desktop opens there too. It needs a Cora app that shows pages beside the panel. See [Agent tool reference](https://usecora.space/docs/agent-tools#computer).
+
+### Improved
+
+- **Automatic cleanup.** Every desktop also removes the entries of `~/.cache` unchanged for 7 days and the top-level entries of `~/work` unchanged for 14 days, keeping what routines and reminders name, what is in use, folders holding `.cora-keep` and git repositories with work not on GitHub. Every night only the newest 3 database copies taken before releases are kept, and Grok executables are always deduplicated. The days and the copies are set in Settings → Pulizia e backup. See [Automatic cleanup](https://usecora.space/docs/routines-and-reminders#automatic-cleanup).
+- **Temporary browser tabs.** Tabs an agent opens with `open_url` close when its task ends. `keep_open` or `browser keep` leaves a tab open for the owner, and `browser close` closes a tab by its ID. See [Computers](https://usecora.space/docs/computers#two-ways-to-use-the-browser).
+
+### Upgrade notes
+
+- Each desktop runs the new cleanup right after the update and removes every `~/work` entry unchanged for 14 days. To keep a folder, add a `.cora-keep` file to it before updating; afterwards the days (0 turns it off) are in Settings → Pulizia e backup.
+
 ## 0.6.1
 
 All changes since 0.6.0: [v0.6.0...v0.6.1](https://github.com/digitaloracles/cora/compare/v0.6.0...v0.6.1).
