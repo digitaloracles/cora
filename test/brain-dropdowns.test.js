@@ -236,3 +236,21 @@ test("each link of the chain has a grip that moves it: a reserve can answer firs
   assert.equal(chain.primary().model, "claude/claude-opus-5-5", "and it goes back down");
   assert.deepEqual(Array.from(chain.fallbacks(), (item) => item.model), ["mistral/mistral-large-4-0"]);
 });
+
+test("the Reasoning levels follow the main model picked in the chain, without a reload", () => {
+  const panel = shimmed(panelHarness({ fetch: async () => ({ ok: true, json: async () => ({}) }), hash: "#/agent/ag_1/cervello/modello" }));
+  panel.run(`S.data = ${JSON.stringify({ ...CLAUDE, models: [
+    { id: "claude/claude-opus-5-5", provider: "claude", label: "Opus 5.5", tools: true, efforts: ["low", "medium", "high", "xhigh", "max"], defaultEffort: "high" },
+    { id: "claude/claude-sonnet-5-5", provider: "claude", label: "Sonnet 5.5", tools: true, efforts: ["low", "medium", "high"], defaultEffort: "medium" },
+  ], credentials: [], agents: [], keys: {}, currentUser: { id: "u_1", role: "owner" } })};`);
+  const tab = panel.run("brainTab")(SEB);
+  panel.run("document").body.append(tab);
+  const levels = () => all(tab, (node) => node.tagName === "select" && node.getAttribute("aria-label") === "Ragionamento")[0].querySelectorAll("option").map((option) => option.value);
+  assert.deepEqual(levels(), ["", "low", "medium", "high", "xhigh", "max"], "Opus's levels");
+  all(tab, (node) => node.className.split(" ").includes("chain-head"))[0].click();
+  const models = all(tab, (node) => node.tagName === "select" && node.getAttribute("aria-label") === "Modello principale")[0];
+  models.value = "claude/claude-sonnet-5-5";
+  models.dispatch("change");
+  assert.deepEqual(levels(), ["", "low", "medium", "high"], "Sonnet's levels, as soon as it is picked");
+  assert.match(text(all(tab, (node) => node.className.split(" ").includes("effort-note"))[0]), /Sonnet 5\.5/, "and the note names it");
+});

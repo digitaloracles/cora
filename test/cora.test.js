@@ -5761,22 +5761,25 @@ describe("talking with the agents", () => {
       return { ok: result.status < 400, status: result.status, json: async () => result.data };
     } });
     await panel.run("boot()");
-    const primary = panel.app.querySelectorAll("select").find((field) => field.attributes.name === "decisionModel");
-    assert.ok(primary);
-    primary.value = "gemini/test-model";
-    primary.parent.dispatch("change");
+    // The decider is the agent's chain: its first link and every backup are edited the same way.
+    const chain = panel.app.querySelectorAll(".rail-page").find((page) => page.attributes["data-page"] === "regia").querySelector(".model-chain");
+    assert.ok(chain);
+    const typeId = (link, id) => {
+      link.querySelectorAll("input").find((field) => field.attributes.placeholder?.startsWith("id del modello")).value = id;
+      link.querySelectorAll("button").find((button) => button.textContent === "Usa").click();
+    };
+    chain.querySelector(".chain-head").click();
+    typeId(chain.querySelectorAll(".chain-link")[0], "gemini/test-model");
     await waitFor(() => app.store.settings.decisionModel === "gemini/test-model");
     const account = panel.app.querySelectorAll("select").find((field) => field.attributes["aria-label"] === "Account del decisore");
     assert.ok(account);
     account.value = subscriptionIds.gemini;
     account.dispatch("change");
     await waitFor(() => app.store.settings.decisionSubscriptionId === subscriptionIds.gemini);
-    const add = panel.app.querySelectorAll("button").find((button) => button.textContent === "Aggiungi riserva");
+    const add = chain.querySelectorAll("button").find((button) => button.textContent === "Aggiungi riserva");
     add.click();
     await waitFor(() => app.store.settings.decisionBackups.length === 1);
-    const backup = panel.app.querySelectorAll("select").find((field) => field.attributes.name === "decisionBackup0");
-    backup.value = "ollama/small-backup";
-    backup.parent.dispatch("change");
+    typeId(chain.querySelectorAll(".chain-link")[1], "ollama/small-backup");
     await waitFor(() => app.store.settings.decisionBackups[0].model === "ollama/small-backup");
     const saved = new Store(home);
     assert.equal(saved.settings.decisionModel, "gemini/test-model");

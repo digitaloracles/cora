@@ -2987,16 +2987,55 @@ function reorderGrip({ list, rows, row, index, label, move, idle = () => {} }) {
 const focusGrip = (list, rows, at) => list.querySelectorAll(rows)[at]?.querySelector(".chain-drag")?.focus();
 
 /**
- * The agent's models as a chain: the first answers; when it hits a limit or fails, even halfway
- * through a task, the next one takes over from what was already done. The first link and every
- * reserve are edited the same way: the harness, where it runs, the model, the account.
+ * Models as a chain: the first answers; when it hits a limit or fails, the next one takes over.
+ * The agent's Brain, the librarian and the decider all edit theirs here, and the first link and
+ * every reserve the same way: the harness, where it runs, the model, the account. `source` holds
+ * the first link and its `fallbacks`. An agent's chain is saved with its Salva; with `onChange`
+ * every change is handed over at once, as Settings save, and when that answers false the chain
+ * goes back to `saved()`.
  */
-function modelChain(agent) {
-  const FALLBACKS = 4;
-  let links = (agent.fallbacks || []).map((entry) => ({ ...entry, open: false }));
-  let primary = { model: agent.model || "", subscriptionId: agent.subscriptionId || "", credentialId: agent.credentialId || "", open: !agent.model };
+function modelChain(source, {
+  reserves = 4,
+  allowDefault = true,
+  accounts = true,
+  labels = { place: "Dove gira il modello principale", model: "Modello principale", account: "Account del modello principale" },
+  hint = "Il primo risponde. Se va in limite o in errore, anche a metà lavoro, passa al successivo con quello che è già stato fatto. Trascina la maniglia per cambiare l'ordine.",
+  empty = "",
+  spaceBackups = true,
+  onChange = null,
+  saved = () => source,
+} = {}) {
+  let links = [];
+  let primary = {};
+  const load = (from, opened = null) => {
+    primary = { model: from.model || "", subscriptionId: from.subscriptionId || "", credentialId: from.credentialId || "", open: opened ? opened.has(0) : !from.model };
+    links = (from.fallbacks || []).map((entry, at) => ({ model: entry.model || "", subscriptionId: entry.subscriptionId || "", credentialId: entry.credentialId || "", open: Boolean(opened?.has(at + 1)) }));
+  };
+  load(source);
   const box = h("div", { class: "model-chain", role: "list", "aria-label": tr("Catena dei modelli") });
-  let watcher = () => {};
+  const watchers = [];
+  const value = () => ({
+    primary: { model: primary.model, subscriptionId: primary.subscriptionId || "", credentialId: primary.credentialId || "" },
+    fallbacks: links.filter((item) => item.model).map(({ model, subscriptionId = "", credentialId = "" }) => ({ model, subscriptionId, credentialId })),
+  });
+  // Every change of the chain: the watchers follow the first model, and a chain that saves as it
+  // changes hands itself over; a save refused puts back what is saved, with the same links open.
+  let saving = Promise.resolve(true);
+  const changed = () => {
+    for (const watch of watchers) watch();
+    if (!onChange) return saving;
+    saving = Promise.resolve(onChange(value())).then((ok) => {
+      if (ok === false) {
+        const opened = new Set([primary, ...links].flatMap((entry, at) => (entry.open ? [at] : [])));
+        for (const entry of [primary, ...links]) endJoin(entry);
+        load(saved(), opened);
+        draw();
+        for (const watch of watchers) watch();
+      }
+      return ok !== false;
+    });
+    return saving;
+  };
   // An account or key still being added for a link is dropped when the link moves elsewhere.
   const endJoin = (entry) => { entry.join?.abandon(); entry.join = null; };
   // The chain is a list of entries: moving one keeps its own state with it, and the first one answers.
@@ -3006,27 +3045,32 @@ function modelChain(agent) {
     if (from < 0 || from >= order.length || to < 0 || to >= order.length) return false;
     const [moved] = order.splice(from, 1);
     order.splice(to, 0, moved);
+    // A first link on the instance's default keeps running on it as a reserve: its id is written in.
+    for (const entry of order.slice(1)) if (!entry.model && allowDefault) entry.model = S.data.settings.defaultModel || "";
     primary = order[0];
     links = order.slice(1);
-    watcher();
     draw();
+    changed();
     return true;
   };
 
+  // A chain that holds one model and no reserves (the instance's default) has nothing to order.
+  const lone = reserves === 0;
+  const instanceDefault = (index) => (index === 0 && allowDefault ? S.data.settings.defaultModel : "") || "";
   const summary = (index, entry, extra = []) => {
-    const key = harnessOf(entry.model || (index === 0 ? S.data.settings.defaultModel : "") || "");
+    const key = harnessOf(entry.model || instanceDefault(index));
     return h("span", { class: "chain-summary" },
-      h("span", { class: "chain-n", "aria-hidden": "true" }, String(index + 1)),
+      lone ? null : h("span", { class: "chain-n", "aria-hidden": "true" }, String(index + 1)),
       harnessMark(key),
       h("span", { class: "chain-text" },
         h("b", {}, raw(entry.model ? modelLabel(entry.model, { short: true }).split(" · ").slice(1).join(" · ") || entry.model : tr("Predefinito dell'istanza"))),
-        h("small", {}, raw([tr(HARNESSES[key]?.label || key), chainAccount(entry.model, entry.subscriptionId, entry.credentialId)].filter(Boolean).join(" · ")))),
+        h("small", {}, raw([tr(HARNESSES[key]?.label || key), accounts ? chainAccount(entry.model, entry.subscriptionId, entry.credentialId) : ""].filter(Boolean).join(" · ")))),
       ...extra);
   };
 
   // The same editor for the first link and every reserve: harness, where it runs, model, account.
   const editor = (entry, index, first) => {
-    const key = harnessOf(entry.model || (first ? S.data.settings.defaultModel : "") || "");
+    const key = harnessOf(entry.model || instanceDefault(index));
     const ready = chainHarnesses();
     const harnesses = Object.keys(HARNESSES).filter((each) => each === key || ready.includes(each));
     const chips = h("div", { class: "chain-harnesses", role: "radiogroup", "aria-label": tr("Harness") },
@@ -3036,7 +3080,7 @@ function modelChain(agent) {
         endJoin(entry);
         Object.assign(entry, { model: firstModel?.id || "", subscriptionId: "", credentialId: "", place: "" });
         draw();
-        watcher();
+        changed();
       } }, harnessMark(each), h("span", {}, tr(HARNESSES[each].label)))));
     const placeBook = key === "hermes" ? HERMES_PLACES : key === "pi" ? PI_PLACES : key === "cora" ? CORA_PLACES : null;
     const placeOf = (id) => {
@@ -3052,7 +3096,7 @@ function modelChain(agent) {
     }) : [];
     const place = places.includes(entry.place) ? entry.place : places.includes(placeOf(entry.model)) ? placeOf(entry.model) : places[0] || "";
     // Where it runs is picked from a list, like the model and the account.
-    const placeList = places.length > 1 ? h("select", { "aria-label": tr(first ? "Dove gira il modello principale" : "Dove gira la riserva {number}", { number: index }) },
+    const placeList = places.length > 1 ? h("select", { "aria-label": tr(first ? labels.place : "Dove gira la riserva {number}", { number: index }) },
       ...places.map((each) => h("option", { value: each, selected: place === each, "data-icon": placeMark(placeBook, each) }, tr(placeBook[each][0])))) : null;
     placeList?.addEventListener("change", () => {
       const each = placeList.value;
@@ -3061,21 +3105,21 @@ function modelChain(agent) {
       endJoin(entry);
       Object.assign(entry, { model: firstModel?.id || "", subscriptionId: "", credentialId: "", place: each });
       draw();
-      watcher();
+      changed();
     });
-    const models = modelSelect(`model-${first ? "primary" : index}`, entry.model, { allowDefault: first, harness: key, place });
+    const models = modelSelect(`model-${first ? "primary" : index}`, entry.model, { allowDefault: first && allowDefault, harness: key, place });
     models.removeAttribute("name");
-    models.setAttribute("aria-label", tr(first ? "Modello principale" : "Modello della riserva {number}", { number: index }));
+    models.setAttribute("aria-label", tr(first ? labels.model : "Modello della riserva {number}", { number: index }));
     // A model of the same harness keeps the account chosen for it; another harness does not.
     const keepsAccount = (before, after) => String(before).split("/")[0] === String(after).split("/")[0] && keyBackendOf(before) === keyBackendOf(after);
     models.addEventListener("change", () => {
       const same = keepsAccount(entry.model, models.value);
       if (!same) endJoin(entry);
       Object.assign(entry, { model: models.value, ...(same ? {} : { subscriptionId: "", credentialId: "" }) });
-      watcher();
       draw();
+      changed();
     });
-    const account = entry.model ? brainAccountSelect(entry.model, entry, tr(first ? "Account del modello principale" : "Account della riserva {number}", { number: index })) : null;
+    const account = accounts && entry.model ? brainAccountSelect(entry.model, entry, tr(first ? labels.account : "Account della riserva {number}", { number: index })) : null;
     // The list ends with the ways Settings has to add one more: they open right here, under it.
     const ways = account ? accountWays(entry.model) : [];
     for (const [value, label, mark] of ways) account.append(h("option", { value, "data-action": mark }, label));
@@ -3085,17 +3129,24 @@ function modelChain(agent) {
       if (!way) {
         Object.assign(entry, brainAccountChange(entry.model, account.value, true));
         draw();
+        changed();
         return;
       }
       const modelId = entry.model;
       entry.join = accountJoin(modelId, way, { service: accountOf(key, place).service,
-        onDone: (id) => { entry.join = null; if (entry.model === modelId) Object.assign(entry, brainAccountChange(modelId, id, true)); draw(); },
+        onDone: (id) => {
+          entry.join = null;
+          const mine = entry.model === modelId;
+          if (mine) Object.assign(entry, brainAccountChange(modelId, id, true));
+          draw();
+          if (mine) changed();
+        },
         onClose: () => { entry.join = null; draw(); } });
       draw();
     });
     const custom = h("input", { type: "text", autocomplete: "off", autocapitalize: "off", spellcheck: "false", placeholder: tr("id del modello, es. orcarouter/deepseek/deepseek-v4.1-flash") });
     custom.value = entry.model && !(S.data.models || []).some((model) => model.id === entry.model) ? entry.model : "";
-    const useCustom = () => { const id = custom.value.trim(); if (!id) return; const same = keepsAccount(entry.model, id); if (!same) endJoin(entry); Object.assign(entry, { model: id, ...(same ? {} : { subscriptionId: "", credentialId: "" }) }); watcher(); draw(); };
+    const useCustom = () => { const id = custom.value.trim(); if (!id) return; const same = keepsAccount(entry.model, id); if (!same) endJoin(entry); Object.assign(entry, { model: id, ...(same ? {} : { subscriptionId: "", credentialId: "" }) }); draw(); changed(); };
     // A local place downloads what it lacks: the list only offers models already on this machine.
     const localPull = place === "local" ? (() => {
       const name = h("input", { type: "text", placeholder: tr("nome del modello, es. qwen3:14b"), autocomplete: "off", spellcheck: "false" });
@@ -3135,20 +3186,23 @@ function modelChain(agent) {
   const link = (entry, index) => {
     const first = index === 0;
     const node = h("div", { class: `chain-link${entry.open ? " open" : ""}${first ? " primary" : ""}`, role: "listitem" });
-    const remove = !first ? btn("", { icon: "trash", cls: "ghost sm only-icon", title: tr("Togli questa riserva"), onclick: () => { endJoin(entry); links.splice(index - 1, 1); draw(); } }) : null;
+    const remove = !first ? btn("", { icon: "trash", cls: "ghost sm only-icon", title: tr("Togli questa riserva"), onclick: () => { endJoin(entry); links.splice(index - 1, 1); draw(); changed(); } }) : null;
     remove?.setAttribute("aria-label", tr("Togli la riserva {number}", { number: index }));
     const up = index > 1 ? h("button", { type: "button", class: "btn ghost sm only-icon", title: tr("Prima nella catena"), "aria-label": tr("Sposta prima la riserva {number}", { number: index }), onclick: () => move(index, index - 1) }, icon("arrowUp")) : null;
-    const grip = entry.model ? reorderGrip({ list: box, rows: ".chain-link", row: node, index, idle: draw,
+    const grip = entry.model && !lone ? reorderGrip({ list: box, rows: ".chain-link", row: node, index, idle: draw,
       label: tr("Sposta il modello {number} nella catena", { number: index + 1 }),
       move: (from, to, keyboard) => {
         const moved = move(from, to);
-        if (moved && keyboard) focusGrip(box, ".chain-link", to);
+        if (moved && keyboard) {
+          focusGrip(box, ".chain-link", to);
+          saving.then((ok) => { if (!ok) focusGrip(box, ".chain-link", from); });
+        }
         return moved;
       } }) : null;
     const head = h("div", { class: "chain-row" },
       grip,
       h("button", { type: "button", class: "chain-head", "aria-expanded": String(entry.open), onclick: () => { entry.open = !entry.open; draw(); } },
-        summary(index, entry, first ? [badge("Principale", "on")] : []),
+        summary(index, entry, first && !lone ? [badge("Principale", "on")] : []),
         h("span", { class: `chain-toggle${entry.open ? " open" : ""}`, "aria-hidden": "true", title: tr(entry.open ? "Chiudi" : "Modifica") }, icon("next"))),
       first ? null : h("span", { class: "chain-actions" }, up, remove));
     node.append(head);
@@ -3157,9 +3211,9 @@ function modelChain(agent) {
   };
 
   const draw = () => {
-    const add = links.length < FALLBACKS ? btn("Aggiungi riserva", { icon: "plus", cls: "ghost chain-add", onclick: () => {
+    const add = links.length < reserves ? btn("Aggiungi riserva", { icon: "plus", cls: "ghost chain-add", onclick: () => {
       for (const one of links) one.open = false;
-      const own = primary.model || S.data.settings.defaultModel || "";
+      const own = primary.model || instanceDefault(0);
       const provider = String(own).split("/")[0];
       const taken = new Set([primary.subscriptionId, ...links.map((item) => item.subscriptionId)].filter(Boolean));
       // Another account of the same harness first, as Seb chains them; otherwise another model of
@@ -3171,24 +3225,53 @@ function modelChain(agent) {
       links.push(free ? { model: own, subscriptionId: free.id, credentialId: "", open: true }
         : { model: sibling?.id || own, subscriptionId: ready[0]?.id || "", credentialId: "", open: true });
       draw();
+      changed();
     } }) : null;
-    const space = [...(S.data.settings.brainBackups || []), ...(S.data.settings.decisionBackups || [])].filter((entry) => entry?.model).map((entry) => modelLabel(entry.model, { short: true })).filter((label, at, all) => all.indexOf(label) === at);
+    const space = spaceBackups ? [...(S.data.settings.brainBackups || []), ...(S.data.settings.decisionBackups || [])].filter((entry) => entry?.model).map((entry) => modelLabel(entry.model, { short: true })).filter((label, at, all) => all.indexOf(label) === at) : [];
     const rows = [link(primary, 0), ...links.map((entry, at) => link(entry, at + 1)), ...(add ? [add] : [])];
+    if (empty && !links.length) rows.push(h("p", { class: "chain-hint muted" }, tr(empty)));
     if (space.length) rows.push(h("p", { class: "chain-hint muted" }, tr("Se nessuna di queste risponde, Cora prova le riserve dello Space: {list}.", { list: space.join(", ") })));
     box.replaceChildren(...rows);
   };
   draw();
-  const node = h("div", { class: "stack-sm" },
-    h("p", { class: "muted chain-hint" }, tr("Il primo risponde. Se va in limite o in errore, anche a metà lavoro, passa al successivo con quello che è già stato fatto. Trascina la maniglia per cambiare l'ordine.")),
-    box);
+  const node = h("div", { class: "stack-sm" }, hint ? h("p", { class: "muted chain-hint" }, tr(hint)) : null, box);
   return {
     node,
     open: () => { primary.open = true; draw(); },
     model: () => primary.model,
-    primary: () => ({ model: primary.model, subscriptionId: primary.subscriptionId, credentialId: primary.credentialId }),
-    fallbacks: () => links.filter((item) => item.model).map(({ model, subscriptionId = "", credentialId = "" }) => ({ model, subscriptionId, credentialId })),
-    onModel: (fn) => { watcher = fn; },
+    primary: () => value().primary,
+    fallbacks: () => value().fallbacks,
+    onModel: (fn) => { watchers.push(fn); },
   };
+}
+
+/**
+ * One of the space's own chains in its Settings row (the librarian's, the decider's, the instance's
+ * default model): the same chain as an agent's Brain, saved as it changes like the rest of
+ * Settings. `keys` names its settings: the model, and the account and backups where it has them.
+ * `onSaved` runs after each save that went through.
+ */
+function settingsChain(row, { keys, fallbackModel = "", onSaved = () => {}, ...options }) {
+  const saved = () => {
+    const settings = S.data.settings;
+    return {
+      model: settings[keys.model] || fallbackModel,
+      subscriptionId: keys.subscription ? settings[keys.subscription] || "" : "",
+      credentialId: keys.credential ? settings[keys.credential] || "" : "",
+      fallbacks: keys.backups ? settings[keys.backups] || [] : [],
+    };
+  };
+  return modelChain(saved(), { hint: "", spaceBackups: false, ...options, saved, onChange: async ({ primary, fallbacks }) => {
+    // A first link with nothing chosen yet has nothing to save where there is no instance default.
+    if (!primary.model && options.allowDefault === false) return true;
+    const changes = { [keys.model]: primary.model };
+    if (keys.subscription) changes[keys.subscription] = primary.subscriptionId;
+    if (keys.credential) changes[keys.credential] = primary.credentialId;
+    if (keys.backups) changes[keys.backups] = fallbacks;
+    const ok = await saveSettings(changes, row);
+    if (ok) onSaved();
+    return ok;
+  } });
 }
 
 function brainTab(agent) {
@@ -3306,59 +3389,6 @@ function brainAccountChange(modelId, value, plain = false) {
   const keyed = Boolean(keyBackendOf(modelId));
   if (plain) return { subscriptionId: keyed ? "" : value, credentialId: keyed ? value : "" };
   return { brainSubscriptionId: keyed ? "" : value, brainCredentialId: keyed ? value : "" };
-}
-
-/**
- * The models the librarian or the decider try in order when their own does not answer. Every
- * change is saved at once; a grip moves a backup anywhere in the list, and when the save fails the
- * list goes back to the saved order.
- */
-function modelBackups({ key, name, row, label, empty, first, max = 3 }) {
-  const box = h("div", { class: "brain-backups" });
-  const pickedOf = (picker) => picker.querySelector("input").value.trim() || picker.querySelector("select").value;
-  const draw = (backups = (S.data.settings[key] || []).map((entry) => ({ ...entry }))) => {
-    const save = (next) => saveSettings({ [key]: next }, row).then((saved) => { draw(); return saved; });
-    const move = (from, to, keyboard) => {
-      if (from === to || to < 0 || to >= backups.length) return false;
-      const next = [...backups];
-      next.splice(to, 0, next.splice(from, 1)[0]);
-      draw(next);
-      if (keyboard) focusGrip(box, ".brain-backup", to);
-      save(next).then((saved) => { if (keyboard) focusGrip(box, ".brain-backup", saved ? to : from); });
-      return true;
-    };
-    const rows = backups.map((entry, index) => {
-      const picker = modelPicker(`${name}${index}`, entry.model, {});
-      picker.querySelector("select").setAttribute("aria-label", tr(label, { number: index + 1 }));
-      picker.querySelector("input").setAttribute("aria-label", tr("ID della riserva {number}", { number: index + 1 }));
-      const slot = h("div", { class: "brain-account" });
-      const drawSlot = (modelId) => {
-        const select = brainAccountSelect(modelId, entry, "Account della riserva");
-        slot.replaceChildren(...(select ? [select] : []));
-        select?.addEventListener("change", () => save(backups.map((item, at) => at === index ? { ...item, ...brainAccountChange(modelId, select.value, true) } : item)));
-      };
-      drawSlot(entry.model);
-      picker.addEventListener("change", () => {
-        const value = pickedOf(picker);
-        if (value && value !== entry.model) save(backups.map((item, at) => at === index ? { model: value, subscriptionId: "", credentialId: "" } : item));
-      });
-      const node = h("div", { class: "brain-backup" });
-      node.append(
-        h("div", { class: "brain-backup-lead" },
-          reorderGrip({ list: box, rows: ".brain-backup", row: node, index, move, label: tr("Sposta la riserva {number}", { number: index + 1 }) }),
-          h("span", { class: "brain-backup-n", "aria-hidden": "true" }, String(index + 1))),
-        h("div", { class: "grow stack-sm" }, picker, slot),
-        btn("", { icon: "trash", cls: "ghost", title: tr("Togli questa riserva"), onclick: () => save(backups.filter((_, at) => at !== index)) }));
-      return node;
-    });
-    const add = backups.length < max ? btn("Aggiungi riserva", { icon: "plus", cls: backups.length ? "ghost" : "", onclick: () => {
-      const model = first();
-      if (model) save([...backups, { model, subscriptionId: "", credentialId: "" }]);
-    } }) : null;
-    box.replaceChildren(...rows, ...(rows.length ? [] : [h("p", { class: "muted" }, tr(empty))]), ...(add ? [add] : []));
-  };
-  draw();
-  return box;
 }
 
 /** The model a form asks for: the typed id if there is one, otherwise the list. */
@@ -8778,27 +8808,11 @@ function renderBrain() {
   // The librarian's settings, in the rows of Settings: each saved as it changes.
   const settingsPanel = () => {
     const settings = S.data.settings;
-    const pickedOf = (picker) => picker.querySelector("input").value.trim() || picker.querySelector("select").value;
-    const model = modelPicker("brainModel", settings.brainModel || "", { allowDefault: true });
-    const account = h("div", { class: "brain-account" });
-    const drawAccount = (modelId) => {
-      const select = brainAccountSelect(modelId || settings.defaultModel, { subscriptionId: S.data.settings.brainSubscriptionId, credentialId: S.data.settings.brainCredentialId }, "Account del bibliotecario");
-      account.replaceChildren(...(select ? [select] : []));
-      select?.addEventListener("change", () => saveSettings(brainAccountChange(modelId || settings.defaultModel, select.value), modelRow));
-    };
-    drawAccount(settings.brainModel);
-    const modelRow = setRow("Modello del bibliotecario", "Legge le chat e scrive le pagine: un modello attento sui fatti e sulle fonti.", h("div", { class: "stack-sm" }, model, account), { stack: true });
-    model.addEventListener("change", () => {
-      const value = pickedOf(model);
-      if (value !== (S.data.settings.brainModel || "")) {
-        saveSettings({ brainModel: value, brainSubscriptionId: "", brainCredentialId: "" }, modelRow);
-        drawAccount(value);
-      }
-    });
-    const backupsRow = setRow("Modelli di riserva", "Se il modello non risponde (scollegato, crediti finiti), il bibliotecario e il sonno degli agenti provano questi, in ordine. Valgono anche per le risposte di un agente il cui account non risponde. Trascina la maniglia per cambiare l'ordine.", null, { stack: true });
-    backupsRow.append(h("div", { class: "set-control" }, modelBackups({ key: "brainBackups", name: "brainBackup", row: backupsRow, label: "Riserva del bibliotecario {number}",
-      empty: "Nessuna riserva: se il modello non risponde, il brain resta fermo.",
-      first: () => (S.data.models || []).find((item) => item.id !== (S.data.settings.brainModel || S.data.settings.defaultModel))?.id || S.data.settings.defaultModel })));
+    const modelRow = setRow("Modello e account", "Legge le chat e scrive le pagine: un modello attento sui fatti e sulle fonti. Il primo risponde; se non risponde (scollegato, crediti finiti) passa alle riserve, in ordine. Le riserve valgono anche per il sonno degli agenti e per le risposte di un agente il cui account non risponde. Trascina la maniglia per cambiare l'ordine.", null, { stack: true });
+    modelRow.append(h("div", { class: "set-control" }, settingsChain(modelRow, {
+      keys: { model: "brainModel", subscription: "brainSubscriptionId", credential: "brainCredentialId", backups: "brainBackups" },
+      reserves: 3, empty: "Nessuna riserva: se il modello non risponde, il brain resta fermo.",
+      labels: { place: "Dove gira il modello del bibliotecario", model: "Modello del bibliotecario", account: "Account del bibliotecario" } }).node));
     const embed = h("input", { type: "text", class: "mono", value: settings.brainEmbedModel || "", autocomplete: "off", spellcheck: "false", "aria-label": tr("Modello per la ricerca") });
     const embedRow = setRow("Modello per la ricerca", "Un modello di embedding dell'Ollama di questa macchina, es. bge-m3. Vuoto: ricerca solo per parole.", embed);
     embed.addEventListener("change", () => saveSettings({ brainEmbedModel: embed.value.trim() }, embedRow));
@@ -8809,7 +8823,7 @@ function renderBrain() {
       return row;
     };
     return panel({ icon: "sliders", title: "Il bibliotecario", hint: "Consolida subito le nuove memorie. Ogni notte rilegge le chat; la mattina ti dice cosa è cambiato. Le modifiche valgono subito, anche se non le rivedi." },
-      setRows(modelRow, backupsRow, embedRow,
+      setRows(modelRow, embedRow,
         hourRow("librarianHour", "Ora del bibliotecario", "Prima fa il backup, poi aggiorna il brain."),
         hourRow("reviewHour", "Ora della revisione", "Ti arriva il riepilogo: sul telefono e in privato.")));
   };
@@ -13003,35 +13017,12 @@ function renderSettings() {
     drawNav();
   });
   const decisionPanel = () => {
-    const decisionAccountChange = (modelId, value) => {
-      const { subscriptionId, credentialId } = brainAccountChange(modelId, value, true);
-      return { decisionSubscriptionId: subscriptionId, decisionCredentialId: credentialId };
-    };
-    const pickedOf = (picker) => picker.querySelector("input").value.trim() || picker.querySelector("select").value;
-    const model = modelPicker("decisionModel", settings.decisionModel || "ollama/gpt-oss:20b", { allowDefault: false });
-    const account = h("div", { class: "brain-account" });
-    const drawAccount = (modelId) => {
-      const select = brainAccountSelect(modelId || "ollama/gpt-oss:20b", { subscriptionId: S.data.settings.decisionSubscriptionId, credentialId: S.data.settings.decisionCredentialId }, "Account del decisore");
-      account.replaceChildren(...(select ? [select] : []));
-      select?.addEventListener("change", () => saveSettings(decisionAccountChange(modelId, select.value), modelRow));
-    };
-    drawAccount(settings.decisionModel);
-    model.querySelector("select").setAttribute("aria-label", tr("Modello del decisore"));
-    model.querySelector("input").setAttribute("aria-label", tr("ID del modello del decisore"));
-    const modelRow = setRow("Modello del decisore", "Valuta congedi e progressi nella conversazione. Legge gli scambi e gli esiti, senza strumenti.", h("div", { class: "stack-sm" }, model, account), { stack: true });
-    model.addEventListener("change", () => {
-      const value = pickedOf(model);
-      if (!value) return;
-      if (value !== (S.data.settings.decisionModel || "")) {
-        saveSettings({ decisionModel: value, decisionSubscriptionId: "", decisionCredentialId: "" }, modelRow);
-        drawAccount(value);
-      }
-    });
-    const backupsRow = setRow("Modelli di riserva", "Se il decisore non risponde, prova queste riserve in ordine. Modelli e account sono indipendenti dal bibliotecario. Un agente il cui account non risponde prova prima le riserve del bibliotecario, poi queste. Trascina la maniglia per cambiare l'ordine.", null, { stack: true });
-    backupsRow.append(h("div", { class: "set-control" }, modelBackups({ key: "decisionBackups", name: "decisionBackup", row: backupsRow, label: "Riserva del decisore {number}",
-      empty: "Nessuna riserva: resta disponibile lo sgancio esplicito dell’agente.",
-      first: () => (S.data.models || []).find((item) => item.usable !== false && item.id !== S.data.settings.decisionModel)?.id || "ollama/gpt-oss:20b" })));
-    return panel({ icon: "chip", title: "Decisore", hint: "Scelte brevi sulla conversazione, con una configurazione propria." }, setRows(modelRow, backupsRow));
+    const modelRow = setRow("Modello e account", "Valuta congedi e progressi nella conversazione. Legge gli scambi e gli esiti, senza strumenti. Il primo risponde; se non risponde passa alle riserve, in ordine. Modelli e account sono indipendenti dal bibliotecario: un agente il cui account non risponde prova prima le riserve del bibliotecario, poi queste. Trascina la maniglia per cambiare l'ordine.", null, { stack: true });
+    modelRow.append(h("div", { class: "set-control" }, settingsChain(modelRow, {
+      keys: { model: "decisionModel", subscription: "decisionSubscriptionId", credential: "decisionCredentialId", backups: "decisionBackups" },
+      fallbackModel: "ollama/gpt-oss:20b", allowDefault: false, reserves: 3, empty: "Nessuna riserva: resta disponibile lo sgancio esplicito dell’agente.",
+      labels: { place: "Dove gira il modello del decisore", model: "Modello del decisore", account: "Account del decisore" } }).node));
+    return panel({ icon: "chip", title: "Decisore", hint: "Scelte brevi sulla conversazione, con una configurazione propria." }, setRows(modelRow));
   };
   page("regia", panel({ icon: "sliders", title: "Regia", hint: "I turni degli agenti e la continuità delle conversazioni." },
     setRows(
@@ -13040,22 +13031,17 @@ function renderSettings() {
       numberRow("historySize", "Messaggi di contesto", "Quanta chat rileggono prima di rispondere.", 5, 100),
       idleRow, releaseRow, goalRow)), decisionPanel());
 
-  const model = modelPicker("defaultModel", settings.defaultModel, { allowDefault: false });
   const modelNote = () => {
     const known = S.data.models.find((item) => item.id === S.data.settings.defaultModel);
     const reason = !S.data.settings.defaultModel ? "" : !known ? tr(MISSING_MODEL) : known.usable === false ? tr(known.reason || "non disponibile") : "";
     return reason ? h("p", { class: "notice warn" }, icon("alert"), h("span", {}, raw(tr("{model} non risponde su questa macchina ({reason}). Gli agenti senza un modello loro, gli obiettivi e le verifiche lo usano: scegline uno che gira qui.", { model: known?.label || S.data.settings.defaultModel, reason })))) : null;
   };
   const modelWarning = h("div", {}, modelNote());
-  const modelRow = setRow("Modello predefinito", "Lo usano gli agenti senza un modello loro, e il lavoro di fondo: obiettivi, verifiche, sonno.", h("div", { class: "stack-sm" }, model, modelWarning), { stack: true });
-  const saveModel = async () => {
-    const value = model.querySelector("input").value.trim() || model.querySelector("select").value;
-    if (!value || value === S.data.settings.defaultModel) return;
-    await saveSettings({ defaultModel: value }, modelRow);
-    modelWarning.replaceChildren(...[modelNote()].filter(Boolean));
-    drawNav();
-  };
-  model.addEventListener("change", saveModel);
+  const modelRow = setRow("Modello predefinito", "Lo usano gli agenti senza un modello loro, e il lavoro di fondo: obiettivi, verifiche, sonno.", null, { stack: true });
+  modelRow.append(h("div", { class: "set-control" }, h("div", { class: "stack-sm" }, settingsChain(modelRow, {
+    keys: { model: "defaultModel" }, allowDefault: false, accounts: false, reserves: 0,
+    labels: { place: "Dove gira il modello predefinito", model: "Modello predefinito", account: "" },
+    onSaved: () => { modelWarning.replaceChildren(...[modelNote()].filter(Boolean)); drawNav(); } }).node, modelWarning)));
   const hour = h("select", { "aria-label": tr("Ora del sonno") }, Array.from({ length: 24 }, (_, index) => h("option", { value: index, selected: index === settings.sleepHour }, raw(`${String(index).padStart(2, "0")}:00`))));
   const hourRow = setRow("Ora del sonno", "Ogni notte a quest'ora riordinano la memoria.", hour);
   hour.addEventListener("change", () => saveSettings({ sleepHour: Number(hour.value) }, hourRow));
