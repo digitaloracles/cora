@@ -63,7 +63,7 @@ const HARNESSES = {
   kimi: { label: "Kimi Code", hint: "Kimi Code guida sé stesso con l'abbonamento Kimi scelto qui sotto.", providers: ["kimi"] },
   qwen: { label: "Qwen Code", hint: "Qwen Code guida sé stesso con l'abbonamento Qwen scelto qui sotto.", providers: ["qwen"] },
   mistral: { label: "Mistral Vibe", hint: "Mistral Vibe guida sé stesso con l'account Mistral scelto qui sotto, collegato con l'accesso Mistral o con una chiave API.", providers: ["mistral"] },
-  pi: { label: "Pi", hint: "Pi guida sé stesso: con una chiave DeepSeek o Ollama Cloud, o con un abbonamento Kimi, Claude o ChatGPT.", providers: ["pi"] },
+  pi: { label: "Pi", hint: "Pi guida sé stesso: su questa macchina, con una chiave DeepSeek o Ollama Cloud, o con un abbonamento Kimi, Claude o ChatGPT.", providers: ["pi"] },
   hermes: { label: "Hermes", hint: "Hermes guida sé stesso: su questa macchina, su Ollama Cloud, su DeepSeek, su MartLLM o con l'abbonamento Kimi.", providers: ["hermes"] },
   deepseek: { label: "DeepSeek Harness", hint: "dsh, l'harness di DeepSeek, guida sé stesso con la tua chiave DeepSeek o quella dello space.", providers: ["deepseek"] },
 };
@@ -561,7 +561,8 @@ function modelLabel(model, { short = false } = {}) {
   const provider = model.split("/")[0];
   const names = short ? PROVIDER_SHORT : PROVIDERS;
   const where = provider === "ollama" && known ? tr(known.local ? "Ollama locale" : "Ollama Cloud") : names[provider] || provider;
-  return `${where} · ${known?.label || model.split("/").slice(1).join("/")}`;
+  // Pi on this machine is named by the model alone, as Ollama names it.
+  return `${where} · ${known?.label || model.split("/").slice(piPlaceOf(model) === "local" ? 2 : 1).join("/")}`;
 }
 
 /** The platforms switched on, the primary one (where Cora writes privately to the owner) first. */
@@ -848,10 +849,12 @@ function connectEvents() {
     }
     if (entry.type === "ollama-pull") {
       S.onPull?.(entry);
+      for (const ear of [...OLLAMA_HEARD.pull]) if (ear.node.isConnected) ear.fn(entry);
       return;
     }
     if (entry.type === "ollama-setup") {
       S.onSetup?.(entry);
+      for (const ear of [...OLLAMA_HEARD.setup]) if (ear.node.isConnected) ear.fn(entry);
       return;
     }
     if (entry.type === "agent-owners") {
@@ -1825,6 +1828,178 @@ function residencyOf(loaded, card) {
   return { kind: "warn", text: tr("acceso, {share}% sulla scheda: il resto gira sul processore", { share }) };
 }
 
+/** What this machine runs models on (/api/hardware), shared by every chain: asked when a link opens on it, again after a download or an install. */
+const MACHINE = { data: null, asking: null };
+function loadMachine({ fresh = false } = {}) {
+  if (MACHINE.asking && !fresh) return MACHINE.asking;
+  const asking = api("/api/hardware").then((data) => {
+    if (MACHINE.asking === asking) MACHINE.data = data || null;
+    return MACHINE.data;
+  }).catch(() => {
+    if (MACHINE.asking === asking) MACHINE.asking = null;
+    return MACHINE.data;
+  });
+  MACHINE.asking = asking;
+  return asking;
+}
+
+// Downloads and installs report through the event stream: every block on the page that shows them hears it.
+const OLLAMA_HEARD = { pull: new Set(), setup: new Set() };
+function hearOllama(kind, node, fn) {
+  const now = Date.now();
+  // A link drawn again leaves its old block behind: that one stops listening once it is off the page.
+  for (const ear of OLLAMA_HEARD[kind]) if (!ear.node.isConnected && now - ear.born > 1000) OLLAMA_HEARD[kind].delete(ear);
+  OLLAMA_HEARD[kind].add({ node, fn, born: now });
+}
+
+/** The Ollama servers of this machine, its cards, and the server and card a link runs on: the first local one unless it chose another. */
+function machineView(hardware, url = "") {
+  const every = hardware?.hosts || [];
+  const hosts = every.some((item) => item.local) ? every.filter((item) => item.local) : every;
+  const cards = hardware?.gpus || [];
+  const host = hosts.find((item) => item.url === url) || hosts[0] || null;
+  const card = host?.gpu ? cards.find((item) => item.uuid === host.gpu) || null : cards.length === 1 ? cards[0] : null;
+  // What Ollama holds for the model loaded now is not lost to the next one: it unloads.
+  const held = (host?.loaded || []).reduce((sum, item) => sum + (item.vram || 0), 0);
+  return { hardware, hosts, cards, host, card, held };
+}
+
+/** What a local model makes of this machine: the share the card took when it is loaded now, otherwise whether it fits. */
+function verdictOf(name, size, view) {
+  const loaded = (view.host?.loaded || []).find((item) => item.name === name);
+  return loaded ? residencyOf(loaded, view.card) : fitOf({ size }, view.card, view.held);
+}
+
+/** The name Ollama knows a local model by, whichever harness runs it. */
+const localName = (id) => String(id || "").replace(/^(ollama|hermes|pi\/local)\//, "");
+
+/** The models a chosen Ollama server holds, written as the model list writes them. */
+function hostModels(host, harness) {
+  const prefix = { hermes: "hermes", pi: "pi/local" }[harness] || "ollama";
+  const provider = prefix.split("/")[0];
+  return (host?.models || []).filter((model) => model.local && model.completion).map((model) => ({
+    id: `${prefix}/${model.name}`, provider, label: model.name, local: true, size: model.size,
+    tools: model.tools, vision: model.vision, thinking: model.thinking,
+    ...(harness === "hermes" && model.context > 0 && model.context < HERMES_MIN_CONTEXT ? { usable: false, reason: HERMES_TOO_SHORT } : {}),
+  }));
+}
+
+/** The cards a local model runs on, with what each has free; the processor when there is none. */
+function machineStrip({ hardware, hosts, cards, host, card, held }) {
+  if (cards.length) {
+    return h("div", { class: "card-strip" }, cards.map((item) => h("div", { class: "card-line" },
+      icon("chip"),
+      h("b", {}, raw(item.name)),
+      card && item.uuid === card.uuid && cards.length > 1 ? badge("in uso da lui", "on", "check") : null,
+      h("span", { class: "card-meta" },
+        // Apple M: one memory for the Mac and its GPU, of which Metal lends the GPU a share.
+        item.unified ? [raw(item.gpuCores ? tr("GPU {cores} core · memoria unificata {ram} GB", { cores: item.gpuCores, ram: gbFromMib(item.ram) }) : tr("memoria unificata {ram} GB", { ram: gbFromMib(item.ram) })), " · "] : null,
+        raw(tr(item.unified ? "{free} GB liberi di {total} per i modelli" : "{free} GB liberi di {total}", { free: gbFromMib(item.memoryTotal - item.memoryUsed), total: gbFromMib(item.memoryTotal) })),
+        // Without this the verdicts look wrong: a 9 GB model "fits" in 4.5 GB free
+        // because the model loaded now is let go when the agent changes model.
+        held && card && item.uuid === card.uuid ? [" · ", raw(tr("{held} GB al modello acceso, che si libera cambiando", { held: gbFromBytes(held) }))] : null,
+        " · ", raw(tr("carico {load}%", { load: item.load }))))));
+  }
+  if (host?.local && hardware?.machine?.ram) {
+    // No card to show: the machine itself, so the owner knows what a local model would run on.
+    const machine = hardware.machine;
+    return h("div", { class: "card-strip" }, h("div", { class: "card-line" },
+      icon("chip"),
+      h("b", {}, raw(machine.cpu || tr("Processore"))),
+      h("span", { class: "card-meta" }, raw(tr("{cores} core · RAM {ram} GB", { cores: machine.cores, ram: gbFromMib(machine.ram) })))),
+      h("small", { class: "muted" }, tr("Nessuna scheda dedicata: i modelli locali girano sul processore.")));
+  }
+  return hosts.length ? h("small", { class: "muted" }, "Nessuna scheda dedicata: i modelli locali girano sul processore.") : null;
+}
+
+/** No Ollama answering on this machine: whether it is missing or only off, and the owner's button that fixes it. */
+function ollamaSetup(setup, onReady) {
+  const action = setup.installed ? "start" : "install";
+  const status = h("small", { class: "muted", role: "status" });
+  const owner = S.data.currentUser?.role === "owner";
+  const button = setup.installable && owner ? btn(action === "start" ? "Avvia Ollama" : "Installa Ollama", { icon: action === "start" ? "play" : "upgrade", cls: "primary sm", onclick: async () => {
+    const question = action === "start"
+      ? tr("Avvio Ollama su questa macchina? L'avanzamento lo vedi qui.")
+      : tr("Installo Ollama su questa macchina con lo script ufficiale di ollama.com? L'avanzamento lo vedi qui.");
+    if (!confirm(question)) return;
+    button.disabled = true;
+    status.textContent = tr("comincio…");
+    const answer = await guard(api("/api/ollama/install", { method: "POST", body: { action } }), action === "start" ? tr("Avvio Ollama") : tr("Installo Ollama"));
+    if (answer?.running) onReady();
+    else if (answer?.already) status.textContent = tr("Ollama si sta già installando: l'avanzamento arriva qui.");
+    else if (!answer?.started) button.disabled = false;
+  } }) : null;
+  hearOllama("setup", status, (event) => {
+    if (event.done) {
+      status.textContent = event.ok ? tr("Ollama {version} è acceso.", { version: event.version }) : tr("Ollama: {error}", { error: event.error });
+      if (button) button.disabled = false;
+      if (event.ok) onReady();
+      return;
+    }
+    if (button) button.disabled = true;
+    status.textContent = event.line;
+  });
+  const command = h("code", {}, setup.command || "curl -fsSL https://ollama.com/install.sh | sh");
+  const how = button ? null
+    : setup.installable ? h("span", {}, tr("Solo il proprietario dello spazio lo installa da qui."))
+    : h("span", {}, tr("Sul server lancia:"), " ", command);
+  return h("div", { class: "notice warn" }, icon("alert"), h("div", { class: "stack-sm" },
+    h("span", {}, h("b", {}, setup.installed ? tr("Ollama è installato ma non è acceso.") : tr("Ollama non è installato.")), " ",
+      tr("Serve per far girare i modelli su questa macchina.")),
+    how,
+    button ? h("span", {}, button) : null,
+    status));
+}
+
+/**
+ * The library's models this machine can hold, picked from a list and never typed: only those that
+ * fit the card, the biggest that fits with room first, and how many more do not fit.
+ */
+function ollamaDownloads({ hardware, host, card, held }, { harness, onReady }) {
+  const have = new Set((host?.models || []).filter((model) => model.local).map((model) => model.name));
+  const wanted = (hardware?.catalog || []).filter((model) => !have.has(model.name) && !have.has(`${model.name}:latest`))
+    .filter((model) => harness !== "hermes" || model.context >= HERMES_MIN_CONTEXT);
+  const judged = wanted.map((model) => ({ model, fit: fitOf(model, card, held) }));
+  const fits = judged.filter((item) => !item.fit || item.fit.kind !== "err");
+  const tooBig = judged.length - fits.length;
+  const roomy = fits.filter((item) => item.fit?.kind === "on");
+  const suggested = roomy.length ? roomy[roomy.length - 1].model.name : "";
+  const where = card?.name || host?.label || tr("questa macchina");
+  const title = card?.unified ? "Da scaricare per questo Mac" : "Da scaricare per questa macchina";
+  const note = tooBig ? h("small", { class: "muted" }, raw(tr("{count} modelli più grandi non entrano nella memoria di {card}.", { count: tooBig, card: where }))) : null;
+  if (!fits.length) return note ? h("div", { class: "chain-downloads" }, h("span", { class: "label" }, title), note) : null;
+  const ordered = [...fits.filter((item) => item.model.name === suggested), ...fits.filter((item) => item.model.name !== suggested)];
+  const select = h("select", { "aria-label": title }, ordered.map(({ model, fit }) => h("option", {
+    value: model.name, selected: model.name === suggested,
+    "data-badges": JSON.stringify([...(model.name === suggested ? [["consigliato", "on"]] : []), ...(fit ? [[fit.text, fit.kind]] : [])]),
+  }, raw(`${model.name} · ${tr("{size} GB · {about}", { size: gbFromBytes(model.size), about: tr(model.about) })}${model.vision ? tr(" · vede") : ""}${model.thinking ? tr(" · ragiona") : ""}`))));
+  const status = h("small", { class: "muted", role: "status" });
+  const get = btn("Scarica", { icon: "download", cls: "primary sm", onclick: async () => {
+    const name = select.value;
+    if (!name || !host) return;
+    if (!confirm(tr("Scarico {model} su {card}? Ollama lo installa e lo configura da sé; l'avanzamento lo vedi qui.", { model: name, card: where }))) return;
+    get.disabled = true;
+    status.textContent = tr("comincio…");
+    if (!await guard(api("/api/ollama/pull", { method: "POST", body: { model: name, host: host.url } }), tr("Scarico {model}", { model: name }))) get.disabled = false;
+  } });
+  hearOllama("pull", status, (event) => {
+    if (!host || event.host !== host.url) return;
+    if (event.done) {
+      status.textContent = event.ok ? tr("{model} è pronto.", { model: event.model }) : tr("{model}: {error}", { model: event.model, error: event.error });
+      get.disabled = false;
+      if (event.ok) onReady();
+      return;
+    }
+    get.disabled = true;
+    const percent = event.total ? Math.round((event.completed / event.total) * 100) : 0;
+    status.textContent = `${event.model}: ${event.status}${event.total ? ` ${percent}%` : ""}`;
+  });
+  return h("div", { class: "chain-downloads" },
+    h("span", { class: "label" }, title),
+    h("div", { class: "input-row" }, searchSelect(select, { placeholder: "Cerca un modello" }), get),
+    note, status);
+}
+
 /** Where a model runs. The two places are a real difference, not a label. */
 const PLACES = {
   local: ["Su questa macchina", "I pesi stanno qui: niente esce, e la scheda decide la velocità."],
@@ -1930,7 +2105,7 @@ const PI_ACCOUNT_PLACES = { claude: "anthropic", chatgpt: "openai-codex" };
 function piPlaceOf(id) {
   const parts = String(id || "").split("/");
   if (parts[0] !== "pi") return "";
-  if (parts[1] === "kimi" || parts[1] === "deepseek" || parts[1] === "ollama") return parts[1];
+  if (parts[1] === "kimi" || parts[1] === "deepseek" || parts[1] === "ollama" || parts[1] === "local") return parts[1];
   return Object.keys(PI_ACCOUNT_PLACES).find((place) => PI_ACCOUNT_PLACES[place] === parts[1]) || "";
 }
 
@@ -1971,6 +2146,7 @@ const CORA_PLACES = {
 };
 
 const PI_PLACES = {
+  local: ["Su questa macchina", "Ollama su questo computer: i pesi stanno qui e niente esce.", "chip"],
   deepseek: ["DeepSeek", "I modelli DeepSeek, con la tua chiave o quella dello space.", "spark"],
   ollama: ["Ollama Cloud", "I modelli cloud di Ollama, con la tua chiave o quella dello space.", "layers"],
   kimi: ["Kimi", "I modelli dell'abbonamento Kimi, con un account Kimi Code collegato.", "layers"],
@@ -2796,6 +2972,12 @@ function searchSelect(select, { placeholder = "Cerca" } = {}) {
     const name = option?.getAttribute("data-icon");
     return name ? h("span", { class: "search-select-mark", "aria-hidden": "true" }, icon(name)) : null;
   };
+  // Verdicts an option carries (data-badges, [[text, kind]]) follow its label in the list.
+  const verdicts = (option) => {
+    let list = [];
+    try { list = JSON.parse(option.getAttribute("data-badges") || "[]"); } catch {}
+    return list.length ? h("span", { class: "badges search-select-badges" }, list.map(([text, kind]) => badge(text, kind, kind === "on" ? "check" : kind ? "alert" : ""))) : null;
+  };
   let face = null;
   const sync = () => {
     const chosen = select.selectedOptions[0];
@@ -2843,7 +3025,7 @@ function searchSelect(select, { placeholder = "Cerca" } = {}) {
       if (group) list.append(h("div", { class: "search-select-group", role: "presentation" }, raw(group)));
       for (const option of shown) {
         const node = h("div", { id: `${id}-${items.length}`, role: "option", class: `search-select-option${option.selected ? " on" : ""}`, "aria-selected": String(option.selected), "aria-disabled": option.disabled ? "true" : null,
-          onpointerdown: (event) => event.preventDefault(), onclick: () => choose(option) }, mark(option), h("span", {}, raw(option.textContent)), option.selected ? icon("check") : null);
+          onpointerdown: (event) => event.preventDefault(), onclick: () => choose(option) }, mark(option), h("span", {}, raw(option.textContent), verdicts(option)), option.selected ? icon("check") : null);
         items.push({ node, option });
         list.append(node);
       }
@@ -2917,6 +3099,8 @@ function searchSelect(select, { placeholder = "Cerca" } = {}) {
 
 /** Who a link of the chain runs on, in words: the account's email, the server's, or the key. */
 function chainAccount(modelId, subscriptionId = "", credentialId = "") {
+  // Pi on this machine's Ollama runs on no account and no key.
+  if (piPlaceOf(modelId) === "local") return "";
   const provider = String(modelId || "").split("/")[0];
   if (CLI_NAMES[provider]) {
     const record = (S.data.subscriptions || []).find((item) => item.id === subscriptionId);
@@ -3002,17 +3186,21 @@ function modelChain(source, {
   hint = "Il primo risponde. Se va in limite o in errore, anche a metà lavoro, passa al successivo con quello che è già stato fatto. Trascina la maniglia per cambiare l'ordine.",
   empty = "",
   spaceBackups = true,
+  hosts: hostChoice = false,
   onChange = null,
   saved = () => source,
 } = {}) {
   let links = [];
   let primary = {};
   const load = (from, opened = null) => {
-    primary = { model: from.model || "", subscriptionId: from.subscriptionId || "", credentialId: from.credentialId || "", open: opened ? opened.has(0) : !from.model };
+    primary = { model: from.model || "", subscriptionId: from.subscriptionId || "", credentialId: from.credentialId || "", host: from.ollamaHost || "", open: opened ? opened.has(0) : !from.model };
     links = (from.fallbacks || []).map((entry, at) => ({ model: entry.model || "", subscriptionId: entry.subscriptionId || "", credentialId: entry.credentialId || "", open: Boolean(opened?.has(at + 1)) }));
   };
   load(source);
   const box = h("div", { class: "model-chain", role: "list", "aria-label": tr("Catena dei modelli") });
+  // The machine is read again each time a chain opens a link on it, and after a download or an install.
+  let machineRead = false;
+  const machineReady = () => Promise.all([loadMachine({ fresh: true }), loadState()]).then(() => { if (box.isConnected) draw(); }).catch(() => {});
   const watchers = [];
   const value = () => ({
     primary: { model: primary.model, subscriptionId: primary.subscriptionId || "", credentialId: primary.credentialId || "" },
@@ -3087,14 +3275,40 @@ function modelChain(source, {
       if (!id) return "";
       if (key === "hermes") return hermesPlaceOf(id);
       if (key === "pi") return piPlaceOf(id);
-      return (S.data.models || []).find((model) => model.id === id)?.local ? "local" : "ollama";
+      if (String(id).startsWith("orcarouter/")) return "orcarouter";
+      // A local model Ollama does not list right now (it is off, or not installed) still belongs to this machine.
+      const known = (S.data.models || []).find((model) => model.id === id);
+      return known ? (known.local ? "local" : "ollama") : /(^|[:-])cloud$/i.test(id) ? "ollama" : "local";
     };
     const places = placeBook ? Object.keys(placeBook).filter((each) => {
       if (each === "kimi") return Boolean(S.data.providers?.kimi);
-      if (each === "orcarouter") return (S.data.models || []).some((model) => String(model.id).startsWith("hermes/orcarouter/"));
+      if (each === "orcarouter") return (S.data.models || []).some((model) => (key === "hermes" ? String(model.id).startsWith("hermes/orcarouter/") : model.provider === "orcarouter"));
       return true;
     }) : [];
     const place = places.includes(entry.place) ? entry.place : places.includes(placeOf(entry.model)) ? placeOf(entry.model) : places[0] || "";
+    // On this machine a link shows what it runs on, what fits there and what to download, as the Brain always did.
+    const onMachine = place === "local" && (key === "cora" || key === "hermes" || key === "pi");
+    if (onMachine && !machineRead) {
+      machineRead = true;
+      loadMachine({ fresh: true }).then((data) => { if (data && box.isConnected) draw(); });
+    }
+    const view = onMachine && MACHINE.data ? machineView(MACHINE.data, first && hostChoice ? primary.host : "") : null;
+    // One Ollama per card: the main link picks the server, and so the card. Reserves run on the first one.
+    const hostList = view && first && hostChoice && view.hosts.length > 1 ? h("select", { "aria-label": tr("Scheda") },
+      ...view.hosts.map((item) => h("option", { value: item.url, selected: item.url === view.host?.url, "data-icon": "chip" },
+        raw(`${item.label || item.url}${item.version ? ` · Ollama ${item.version}` : ""}`)))) : null;
+    hostList?.addEventListener("change", () => {
+      if (hostList.value === view.host?.url) return;
+      primary.host = hostList.value;
+      draw();
+      changed();
+    });
+    const listed = view && view.host && view.hosts[0] && view.host.url !== view.hosts[0].url ? hostModels(view.host, key) : null;
+    const verdicts = view ? (model) => {
+      if (!model.local || model.usable === false || !model.size || model.size < WEIGHTS_AT_LEAST) return [];
+      const fit = verdictOf(localName(model.id), model.size, view);
+      return fit ? [[fit.text, fit.kind]] : [];
+    } : null;
     // Where it runs is picked from a list, like the model and the account.
     const placeList = places.length > 1 ? h("select", { "aria-label": tr(first ? labels.place : "Dove gira la riserva {number}", { number: index }) },
       ...places.map((each) => h("option", { value: each, selected: place === each, "data-icon": placeMark(placeBook, each) }, tr(placeBook[each][0])))) : null;
@@ -3107,7 +3321,7 @@ function modelChain(source, {
       draw();
       changed();
     });
-    const models = modelSelect(`model-${first ? "primary" : index}`, entry.model, { allowDefault: first && allowDefault, harness: key, place });
+    const models = modelSelect(`model-${first ? "primary" : index}`, entry.model, { allowDefault: first && allowDefault, harness: key, place, models: listed, badges: verdicts });
     models.removeAttribute("name");
     models.setAttribute("aria-label", tr(first ? labels.model : "Modello della riserva {number}", { number: index }));
     // A model of the same harness keeps the account chosen for it; another harness does not.
@@ -3147,37 +3361,40 @@ function modelChain(source, {
     const custom = h("input", { type: "text", autocomplete: "off", autocapitalize: "off", spellcheck: "false", placeholder: tr("id del modello, es. orcarouter/deepseek/deepseek-v4.1-flash") });
     custom.value = entry.model && !(S.data.models || []).some((model) => model.id === entry.model) ? entry.model : "";
     const useCustom = () => { const id = custom.value.trim(); if (!id) return; const same = keepsAccount(entry.model, id); if (!same) endJoin(entry); Object.assign(entry, { model: id, ...(same ? {} : { subscriptionId: "", credentialId: "" }) }); draw(); changed(); };
-    // A local place downloads what it lacks: the list only offers models already on this machine.
-    const localPull = place === "local" ? (() => {
-      const name = h("input", { type: "text", placeholder: tr("nome del modello, es. qwen3:14b"), autocomplete: "off", spellcheck: "false" });
-      const status = h("small", { class: "muted", role: "status" });
-      const get = btn("Scarica", { icon: "download", cls: "sm", onclick: async () => {
-        const model = name.value.trim();
-        if (!model) return;
-        status.textContent = tr("Comincio: {model}.", { model });
-        if (!await guard(api("/api/ollama/pull", { method: "POST", body: { model, host: "" } }), tr("Scarico {model}", { model }))) return;
-        status.textContent = tr("Ollama lo sta scaricando: comparirà nell'elenco appena è pronto.", {});
-      } });
-      S.onPull = (event) => {
-        if (!status.isConnected || !event?.model) return;
-        if (event.done) status.textContent = event.ok ? tr("{model} è pronto nell'elenco.", { model: event.model }) : tr("{model}: {error}", { model: event.model, error: event.error || "" });
-        else status.textContent = `${event.model}: ${event.status}${event.total ? ` ${Math.round((event.completed / event.total) * 100)}%` : ""}`;
-        if (event.done && event.ok) loadState().then(() => draw()).catch(() => {});
-      };
-      return h("details", { class: "chain-custom" }, h("summary", {}, tr("Scarica un modello su questa macchina")),
-        h("div", { class: "input-row" }, name, get), status);
-    })() : null;
+    const shown = (listed || S.data.models || []).find((model) => model.id === entry.model);
+    const fit = verdicts && shown ? verdicts(shown)[0] : null;
+    const fitLine = fit ? h("div", { class: "badges chain-fit" }, badge(fit[0], fit[1], fit[1] === "on" ? "check" : "alert")) : null;
+    const setup = view?.host?.local && !view.host.reachable ? ollamaSetup(view.hardware.ollama?.setup || {}, machineReady) : null;
+    const none = view?.host?.reachable && !(listed || S.data.models || []).some((model) => model.local && harnessOf(model.id) === key)
+      ? h("small", { class: "muted" }, tr("Nessun modello installato qui: scaricane uno dall'elenco qui sotto.")) : null;
+    const downloads = view?.host?.reachable ? ollamaDownloads(view, { harness: key, onReady: machineReady }) : null;
+    // An Ollama on this machine lists the cloud models whether or not it may run them.
+    const cloud = S.data.ollamaCloud || {};
+    const pairing = key === "cora" && place === "ollama" && !cloud.signedIn
+      && (S.data.models || []).some((model) => model.provider === "ollama" && !model.local && model.usable === false)
+      ? h("div", { class: "notice warn" }, icon("alert"), h("div", { class: "stack-sm" },
+        h("span", {}, h("b", {}, tr("Ollama Cloud non è collegato a questa macchina.")), " ",
+          tr("I suoi modelli compaiono perché l'Ollama locale li elenca, ma rispondono solo dopo il collegamento.")),
+        cloud.signinUrl ? h("span", {}, btn("Collega Ollama Cloud", { icon: "external", cls: "sm", href: cloud.signinUrl, target: "_blank" })) : null)) : null;
     const keyOf = (item) => `${item.model}|${item.subscriptionId || ""}|${item.credentialId || ""}`;
     const twin = first || !entry.model ? "" : keyOf(entry) === keyOf(primary) ? tr("È uguale al principale: scegli un altro account o un altro modello.")
       : links.some((item, at) => at < index - 1 && keyOf(item) === keyOf(entry)) ? tr("È già nella catena: scegli un altro account o un altro modello.") : "";
+    let step = 1;
+    const number = () => String(++step);
+    const strip = onMachine ? (view ? machineStrip(view) : h("small", { class: "muted" }, tr("Guardo la macchina…"))) : null;
     return h("div", { class: "chain-body" },
       h("div", { class: "chain-step" }, h("span", { class: "label" }, "1 · Harness"), chips),
-      placeList ? h("div", { class: "chain-step" }, h("span", { class: "label" }, "2 · Dove gira"), searchSelect(placeList, { placeholder: "Cerca dove gira" })) : null,
-      h("div", { class: "chain-step" }, h("span", { class: "label" }, `${places.length > 1 ? "3" : "2"} · Modello`),
+      placeList ? h("div", { class: "chain-step" }, h("span", { class: "label" }, `${number()} · Dove gira`), searchSelect(placeList, { placeholder: "Cerca dove gira" }), strip) : null,
+      hostList ? h("div", { class: "chain-step" }, h("span", { class: "label" }, `${number()} · Scheda`), searchSelect(hostList, { placeholder: "Cerca una scheda" }),
+        h("small", { class: "muted" }, tr("Ogni scheda ha il suo Ollama: scegliere il server è come scegliere la scheda."))) : null,
+      h("div", { class: "chain-step" }, h("span", { class: "label" }, `${number()} · Modello`),
+        placeList ? null : strip,
+        setup, pairing,
         searchSelect(models, { placeholder: "Cerca un modello" }),
+        fitLine, none,
         h("details", { class: "chain-custom" }, h("summary", {}, tr("Scrivi tu l'id")), h("div", { class: "input-row" }, custom, btn("Usa", { cls: "sm", onclick: useCustom }))),
-        localPull),
-      account ? h("div", { class: "chain-step" }, h("span", { class: "label" }, `${places.length > 1 ? "4" : "3"} · Account`), searchSelect(account, { placeholder: "Cerca un account" }),
+        downloads),
+      account ? h("div", { class: "chain-step" }, h("span", { class: "label" }, `${number()} · Account`), searchSelect(account, { placeholder: "Cerca un account" }),
         entry.join?.wake()) : null,
       twin ? h("p", { class: "notice warn", role: "alert" }, icon("alert"), h("span", {}, twin)) : null,
       h("div", { class: "chain-done" }, btn("Fatto", { icon: "check", cls: "sm", disabled: Boolean(twin), onclick: () => { entry.open = false; draw(); } })));
@@ -3241,6 +3458,7 @@ function modelChain(source, {
     model: () => primary.model,
     primary: () => value().primary,
     fallbacks: () => value().fallbacks,
+    host: () => primary.host || "",
     onModel: (fn) => { watchers.push(fn); },
   };
 }
@@ -3275,7 +3493,7 @@ function settingsChain(row, { keys, fallbackModel = "", onSaved = () => {}, ...o
 }
 
 function brainTab(agent) {
-  const chain = modelChain(agent);
+  const chain = modelChain(agent, { hosts: true });
   const effort = effortSelect(agent, () => chain.model() || S.data.settings.defaultModel || "");
   chain.onModel(effort.refresh);
   const model = panel({ icon: "chip", title: "Modello e account", hint: "Harness, dove gira, modello e account: uguale per il principale e per le riserve." }, chain.node);
@@ -3302,7 +3520,7 @@ function brainTab(agent) {
     const chosen = chain.primary();
     const body = {
       model: chosen.model,
-      ollamaHost: agent.ollamaHost || "",
+      ollamaHost: chain.host(),
       subscriptionId: chosen.model ? chosen.subscriptionId : "",
       credentialId: chosen.model ? chosen.credentialId : "",
       fallbacks: chain.fallbacks(),
@@ -3317,7 +3535,7 @@ function brainTab(agent) {
   return workspace;
 }
 
-function modelSelect(name, current, { allowDefault = true, harness = "", place = "" } = {}) {
+function modelSelect(name, current, { allowDefault = true, harness = "", place = "", models = null, badges = null } = {}) {
   const select = h("select", { name });
   if (allowDefault) select.append(h("option", { value: "" }, tr("Predefinito ({model})", { model: modelLabel(S.data.settings.defaultModel) })));
   const groups = {};
@@ -3335,7 +3553,8 @@ function modelSelect(name, current, { allowDefault = true, harness = "", place =
     return true;
   };
   // An Ollama on this machine also proxies the cloud models: they are not the same thing.
-  for (const model of S.data.models) {
+  const known = models || S.data.models;
+  for (const model of known) {
     if (wanted && !wanted.includes(model.provider)) continue;
     if (!inPlace(model)) continue;
     (groups[model.provider === "ollama" && model.local ? "ollama-local" : model.provider] ||= []).push(model);
@@ -3345,10 +3564,10 @@ function modelSelect(name, current, { allowDefault = true, harness = "", place =
     if (!list?.length) continue;
     const version = harnessVersion(provider);
     select.append(h("optgroup", { label: `${tr(PROVIDER_GROUPS[provider] || PROVIDERS[provider] || provider)}${version ? ` · ${version}` : ""}` },
-      list.map((model) => h("option", { value: model.id, selected: model.id === current, disabled: model.usable === false && model.id !== current },
+      list.map((model) => h("option", { value: model.id, selected: model.id === current, disabled: model.usable === false && model.id !== current, "data-badges": badges?.(model)?.length ? JSON.stringify(badges(model)) : null },
         `${model.label}${model.size ? ` · ${gbFromBytes(model.size)} GB` : ""}${model.vision ? tr(" · vede") : ""}${model.tools ? "" : tr(" · senza strumenti")}${model.usable === false ? ` · ${tr(model.reason || "non disponibile")}` : ""}`))));
   }
-  if (current && !S.data.models.some((model) => model.id === current)) select.append(h("option", { value: current, selected: true }, tr("{model} (non disponibile ora)", { model: current })));
+  if (current && !known.some((model) => model.id === current)) select.append(h("option", { value: current, selected: true }, tr("{model} (non disponibile ora)", { model: current })));
   return select;
 }
 
@@ -3368,6 +3587,7 @@ function modelPicker(name, current, options) {
  * DeepSeek and Hermes, nothing to choose for the others.
  */
 function brainAccountSelect(modelId, { subscriptionId = "", credentialId = "" } = {}, label = "Account") {
+  if (piPlaceOf(modelId) === "local") return null;
   const provider = String(modelId || "").split("/")[0];
   const backend = keyBackendOf(modelId);
   if (CLI_NAMES[provider]) {

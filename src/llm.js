@@ -918,6 +918,12 @@ export class LLM {
         if (/^argo-/i.test(name)) continue;
         models.push({ id: `pi/ollama/${name}`, provider: "pi", label: name, via: PROVIDERS.ollama, backend: "ollama", local: false, tools: model.tools, vision: Boolean(model.vision), thinking: Boolean(model.thinking) });
       }
+      // And this machine's own Ollama, which needs no key: the models installed here.
+      for (const model of models.filter((item) => item.provider === "ollama" && item.local)) {
+        const name = splitModel(model.id).name;
+        if (/^argo-/i.test(name)) continue;
+        models.push({ id: `pi/local/${name}`, provider: "pi", label: name, via: "Ollama", backend: "local", local: true, size: model.size, tools: model.tools, vision: Boolean(model.vision), thinking: Boolean(model.thinking) });
+      }
       // And the services a Pi account signed in to: Claude, ChatGPT.
       const listed = await this.subscriptions?.piModels?.({ fresh }).catch(() => []) || [];
       for (const model of listed) models.push({ id: `pi/${model.name}`, provider: "pi", label: model.label, via: model.via, service: model.service, local: false, tools: true, vision: true, thinking: true });
@@ -1052,6 +1058,13 @@ export class LLM {
         if (provider === "pi") {
           const backend = name.split("/")[0];
           const piOptions = { bin: this.piBin, ...options, vision, ollamaUrl: this.hermesEnds.ollama.baseUrl };
+          if (backend === "local") {
+            // This machine's Ollama, on the agent's card when it has one: no key, and the window the model really has.
+            const url = String(host || this.ollamaHostList().find((item) => item.local)?.url || this.ollamaUrl).replace(/\/$/, "");
+            const local = name.split("/").slice(1).join("/");
+            const contextWindow = await this.contextLength(`ollama/${local}`, url).catch(() => 0);
+            return await runPi({ ...piOptions, ollamaUrl: `${url}/v1`, apiKey: "ollama", contextWindow });
+          }
           if (relay) return await this.subscriptions.run(subscriptionId, "kimi", turnSignal, () => runPi({ ...piOptions, relay: kimiRelay }));
           if (account === "pi") {
             return await this.subscriptions.run(subscriptionId, "pi", turnSignal, (authEnv) => runPi({ ...piOptions, agentDir: authEnv.PI_CODING_AGENT_DIR }));

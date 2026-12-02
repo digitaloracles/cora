@@ -8390,6 +8390,18 @@ test("Hermes carries oversized Unicode context intact without placing it in argv
 });
 
 describe("what runs the models", () => {
+  before(async () => {
+    const login = await call("/api/login", { method: "POST", body: { password: PASSWORD }, auth: false });
+    cookie = login.headers.get("set-cookie").split(";")[0];
+  });
+
+  // The chain as a person reads it: a list by its name, the harnesses a link offers.
+  const tree = (node) => [node, ...node.children.flatMap(tree)];
+  const listNamed = (root, label) => tree(root).find((node) => node.tagName === "select" && node.attributes["aria-label"] === label);
+  const optionOf = (list, value) => list?.querySelectorAll("option").find((node) => node.value === value);
+  const harnessesOf = (root) => tree(root).filter((node) => node.className.split(" ").includes("chain-harness")).map((node) => node.children.at(-1).textContent);
+  const choose = (list, value) => { list.value = value; list.dispatch("change"); };
+
   test("a model on this machine is told apart from one in the cloud, and the panel can see the cards", async () => {
     const state = (await call("/api/state")).data;
     const local = state.models.find((model) => model.id === "ollama/test-model");
@@ -8426,8 +8438,11 @@ describe("what runs the models", () => {
     assert.equal(agent.tools, true);
     await waitFor(() => panel.run(`S.data.agents.some((item) => item.id === "${agent.id}")`));
     await panel.navigate(`#/agent/${agent.id}/cervello`);
-    await waitFor(() => panel.app.querySelector(".brain-harness"));
-    assert.ok(panel.app.textContent.includes("Claude Code"));
+    const chain = await waitFor(() => panel.app.querySelector(".model-chain"));
+    const first = chain.querySelector(".chain-link");
+    assert.ok(first.className.split(" ").includes("open"), "with no model yet, the first link of the chain opens to choose one");
+    assert.match(first.querySelector(".chain-head").textContent, /The instance default/, "until then the agent runs on the instance's default");
+    assert.ok(harnessesOf(first).includes("Claude Code"), "the harnesses this machine runs are there to choose from");
   });
 
   test("the brain workspace saves model choices across reasoning and computer sections", async () => {
@@ -8438,48 +8453,39 @@ describe("what runs the models", () => {
     const panel = panelHarness({ language: "en", fetch: (path, options) => fetch(`${base}${path}`, { ...options, headers: { ...options?.headers, Cookie: session } }) });
     await panel.run("boot()");
     await panel.navigate(`#/agent/${agent.id}/cervello`);
-    await waitFor(() => panel.app.querySelector(".brain-harness"));
-    const groups = panel.app.querySelector(".brain-harness").querySelectorAll(".harness-group");
-    assert.deepEqual(groups.map((group) => group.querySelector(".harness-group-label").children[0].textContent), ["Ready on this machine", "Not ready yet"]);
-    assert.deepEqual(groups.map((group) => group.querySelectorAll(".harness-option").map((node) => node.querySelector(".harness-choice-text").querySelector("b").textContent)),
-      [["Cora's harness", "Claude Code", "Codex", "Grok Build", "Muse Code", "Antigravity CLI", "Hermes", "DeepSeek Harness"], ["Kimi Code", "Pi"]],
-      "the harnesses this machine runs come first, the missing ones after");
-    for (const node of groups[1].querySelectorAll(".harness-option")) assert.equal(node.querySelector(".harness-foot").textContent, "Install", "the owner can install what is missing from its card");
+    const chain = () => panel.app.querySelector(".model-chain");
+    await waitFor(chain);
     const sections = panel.app.querySelector(".email-workspace-nav").querySelectorAll("button");
     assert.deepEqual(sections.map((node) => node.querySelector("b").textContent), ["Model and account", "Reasoning", "Computer"]);
-    // It opens on the side the agent is already on: the cloud.
-    const places = panel.app.querySelector(".segmented");
-    assert.deepEqual(places.children.map((node) => node.textContent), ["On this machine", "In the cloud"]);
-    assert.equal(places.children.find((node) => node.className === "on").textContent, "In the cloud");
-    assert.ok(panel.app.querySelectorAll(".model-row").some((node) => node.textContent.includes("test-model-big:cloud")));
+    // The main link says what the agent runs on now, and opens on that place: the cloud.
+    assert.match(chain().querySelector(".chain-head").textContent, /test-model-big:cloud/);
+    chain().querySelector(".chain-head").click();
+    assert.equal(listNamed(chain(), "Where the main model runs").value, "ollama");
 
-    // The other side lists what this machine has, with its weight.
-    places.children[0].click();
-    await waitFor(() => panel.app.querySelectorAll(".model-row").some((node) => node.textContent.includes("18.6 GB")));
-    const here = panel.app.querySelectorAll(".model-row").find((node) => node.querySelector(".row-title").textContent.startsWith("test-model"));
-    assert.ok(here, "the models of this machine are the ones offered for the local side");
+    // On this machine the list is what this machine has, each model with its weight.
+    choose(listNamed(chain(), "Where the main model runs"), "local");
+    const here = await waitFor(() => optionOf(listNamed(chain(), "Main model"), "ollama/test-model"));
+    assert.match(here.textContent, /18\.6 GB/, "a model says how much it weighs, so nobody picks one the card cannot hold");
+    assert.equal(optionOf(listNamed(chain(), "Main model"), "ollama/test-model-big:cloud"), undefined, "the cloud's models are another place");
 
     // Choosing one and saving sends only the brain's half of the agent.
-    here.click();
+    choose(listNamed(chain(), "Main model"), "ollama/test-model");
     sections[1].click();
+    const form = panel.app.querySelector(".agent-settings-save");
     // test-model does not reason: the levels follow the model just picked, and there are none to choose.
-    const effort = panel.app.querySelector("form").elements.effort;
-    assert.equal(effort.disabled, true);
+    assert.equal(form.elements.effort.disabled, true);
     assert.match(panel.app.querySelector(".effort-note").textContent, /has no levels to choose/);
     sections[2].click();
-    panel.app.querySelector("form").elements.tools.checked = true;
+    form.elements.tools.checked = true;
     sections[0].click();
-    assert.equal(panel.app.querySelector("form").elements.model.value, "ollama/test-model");
-    const saveForm = panel.app.querySelector("form");
-    saveForm.dispatch("submit");
+    form.dispatch("submit");
     await waitFor(() => app.store.agent(agent.id).model === "ollama/test-model");
     assert.equal(app.store.agent(agent.id).effort, "", "a model without levels keeps none");
     assert.equal(app.store.agent(agent.id).tools, true);
     assert.equal(app.store.agent(agent.id).name, "Cervellone", "the profile is a different tab and a different save");
-    await waitFor(() => panel.app.querySelector("form") !== saveForm);
   });
 
-  test("a harness this machine cannot run says what it needs, and is never saved", async () => {
+  test("a harness this machine cannot run is never offered, and changing the chain saves nothing until Save", async () => {
     // dopamina's machine: a card and a local Ollama, Claude Code, no Codex, no Hermes, no
     // OrcaRouter key, and a cloud the local Ollama lists without being paired to it.
     const agent = { id: "ag_x", name: "Dina", model: "ollama/qwen3:14b", enabled: true, tools: true, chattiness: 0.4, channelIds: [], color: "#e8a33d", memoryCount: 0 };
@@ -8505,38 +8511,29 @@ describe("what runs the models", () => {
       if (path === "/api/state") return reply(state);
       if (path === "/api/activity") return reply([]);
       if (path === "/api/hardware") return reply({ gpus: [], hosts: [], loaded: [] });
-      if (options?.method === "PUT") puts.push(path);
+      if (options?.method === "PUT") puts.push({ path, body: JSON.parse(options.body) });
       return reply({});
     } });
     await panel.run("boot()");
-    await waitFor(() => panel.app.querySelector(".brain-harness"));
-    const side = () => panel.app.querySelector(".brain-side");
-    const harness = panel.app.querySelector(".brain-harness");
-    const cards = () => harness.querySelectorAll(".harness-option");
-    const card = (name) => cards().find((node) => node.querySelector(".harness-choice-text").querySelector("b").textContent === name);
-    const choose = (key) => cards().find((node) => node.attributes["data-harness"] === key).querySelector(".harness-choice").click();
-    assert.ok(!card("Cora's harness").className.split(" ").includes("missing"), "a missing router does not make Cora's harness missing");
-    for (const name of ["Codex", "Grok Build", "Antigravity CLI", "DeepSeek Harness"]) assert.match(card(name).querySelector(".harness-foot").textContent, /not installed/);
+    const chain = () => panel.app.querySelector(".model-chain");
+    await waitFor(chain);
+    chain().querySelector(".chain-head").click();
+    const first = () => chain().querySelector(".chain-link");
+    assert.deepEqual(harnessesOf(first()), ["Cora's harness", "Claude Code"], "no Codex, Grok Build, Antigravity CLI or DeepSeek Harness to pick on a machine without them");
 
-    // Its own cloud: listed, but not choosable, and the default that points there neither.
-    panel.app.querySelector(".segmented").children[1].click();
-    assert.match(side().querySelector(".notice").textContent, /Ollama Cloud is not connected/);
-    assert.ok(side().querySelectorAll(".model-row").every((node) => "disabled" in node.attributes));
-    const fallback = side().querySelectorAll(".model-row").find((node) => node.textContent.startsWith("The instance default"));
-    assert.equal(fallback.attributes.title, "is not among this machine's models", "a default that is not here is said to be not here");
+    // Its own cloud: listed, but not choosable, and the pairing offered instead.
+    choose(listNamed(chain(), "Where the main model runs"), "ollama");
+    assert.match(first().querySelector(".notice").textContent, /Ollama Cloud is not connected to this machine/);
+    assert.ok("disabled" in optionOf(listNamed(chain(), "Main model"), "ollama/deepseek-v4.1-flash:cloud").attributes);
 
     // Claude Code opens on one of its own models, never on Cora's default.
-    choose("claude");
-    const chosen = side().querySelectorAll(".model-row").find((node) => node.className.split(" ").includes("on"));
-    assert.equal(chosen.querySelector(".row-title").textContent.replace("chosen", ""), "Sonnet 5.5");
-
-    // Codex is not here: what it needs, no list to pick from, and no save.
-    choose("codex");
-    assert.match(side().querySelector(".notice").textContent, /Codex is not installed on this machine/);
-    assert.equal(side().querySelectorAll(".model-row").length, 0);
-    panel.app.querySelector("form").dispatch("submit");
-    await sleep(20);
-    assert.deepEqual(puts, [], "an agent is never saved onto a harness the machine does not have");
+    tree(first()).find((node) => node.className.split(" ").includes("chain-harness") && node.children.at(-1).textContent === "Claude Code").click();
+    assert.equal(listNamed(chain(), "Main model").value, "claude/claude-sonnet-5-5");
+    assert.deepEqual(puts, [], "the chain changes nothing on the server until Save");
+    panel.app.querySelector(".agent-settings-save").dispatch("submit");
+    await waitFor(() => puts.length === 1);
+    assert.equal(puts[0].path, `/api/agents/${agent.id}`);
+    assert.equal(puts[0].body.model, "claude/claude-sonnet-5-5");
   });
 
   test("a machine nobody paired with Ollama Cloud says so instead of offering its models", async (t) => {
@@ -8640,7 +8637,8 @@ describe("what runs the models", () => {
     const old = await fakeOllama(() => ({ content: "" }));
     old.context = { "test-model": 40960 };
     app.store.updateSettings({ ollamaHosts: [{ url: old.url, label: "Vecchio", gpu: "" }] });
-    const agent = app.store.createAgent({ name: "Corto", model: "hermes/test-model", ollamaHost: old.url, tools: false, chattiness: 0 });
+    // On that card but on another model: the short one is a choice still to make, not one already made.
+    const agent = app.store.createAgent({ name: "Corto", model: "hermes/altro-modello", ollamaHost: old.url, tools: false, chattiness: 0 });
     t.after(async () => {
       app.store.updateSettings({ ollamaHosts: [] });
       app.store.deleteAgent(agent.id);
@@ -8650,9 +8648,13 @@ describe("what runs the models", () => {
     const panel = panelHarness({ language: "en", fetch: (path, options) => fetch(`${base}${path}`, { ...options, headers: { ...options?.headers, Cookie: cookie } }) });
     await panel.run("boot()");
     await panel.navigate(`#/agent/${agent.id}/cervello`);
-    const row = await waitFor(() => panel.app.querySelectorAll(".model-row").find((node) => node.querySelector(".row-title").textContent.startsWith("test-model")));
-    assert.ok("disabled" in row.attributes, "Hermes would turn it away, so it cannot be picked");
-    assert.match(row.textContent, /too little context for Hermes, which needs at least 64K/);
+    (await waitFor(() => panel.app.querySelector(".model-chain"))).querySelector(".chain-head").click();
+    // The card is read first: until then the list is this machine's first Ollama, where test-model is long enough.
+    const short = await waitFor(() => {
+      const option = optionOf(listNamed(panel.app.querySelector(".model-chain"), "Main model"), "hermes/test-model");
+      return /too little context for Hermes, which needs at least 64K/.test(option?.textContent || "") && option;
+    });
+    assert.ok("disabled" in short.attributes, "Hermes would turn it away, so it cannot be picked");
   });
 
   test("a model is installed on request, and a refusal is explained in words", async (t) => {
@@ -8774,23 +8776,25 @@ describe("what runs the models", () => {
     } });
     panel.run("globalThis.confirm = () => true");
     await panel.run("boot()");
-    await waitFor(() => panel.app.querySelector(".brain-harness"));
-    const side = () => panel.app.querySelector(".brain-side");
-    const tab = side().querySelectorAll("button").find((node) => node.textContent === "On this machine");
-    assert.ok(tab, "this machine is still a place while its Ollama is missing");
-    tab.click();
-    await waitFor(() => side().querySelector(".notice"));
-    assert.match(side().querySelector(".card-strip").textContent, /AMD Ryzen 9 7950X.*32 cores · 64 GB RAM/, "the machine is shown before Ollama exists");
-    assert.match(side().querySelector(".notice").textContent, /Ollama is not installed\./);
-    const install = side().querySelectorAll("button").find((node) => node.textContent === "Install Ollama");
+    const chain = () => panel.app.querySelector(".model-chain");
+    await waitFor(chain);
+    chain().querySelector(".chain-head").click();
+    const place = listNamed(chain(), "Where the main model runs");
+    assert.ok(optionOf(place, "local"), "this machine is still a place while its Ollama is missing");
+    choose(place, "local");
+    const body = () => chain().querySelector(".chain-body");
+    await waitFor(() => body().querySelector(".notice"));
+    assert.match(body().querySelector(".card-strip").textContent, /AMD Ryzen 9 7950X.*32 cores · 64 GB RAM/, "the machine is shown before Ollama exists");
+    assert.match(body().querySelector(".notice").textContent, /Ollama is not installed\./);
+    const install = body().querySelectorAll("button").find((node) => node.textContent === "Install Ollama");
     assert.ok(install, "the owner gets an Install button");
     install.click();
     await waitFor(() => posts.length === 1);
     assert.deepEqual(posts, [{ action: "install" }]);
     panel.run(`S.events.onmessage({ data: JSON.stringify({ type: "ollama-setup", action: "install", line: ">>> Downloading ollama" }) })`);
-    assert.match(side().querySelector(".notice").textContent, />>> Downloading ollama/, "the script's progress shows under the button");
+    assert.match(body().querySelector(".notice").textContent, />>> Downloading ollama/, "the script's progress shows under the button");
     panel.run(`S.events.onmessage({ data: JSON.stringify({ type: "ollama-setup", action: "install", done: true, ok: true, version: "0.40.18" }) })`);
-    assert.match(side().textContent, /Ollama 0\.40\.18 is running\./);
+    assert.match(body().textContent, /Ollama 0\.40\.18 is running\./);
   });
 });
 

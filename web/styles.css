@@ -3568,6 +3568,14 @@ img.ico.brand-logo { object-fit: contain; stroke: none; -webkit-user-drag: none;
 .chain-body[hidden] { display: none; }
 .chain-step { display: grid; gap: 6px; min-width: 0; }
 .chain-step select { width: 100%; min-width: 0; }
+/* On this machine a link shows the cards, the verdict of the chosen model and what to download, as the Brain always did. */
+.chain-step > .card-strip { margin-top: 2px; }
+.chain-fit { margin-top: -2px; }
+.chain-downloads { display: grid; gap: 6px; min-width: 0; margin-top: 4px; }
+/* The list opens as wide as the whole row, button included: on a phone a model and its verdicts stay readable. */
+.chain-downloads > .input-row { position: relative; min-width: 0; }
+.chain-downloads > .input-row > .search-select { position: static; flex: 1; min-width: 0; }
+.chain-downloads > .input-row > .btn { flex: none; }
 .account-join { display: grid; gap: 14px; padding: 14px; border: 1px solid var(--line); border-radius: var(--r-md); background: color-mix(in srgb, var(--amber) 3%, transparent); min-width: 0; }
 .account-join:empty { display: none; }
 .account-join .subscription-steps { gap: 18px; }
@@ -3621,13 +3629,16 @@ img.ico.brand-logo { object-fit: contain; stroke: none; -webkit-user-drag: none;
 .search-select-pop { position: absolute; z-index: 40; left: 0; right: 0; top: calc(100% + 6px); display: grid; gap: 6px; padding: 8px; background: var(--panel); border: 1px solid var(--line-strong); border-radius: var(--r-md); box-shadow: 0 12px 32px var(--shade), 0 1px 0 var(--hi) inset; scroll-margin: 12px; }
 .search-select-pop[hidden] { display: none; }
 .search-select-pop .search-select-input { height: 38px; font-size: 14px; }
-.search-select-list { max-height: 280px; overflow-y: auto; overscroll-behavior: contain; display: grid; gap: 1px; }
+/* Rows as tall as their content: with a capped height an auto row would shrink to its min-height, and a row of two lines would overlap the next. */
+.search-select-list { max-height: 280px; overflow-y: auto; overscroll-behavior: contain; display: grid; grid-auto-rows: max-content; gap: 1px; }
 .search-select-group { padding: 8px 8px 4px; color: var(--muted); font: 600 11.5px/1.2 var(--body); }
 .search-select-option { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 6px 8px; border-radius: var(--r-sm); font-size: 14px; line-height: 1.3; cursor: pointer; overflow-wrap: anywhere; }
 .search-select-option > span:not(.search-select-mark) { flex: 1; min-width: 0; }
 .search-select-option > .ico { flex: none; width: 15px; height: 15px; color: var(--amber); }
 .search-select-option.active { background: var(--amber-wash); }
 .search-select-option.on { font-weight: 600; }
+.search-select-badges { margin-top: 4px; font-weight: 400; }
+.search-select-option:has(.search-select-badges) { padding-top: 8px; padding-bottom: 8px; }
 .search-select-option[aria-disabled="true"] { opacity: .45; cursor: not-allowed; }
 .search-select-none { margin: 0; padding: 8px; color: var(--muted); font-size: 13px; }
 .search-select-rule { height: 1px; margin: 4px 2px; background: var(--line); }

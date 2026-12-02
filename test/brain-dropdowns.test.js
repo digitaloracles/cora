@@ -183,7 +183,8 @@ test("each place in «Dove gira» wears its maker's logo, or its own icon where 
   const pi = brain({ providers: { pi: true }, models: [{ id: "pi/deepseek/deepseek-flash", provider: "pi", label: "DeepSeek Flash", tools: true }], subscriptions: [], keys: {}, settings: { defaultModel: "pi/deepseek/deepseek-flash" } },
     { id: "ag_2", name: "Pi", model: "pi/deepseek/deepseek-flash" });
   assert.deepEqual(pi.list("Dove gira il modello principale").rows().map((row) => [text(row), mark(row)]),
-    [["DeepSeek", "deepseek"], ["Ollama Cloud", "ollama"], ["Claude", "claude"], ["ChatGPT", "openai"]]);
+    [["Su questa macchina", "chip"], ["DeepSeek", "deepseek"], ["Ollama Cloud", "ollama"], ["Claude", "claude"], ["ChatGPT", "openai"]],
+    "Pi runs on this machine's Ollama too, first as for Hermes");
 });
 
 test("a model on a key ends its Account list with «Aggiungi la tua chiave», and the key added there is picked", async () => {

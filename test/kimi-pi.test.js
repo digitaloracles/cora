@@ -12,7 +12,8 @@ import { startCora } from "../src/main.js";
 import { Store } from "../src/store.js";
 import { subscriptionEnvironment } from "../src/subscriptions.js";
 import { SubscriptionUsage, parseSubscriptionUsage, runsOnAccount } from "../src/subscription-usage.js";
-import { fakeDocker, tempHome, waitFor } from "./helpers.js";
+import { LLM } from "../src/llm.js";
+import { fakeDocker, fakeOllama, tempHome, waitFor } from "./helpers.js";
 
 const TOOLS = [
   { name: "say", description: "Post a message", parameters: { type: "object", properties: { text: { type: "string" } } } },
@@ -267,6 +268,57 @@ process.stdin.on("end", () => process.exit(0));
   assert.equal(files["models.json"].providers.ollama.apiKey, "${CORA_PI_KEY}", "the key reaches Pi only as an environment variable");
   assert.deepEqual(files["mcp.json"].mcpServers, {});
   assert.equal(piFiles({ backend: "kimi", model: "k3", relayUrl: "http://127.0.0.1:1/relay" })["models.json"].providers["kimi-coding"].baseUrl, "http://127.0.0.1:1/relay/v1");
+});
+
+test("Pi on this machine runs the models of its Ollama with no key, on the agent's card, with the window the model really has", async () => {
+  const machine = await fakeOllama(async () => ({ content: "" }));
+  const card = await fakeOllama(async () => ({ content: "" }));
+  machine.context["test-model"] = 40960;
+  const root = mkdtempSync(join(tmpdir(), "cora-pi-local-"));
+  const record = join(root, "seen.json");
+  const bin = script(root, "pi", `
+const fs = require("node:fs"), path = require("node:path");
+const argv = process.argv.slice(2), dir = process.env.PI_CODING_AGENT_DIR;
+let input = "";
+process.stdin.on("data", (chunk) => {
+  input += chunk;
+  if (!input.includes("\\n")) return;
+  const command = JSON.parse(input.split("\\n")[0]);
+  fs.writeFileSync(${JSON.stringify(record)}, JSON.stringify({ argv, keys: Object.keys(process.env).filter((key) => /API_KEY|CORA_PI_KEY/.test(key)), models: JSON.parse(fs.readFileSync(path.join(dir, "models.json"), "utf8")) }));
+  const line = (value) => process.stdout.write(JSON.stringify(value) + "\\n");
+  line({ id: command.id, type: "response", command: "prompt", success: true, data: { disposition: "started" } });
+  line({ type: "message_end", message: { role: "assistant", stopReason: "stop", usage: { input: 10, output: 2, cacheRead: 0, cacheWrite: 0 }, content: [{ type: "text", text: "Qui." }] } });
+  line({ type: "agent_settled", aborted: false });
+});
+process.stdin.on("end", () => process.exit(0));
+`);
+  const llm = new LLM({ ollamaUrl: machine.url, ollamaKey: "", piBin: bin, cliWorkDir: join(root, "work"), claudeBin: "/not-installed/claude", codexBin: "/not-installed/codex", hermesBin: "/not-installed/hermes" });
+  try {
+    const listed = (await llm.listModels({ fresh: true })).filter((model) => model.id.startsWith("pi/local/"));
+    assert.deepEqual(listed.map(({ id, backend, local, size }) => ({ id, backend, local, size })), [{ id: "pi/local/test-model", backend: "local", local: true, size: 18_600_000_000 }], "only the models this machine holds, never the cloud ones it proxies");
+    assert.equal(modelKeyBackend("pi/local/test-model"), "", "no key to choose");
+    assert.equal(subscriptionProviderOf("pi/local/test-model"), "", "no account to choose");
+
+    const turn = (host = "") => llm.runAgent({ model: "pi/local/test-model", system: "Sei Prova.", prompt: "Dove giri?", tools: [], execute: null, timeoutMs: 20000, host });
+    assert.equal((await turn()).text, "Qui.");
+    const seen = JSON.parse(readFileSync(record, "utf8"));
+    assert.deepEqual([seen.argv[seen.argv.indexOf("--provider") + 1], seen.argv[seen.argv.indexOf("--model") + 1]], ["ollama-local", "test-model"]);
+    const provider = seen.models.providers["ollama-local"];
+    assert.deepEqual(Object.keys(seen.models.providers), ["ollama-local"]);
+    assert.equal(provider.baseUrl, `${machine.url}/v1`, "this machine's Ollama, its OpenAI-compatible endpoint");
+    assert.equal(provider.api, "openai-completions");
+    assert.deepEqual(provider.models.map(({ id, contextWindow, maxTokens }) => ({ id, contextWindow, maxTokens })), [{ id: "test-model", contextWindow: 40960, maxTokens: 20480 }], "the window Ollama gives the model, not a guess");
+    assert.deepEqual(seen.keys, ["CORA_PI_KEY"], "no key of the space reaches Pi");
+
+    await turn(card.url);
+    const onCard = JSON.parse(readFileSync(record, "utf8")).models.providers["ollama-local"];
+    assert.equal(onCard.baseUrl, `${card.url}/v1`, "an agent put on a card runs on that card's Ollama");
+    assert.deepEqual(onCard.models.map(({ contextWindow, maxTokens }) => [contextWindow, maxTokens]), [[131072, 32768]], "a model that does not say its window gets Pi's usual one");
+  } finally {
+    await machine.close();
+    await card.close();
+    rmSync(root, { recursive: true, force: true });
+  }
 });
 
 test("the bridge serves a run's tools as an MCP server over HTTP, to that run only", async () => {
