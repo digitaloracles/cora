@@ -1599,11 +1599,39 @@ function usageOverviewMode() {
 function usageOverview(usage, subscriptions) {
   const global = panel({ icon: "chart", title: "Consumi globali", hint: "Tutti gli agenti, giorno per giorno.", actions: heatLegend() }, usage.global);
   const quotas = subscriptions.node;
-  const root = h("div", { class: "usage-overview" }, global, quotas);
-  if (!quotas) return root;
-  const switches = [global, quotas].map((node) => {
+  // Each agent's heatmap only when asked for, from the top: a fresh page starts without it.
+  const byAgent = panel({ icon: "users", title: "Consumi per agente", hint: "Quanti token spende ognuno, giorno per giorno.", actions: heatLegend(), cls: "agent-usage" }, usage.individual);
+  byAgent.id = "agent-usage";
+  const root = h("div", { class: "usage-overview" }, global, quotas, byAgent);
+  const actionsOf = (node) => {
     let actions = node.querySelector(".panel-actions");
     if (!actions) { actions = h("div", { class: "panel-actions" }); node.querySelector(".panel-head").append(actions); }
+    return actions;
+  };
+  const openers = [global, quotas].filter(Boolean).map((node) => {
+    const actions = actionsOf(node);
+    actions.querySelector(".agent-usage-toggle")?.remove();
+    const button = btn("Per agente", { icon: "users", cls: "agent-usage-toggle", onclick: () => {
+      S.agentUsageOpen = !S.agentUsageOpen;
+      reveal();
+      // The button stays in sight: scroll only when the opened panel would start below the fold.
+      if (S.agentUsageOpen && byAgent.getBoundingClientRect?.().top > window.innerHeight - 96) byAgent.scrollIntoView({ block: "start", behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
+    } });
+    button.setAttribute("aria-controls", "agent-usage");
+    actions.append(button); return button;
+  });
+  const reveal = () => {
+    const open = Boolean(S.agentUsageOpen);
+    byAgent.hidden = !open;
+    for (const button of openers) {
+      button.setAttribute("aria-expanded", String(open));
+      button.setAttribute("title", tr(open ? "Nascondi consumi per agente" : "Mostra consumi per agente"));
+    }
+  };
+  reveal();
+  if (!quotas) return root;
+  const switches = [global, quotas].map((node) => {
+    const actions = actionsOf(node);
     actions.querySelector(".usage-toggle")?.remove();
     const button = btn("", { icon: "swap", cls: "ghost usage-toggle", title: "Alterna consumi e quote", onclick: () => {
       S.usageView = global.hidden ? "usage" : "quotas";
@@ -1646,7 +1674,6 @@ function renderAgents() {
             h("span", { class: "row-meta" }, `${modelLabel(agent.model, { short: true })} · ${tr(agent.box?.running ? "desktop acceso" : "desktop spento")} · ${account.toLowerCase()}`)),
           icon("next", "chev"));
       })) : empty("users", "Ancora nessun agente.", btn("Crea il primo", { icon: "plus", href: "#/new", cls: "primary" }))),
-    panel({ icon: "chart", title: "Consumi per agente", hint: "Quanti token spende ognuno, giorno per giorno.", actions: heatLegend() }, usage.individual),
   ], { title: "Agenti" });
   subscriptions.start();
 }
@@ -13751,13 +13778,13 @@ function bootSkeleton() {
   const title = BOOT_TITLES[section] || "Agenti";
   if (title === "Agenti") {
     const heading = pageHead("Agenti"); heading.classList.add("agents-page-head");
+    const toggles = () => [btn("Per agente", { icon: "users", cls: "agent-usage-toggle", disabled: true }), btn("", { icon: "swap", title: "Alterna consumi e quote", cls: "ghost usage-toggle", disabled: true })];
     return [[
       heading,
-      usageOverviewMode() === "quotas"
-        ? panel({ icon: "chart", title: "Quote e saldi", hint: "Aggiornamento ogni minuto.", cls: "subscription-usage", actions: btn("", { icon: "swap", title: "Alterna consumi e quote", cls: "ghost usage-toggle", disabled: true }) }, skeleton("quotas"))
-        : panel({ icon: "chart", title: "Consumi globali", actions: btn("", { icon: "swap", title: "Alterna consumi e quote", cls: "ghost usage-toggle", disabled: true }) }, skeleton("heat")),
+      h("div", { class: "usage-overview" }, usageOverviewMode() === "quotas"
+        ? panel({ icon: "chart", title: "Quote e saldi", hint: "Aggiornamento ogni minuto.", cls: "subscription-usage", actions: toggles() }, skeleton("quotas"))
+        : panel({ icon: "chart", title: "Consumi globali", actions: toggles() }, skeleton("heat"))),
       panel({ icon: "users", title: "Gli agenti", cls: "agent-roster", actions: btn("", { icon: "plus", title: "Nuovo agente", cls: "primary only-icon", disabled: true }) }, skeleton()),
-      panel({ icon: "chart", title: "Consumi per agente" }, skeleton("heat")),
     ], title];
   }
   if (section === "salotto" || section === "agent") return [[pageHead(title, skeletonLine("sk-caption")), skeleton("chat", 4)], title];
