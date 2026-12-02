@@ -1239,7 +1239,7 @@ function lostSignal(monitor) {
  * `shot` is what the card already shows (the picture's address, or LOST_SIGNAL), so drawing it
  * again fetches nothing and the screen never blinks.
  */
-function agentCard(agent, index, { shot = "" } = {}) {
+function agentCard(agent, index, { shot = "", delay = `${index * 50}ms` } = {}) {
   const running = agent.box?.running;
   const monitor = h("a", { class: "monitor", href: `#/agent/${agent.id}/desktop`, "aria-label": tr("Desktop di {name}", { name: agent.name }) });
   if (running && shot === LOST_SIGNAL) lostSignal(monitor);
@@ -1249,7 +1249,7 @@ function agentCard(agent, index, { shot = "" } = {}) {
     monitor.append(img);
   } else monitor.append(h("span", { class: "dark" }, icon("monitor"), agent.tools ? "Desktop spento" : "Senza computer"));
   const routines = S.data.routines.filter((routine) => routine.agentId === agent.id && routine.enabled).length;
-  return h("article", { class: `agent-card${agent.enabled ? "" : " off"}`, "data-key": agent.id, vars: { "--ring": agent.color || "#f2a93b", "--delay": `${index * 50}ms` } },
+  return h("article", { class: `agent-card${agent.enabled ? "" : " off"}`, "data-key": agent.id, vars: { "--ring": agent.color || "#f2a93b", "--delay": delay } },
     monitor,
     h("a", { class: "agent-ident", href: `#/agent/${agent.id}/impostazioni` },
       avatar(agent),
@@ -1353,11 +1353,14 @@ function bancoStats() {
 function bancoAgents(previous) {
   const agents = S.data.agents;
   if (!agents.length) return empty("users", "Ancora nessun agente.", btn("Crea il primo", { icon: "plus", href: "#/new", cls: "primary" }));
-  const shots = new Map([...(previous?.querySelectorAll(".agent-card") || [])].map((card) => {
+  const cards = [...(previous?.querySelectorAll(".agent-card") || [])];
+  const shots = new Map(cards.map((card) => {
     const monitor = card.querySelector(".monitor");
     return [card.dataset.key, monitor?.querySelector("img")?.getAttribute("src") || (monitor?.hasAttribute("data-lost") ? LOST_SIGNAL : "")];
   }));
-  return h("div", { class: "agent-grid" }, agents.map((agent, index) => agentCard(agent, index, { shot: shots.get(agent.id) })));
+  // A card keeps the entrance delay it was drawn with, so a new order only moves it.
+  const delays = new Map(cards.map((card) => [card.dataset.key, card.style.getPropertyValue("--delay")]));
+  return h("div", { class: "agent-grid" }, agents.map((agent, index) => agentCard(agent, index, { shot: shots.get(agent.id), ...(previous && { delay: delays.get(agent.id) || "0ms" }) })));
 }
 
 /**
@@ -1386,7 +1389,7 @@ async function renderDashboard() {
   const traces = h("div", { class: "banco-traces" }, skeleton());
   const panes = new Map([
     ["panoramica", [notices, stats, disk,
-      panel({ icon: "users", title: "Agenti", hint: "Ognuno con il suo cervello, la sua memoria e il suo computer.", actions: btn("", { icon: "plus", href: "#/new", title: "Nuovo agente", cls: "sm" }) }, agentsBody)]],
+      panel({ icon: "users", title: "Agenti", hint: "Ognuno con il suo cervello, la sua memoria e il suo computer.", actions: btn("", { icon: "plus", href: "#/new", title: "Nuovo agente" }) }, agentsBody)]],
     ["attivita", [panel({ icon: "pulse", title: "Attività", hint: "Tutto quello che succede, in diretta.", cls: "teletype" }, feed())]],
     ["ragionamenti", [panel({ icon: "bulb", title: "Ultimi ragionamenti", hint: "Cosa hanno pensato e fatto, turno per turno." }, traces)]],
   ].map(([key, content]) => [key, h("section", { class: "stack banco-pane", role: "tabpanel", id: `banco-${key}`, "aria-labelledby": `banco-tab-${key}` }, content)]));

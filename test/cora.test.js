@@ -3208,6 +3208,21 @@ describe("panel auth", () => {
       assert.ok(root.querySelector(".agent-grid").className.includes("settled"), "a replaced card does not rise again");
       assert.equal(picture(), shot, "the new card shows the picture already loaded, without fetching another");
 
+      const other = app.store.createAgent({ name: "Retro", model: "ollama/test-model", enabled: false, tools: false });
+      try {
+        await panel.run("loadState().then(() => S.bancoRefresh())");
+        const keyed = () => new Map(root.querySelectorAll(".agent-card").map((node) => [node.dataset.key, node]));
+        const before = keyed();
+        assert.ok(before.has(other.id), "a new agent gets its card");
+        panel.run("S.data.agents.reverse(); S.bancoRefresh()");
+        const after = keyed();
+        assert.deepEqual(root.querySelectorAll(".agent-card").map((node) => node.dataset.key), [...before.keys()].reverse(), "the cards follow the new order");
+        assert.ok([...before].every(([key, node]) => after.get(key) === node), "a card that only moved stays the same node");
+      } finally {
+        app.store.deleteAgent(other.id);
+        await panel.run("loadState().then(() => S.bancoRefresh())");
+      }
+
       tabs()[2].click();
       assert.deepEqual(shown(), [false, false, true]);
       await waitFor(() => root.querySelector(".banco-traces").querySelector(".rows"));

@@ -6,6 +6,16 @@ import * as encryptedMemory from "../web/encrypted-memory.js";
 import * as encryptedPasskeys from "../web/encrypted-passkeys.js";
 import * as encryptedSpace from "../web/encrypted-space.js";
 
+/** Inline custom properties land in the `style` attribute, as in a browser, so node comparisons see them. */
+class Style {
+  constructor(element) { this.element = element; this.properties = new Map(); }
+  setProperty(name, value) {
+    this.properties.set(name, String(value));
+    this.element.attributes.style = [...this.properties].map(([key, each]) => `${key}: ${each};`).join(" ");
+  }
+  getPropertyValue(name) { return this.properties.get(name) ?? ""; }
+}
+
 class Element {
   constructor(tag = "", text = "") {
     this.tagName = tag;
@@ -13,7 +23,7 @@ class Element {
     this.attributes = {};
     this.children = [];
     this.listeners = {};
-    this.style = { setProperty() {} };
+    this.style = new Style(this);
     // A browser's text fields start empty, never undefined.
     if (tag === "input") this.value = "";
   }
