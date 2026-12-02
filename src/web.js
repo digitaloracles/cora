@@ -4,6 +4,7 @@ import { panelAssets } from "./panel-assets.js";
 import { VERSION } from "./version.js";
 import { encryptedSpaceFor, encryptedFolder, encryptedOnly, encryptionRequired } from "./encrypted-space.js";
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
+import { spawn } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
@@ -248,7 +249,7 @@ async function readJson(req, limit = 256 * 1024) {
   }
 }
 
-export function createWeb({ storage, config, store, subscriptions, discord, telegram, slack = null, channels, boxes, llm, orchestrator, brain, bots, tgBots, skBots = null, activity, storeSecret, traces, push = null, voice = null, companyBrain = null, librarian = null, slackApps = null, syncMainSlackApp = null, artifacts = null, vault = null, credentials = null, github = null, mailDomains = null, email = null, googleConnector = null, keyConnectors = null, knowledge = null, agentTransfer = null, voiceCalls = null, harnessUpdates = null, serverUpdates = null, skills = null, meet = null }) {
+export function createWeb({ storage, config, store, subscriptions, discord, telegram, slack = null, channels, boxes, llm, orchestrator, brain, bots, tgBots, skBots = null, activity, storeSecret, traces, push = null, voice = null, companyBrain = null, librarian = null, slackApps = null, syncMainSlackApp = null, artifacts = null, vault = null, credentials = null, github = null, mailDomains = null, email = null, googleConnector = null, keyConnectors = null, knowledge = null, agentTransfer = null, voiceCalls = null, harnessUpdates = null, serverUpdates = null, skills = null, meet = null, appPages = null }) {
   // Tries of a doc rule across the brains in use: they take a while, so the panel follows them.
   const ruleTests = new Map();
   const encrypted = encryptedSpaceFor(store, { llm, knowledge, artifacts, publicOrigin: config.publicHost ? `https://${config.publicHost}` : "" });
@@ -271,7 +272,9 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
   const shares = shareHosts({ config, store, artifacts, vault, cloud, firstUse, sessionKey, activity });
   // The panel frames a PDF from the space's own preview host, never from its own origin.
   const shareDomain = artifacts?.shareSuffix ? artifacts.shareSuffix.split(".").slice(1).join(".") : "";
-  const framedCsp = shareDomain ? CSP.replace("frame-src 'self'", `frame-src 'self' https://*.${shareDomain}`) : CSP;
+  const localShares = artifacts?.localShares || null;
+  const framedCsp = shareDomain ? CSP.replace("frame-src 'self'", `frame-src 'self' https://*.${shareDomain}`)
+    : localShares ? CSP.replace("frame-src 'self'", `frame-src 'self' http://*.${localShares.names.domain}:${localShares.port} http://*.localhost:${localShares.port}`) : CSP;
   const assets = panelAssets(WEB_DIR, STATIC);
   const embeds = new EmbedChats({ store, llm, log: activity, ...(config.embedMailDomain ? { mailDomain: config.embedMailDomain } : {}) });
   // The manifest of an agent's GitHub App is posted to GitHub straight from the panel.
@@ -759,6 +762,17 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       try { return send(res, 200, choice[2] ? orchestrator.dismissChoice(record.id, { user }) : await orchestrator.answerChoice(record.id, body.index, { user })); }
       catch (error) { throw new HttpError(error.status || 400, error.message); }
     }
+    if (path === "/app/v1/pages/state" && method === "POST") {
+      if (!appPages) throw new HttpError(404, "not found");
+      const body = await readJson(req, 64 * 1024);
+      return send(res, 200, { ok: appPages.report(device.id, user.id, body) });
+    }
+    const pageResult = /^\/app\/v1\/pages\/(pc_[a-f0-9]{16})$/.exec(path);
+    if (pageResult && method === "POST") {
+      if (!appPages) throw new HttpError(404, "not found");
+      const body = await readJson(req, 512 * 1024);
+      return appPages.answer(pageResult[1], device.id, body) ? send(res, 200, { ok: true }) : send(res, 404, { error: "command not found" });
+    }
     const closePlan = /^\/app\/v1\/(threads\/[\w:.%-]{3,160}\/plans\/[a-f0-9-]{36}\/close)$/.exec(path);
     if (method === "POST" && closePlan) return api(req, res, new URL("/api/" + closePlan[1], "http://cora.internal"), user);
     if (method !== "GET") throw new HttpError(405, "Metodo non consentito.");
@@ -769,8 +783,10 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       res.write(`data: ${JSON.stringify({ type: "hello", at: new Date().toISOString() })}\n\n`);
       const stream = { res, user, deviceId: device.id, close: () => { appStreams.delete(stream); accessConnections.delete(stream); res.write(`data: ${JSON.stringify({ type: "access-revoked" })}\n\n`); res.end(); } };
       appStreams.add(stream); accessConnections.add(stream);
+      // An app that can show pages beside the panel takes an agent's commands for them on this stream.
+      const detach = appPages && req.headers["x-cora-pages"] === "1" ? appPages.attach(stream) : () => {};
       const ping = setInterval(() => res.write(": ping\n\n"), 25000);
-      req.on("close", () => { clearInterval(ping); appStreams.delete(stream); accessConnections.delete(stream); });
+      req.on("close", () => { clearInterval(ping); detach(); appStreams.delete(stream); accessConnections.delete(stream); });
       return;
     }
     // The rest reads through the panel's own routes, as this person.
@@ -2759,8 +2775,9 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
           people: artifacts.canManage(folder, user) ? store.sharingPeople(user) : [],
           effectiveAccess: artifacts.canManage(folder, user) ? Object.fromEntries(store.sharingPeople(user).map((person) => [person.id, artifacts.memberPermission(folder, person)])) : {},
           inherited: artifacts.canManage(folder, user) ? Object.fromEntries(store.sharingPeople(user).map((person) => [person.id, artifacts.levelGrant(folder, person.id)]).filter(([, grant]) => grant.permission !== "none")) : {},
-          shareHosting: Boolean(artifacts.shareSuffix),
-          shareSuffix: artifacts.shareSuffix,
+          shareHosting: artifacts.shareHosting,
+          shareSuffix: artifacts.shareSuffix || (artifacts.localShares ? `.${artifacts.localShares.names.host("x").split(".").slice(1).join(".")}:${artifacts.localShares.port}` : ""),
+          localShares: Boolean(artifacts.localShares),
           shares: store.artifactShares(folder.id).map((share) => artifacts.shareView(share)),
           activity: artifacts.canReview(folder, user) ? store.artifactEventCounts(folder.id) : {},
           commits: store.artifactCommits(folder.id, { limit: 200 }).map((commit) => artifacts.commitSummary(commit)),
@@ -2862,11 +2879,25 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
         settings: artifacts.canManageGroup(level, user) ? artifacts.levelPolicy(level, user) : null,
         managed: inside.filter((folder) => artifacts.canManage(folder, user)).length,
         people: canShare || artifacts.canManageGroup(level, user) ? store.sharingPeople(user) : [],
-        shareHosting: Boolean(artifacts.shareSuffix),
-        shareSuffix: artifacts.shareSuffix,
+        shareHosting: artifacts.shareHosting,
+        shareSuffix: artifacts.shareSuffix || (artifacts.localShares ? `.${artifacts.localShares.names.host("x").split(".").slice(1).join(".")}:${artifacts.localShares.port}` : ""),
+        localShares: Boolean(artifacts.localShares),
         shares: store.artifactShares(id).map((share) => artifacts.shareView(share)),
         activity: canShare ? store.artifactEventCounts(id) : {},
       });
+    }
+    match = /^\/api\/artifacts\/shares\/(as_[a-f0-9]{12})\/finder$/.exec(path);
+    if (match && method === "POST") {
+      const share = store.artifactShare(match[1]);
+      const folder = share ? artifacts.shareFolder(share.folderId) : null;
+      if (!share || !folder || !artifacts.localShares) throw new HttpError(404, "link non trovato");
+      if (folder.group ? !artifacts.canShareGroup(folder.path, user) : !artifacts.canReview(folder, user)) throw new HttpError(403, "apre i file di un link solo chi può cambiarlo");
+      await artifacts.syncLocalShares({ now: true });
+      const dir = artifacts.localShareDir(share.label);
+      if (!existsSync(dir)) throw new HttpError(409, "i file di questo link non sono ancora nel Finder");
+      // The server runs on this Mac as the person: the Finder opens on their screen.
+      if (process.platform === "darwin") spawn("/usr/bin/open", [dir], { stdio: "ignore", detached: true }).unref();
+      return send(res, 200, { ok: true, path: dir });
     }
     match = /^\/api\/artifacts\/shares\/(as_[a-f0-9]{12})$/.exec(path);
     if (match) {
@@ -2877,6 +2908,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       if (method === "PUT") return send(res, 200, artifacts.updateShare(share.id, await readJson(req, 32768), user));
       if (method === "DELETE") {
         store.deleteArtifactShare(share.id);
+        artifacts.syncLocalShares();
         artifacts.shareEvent(share, "deleted", by);
         activity({ type: "artifact", text: `${by.name} ha eliminato il link ${share.label}` });
         return send(res, 200, { ok: true });
