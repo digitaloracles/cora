@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
+import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { knowledgeWorld } from "./knowledge-fixtures.js";
@@ -94,6 +95,9 @@ test("the panel pairs the macOS app once and the device token reads only that pe
   const snapshot = await f.read(token, "/app/v1/snapshot");
   assert.equal(snapshot.status, 200);
   assert.equal(snapshot.data.user.id, f.alice.user.id);
+  assert.equal(snapshot.data.server.version, JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version, "the app learns the server's version");
+  assert.match(snapshot.data.server.build, /^[0-9a-f]{16}$/, "and the panel build it serves");
+  assert.match(snapshot.data.server.minAppVersion, /^\d+\.\d+\.\d+$/, "and the oldest app it works with");
   assert.deepEqual(snapshot.data.agents.map((agent) => agent.name), ["Alice agent"]);
   const agent = snapshot.data.agents[0];
   assert.deepEqual(agent.accountIds, [subscription.id]);

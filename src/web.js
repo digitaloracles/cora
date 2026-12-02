@@ -1,7 +1,7 @@
 import { keyHint } from "./key-hint.js";
 import { EmbedChats, EMBED_LIMITS, frameAncestors } from "./embed.js";
 import { panelAssets } from "./panel-assets.js";
-import { VERSION } from "./version.js";
+import { minAppVersion, VERSION } from "./version.js";
 import { encryptedSpaceFor, encryptedFolder, encryptedOnly, encryptionRequired } from "./encrypted-space.js";
 import { createHash, createHmac, timingSafeEqual } from "node:crypto";
 import { existsSync, readFileSync, statSync } from "node:fs";
@@ -688,6 +688,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       version: 1,
       generatedAt: new Date().toISOString(),
       timezone: config.timezone,
+      server: { version: VERSION, build: assets.build(), minAppVersion: minAppVersion() },
       space: { name: config.cloudSpace || config.publicHost || String(req.headers.host || ""), origin: connectorOrigin(req) },
       user: { id: user.id, name: user.name || user.email || "", email: user.email || "", role: user.role },
       accounts,
