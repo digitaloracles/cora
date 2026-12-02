@@ -215,6 +215,10 @@ test("a Qwen account signs in with chat.qwen.ai's device code, says who it is, l
     return { status: response.status, data: await response.json() };
   };
   assert.equal((await request("/api/state")).data.providers.qwen, true);
+  // Before any account, the Qwen Subscription's models, as Claude and Codex offer theirs: an agent's chip picks one at once.
+  const shipped = (await app.llm.listModels({ fresh: true })).filter((model) => model.provider === "qwen");
+  assert.deepEqual(shipped.map(({ id, label, efforts, defaultEffort }) => ({ id, label, efforts, defaultEffort })), ["qwen4-max", "qwen3.8-max", "qwen3.8-flash"]
+    .map((name) => ({ id: `qwen/${name}`, label: name, efforts: ["none", "low", "medium", "xhigh"], defaultEffort: "medium" })));
   const created = await request("/api/subscriptions", { method: "POST", body: { provider: "qwen", label: "Qwen" } });
   assert.equal(created.status, 201);
   const started = await request(`/api/subscriptions/${created.data.id}/login`, { method: "POST" });

@@ -311,6 +311,25 @@ const MUSE_MODELS = [
 /** What Kimi Code runs when the account has not listed its models yet: the alias its docs name. */
 const KIMI_MODELS = [{ name: "kimi-for-coding", label: "Kimi for Coding", vision: true }];
 
+/**
+ * What Antigravity runs before an account lists its models: the Gemini 4 and Claude 5.5 models
+ * its CLI ships with, as Cora groups a connected account's `agy models` (one model, its levels).
+ */
+const GEMINI_MODELS = [
+  { name: "gemini-4-neon", label: "Gemini 4 Neon", efforts: ["low", "medium", "high", "xhigh"], defaultEffort: "high" },
+  { name: "gemini-4-carbon", label: "Gemini 4 Carbon", efforts: ["low", "medium", "high"], defaultEffort: "high" },
+  { name: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen", efforts: ["low", "medium", "high", "xhigh"], defaultEffort: "high" },
+  { name: "claude-opus-5-5", label: "Claude Opus 5.5", efforts: ["low", "medium", "high"], defaultEffort: "high" },
+  { name: "claude-sonnet-5-5", label: "Claude Sonnet 5.5", efforts: ["low", "medium", "high"], defaultEffort: "high" },
+];
+
+/**
+ * What Qwen Code runs before an account lists its models: the Qwen Subscription's three, under the
+ * ids and with the levels its ACP session gives them (`qwen3.8-max` is the CLI's own default there).
+ */
+const QWEN_MODELS = ["qwen4-max", "qwen3.8-max", "qwen3.8-flash"]
+  .map((name) => ({ name, label: name, efforts: ["none", "low", "medium", "xhigh"], defaultEffort: "medium" }));
+
 /** What Mistral Vibe runs before an account lists its catalog: the two models Vibe ships with, under the ids that catalog gives them. */
 const MISTRAL_MODELS = [
   { name: "mistral-large-4-0", label: "Mistral Large 4", vision: true, ...mistralEfforts(["low", "medium", "high"]) },
@@ -744,10 +763,9 @@ export class LLM {
       codex: () => this.codexModels(),
       grok: () => this.grokModels().map((model) => ({ name: model.id, label: model.label, ...effortFields(model) })),
       muse: () => MUSE_MODELS,
-      gemini: () => [],
+      gemini: () => GEMINI_MODELS,
       kimi: () => KIMI_MODELS,
-      // Qwen Code lists the models only for a signed-in account: none to guess before.
-      qwen: () => [],
+      qwen: () => QWEN_MODELS,
       mistral: () => MISTRAL_MODELS,
     };
     const catalogs = await Promise.all(Object.keys(fallback).map(async (provider) => {
