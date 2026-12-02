@@ -153,7 +153,8 @@ that is not valid. Encrypted and sealed folders are never reachable.
   `X-Cora-Email` with the verified address. It removes its own cookies and
   `X-Cora-Password` before forwarding.
 - A script opens a password link by sending the password in `X-Cora-Password`. A password
-  that opened the link in the last ten minutes is checked from memory, without scrypt.
+  that opened the link is checked from memory, without scrypt, as long as it comes back within
+  ten minutes of its last use: a script that keeps calling pays scrypt once.
 - Requests that change state (anything but GET, HEAD and OPTIONS) from a browser signed in
   to the link are accepted only from the same origin.
 - A level's link runs the function of each folder under its own path

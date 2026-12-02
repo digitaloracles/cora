@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import http from "node:http";
 import { spawnSync } from "node:child_process";
-import { createDecipheriv } from "node:crypto";
+import { createDecipheriv, createHash } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -282,6 +282,20 @@ test("a share can be public, or open with a password; addresses are lowercase ho
   assert.equal((await hit(port, HOST, "/", { headers: { cookie } })).status, 302, "a new password sends out who came in with the old one");
   assert.equal(app.artifacts.passwordOpens(app.store.artifactShare(locked.data.id), "fixture-door-2"), true);
   assert.equal(app.artifacts.passwordOpens(app.store.artifactShare(locked.data.id), "fixture-door-1"), false);
+  // A script sends the password on every request: scrypt runs once, and each use keeps it ten minutes more.
+  const door = app.store.artifactShare(locked.data.id);
+  const digest = createHash("sha256").update(`${door.id}\0${door.access.password.salt}\0${door.access.password.hash}\0fixture-door-2`).digest("hex");
+  const realNow = Date.now;
+  const since = app.artifacts.opened.get(digest);
+  try {
+    for (const minutes of [9, 18, 27]) {
+      Date.now = () => since + minutes * 60000;
+      assert.equal(app.artifacts.passwordOpens(door, "fixture-door-2"), true);
+      assert.equal(app.artifacts.opened.get(digest), since + minutes * 60000, `in use after ${minutes} minutes, the password stays open without scrypt`);
+    }
+  } finally {
+    Date.now = realNow;
+  }
 
   const people = await shares({ label: "persone", access: { emails: " Giulia@Cliente.TEST, MARIO@cliente.test ", domains: ["Studio.TEST"] } });
   assert.equal(people.status, 201);

@@ -1374,16 +1374,20 @@ export class Artifacts {
   }
 
   /**
-   * Whether a password opens a password share. A password that opened it in the last ten minutes
-   * opens it again without scrypt, which would hold every request of Cora for tens of milliseconds;
-   * a wrong one always goes through scrypt, and a new password on the link forgets the old one.
+   * Whether a password opens a password share. A password that opened it opens it again without
+   * scrypt, which would hold every request of Cora for tens of milliseconds, as long as it comes back
+   * within ten minutes of its last use; a wrong one always goes through scrypt, and a new password
+   * on the link forgets the old one.
    */
   passwordOpens(share, password) {
     const stored = share?.access?.mode === "password" ? share.access.password : null;
     if (!stored) return false;
     const key = createHash("sha256").update(`${share.id}\0${stored.salt}\0${stored.hash}\0${password}`).digest("hex");
     const now = Date.now();
-    if (now - (this.opened.get(key) || 0) < 10 * 60000) return true;
+    if (now - (this.opened.get(key) || 0) < 10 * 60000) {
+      this.opened.set(key, now);
+      return true;
+    }
     const given = Buffer.from(hashPassword(password, stored.salt).hash, "hex");
     const expected = Buffer.from(stored.hash, "hex");
     const opens = given.length === expected.length && timingSafeEqual(given, expected);
