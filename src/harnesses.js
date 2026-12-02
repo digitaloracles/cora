@@ -48,6 +48,26 @@ export const HARNESSES = {
     loginHosts: ["www.kimi.com", "kimi.com", "www.kimi.ai", "kimi.ai"],
     deviceParam: "user_code",
   },
+  qwen: {
+    label: "Qwen",
+    product: "Qwen Code",
+    homeVar: "QWEN_HOME",
+    resident: () => process.env.QWEN_HOME || join(homedir(), ".qwen"),
+    // The subscription's device page; the sign-in itself happens on chat.qwen.ai.
+    loginHosts: ["chat.qwen.ai"],
+    deviceParam: "user_code",
+  },
+  mistral: {
+    label: "Mistral",
+    product: "Mistral Vibe",
+    homeVar: "VIBE_HOME",
+    resident: () => process.env.VIBE_HOME || join(homedir(), ".vibe"),
+    // The console's sign-in page: its one-time complete_token is what the page itself confirms.
+    loginHosts: ["console.mistral.ai"],
+    loginTokens: ["complete_token"],
+    // An account is an API key: signed in through the browser, or pasted.
+    keyLogin: true,
+  },
   pi: {
     label: "Pi",
     product: "Pi",

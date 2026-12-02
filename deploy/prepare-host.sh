@@ -9,7 +9,7 @@
 #   --user NAME        the account Cora runs as (default cora)
 #   --domain HOST      publish https://HOST with Caddy (automatic certificate); opens 80 and 443
 #   --ssh-key KEY      public key allowed to log in as that user (default: root's and the sudo user's keys)
-#   --cli LIST         official agent CLIs to install, comma separated: claude, codex
+#   --cli LIST         official agent CLIs to install, comma separated: claude, codex, qwen, mistral
 #   --swap SIZE        add a swap file when the machine has none, e.g. 4G
 #   --hush-version V   hush release to install (default v0.8.1)
 #   --no-firewall      leave the firewall alone
@@ -103,6 +103,9 @@ if [ -n "$CLIS" ]; then
     case "$cli" in
       claude) npm install -g --no-audit --no-fund --loglevel=error @anthropic-ai/claude-code >/dev/null ;;
       codex) npm install -g --no-audit --no-fund --loglevel=error @openai/codex >/dev/null ;;
+      qwen) npm install -g --no-audit --no-fund --loglevel=error @qwen-code/qwen-code >/dev/null ;;
+      # Mistral Vibe is a uv tool: Mistral's installer puts it in the user's own ~/.local/bin, where Cora looks.
+      mistral) runuser -l "$USER_NAME" -c 'curl -LsSf https://mistral.ai/vibe/install.sh | bash' >/dev/null ;;
       *) echo "unknown CLI $cli: install it by hand" ;;
     esac
   done

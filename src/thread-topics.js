@@ -24,6 +24,20 @@ export function issueKeys(text) {
   return keys;
 }
 
+/**
+ * The issue keys a person said aloud, as speech recognition writes them: «NOT-101», «not 101», «NOT 101».
+ * A spaced form counts only when it is a key some thread has: a time or a quantity is never an issue.
+ */
+export function spokenKeys(text, map = {}) {
+  const keys = issueKeys(text);
+  const known = new Set([...(map.topic || []), ...(map.owners || map.others || new Map()).keys()]);
+  for (const match of String(text || "").matchAll(/(?<![A-Za-z0-9_])([A-Za-z][A-Za-z0-9]{1,9})[\s-]+(\d{1,6})(?![A-Za-z0-9_])/g)) {
+    const key = `${match[1].toUpperCase()}-${Number(match[2])}`;
+    if (known.has(key) && !keys.includes(key)) keys.push(key);
+  }
+  return keys;
+}
+
 // Words of a thread title that say nothing about its topic.
 const PLAIN_WORDS = new Set(["lavoro", "lavori", "verifica", "controllo", "thread", "issue", "della", "delle", "dello", "degli", "nella", "nelle", "sulla", "sulle", "with", "from", "into", "about", "work", "check"]);
 // Stems of the words any job uses, whatever its topic: they never tie a job to a place.

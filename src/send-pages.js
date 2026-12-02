@@ -5,6 +5,8 @@
  * (the server never has that key). No session, no panel script, nothing to load
  * from elsewhere.
  */
+import { BRAND_CARD, brandMark } from "./brand-page.js";
+
 const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
 
 const COPY = {
@@ -32,14 +34,9 @@ const COPY = {
   },
 };
 
-const STYLE = `:root{color-scheme:dark}*{box-sizing:border-box}body{margin:0;min-height:100vh;background:#050505;color:#f5f5f3;font:15px/1.55 "Manrope","Helvetica Neue",Arial,sans-serif;display:flex;justify-content:center;padding:56px 16px}
-main{width:100%;max-width:560px}h1{font:600 30px/1.15 "Outfit","Helvetica Neue",Arial,sans-serif;letter-spacing:-.03em;margin:0 0 10px}p{color:#8f8f8a;margin:0 0 18px}b{color:#f5f5f3;font-weight:600}
-.mark{display:block;width:44px;height:44px;margin-bottom:22px;color:#f2a93b}label{display:block;margin:0 0 8px;font:500 11px/1 "DM Mono",monospace;letter-spacing:.12em;text-transform:uppercase;color:#8f8f8a}
-textarea{width:100%;min-height:120px;padding:12px 14px;border:1px solid #353535;border-radius:10px;background:#000;color:#f5f5f3;font:400 14px/1.5 "DM Mono",monospace;resize:vertical;outline:none}textarea:focus{border-color:#f2a93b;box-shadow:0 0 0 3px rgba(242,169,59,.35)}
-button,a.button{display:inline-flex;align-items:center;justify-content:center;width:100%;height:46px;margin-top:14px;border:0;border-radius:10px;background:#f2a93b;color:#1d1b18;font:600 12px/1 "DM Mono",monospace;letter-spacing:.12em;text-transform:uppercase;text-decoration:none;cursor:pointer}
-input{width:100%;height:46px;padding:0 14px;border:1px solid #353535;border-radius:10px;background:#000;color:#f5f5f3;font:400 16px/1.5 "Manrope",Arial,sans-serif;outline:none}input:focus{border-color:#f2a93b;box-shadow:0 0 0 3px rgba(242,169,59,.35)}button.ghost{background:#171717;color:#f5f5f3;border:1px solid #353535}
-small{display:block;margin-top:14px;color:#5c5c58;font-size:12px}.alert{color:#ff9c8b}[hidden]{display:none!important}`;
-const MARK = `<svg class="mark" viewBox="0 0 64 64" aria-hidden="true"><g fill="none" stroke="currentColor" stroke-width="3"><circle cx="32" cy="32" r="18.5"/><g transform="rotate(-24 32 32)"><ellipse cx="32" cy="32" rx="18.5" ry="5.6" stroke-opacity="0.38"/><path d="M13.5 32A18.5 5.6 0 0 0 50.5 32"/></g></g></svg>`;
+const STYLE = `${BRAND_CARD}
+#send label{margin:0 0 8px}#send button,#send .button{margin-top:12px}#send .alert{margin:12px 0 0}#shown{margin-top:4px}`;
+const MARK = brandMark();
 
 export const SEND_STYLE = STYLE;
 export const SEND_MARK = MARK;
@@ -64,8 +61,8 @@ export function sendPage({ lang, mode = "public", signIn = "", openUrl = "", scr
         <p id="error" class="alert" hidden></p>
       </div>`;
   return {
-    csp: "default-src 'none'; style-src 'unsafe-inline'; script-src 'self'; connect-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
-    html: `<!doctype html><html lang="${lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><title>${esc(t.sendTitle)}</title><style>${STYLE}</style><script src="${esc(script)}" defer></script></head><body><main>${MARK}${body}</main></body></html>`,
+    csp: "default-src 'none'; style-src 'unsafe-inline'; font-src 'self'; script-src 'self'; connect-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'",
+    html: `<!doctype html><html lang="${lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><link rel="icon" href="/_cora/icon.svg" type="image/svg+xml"><title>${esc(t.sendTitle)}</title><style>${STYLE}</style><script src="${esc(script)}" defer></script></head><body><main>${MARK}${body}</main></body></html>`,
   };
 }
 
@@ -104,11 +101,11 @@ export function sendPages({ vault, store, timezone = "UTC", whoOf = () => null }
   const page = (res, status, lang, title, body, { script = false } = {}) => {
     res.writeHead(status, {
       "Content-Type": "text/html; charset=utf-8",
-      "Content-Security-Policy": `default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'${script ? "; script-src 'self'; connect-src 'self'" : ""}`,
+      "Content-Security-Policy": `default-src 'none'; style-src 'unsafe-inline'; font-src 'self'; img-src 'self'; form-action 'self'; frame-ancestors 'none'; base-uri 'none'${script ? "; script-src 'self'; connect-src 'self'" : ""}`,
       // same-origin, not no-referrer: with no-referrer a browser posts the form with "Origin: null".
       "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Referrer-Policy": "same-origin", "X-Robots-Tag": "noindex, nofollow", "X-Frame-Options": "DENY",
     });
-    res.end(`<!doctype html><html lang="${lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><title>${esc(title)}</title><style>${STYLE}</style>${script ? '<script src="/assets/send.js" defer></script>' : ""}</head><body><main>${MARK}${body}</main></body></html>`);
+    res.end(`<!doctype html><html lang="${lang}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex"><link rel="icon" href="/_cora/icon.svg" type="image/svg+xml"><title>${esc(title)}</title><style>${STYLE}</style>${script ? '<script src="/assets/send.js" defer></script>' : ""}</head><body><main>${MARK}${body}</main></body></html>`);
   };
   const json = (res, status, body) => {
     res.writeHead(status, { "Content-Type": "application/json", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
@@ -136,7 +133,7 @@ export function sendPages({ vault, store, timezone = "UTC", whoOf = () => null }
       if (req.method === "POST") {
         const form = await readForm(req);
         const value = form?.get("value") || "";
-        if (!value.trim()) return page(res, 400, lang, words(lang, "askTitle"), `<h1>${words(lang, "askTitle")}</h1><p class="alert">${words(lang, "empty")}</p><p><a href="" style="color:#f2a93b">↻</a></p>`);
+        if (!value.trim()) return page(res, 400, lang, words(lang, "askTitle"), `<h1>${words(lang, "askTitle")}</h1><p class="alert">${words(lang, "empty")}</p><p><a href="">↻</a></p>`);
         try {
           vault.fillRequest(token, value, whoOf(req));
         } catch (error) {

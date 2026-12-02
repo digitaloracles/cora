@@ -158,9 +158,23 @@ export function asksToStop(text) {
 /** The account cannot answer at all (disconnected, refused, out of quota): another model may. */
 export function accountUnavailable(error) {
   if (!error || error.name === "AbortError") return false;
-  if (error.code === "GEMINI_QUOTA_EXHAUSTED") return true;
-  return /subscription da collegare|collega la subscription|not logged in|unauthori[sz]ed|invalid.{0,20}(api.?key|token)|\b40[123]\b|quota|usage limit|rate.?limit|credit|insufficient balance/i.test(String(error.message || ""));
+  if (error.code === "GEMINI_QUOTA_EXHAUSTED" || error.code === "QWEN_QUOTA_EXHAUSTED") return true;
+  return /subscription da collegare|collega la subscription|not logged in|not signed in|sign in again|unauthori[sz]ed|invalid.{0,20}(api.?key|token)|\b40[123]\b|\b429\b|quota|usage limit|rate.?limit|credit|insufficient balance|hit your (?:[\w-]+ )*limit|limit (?:reached|exceeded)|limit (?:will )?resets?|out of extra usage|spend limit|disabled .{0,40}(?:subscription|access)/i.test(String(error.message || ""));
 }
+
+/**
+ * A model that failed and another one can take the turn over: its account cannot answer, or its
+ * provider or harness broke down. Not a stop, a time-out, a refused request or a broken setup here.
+ */
+export function modelFailed(error) {
+  if (!error || error.name === "AbortError" || error.timedOut || error.status === 409) return false;
+  if (accountUnavailable(error)) return true;
+  return /overloaded|\b(?:500|502|503|504|529)\b|internal server error|service unavailable|bad gateway|api error|server error|at capacity|ECONNRESET|ECONNREFUSED|EAI_AGAIN|ENOTFOUND|socket hang up|fetch failed|exited with (?:null|\d+)|returned no content|said nothing|error_during_execution|failed to run prompt|see log|ermes runtime|runtime failed to start|installing python dependencies/i.test(String(error.message || ""));
+}
+
+/** How long a model whose account just ran out is passed over, so the next turns start on the one that answers. */
+const SPENT_MS = 10 * 60 * 1000;
+const chainKey = (entry) => `${entry.model}|${entry.subscriptionId || ""}|${entry.credentialId || ""}`;
 
 export function formatTime(ms, timezone) {
   return new Intl.DateTimeFormat(promptLocale(), { timeZone: timezone, hour: "2-digit", minute: "2-digit" }).format(new Date(ms));
@@ -546,6 +560,21 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
       try { parts.push(await part()); } catch (error) { this.log?.({ type: "error", agentId: agent.id, text: `voice context: ${error.message}` }); }
     }
     return parts.filter(Boolean).join("\n\n");
+  }
+
+  /**
+   * The thread an agent was called into a voice call from, as its written turns read it there: the last messages,
+   * the agent's own answers included. The lines of the call under way are left out: the call has them already.
+   */
+  callOrigin(agent, channelId, { callId = "", limit = 30, max = 600 } = {}) {
+    this.knowledge?.assertCurrent(agent);
+    if (!channelId || agent.brainSource === "external") return "";
+    const messages = this.store.recentMessages(channelId, limit)
+      .filter((message) => !(callId && message.call?.id === callId))
+      .filter((message) => !this.knowledge || this.knowledge.ownsMessage(agent, message))
+      .map((message) => ({ ...message, content: String(message.content || "").length > max ? `${String(message.content).slice(0, max)}…` : String(message.content || "") }));
+    if (!messages.length) return "";
+    return `«${this.channelLabel(channelId)}»:\n${formatTranscript(messages, agent, this.timezone)}`;
   }
 
   /** The threads an agent worked in lately, newest first, with the last request and its last words there; then its open plans. */
@@ -1038,25 +1067,43 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
   }
 
   /**
-   * One agent turn. When the agent's own account cannot answer before anything was done
-   * (no tool, no message), the same turn runs on the space's backup models in order.
+   * One agent turn, on a chain of models: its own, then its fallbacks, then the space's backups.
+   * When one hits a limit or fails, the next takes the turn over: from the start when nothing was
+   * done yet, otherwise from the actions and results already recorded, so nothing is done twice.
+   * An account that just ran out is passed over for a while, unless it is the last one left.
    */
   async loop(args) {
-    const chain = replyChain(this.store.settings, args.agent);
+    const full = replyChain(this.store.settings, args.agent);
+    const spent = (this.spentModels ||= new Map());
+    const now = Date.now();
+    const chain = [...full.filter((entry) => !(spent.get(chainKey(entry)) > now)), ...full.filter((entry) => spent.get(chainKey(entry)) > now)];
     const failures = [];
+    let handover = null;
+    let recorded = "";
     for (let index = 0; index < chain.length; index++) {
       const entry = chain[index];
       const agent = entry.own ? args.agent : { ...args.agent, model: entry.model, subscriptionId: entry.subscriptionId || undefined, credentialId: entry.credentialId || "", ollamaHost: "" };
       try {
-        const result = await this.loopOn({ ...args, agent });
-        if (failures.length) this.log?.({ type: "warning", agentId: args.agent.id, channelId: args.channel?.id, text: `${args.agent.name} ha risposto con il modello di riserva ${entry.model}: ${failures.join(" · ")}` });
+        const result = await this.loopOn(handover ? { ...args, agent, user: `${args.user}\n\n${handover}` } : { ...args, agent });
+        if (failures.length) this.log?.({ type: "warning", agentId: args.agent.id, channelId: args.channel?.id, text: `${args.agent.name} ha ${handover ? "continuato" : "risposto"} con il modello di riserva ${entry.model}: ${failures.join(" · ")}` });
+        spent.delete(chainKey(entry));
         return result;
       } catch (error) {
-        if (!error.untouched || !accountUnavailable(error) || index === chain.length - 1) {
+        const last = index === chain.length - 1;
+        const later = args.deadline && args.deadline - Date.now() < 30000;
+        if (last || later || error.asked || !(error.untouched ? accountUnavailable(error) || modelFailed(error) : modelFailed(error))) {
           if (failures.length) error.message = `${error.message} (riserve provate: ${failures.join(" · ")})`;
           throw error;
         }
-        failures.push(`${entry.model}: ${String(error.message).replace(/\s+/g, " ").slice(0, 120)}`);
+        if (accountUnavailable(error)) spent.set(chainKey(entry), Date.now() + SPENT_MS);
+        const reason = String(error.message).replace(/\s+/g, " ").slice(0, 160);
+        failures.push(`${entry.model}: ${reason.slice(0, 120)}`);
+        const next = chain[index + 1].model;
+        if (!error.untouched || handover) {
+          recorded = [recorded, String(error.recorded || "").trim()].filter(Boolean).join("\n").slice(-12000);
+          handover = L`[Cora: cambio di modello] ${entry.model} si è fermato (${reason}) mentre lavorava: continui tu con ${next}, sullo stesso compito.\n\n[Azioni e risultati già registrati: non ripeterli]\n${recorded || L`(nessuno)`}\n\nControlla prima gli effetti incerti sul sistema reale. Riprendi il lavoro ancora aperto senza ripetere messaggi, invii o modifiche già riusciti. Mantieni i permessi e l'obiettivo attuali.`;
+        }
+        this.log?.({ type: "warning", agentId: args.agent.id, channelId: args.channel?.id, text: `${args.agent.name}: ${entry.model} non risponde (${reason.slice(0, 120)}), passo a ${next}` });
       }
     }
   }
@@ -1771,7 +1818,7 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
             error.harnessRecoveryChecked = true;
             controller.signal.throwIfAborted();
             trace.add({ type: "note", text: `Errore harness: ${String(error.message).slice(0, 1000)}`, harnessFailure: { code: error.code || "", exitCode: error.exitCode, signal: error.signal || "", timedOut: Boolean(error.timedOut) } });
-            if (recovered || !replace || halted || asked || blockedWork || error.name === "AbortError" || error.code === "GEMINI_QUOTA_EXHAUSTED" || (!touched && accountUnavailable(error))) throw error;
+            if (recovered || !replace || halted || asked || blockedWork || error.name === "AbortError" || error.code === "GEMINI_QUOTA_EXHAUSTED" || error.code === "QWEN_QUOTA_EXHAUSTED" || accountUnavailable(error)) throw error;
             const evidence = trace.full();
             evidence.pendingTools = pendingTools.size;
             const decision = await this.harnessRecovery({ agent, error, trace: evidence }, controller.signal);
@@ -1889,6 +1936,9 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
       trace.finish({ status: "error", error: error.message });
       error.traceId = trace.id;
       error.untouched = !touched;
+      error.asked = asked;
+      error.recorded = trace.steps.filter((step) => ["text", "tool"].includes(step.type)).slice(-30)
+        .map((step) => step.type === "tool" ? `${step.name} ${JSON.stringify(step.args || {}).slice(0, 1200)} → ${String(step.result || "").slice(-2400)}` : String(step.text || "").slice(-1600)).join("\n");
       throw error;
     } finally {
       closed = true;
@@ -2027,7 +2077,7 @@ Brain.prototype.agentLanguage = function (agent) {
 };
 
 // Every turn of an agent, and everything it builds on the way, is written in the agent's language.
-for (const [name, agentOf] of [["systemPrompt", (args) => args[0]], ["memoryContext", (args) => args[0]], ["elsewhere", (args) => args[0]], ["callContext", (args) => args[0]], ["recentWork", (args) => args[0]], ["sleep", (args) => args[0]],
+for (const [name, agentOf] of [["systemPrompt", (args) => args[0]], ["memoryContext", (args) => args[0]], ["elsewhere", (args) => args[0]], ["callContext", (args) => args[0]], ["callOrigin", (args) => args[0]], ["recentWork", (args) => args[0]], ["sleep", (args) => args[0]],
   ["chatTurn", (args) => args[0]?.agent], ["emailTurn", (args) => args[0]?.agent], ["routineTurn", (args) => args[0]?.agent], ["resumeTurn", (args) => args[0]?.agent], ["loop", (args) => args[0]?.agent]]) {
   const original = Brain.prototype[name];
   Brain.prototype[name] = function (...args) { return withPromptLanguage(this.agentLanguage(agentOf(args)), () => original.apply(this, args)); };

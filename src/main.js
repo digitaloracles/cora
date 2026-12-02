@@ -50,9 +50,11 @@ import { Meet } from "./meet.js";
 import { createWeb } from "./web.js";
 import { HarnessUpdates } from "./harness-updates.js";
 import { Skills } from "./skills.js";
+import { ServerUpdates } from "./server-updates.js";
 
 export function startCora(overrides = {}) {
   const cfg = { ...config, ...overrides };
+  const serverUpdates = new ServerUpdates({ home: cfg.home });
   const store = new Store(cfg.home);
   if (cfg.useResidentSubscriptions !== undefined) store.updateSettings({ useResidentSubscriptions: cfg.useResidentSubscriptions });
   let web = null;
@@ -71,7 +73,7 @@ export function startCora(overrides = {}) {
   const telegram = new Telegram({ token: cfg.telegramToken, apiBase: cfg.telegramApi, pollTimeout: cfg.telegramPollTimeout, chats: store.value("telegramChats", []) });
   const slack = new Slack({ botToken: cfg.slackToken, appToken: cfg.slackAppToken, apiBase: cfg.slackApi });
   const bridge = new ToolBridge();
-  const subscriptions = new Subscriptions({ store, claudeBin: cfg.claudeBin, codexBin: cfg.codexBin, grokBin: cfg.grokBin, museBin: cfg.museBin, geminiBin: cfg.geminiBin, kimiBin: cfg.kimiBin, piBin: cfg.piBin, fetchImpl: cfg.kimiFetch || null, timezone: cfg.timezone, residentDirectories: cfg.residentDirectories, ownerScoped: cfg.ownerMemory === true, emit: (event) => web?.broadcast(event) });
+  const subscriptions = new Subscriptions({ store, claudeBin: cfg.claudeBin, codexBin: cfg.codexBin, grokBin: cfg.grokBin, museBin: cfg.museBin, geminiBin: cfg.geminiBin, kimiBin: cfg.kimiBin, qwenBin: cfg.qwenBin, mistralBin: cfg.mistralBin, piBin: cfg.piBin, fetchImpl: cfg.kimiFetch || null, timezone: cfg.timezone, residentDirectories: cfg.residentDirectories, ownerScoped: cfg.ownerMemory === true, emit: (event) => web?.broadcast(event) });
   const llm = new LLM({
     ollamaUrl: cfg.ollamaUrl,
     ollamaKey: cfg.ollamaKey,
@@ -83,13 +85,17 @@ export function startCora(overrides = {}) {
     hermesEnds: cfg.hermesEnds,
     deepseekBin: cfg.deepseekBin,
     deepseekKey: cfg.deepseekKey,
+    mistralKey: cfg.mistralKey,
     deepseekHome: cfg.deepseekHome || join(cfg.home, "dsh-home"),
+    martllmKey: cfg.martllmKey,
     claudeBin: cfg.claudeBin,
     codexBin: cfg.codexBin,
     grokBin: cfg.grokBin,
     museBin: cfg.museBin,
     geminiBin: cfg.geminiBin,
     kimiBin: cfg.kimiBin,
+    qwenBin: cfg.qwenBin,
+    mistralBin: cfg.mistralBin,
     piBin: cfg.piBin,
     grokHome: cfg.grokHome || join(cfg.home, "grok-home"),
     codexModelsFile: cfg.codexModelsFile,
@@ -100,7 +106,7 @@ export function startCora(overrides = {}) {
   // A harness that is behind its provider lists fewer models: Cora keeps them current itself.
   const harnessUpdates = overrides.harnessUpdates || new HarnessUpdates({
     store,
-    bins: { claude: cfg.claudeBin, codex: cfg.codexBin, grok: cfg.grokBin, gemini: cfg.geminiBin, muse: cfg.museBin, kimi: cfg.kimiBin, pi: cfg.piBin, hermes: cfg.hermesBin, deepseek: cfg.deepseekBin },
+    bins: { claude: cfg.claudeBin, codex: cfg.codexBin, grok: cfg.grokBin, gemini: cfg.geminiBin, muse: cfg.museBin, kimi: cfg.kimiBin, qwen: cfg.qwenBin, mistral: cfg.mistralBin, pi: cfg.piBin, hermes: cfg.hermesBin, deepseek: cfg.deepseekBin },
     busy: (provider) => llm.harnessBusy(provider) || subscriptions.store.subscriptions().some((record) => record.provider === provider && (subscriptions.logins.has(record.id) || subscriptions.busy.has(record.id))),
     interrupt: (provider) => llm.interruptHarness(provider),
     homes: { hermes: cfg.hermesHome },
@@ -299,7 +305,14 @@ export function startCora(overrides = {}) {
     store, bots, llm, fish, voice, log: activity, emit: live, language: (agent) => agent.voiceLanguage || store.settings.language || "it",
     // In a call the agent knows what it knows in writing, and every call is written down in a thread of its own.
     context: (agent, options) => brain.callContext(agent, options),
-    transcript: { open: (options) => orchestrator.callTranscript(options), write: (channelId, lines, options) => orchestrator.writeTranscript(channelId, lines, options) },
+    transcript: {
+      open: (options) => orchestrator.callTranscript(options),
+      write: (channelId, lines, options) => orchestrator.writeTranscript(channelId, lines, options),
+      // The thread an agent was called from reads the call as it goes, without it being posted there.
+      mirror: (channelIds, lines, options) => orchestrator.mirrorCall(channelIds, lines, options),
+    },
+    // The thread the agent was called from is in its voice prompt: the call continues what was written there.
+    origin: (agent, channelId, options) => brain.callOrigin(agent, channelId, options),
   });
   voiceCalls.refreshKey = fishFromVault;
   orchestrator.callVoice = voiceCalls;
@@ -311,7 +324,6 @@ export function startCora(overrides = {}) {
     store, boxes, apiBase: cfg.githubApi, webBase: cfg.githubWeb, keyFor: tokenFor, storeSecret, sessionKey: cfg.sessionKey, instanceUrl, log: activity,
   });
   brain.github = github;
-  github.start();
   const librarian = new Librarian({
     brain: companyBrain, store, llm, log: activity, traces, timezone: cfg.timezone, knowledge,
     channelLabel: (id) => brain.channelLabel(id),
@@ -325,7 +337,7 @@ export function startCora(overrides = {}) {
   // Cora's own app on Slack keeps its name and wears Cora's mark, served by this instance.
   const syncMainSlackApp = (options) => slackApps.sync({ key: "main", botToken: slack.botToken, name: "Cora", iconUrl: instanceUrl ? `${instanceUrl}/assets/icon-512.png` : "" }, options);
   const agentTransfer = new AgentTransfer({ store, knowledge, companyBrain, vault, keyConnectors, activity, timezone: cfg.timezone, allowLocal: cfg.agentImportAllowLocal === true });
-  web = createWeb({ storage, config: { ...cfg, filesDir }, store, subscriptions, discord, telegram, slack, channels, boxes, llm, orchestrator, brain, bots, tgBots, skBots, activity, storeSecret, traces, push, voice, companyBrain, librarian, slackApps, syncMainSlackApp, artifacts, vault, credentials, github, mailDomains, email, googleConnector, keyConnectors, knowledge, agentTransfer, voiceCalls, harnessUpdates, skills, meet });
+  web = createWeb({ storage, config: { ...cfg, filesDir }, store, subscriptions, discord, telegram, slack, channels, boxes, llm, orchestrator, brain, bots, tgBots, skBots, activity, storeSecret, traces, push, voice, companyBrain, librarian, slackApps, syncMainSlackApp, artifacts, vault, credentials, github, mailDomains, email, googleConnector, keyConnectors, knowledge, agentTransfer, voiceCalls, harnessUpdates, serverUpdates, skills, meet });
 
   discord.on("message", (message) => {
     // An agent already receives guild messages on its own gateway.
@@ -348,7 +360,7 @@ export function startCora(overrides = {}) {
     const ids = orchestrator.resumeInterrupted();
     if (ids.length) activity({ type: "settings", text: `riprendo ${ids.length} lavori interrotti dal riavvio` });
   };
-  const resumeFallback = setTimeout(resume, 20000);
+  let resumeFallback = null;
   // Give the gateway a moment to deliver the servers' channels, then answer what was missed.
   const catchUpSoon = () => {
     if (stopping) return;
@@ -423,7 +435,19 @@ export function startCora(overrides = {}) {
   });
 
   const ready = Promise.all([bridge.start(), (store.settings.useResidentSubscriptions ? subscriptions.discoverResidents() : Promise.resolve()).then(() => subscriptions.consolidate())]).then(() => new Promise((resolve) => web.server.listen(cfg.port, cfg.host, resolve)));
-  ready.then(() => {
+  let activationTimer = null;
+  let updateActivityTimer = null;
+  const activate = () => {
+    if (stopping) return;
+    if (serverUpdates.probation()) {
+      activationTimer = setTimeout(activate, 250);
+      return;
+    }
+    const reportUpdate = () => serverUpdates.recordResult(store, activity);
+    reportUpdate();
+    updateActivityTimer = setInterval(reportUpdate, 5000).unref();
+    resumeFallback = setTimeout(resume, 20000);
+    github.start();
     if (overrides.subscriptionUsageIntervalMs !== 0) subscriptions.usage.start(overrides.subscriptionUsageIntervalMs);
     console.log(`> cora on http://${cfg.host}:${web.server.address().port}`);
     if (!cfg.adminPassword) console.error("! CORA_ADMIN_PASSWORD is not set: the panel refuses every login");
@@ -457,7 +481,8 @@ export function startCora(overrides = {}) {
         if (agent.enabled && agent.tools) boxes.ensure(agent, { upgrade: true }).catch((error) => activity({ type: "error", agentId: agent.id, text: `desktop: ${error.message}` }));
       }
     }
-  });
+  };
+  ready.then(activate);
 
   let botTimer = null;
   let slackCatalogTimer = null;
@@ -466,6 +491,8 @@ export function startCora(overrides = {}) {
     localShares?.names.close();
     clearInterval(localSharesTimer);
     clearTimeout(catchUpTimer);
+    clearTimeout(activationTimer);
+    clearInterval(updateActivityTimer);
     clearTimeout(resumeFallback);
     clearInterval(botTimer);
     clearInterval(slackCatalogTimer);

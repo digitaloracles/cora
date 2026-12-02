@@ -4,12 +4,13 @@ import { createHash, randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { runClaude, runCodex, runDeepSeek, runGemini, runGrok, runHermes, runKimi, runMuse, runPi } from "./cli.js";
+import { runClaude, runCodex, runDeepSeek, runGemini, runGrok, runHermes, runKimi, runMistral, runMuse, runPi, runQwen } from "./cli.js";
 import { isSubscriptionProvider, subscriptionProviderOf } from "./harnesses.js";
-import { DEEPSEEK_CATALOG, HERMES_ENDS, hermesKeyBackend, hermesRemoteModel } from "./hermes-keys.js";
+import { DEEPSEEK_CATALOG, HERMES_ENDS, HERMES_KEY_LABELS, MISTRAL_CATALOG, hermesKeyBackend, hermesRemoteModel, mistralKeyModels } from "./hermes-keys.js";
 import { imageMime } from "./images.js";
 import { LOCAL_CATALOG, machineInfo, ollamaBinary, runOllamaSetup, setupState } from "./ollama-setup.js";
 import { routerUsage } from "./usage.js";
+import { GENERIC_EFFORTS, PI_EFFORTS, clampEffort, codexEfforts, geminiVariant, grokEfforts, mistralEfforts } from "./reasoning.js";
 
 const RESTART_NOTE = "[Cora] Your previous attempt at this turn was stopped halfway to update the harness you run on. Check what you already did (messages, files, tool results) before repeating any action, then continue from where you were.";
 const REQUEST_TIMEOUT_MS = 240000;
@@ -189,6 +190,8 @@ export const PROVIDERS = {
   muse: "Meta Muse (abbonamento)",
   gemini: "Gemini (abbonamento)",
   kimi: "Kimi (abbonamento)",
+  qwen: "Qwen (abbonamento)",
+  mistral: "Mistral (abbonamento o chiave)",
   ollama: "Ollama Cloud",
   orcarouter: "OrcaRouter",
   hermes: "Hermes Agent",
@@ -210,13 +213,87 @@ const VISION = /(gpt-4o|gpt-4\.1|gpt-5|o3|o4|claude|gemini|grok-4|pixtral|vision
 // The models DeepSeek's API and dsh both answer as.
 const DEEPSEEK_MODELS = DEEPSEEK_CATALOG;
 
+/**
+ * MartLLM's chat catalog, as Hermes sees it: every model that answers on /v1/chat/completions
+ * and takes tools (an agent without tools can do nothing), with what it can do. Ids keep their
+ * vendor (`deepseek/deepseek-v4.1-flash`). A model not on sale now stays in the list, marked.
+ */
+export function martllmChatModels(data) {
+  return (Array.isArray(data?.data) ? data.data : [])
+    .filter((model) => model?.id && (model.type || "chat") === "chat" && model.supports_tools !== false
+      && (!Array.isArray(model.endpoints) || model.endpoints.includes("/v1/chat/completions")))
+    .map((model) => ({
+      name: String(model.id), label: String(model.display_name || model.id),
+      tools: model.supports_tools !== false, vision: Boolean(model.supports_vision), reasoning: Boolean(model.supports_reasoning),
+      available: model.available !== false,
+      context: Number(model.context_length || model.top_provider?.context_length) || 0,
+    }));
+}
+
+/** Why a MartLLM model cannot run an agent now, or "" when it can. */
+export function martllmBlocked(model) {
+  if (model.available === false) return MARTLLM_UNAVAILABLE;
+  if (model.context && model.context < HERMES_MIN_CONTEXT) return HERMES_TOO_SHORT;
+  return "";
+}
+const MARTLLM_UNAVAILABLE = "MartLLM non lo offre in questo momento";
+
+// Claude Code 2.1 gives every one of them low…max, none switched off; its answer to initialize, when there is one, wins.
+const CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 const CLAUDE_MODELS = [
   { name: "claude-opus-5-5", label: "Opus 5.5" },
   { name: "claude-sonnet-5-5", label: "Sonnet 5.5" },
   { name: "claude-haiku-5-5", label: "Haiku 5.5" },
   { name: "claude-fable-5-2", label: "Fable 5.2" },
   { name: "claude-fable-5-1", label: "Fable 5.1" },
-];
+].map((model) => ({ ...model, efforts: CLAUDE_EFFORTS }));
+
+/** A catalog row's levels, carried as they are onto the model Cora lists. */
+const effortFields = (model) => ({
+  ...(Array.isArray(model?.efforts) ? { efforts: model.efforts } : {}),
+  ...(model?.defaultEffort ? { defaultEffort: model.defaultEffort } : {}),
+});
+
+/**
+ * The levels of the models whose harness reaches another's: Hermes and Pi take the levels of
+ * the model behind them (DeepSeek's, Kimi's, Ollama's, a Claude or ChatGPT account's), the
+ * routers the generic three when the model declares reasoning. Pi has no ultra, Hermes no off.
+ */
+export function deriveEfforts(models) {
+  const byId = new Map(models.map((model) => [model.id, model]));
+  const deepseek = new Map(DEEPSEEK_CATALOG.map((model) => [model.name, model]));
+  const ollama = (name) => {
+    const known = byId.get(`ollama/${name}`) || byId.get(`ollama/${name.replace(/[:-]cloud$/i, "")}`);
+    return known ? (known.thinking ? GENERIC_EFFORTS : []) : GENERIC_EFFORTS;
+  };
+  for (const model of models) {
+    if (Array.isArray(model.efforts)) continue;
+    const { provider, name } = splitModel(model.id);
+    let source;
+    if (provider === "ollama") source = { efforts: model.thinking ? GENERIC_EFFORTS : [] };
+    else if (ROUTERS[provider]) source = { efforts: model.reasoning ? GENERIC_EFFORTS : [] };
+    else if (provider === "deepseek") source = deepseek.get(name);
+    else if (provider === "hermes" || provider === "pi") {
+      const slash = name.indexOf("/");
+      const head = slash > 0 ? name.slice(0, slash) : "";
+      const rest = slash > 0 ? name.slice(slash + 1) : name;
+      if (head === "deepseek") source = deepseek.get(rest);
+      else if (head === "kimi") source = byId.get(`kimi/${rest}`);
+      else if (head === "anthropic") source = byId.get(`claude/${rest}`) || { efforts: CLAUDE_EFFORTS };
+      else if (head === "openai-codex") source = byId.get(`codex/${rest}`);
+      else if (ROUTERS[head]) source = byId.get(`${head}/${rest}`);
+      // MartLLM says which models reason: those get the generic levels, the others none.
+      else if (head === "martllm") source = { efforts: model.reasoning === false ? [] : GENERIC_EFFORTS };
+      else source = { efforts: ollama(head === "ollama" ? rest : name) };
+      if (source && provider === "pi" && Array.isArray(source.efforts)) source = { efforts: source.efforts.map((level) => (level === "none" ? "off" : level)).filter((level) => PI_EFFORTS.includes(level)), defaultEffort: source.defaultEffort };
+      if (source && provider === "hermes" && Array.isArray(source.efforts)) source = { efforts: source.efforts.map((level) => (level === "off" ? "none" : level)), defaultEffort: source.defaultEffort };
+    }
+    if (!source || !Array.isArray(source.efforts)) continue;
+    model.efforts = source.efforts;
+    if (source.defaultEffort && source.efforts.includes(source.defaultEffort)) model.defaultEffort = source.defaultEffort;
+  }
+  return models;
+}
 
 /** What Grok runs when its own cache has not been written yet. */
 const GROK_MODELS = [
@@ -234,6 +311,31 @@ const MUSE_MODELS = [
 /** What Kimi Code runs when the account has not listed its models yet: the alias its docs name. */
 const KIMI_MODELS = [{ name: "kimi-for-coding", label: "Kimi for Coding", vision: true }];
 
+/**
+ * What Antigravity runs before an account lists its models: the Gemini 4 and Claude 5.5 models
+ * its CLI ships with, as Cora groups a connected account's `agy models` (one model, its levels).
+ */
+const GEMINI_MODELS = [
+  { name: "gemini-4-neon", label: "Gemini 4 Neon", efforts: ["low", "medium", "high", "xhigh"], defaultEffort: "high" },
+  { name: "gemini-4-carbon", label: "Gemini 4 Carbon", efforts: ["low", "medium", "high"], defaultEffort: "high" },
+  { name: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen", efforts: ["low", "medium", "high", "xhigh"], defaultEffort: "high" },
+  { name: "claude-opus-5-5", label: "Claude Opus 5.5", efforts: ["low", "medium", "high"], defaultEffort: "high" },
+  { name: "claude-sonnet-5-5", label: "Claude Sonnet 5.5", efforts: ["low", "medium", "high"], defaultEffort: "high" },
+];
+
+/**
+ * What Qwen Code runs before an account lists its models: the Qwen Subscription's three, under the
+ * ids and with the levels its ACP session gives them (`qwen3.8-max` is the CLI's own default there).
+ */
+const QWEN_MODELS = ["qwen4-max", "qwen3.8-max", "qwen3.8-flash"]
+  .map((name) => ({ name, label: name, efforts: ["none", "low", "medium", "xhigh"], defaultEffort: "medium" }));
+
+/** What Mistral Vibe runs before an account lists its catalog: the two models Vibe ships with, under the ids that catalog gives them. */
+const MISTRAL_MODELS = [
+  { name: "mistral-large-4-0", label: "Mistral Large 4", vision: true, ...mistralEfforts(["low", "medium", "high"]) },
+  { name: "mistral-medium-latest", label: "Mistral Medium 3.5", vision: true, ...mistralEfforts(["off", "high"]) },
+];
+
 /** What each subscription CLI can do with a model; which models it runs, its provider says. */
 const CLI_TRAITS = {
   claude: { vision: true, thinking: true },
@@ -241,6 +343,9 @@ const CLI_TRAITS = {
   grok: { vision: false, thinking: true },
   muse: { vision: false, thinking: false },
   kimi: { vision: true, thinking: true },
+  qwen: { vision: false, thinking: true },
+  // Vibe takes a text prompt: images reach the agent through its tools, as image parts of their results.
+  mistral: { vision: false, thinking: true },
 };
 
 function callId() {
@@ -265,7 +370,7 @@ export function onPath(bin) {
 }
 
 export class LLM {
-  constructor({ ollamaUrl, ollamaKey, orcaUrl = "https://api.orcarouter.ai/v1", orcaKey = "", claudeBin = "claude", codexBin = "codex", grokBin = "grok", museBin = "muse", geminiBin = "agy", kimiBin = "kimi", piBin = "pi", grokHome = "", hermesBin = "hermes", hermesHome = "", hermesBaseUrl = "http://127.0.0.1:11434/v1", hermesEnds = null, deepseekBin = "dsh", deepseekKey = "", deepseekHome = "", cliWorkDir, bridge, codexModelsFile, subscriptions }) {
+  constructor({ ollamaUrl, ollamaKey, orcaUrl = "https://api.orcarouter.ai/v1", orcaKey = "", claudeBin = "claude", codexBin = "codex", grokBin = "grok", museBin = "muse", geminiBin = "agy", kimiBin = "kimi", qwenBin = "qwen", mistralBin = "vibe", piBin = "pi", grokHome = "", hermesBin = "hermes", hermesHome = "", hermesBaseUrl = "http://127.0.0.1:11434/v1", hermesEnds = null, deepseekBin = "dsh", deepseekKey = "", deepseekHome = "", martllmKey = "", mistralKey = "", cliWorkDir, bridge, codexModelsFile, subscriptions }) {
     this.hermes = { bin: hermesBin, home: hermesHome || join(homedir(), ".cora", "hermes-home"), baseUrl: String(hermesBaseUrl).replace(/\/$/, "") };
     const ollamaEnd = { ...HERMES_ENDS.ollama, ...(hermesEnds?.ollama || {}) };
     // A test (or a private endpoint) that only moves the catalog must check the key there too.
@@ -276,7 +381,13 @@ export class LLM {
     this.hermesEnds = {
       ollama: ollamaEnd,
       deepseek: { ...HERMES_ENDS.deepseek, ...(hermesEnds?.deepseek || {}) },
+      martllm: { ...HERMES_ENDS.martllm, ...(hermesEnds?.martllm || {}) },
+      mistral: { ...HERMES_ENDS.mistral, ...(hermesEnds?.mistral || {}) },
     };
+    // MartLLM's space key: Hermes runs its models with it, or with a person's own key.
+    this.martllmKey = martllmKey;
+    // The space's Mistral API key: Hermes runs Mistral's models on it, unless the agent names a person's key.
+    this.mistralKey = mistralKey;
     // A person's own keys, sealed. Empty until the process that owns them attaches them.
     this.credentials = null;
     // DeepSeek Harness runs on the instance's own DeepSeek key, in a DSH_HOME of Cora's.
@@ -290,6 +401,8 @@ export class LLM {
     this.museBin = museBin;
     this.geminiBin = geminiBin;
     this.kimiBin = kimiBin;
+    this.qwenBin = qwenBin;
+    this.mistralBin = mistralBin;
     this.piBin = piBin;
     // Grok's own home for the machine's login: Cora's MCP server lives in its config, never in the owner's.
     this.grokHome = grokHome || join(homedir(), ".cora", "grok-home");
@@ -416,6 +529,8 @@ export class LLM {
       muse: onPath(this.museBin),
       gemini: onPath(this.geminiBin),
       kimi: onPath(this.kimiBin),
+      qwen: onPath(this.qwenBin),
+      mistral: onPath(this.mistralBin),
       pi: onPath(this.piBin),
       ollama: Boolean(this.ollamaKey) || this.localOllama,
       // An Ollama on this machine is not an Ollama Cloud account: it lists the cloud
@@ -482,7 +597,11 @@ export class LLM {
    */
   async contextLength(model, host = "") {
     const { provider, name } = splitModel(model);
-    if (provider !== "ollama") return 0;
+    // MartLLM's catalog says how much each of its models holds.
+    if (provider !== "ollama") {
+      if (hermesKeyBackend(model) !== "martllm") return 0;
+      return (await this.martllmCatalog()).find((item) => item.name === hermesRemoteModel(model))?.context || 0;
+    }
     const url = host || this.ollamaUrl;
     this.contextCache ||= new Map();
     const key = `${url}|${name}`;
@@ -537,37 +656,50 @@ export class LLM {
     return isSubscriptionProvider(splitModel(model).provider) || ["hermes", "deepseek", "pi"].includes(splitModel(model).provider);
   }
 
+  /** The space key of a keyed Hermes end: Ollama Cloud, DeepSeek or MartLLM. */
+  spaceKey(backend) {
+    if (backend === "ollama") return this.ollamaKey || "";
+    if (backend === "deepseek") return this.deepseek?.key || "";
+    if (backend === "martllm") return this.martllmKey || "";
+    if (backend === "mistral") return this.mistralKey || "";
+    return "";
+  }
+
   /**
-   * Models a person's key, or the space key, can actually run on Ollama Cloud or DeepSeek.
+   * Models a person's key, or the space key, can actually run on Ollama Cloud, DeepSeek or MartLLM.
    * A refused key throws; the value itself never comes back.
    */
   async listHermesKeyModels(backend, apiKey) {
     const end = this.hermesEnds[backend];
     if (!end || !apiKey) throw Object.assign(new Error("chiave API mancante"), { status: 400 });
-    if (backend === "ollama" && end.authUrl) {
+    const name = HERMES_KEY_LABELS[backend] || backend;
+    const silent = () => Object.assign(new Error(`${name} non risponde: riprova tra poco`), { status: 502 });
+    const refused = () => Object.assign(new Error(`${name} non accetta questa chiave`), { status: 400 });
+    // A public catalog says nothing about the key: Ollama Cloud and MartLLM check it on a request of their own.
+    if (end.authUrl && backend !== "deepseek") {
       let auth;
       try {
-        auth = await fetch(end.authUrl, { method: "POST", headers: { Authorization: `Bearer ${apiKey}` }, signal: AbortSignal.timeout(15000) });
+        auth = await fetch(end.authUrl, { method: end.authMethod || "POST", headers: { Authorization: `Bearer ${apiKey}` }, signal: AbortSignal.timeout(15000) });
       } catch {
-        throw Object.assign(new Error("Ollama non risponde: riprova tra poco"), { status: 502 });
-      }
-      if (!auth.ok) {
-        await auth.body?.cancel().catch(() => {});
-        throw Object.assign(new Error("Ollama non accetta questa chiave"), { status: 400 });
+        throw silent();
       }
       await auth.body?.cancel().catch(() => {});
+      if (!auth.ok) throw refused();
     }
     let response;
     try {
       response = await fetch(end.modelsUrl, { headers: { Authorization: `Bearer ${apiKey}` }, signal: AbortSignal.timeout(15000) });
     } catch {
-      throw Object.assign(new Error(backend === "ollama" ? "Ollama non risponde: riprova tra poco" : "DeepSeek non risponde: riprova tra poco"), { status: 502 });
+      throw silent();
     }
     if (!response.ok) {
       await response.body?.cancel().catch(() => {});
-      throw Object.assign(new Error(backend === "ollama" ? "Ollama non accetta questa chiave" : "DeepSeek non accetta questa chiave"), { status: 400 });
+      throw refused();
     }
     const data = await response.json().catch(() => ({}));
+    if (backend === "martllm") return martllmChatModels(data);
+    // Mistral lists every model with its capabilities: the chat models that call tools, one row each.
+    if (backend === "mistral") return mistralKeyModels(data, { minContext: HERMES_MIN_CONTEXT }).map(({ name, label, vision }) => ({ name, label, vision }));
     if (backend === "deepseek") {
       const ids = (data.data || []).map((model) => model.id).filter(Boolean);
       const names = ids.length ? ids : DEEPSEEK_MODELS.map((model) => model.name);
@@ -579,18 +711,16 @@ export class LLM {
   }
 
   /**
-   * Where one Hermes turn actually talks. A keyed id (`ollama/` or `deepseek/`)
+   * Where one Hermes turn actually talks. A keyed id (`ollama/`, `deepseek/` or `martllm/`)
    * uses that endpoint and either the person's key or the space key.
    * Anything else is unchanged: a router with the space key, or this machine's Ollama.
    */
   hermesRunTarget(name, host = "", credentialId = "") {
     const backend = hermesKeyBackend(`hermes/${name}`);
     if (!backend) return this.hermesEndpoint(name, host);
-    const apiKey = credentialId
-      ? (this.credentials?.secret(credentialId) || "")
-      : (backend === "ollama" ? this.ollamaKey : this.deepseek.key);
+    const apiKey = credentialId ? (this.credentials?.secret(credentialId) || "") : this.spaceKey(backend);
     if (!apiKey) {
-      throw new Error(credentialId ? "chiave API non trovata" : `manca la chiave ${backend === "ollama" ? "Ollama" : "DeepSeek"} dello space`);
+      throw new Error(credentialId ? "chiave API non trovata" : `manca la chiave ${HERMES_KEY_LABELS[backend] || backend} dello space`);
     }
     return {
       baseUrl: this.hermesEnds[backend].baseUrl,
@@ -600,6 +730,7 @@ export class LLM {
     };
   }
 
+  /** The space's own key for a keyed end: Ollama Cloud's, DeepSeek's or Mistral's. */
   /**
    * The endpoint behind a Hermes model. `<router>/<model>` runs on that router with its
    * key; anything else runs on Hermes' own endpoint, which is this machine's Ollama.
@@ -629,21 +760,25 @@ export class LLM {
     // what this machine knew before stays as the fallback while no account has answered.
     const fallback = {
       claude: () => CLAUDE_MODELS,
-      codex: () => this.codexModels().map((slug) => ({ name: slug, label: slug })),
-      grok: () => this.grokModels().map((model) => ({ name: model.id, label: model.label })),
+      codex: () => this.codexModels(),
+      grok: () => this.grokModels().map((model) => ({ name: model.id, label: model.label, ...effortFields(model) })),
       muse: () => MUSE_MODELS,
-      gemini: () => [],
+      gemini: () => GEMINI_MODELS,
       kimi: () => KIMI_MODELS,
+      qwen: () => QWEN_MODELS,
+      mistral: () => MISTRAL_MODELS,
     };
     const catalogs = await Promise.all(Object.keys(fallback).map(async (provider) => {
       if (!available[provider]) return [provider, []];
       const live = await this.subscriptions?.models(provider, { fresh }).catch(() => []) || [];
+      // Claude's answer carries only the levels of the models Cora lists itself.
+      if (provider === "claude") return [provider, CLAUDE_MODELS.map((model) => ({ ...model, ...effortFields(live.find((item) => item.name === model.name)) }))];
       return [provider, live.length ? live : fallback[provider]()];
     }));
     for (const [provider, listed] of catalogs) {
       for (const model of listed) {
         const traits = { ...(CLI_TRAITS[provider] || { vision: !/^gpt-oss-/i.test(model.name), thinking: true }), ...(typeof model.vision === "boolean" ? { vision: model.vision } : {}) };
-        models.push({ ...(provider === "gemini" ? model : {}), id: `${provider}/${model.name}`, provider, label: model.label, tools: true, ...traits });
+        models.push({ ...(provider === "gemini" ? model : {}), id: `${provider}/${model.name}`, provider, label: model.label, tools: true, ...traits, ...effortFields(model) });
       }
     }
     if (available.deepseek) {
@@ -698,7 +833,9 @@ export class LLM {
           if (!model.id || ids.has(model.id)) continue;
           if (Array.isArray(model.supported_endpoint_types) && !model.supported_endpoint_types.includes("openai")) continue;
           ids.add(model.id);
-          models.push({ id: `${provider}/${model.id}`, provider, label: model.id, tools: true, vision: VISION.test(model.id), thinking: false });
+          const params = Array.isArray(model.supported_parameters) ? model.supported_parameters : null;
+          models.push({ id: `${provider}/${model.id}`, provider, label: model.id, tools: true, vision: VISION.test(model.id), thinking: false,
+            ...(params ? { reasoning: params.includes("reasoning") || params.includes("reasoning_effort") } : {}) });
         }
       } catch {}
       const auto = ROUTERS[provider].auto;
@@ -730,6 +867,28 @@ export class LLM {
         if (seen.has(id)) continue;
         seen.add(id);
         models.push({ id, provider: "hermes", label: model.label, via: "DeepSeek", backend: "deepseek", local: false, tools: true, vision: model.vision, thinking: true });
+      }
+      // MartLLM's catalog, once the space has its key: a person's own key lists them in the panel.
+      if (this.martllmKey) {
+        const listed = await this.listHermesKeyModels("martllm", this.martllmKey).catch(() => []);
+        for (const model of listed) {
+          const id = `hermes/martllm/${model.name}`;
+          if (seen.has(id)) continue;
+          seen.add(id);
+          const blocked = martllmBlocked(model);
+          models.push({ id, provider: "hermes", label: model.label, via: "MartLLM", backend: "martllm", local: false, tools: model.tools, vision: model.vision, thinking: model.reasoning, reasoning: model.reasoning,
+            ...(model.context ? { context: model.context } : {}),
+            ...(blocked ? { usable: false, reason: blocked } : {}) });
+        }
+      }
+      // Mistral's models with tools: the ones the space key lists, else Mistral's own families.
+      let mistralListed = MISTRAL_CATALOG;
+      if (this.mistralKey) mistralListed = await this.listHermesKeyModels("mistral", this.mistralKey).catch(() => MISTRAL_CATALOG);
+      for (const model of mistralListed) {
+        const id = `hermes/mistral/${model.name}`;
+        if (seen.has(id)) continue;
+        seen.add(id);
+        models.push({ id, provider: "hermes", label: model.label, via: "Mistral", backend: "mistral", local: false, tools: true, vision: Boolean(model.vision), thinking: false });
       }
       for (const model of models.filter((item) => ROUTERS[item.provider])) {
         const id = `hermes/${model.provider}/${splitModel(model.id).name}`;
@@ -763,18 +922,21 @@ export class LLM {
       const listed = await this.subscriptions?.piModels?.({ fresh }).catch(() => []) || [];
       for (const model of listed) models.push({ id: `pi/${model.name}`, provider: "pi", label: model.label, via: model.via, service: model.service, local: false, tools: true, vision: true, thinking: true });
     }
+    deriveEfforts(models);
     this.cache = { at: Date.now(), models, accounts };
     return models;
   }
 
+  /** What Codex last told this machine it runs, with each model's levels, from its own cache. */
   codexModels() {
     try {
       const data = JSON.parse(readFileSync(this.codexModelsFile, "utf8"));
       const list = Array.isArray(data) ? data : data.models || [];
-      const slugs = list.filter((model) => (model.visibility || "list") === "list").map((model) => model.slug || model.id).filter(Boolean);
-      if (slugs.length) return slugs;
+      const rows = list.filter((model) => (model.visibility || "list") === "list" && (model.slug || model.id))
+        .map((model) => ({ name: model.slug || model.id, label: model.slug || model.id, ...(model.supported_reasoning_levels ? codexEfforts(model) : {}) }));
+      if (rows.length) return rows;
     } catch {}
-    return ["gpt-6-sol", "gpt-6-luna"];
+    return ["gpt-6-sol", "gpt-6-luna"].map((slug) => ({ name: slug, label: slug }));
   }
 
   /** What Grok last told this machine it can run, from its own cache: Cora's home first, then the owner's. */
@@ -783,7 +945,7 @@ export class LLM {
       try {
         const listed = Object.entries(JSON.parse(readFileSync(file, "utf8")).models || {})
           .filter(([, model]) => !model?.info?.hidden)
-          .map(([id, model]) => ({ id, label: String(model?.info?.name || id) }));
+          .map(([id, model]) => ({ id, label: String(model?.info?.name || id), ...grokEfforts(model?.info) }));
         if (listed.length) return listed;
       } catch {}
     }
@@ -791,22 +953,60 @@ export class LLM {
   }
 
   async capabilities(model, host = "") {
-    const known = (await this.listModels({ host })).find((item) => item.id === model);
+    const listed = await this.listModels({ host });
+    const known = listed.find((item) => item.id === model);
     if (known) return known;
-    const { provider } = splitModel(model);
+    const { provider, name } = splitModel(model);
+    // An Antigravity id with the level in it, as agents saved it before Cora grouped them: its model's levels.
+    const variant = provider === "gemini" ? geminiVariant(name) : null;
+    const base = variant && listed.find((item) => item.id === `gemini/${variant.name}`);
+    if (base) return { ...base, id: model, variantEffort: variant.effort };
+    // A MartLLM model on a person's own key is not in the space's list: its public catalog says what it can do.
+    if (hermesKeyBackend(model) === "martllm") {
+      const found = (await this.martllmCatalog()).find((item) => item.name === hermesRemoteModel(model));
+      if (found) return deriveEfforts([{ id: model, provider, label: found.label, backend: "martllm", tools: found.tools, vision: found.vision, thinking: found.reasoning, reasoning: found.reasoning, ...(found.context ? { context: found.context } : {}) }])[0];
+    }
     return { id: model, provider, tools: true, vision: provider !== "ollama" && !/^gemini\/gpt-oss-/i.test(model), thinking: false };
+  }
+
+  /** MartLLM's public catalog, for what a model can do whoever's key runs it. Ten minutes fresh; empty when it does not answer. */
+  async martllmCatalog() {
+    if (this.martllmCache && Date.now() - this.martllmCache.at < 10 * 60 * 1000) return this.martllmCache.models;
+    let models = [];
+    try {
+      const response = await fetch(this.hermesEnds.martllm.modelsUrl, { signal: AbortSignal.timeout(8000) });
+      if (response.ok) models = martllmChatModels(await response.json());
+      else await response.body?.cancel().catch(() => {});
+    } catch {}
+    // A catalog that did not answer is asked again within a minute.
+    this.martllmCache = { at: models.length ? Date.now() : Date.now() - 9 * 60 * 1000, models };
+    return models;
   }
 
   /**
    * A full agent turn on a subscription CLI. `tools` are cora's tool definitions,
    * `execute(name, args)` runs one of them; both reach the CLI through MCP.
    */
+  /**
+   * The level a run sends: the agent's, moved onto the nearest one this model has, or none
+   * when the model has no levels. Antigravity is always told one: its default, or the level
+   * an older id carried in its name.
+   */
+  async effortFor(model, effort = "", host = "") {
+    if (!effort && splitModel(model).provider !== "gemini") return "";
+    const caps = await this.capabilities(model, host).catch(() => null);
+    const level = clampEffort(caps?.efforts, effort);
+    if (level || splitModel(model).provider !== "gemini") return level;
+    return caps?.variantEffort || caps?.defaultEffort || "";
+  }
+
   async runAgent({ model, subscriptionId, credentialId = "", system, prompt, tools, execute, timeoutMs, onStep, onUsage, effort = "", goal = "", signal, host = "", vision = false }) {
     const { provider, name } = splitModel(model);
     // The account the model runs on: its own CLI's, or a Kimi Code account for Hermes and Pi on Kimi.
     const account = subscriptionProviderOf(model);
     subscriptionId ||= account ? this.subscriptions?.defaultId(account) : "";
     if (account && (!this.subscriptions || !subscriptionId)) throw new Error("subscription da collegare");
+    effort = await this.effortFor(model, effort, host);
     const runSignal = timeoutMs ? AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(timeoutMs)]) : signal;
     // A failed attempt is only retried when the agent had not started working: re-running a
     // turn that already used a tool would do its side effects twice.
@@ -836,6 +1036,8 @@ export class LLM {
             muse: { run: runMuse, bin: this.museBin },
             gemini: { run: runGemini, bin: this.geminiBin },
             kimi: { run: runKimi, bin: this.kimiBin },
+            qwen: { run: runQwen, bin: this.qwenBin },
+            mistral: { run: runMistral, bin: this.mistralBin },
           }[provider];
           const invoke = (authEnv, residentAuth) => cli.run({ bin: cli.bin, ...options, authEnv, residentAuth, home: this.grokHome,
             workDir: authEnv ? join(this.cliWorkDir, subscriptionId) : this.cliWorkDir });
@@ -939,7 +1141,7 @@ export class LLM {
       } catch (error) {
         runSignal?.throwIfAborted();
         const message = String(error.message || "");
-        if ((recoverHarness.getStore() && !BUSY.test(message)) || error.code === "GEMINI_QUOTA_EXHAUSTED" || attempt >= RETRIES || usedCount() || !TRANSIENT.test(message)) throw error;
+        if ((recoverHarness.getStore() && !BUSY.test(message)) || error.code === "GEMINI_QUOTA_EXHAUSTED" || error.code === "QWEN_QUOTA_EXHAUSTED" || attempt >= RETRIES || usedCount() || !TRANSIENT.test(message)) throw error;
         onStep?.({ type: "note", text: `${error.message} — riprovo (${attempt + 1}/${RETRIES}).` });
         await wait(RETRY_WAIT_MS * (attempt + 1));
       }
@@ -967,7 +1169,7 @@ export class LLM {
 
   async chatOnce({ model, messages, tools = [], effort = "", signal, host = "" }) {
     const { provider, name } = splitModel(model);
-    if (this.routers[provider]) return this.routerChat(provider, name, model, { messages, tools, signal });
+    if (this.routers[provider]) return this.routerChat(provider, name, model, { messages, tools, effort, signal });
     if (provider !== "ollama") throw new Error(`unknown model provider: ${provider}`);
     // An agent put on a card talks to that card's Ollama; everyone else to the instance's own.
     const url = host || this.ollamaUrl;
@@ -996,8 +1198,10 @@ export class LLM {
     if (tools.length && caps.tools) {
       body.tools = tools.map((tool) => ({ type: "function", function: { name: tool.name, description: tool.description, parameters: tool.parameters } }));
     }
-    // Ollama: no level = the model's default; "low" turns thinking off; gpt-oss takes the level itself.
-    if (caps.thinking && effort) body.think = effort === "low" ? false : /gpt-oss/i.test(name) ? effort : true;
+    // Ollama: no level = the model's default; a thinking model takes low, medium or high as it is
+    // (false does not stop one that always thinks, so no level here turns thinking off).
+    const think = caps.thinking ? clampEffort(caps.efforts || GENERIC_EFFORTS, effort) : "";
+    if (think) body.think = think;
     const response = await fetch(`${url}/api/chat`, {
       method: "POST",
       headers: { "Content-Type": "application/json", ...this.ollamaHeaders() },
@@ -1019,7 +1223,7 @@ export class LLM {
    * One model call through a router that speaks the OpenAI chat format
    * (OrcaRouter): same messages and tools as Ollama, same {text, thinking, toolCalls}.
    */
-  async routerChat(provider, name, model, { messages, tools, signal }) {
+  async routerChat(provider, name, model, { messages, tools, effort = "", signal }) {
     const router = this.routers[provider];
     if (!router.key) throw new Error(`${ROUTERS[provider].label}: no API key (CORA_${provider.toUpperCase()}_API_KEY in hush)`);
     const caps = await this.capabilities(model);
@@ -1043,6 +1247,9 @@ export class LLM {
       }
     }
     const body = { model: name, messages: out, temperature: 0.8 };
+    // OpenRouter's shape, which OrcaRouter takes for the models that declare reasoning.
+    const level = clampEffort(caps.efforts ?? [], effort);
+    if (level) body.reasoning = { effort: level };
     if (tools.length && caps.tools) {
       body.tools = tools.map((tool) => ({ type: "function", function: { name: tool.name, description: tool.description, parameters: tool.parameters } }));
     }

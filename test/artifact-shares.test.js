@@ -243,6 +243,11 @@ test("a share can be public, or open with a password; addresses are lowercase ho
   assert.equal(form.status, 200);
   assert.match(form.body, /<input id="password" name="password" type="password"/);
   assert.match(form.headers["content-security-policy"], /form-action 'self'/);
+  assert.match(form.body, /--bg:#fbfaf6/, "the password page wears the panel's Cora theme: paper");
+  assert.match(form.body, /--accent:#264cd6/, "and the cobalt action color");
+  assert.match(form.body, /<svg class="mark"[^>]*viewBox="0 0 120 120"/, "with the halftone planet as its mark");
+  assert.doesNotMatch(form.body, /#f2a93b|#050505|DM Mono/i, "nothing left of the old night-and-amber look");
+  assert.match(form.headers["content-security-policy"], /font-src 'self'/, "its fonts come from the share host itself");
   const post = (password, headers = { "sec-fetch-site": "same-origin" }) => hit(port, HOST, "/_cora/password?next=%2Fabout", {
     method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", ...headers }, body: new URLSearchParams({ password }).toString() });
   assert.equal((await post("fixture-door-1", { "sec-fetch-site": "cross-site" })).status, 403, "another site cannot post the form");
@@ -377,6 +382,12 @@ test("a folder of files opens like a drive: cards, search, a page per file, a zi
   const mark = await hit(port, HOST, "/_cora/icon.svg");
   assert.equal(mark.headers["content-type"], "image/svg+xml", "the tab shows Cora's mark");
   assert.match(mark.body, /^<svg /);
+  for (const font of ["/_cora/fonts/unbounded-600.woff2", "/_cora/fonts/schibsted-grotesk.woff2"]) {
+    const served = await hit(port, HOST, font);
+    assert.equal(served.status, 200, `${font} is served to anyone, like the mark`);
+    assert.equal(served.headers["content-type"], "font/woff2");
+  }
+  assert.doesNotMatch(home.body, /fonts\.googleapis|fonts\.gstatic/, "a shared folder loads nothing from elsewhere");
   assert.doesNotMatch(home.body, /<script>alert/);
   const found = await get("/?q=NOTA");
   assert.match(found.body, /Risultati per «NOTA»/);

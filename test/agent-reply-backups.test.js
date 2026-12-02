@@ -1,12 +1,15 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { accountUnavailable } from "../src/brain.js";
+import { accountUnavailable, modelFailed } from "../src/brain.js";
 import { startCora } from "../src/main.js";
 import { Store, replyChain } from "../src/store.js";
 import { CHANNEL, OWNER, fakeDocker, fakeOllama, tempHome } from "./helpers.js";
+import { knowledgeWorld } from "./knowledge-fixtures.js";
 
 test("an account that cannot answer is told apart from any other failure", () => {
-  for (const message of ["subscription da collegare", "Claude: not logged in, collega la subscription", "ollama 500: out of credits", "429 rate limit", "You've hit your usage limit", "401 Unauthorized", "Insufficient Balance", "invalid api key"]) {
+  for (const message of ["subscription da collegare", "Claude: not logged in, collega la subscription", "ollama 500: out of credits", "429 rate limit", "You've hit your usage limit", "401 Unauthorized", "Insufficient Balance", "invalid api key",
+    "You've hit your 5-hour limit", "Claude AI usage limit reached|1764000000", "You've hit your limit · resets 7pm (Europe/Rome)", "You're out of extra usage", "Your organization has disabled Claude subscription access for Claude Code",
+    "kimi: llm request failed turnStep=0.1 model=kimi-code/kimi-for-coding errorName=quota_exhausted errorMessage=\"You've reached your 5-hour usage limit.\" statusCode=429", "grok: Not signed in. To authenticate without a browser, run grok login --device-code"]) {
     assert.equal(accountUnavailable(new Error(message)), true, message);
   }
   assert.equal(accountUnavailable(Object.assign(new Error("quota"), { code: "GEMINI_QUOTA_EXHAUSTED" })), true);
@@ -14,7 +17,16 @@ test("an account that cannot answer is told apart from any other failure", () =>
   assert.equal(accountUnavailable(Object.assign(new Error("401"), { name: "AbortError" })), false, "a stopped turn never moves to a backup");
 });
 
-test("an agent whose own account cannot answer replies on the space's backups, never after it started working", async (t) => {
+test("a model that broke down is told apart from a stop, a time-out or a refused request", () => {
+  for (const message of ["API Error: 529 overloaded_error", "502 Bad Gateway", "claude exited with null and said nothing", "fetch failed", "You've hit your 5-hour limit",
+    "grok: error_during_execution", "kimi: See log: /tmp/kimi-abc/logs/kimi-code.log", "kimi: failed to run prompt: Prompt turn ended with reason: failed",
+    "hermes: runtime failed to start (its Python environment did not come up)"]) assert.equal(modelFailed(new Error(message)), true, message);
+  for (const message of ["boom", "ENOENT", "Encrypted-only mode"]) assert.equal(modelFailed(new Error(message)), false, message);
+  assert.equal(modelFailed(Object.assign(new Error("overloaded"), { name: "AbortError" })), false);
+  assert.equal(modelFailed(Object.assign(new Error("no answer within 600s"), { timedOut: true })), false);
+});
+
+test("an agent whose own account cannot answer replies on the space's backups, and a limit mid-task hands the work over", async (t) => {
   const asked = [];
   let script = null;
   const ollama = await fakeOllama(async (body) => {
@@ -61,21 +73,106 @@ test("an agent whose own account cannot answer replies on the space's backups, n
   const warning = logged.find((entry) => entry.type === "warning" && /modello di riserva/.test(entry.text));
   assert.match(warning.text, /Nico ha risposto con il modello di riserva ollama\/test-model: codex\/gpt-6-sol: subscription da collegare · ollama\/broken-model: .*out of credits/);
 
-  // Once a tool ran, a later account failure ends the turn: nothing is done twice on a backup.
+  // Once a tool ran, a later account failure hands the turn to the next model with what was done: nothing is done twice.
   asked.length = 0;
   let step = 0;
+  let handover = "";
   script = (body) => {
-    step += 1;
-    if (step === 1) return { content: "", tool_calls: [{ function: { name: "say", arguments: { text: "Ci guardo" } } }] };
-    throw new Error("401 Unauthorized");
+    if (body.model === "test-model") {
+      step += 1;
+      if (step === 1) return { content: "", tool_calls: [{ function: { name: "say", arguments: { text: "Ci guardo" } } }] };
+      throw new Error("401 Unauthorized");
+    }
+    handover = body.messages.map((message) => String(message.content || "")).join("\n");
+    return { content: `Continuo io con ${body.model}.` };
   };
-  await assert.rejects(turn({ ...created, model: "ollama/test-model" }), /401 Unauthorized/);
-  assert.deepEqual(said, ["Ci guardo"]);
-  assert.deepEqual(asked, ["test-model", "test-model"], "no backup after the agent already spoke");
+  const taken = await turn({ ...created, model: "ollama/test-model", fallbacks: [{ model: "ollama/backup-model", subscriptionId: "", credentialId: "" }] });
+  assert.match(taken.text, /Continuo io con backup-model/);
+  assert.deepEqual(said, ["Ci guardo"], "the message already sent is not sent again");
+  assert.deepEqual(asked, ["test-model", "test-model", "backup-model"]);
+  assert.match(handover, /\[Cora: cambio di modello\] ollama\/test-model si è fermato \(.*401 Unauthorized\) mentre lavorava: continui tu con ollama\/backup-model/);
+  assert.match(handover, /say \{"text":"Ci guardo"\}/, "the next model reads the actions already recorded");
 
   // Any other failure is not an account problem: it surfaces as before.
   asked.length = 0;
   script = () => { throw new Error("boom"); };
   await assert.rejects(turn({ ...created, model: "ollama/test-model" }), /boom/);
   assert.deepEqual(asked, ["test-model"]);
+});
+
+test("an agent's own chain: two accounts and another harness, in order, and the spent one is passed over", async (t) => {
+  const asked = [];
+  const prompts = [];
+  const ollama = await fakeOllama(async (body) => {
+    const system = String(body.messages[0]?.content || "");
+    if (!/^Sei Ada\./.test(system)) return { content: /^Giudichi/.test(system) ? JSON.stringify({ met: true, reason: "" }) : "NESSUNO" };
+    asked.push(body.model);
+    prompts.push(body.messages.map((message) => String(message.content || "")).join("\n"));
+    if (body.model === "first-account") {
+      if (prompts.length === 1) return { content: "", tool_calls: [{ function: { name: "remember", arguments: { fact: "Ada lavora sulla catena" } } }] };
+      throw new Error("You've hit your 5-hour limit · resets 7pm");
+    }
+    if (body.model === "second-account") throw new Error("API Error: 529 overloaded_error");
+    return { content: `Fatto con ${body.model}.` };
+  });
+  const home = tempHome();
+  const seed = new Store(home);
+  seed.updateSettings({ ownerIds: [OWNER], brainBackups: [{ model: "ollama/space-backup" }] });
+  seed.close();
+  const app = startCora({ home, host: "127.0.0.1", port: 0, insecureCookies: true, adminPassword: "fixture-password", sessionKey: "fixture-agent-chain",
+    discordToken: "", telegramToken: "", ollamaUrl: ollama.url, ollamaKey: "test-ollama-key", orcaKey: "", cloudUrl: "", cloudKey: "", cloudSpace: "",
+    claudeBin: "/missing/claude", codexBin: "/missing/codex", hermesBin: "/missing/hermes", grokBin: "/missing/grok", museBin: "/missing/muse", botTokenFor: () => "",
+    docker: fakeDocker().path, startBoxes: false, schedulerTickMs: 3600000, ownerInstructions: "/missing/instructions", sshAuthorizedKeys: "/missing/keys",
+  });
+  await app.ready;
+  t.after(async () => {
+    await app.stop();
+    await ollama.close();
+  });
+
+  const ada = app.store.createAgent({ name: "Ada", model: "ollama/first-account", fallbacks: [
+    { model: "ollama/second-account" }, { model: "ollama/other-harness" }, { model: "ollama/first-account" }, { model: "ollama/second-account" },
+  ] });
+  assert.deepEqual(ada.fallbacks.map((entry) => entry.model), ["ollama/second-account", "ollama/other-harness"], "its own model and repeats are dropped");
+  assert.deepEqual(replyChain(app.store.settings, ada).map((entry) => entry.model), ["ollama/first-account", "ollama/second-account", "ollama/other-harness", "ollama/space-backup"]);
+  const saved = app.store.updateAgent(ada.id, { fallbacks: Array.from({ length: 6 }, (_, index) => ({ model: `ollama/extra-${index}` })) });
+  assert.equal(saved.fallbacks.length, 4, "at most four fallbacks");
+  app.store.updateAgent(ada.id, { fallbacks: ada.fallbacks });
+  assert.throws(() => app.store.updateAgent(ada.id, { fallbacks: [{ model: "codex/gpt-6-sol", subscriptionId: "sub_000000000000" }] }), /riserva 1: account incompatibile/);
+
+  const turn = () => app.brain.chatTurn({
+    agent: app.store.agent(ada.id), forced: true, computer: false, channel: { id: CHANNEL, name: "general" },
+    history: [{ id: `m${Date.now()}`, kind: "owner", authorId: OWNER, authorName: "Seb", content: "@Ada lavora", at: Date.now(), addressed: [ada.id] }],
+    say: async () => ({ ok: true, text: "posted" }), inbox: () => [], postFile: async () => ({}), onMessageHandled: () => {},
+  });
+  const reply = await turn();
+  assert.match(reply.text, /Fatto con other-harness/, "the agent never stops: the third link answers");
+  assert.deepEqual(asked, ["first-account", "first-account", "second-account", "other-harness"]);
+  assert.match(prompts.at(-1), /\[Cora: cambio di modello\] ollama\/second-account si è fermato \(.*API Error: 529 overloaded_error\)/);
+  assert.match(prompts.at(-1), /remember \{"fact":"Ada lavora sulla catena"\}/, "the work done on the first account is carried along");
+
+  // The spent account waits its reset: the next turn starts on the first one that answers.
+  asked.length = 0;
+  prompts.length = 0;
+  await turn();
+  assert.deepEqual(asked, ["second-account", "other-harness"]);
+});
+
+test("an agent's fallbacks may only use accounts and keys the person connected, and their owner cannot be removed while one does", async (t) => {
+  const f = await knowledgeWorld({ subscriptionUsageIntervalMs: 0 }); t.after(f.close);
+  const alices = f.app.store.createSubscription({ provider: "claude", label: "Alice Claude", connectedBy: { id: f.alice.user.id } });
+  const bobs = f.app.store.createSubscription({ provider: "claude", label: "Bob Claude", connectedBy: { id: f.bob.user.id } });
+  const bobsCodex = f.app.store.createSubscription({ provider: "codex", label: "Bob ChatGPT", connectedBy: { id: f.bob.user.id } });
+  for (const record of [alices, bobs, bobsCodex]) f.app.store.updateSubscription(record.id, { status: "ready" });
+  const created = await f.request(f.alice, "/api/agents", { method: "POST", body: { name: "Chain", model: "claude/test", subscriptionId: alices.id, fallbacks: [{ model: "claude/test", subscriptionId: bobs.id }], enabled: false, tools: false } });
+  assert.equal(created.status, 403, "a new agent cannot take someone else's private account as a fallback");
+  const agent = (await f.request(f.alice, "/api/agents", { method: "POST", body: { name: "Chain", model: "claude/test", subscriptionId: alices.id, enabled: false, tools: false } })).data;
+  assert.equal((await f.request(f.alice, `/api/agents/${agent.id}`, { method: "PUT", body: { fallbacks: [{ model: "codex/test", subscriptionId: bobsCodex.id }] } })).status, 403);
+  assert.deepEqual(f.app.store.agent(agent.id).fallbacks, []);
+  await f.request(f.alice, `/api/agents/${agent.id}/owners`, { method: "PUT", body: { users: [f.alice.user.id, f.bob.user.id], contacts: [] } });
+  assert.equal((await f.request(f.bob, `/api/agents/${agent.id}`, { method: "PUT", body: { fallbacks: [{ model: "codex/test", subscriptionId: bobsCodex.id }] } })).status, 200, "a co-owner may add an account of their own");
+  assert.equal((await f.request(f.alice, `/api/agents/${agent.id}`, { method: "PUT", body: { fallbacks: [{ model: "codex/test", subscriptionId: bobsCodex.id }, { model: "claude/test" }] } })).status, 200, "a fallback already on the agent stays when someone else edits the chain");
+  assert.equal((await f.request(f.alice, `/api/agents/${agent.id}/owners`, { method: "PUT", body: { users: [f.alice.user.id], contacts: [] } })).status, 409, "removing an owner cannot keep their account in the chain");
+  assert.equal((await f.request(f.alice, `/api/agents/${agent.id}`, { method: "PUT", body: { fallbacks: [{ model: "claude/test" }] } })).status, 200);
+  assert.equal((await f.request(f.alice, `/api/agents/${agent.id}/owners`, { method: "PUT", body: { users: [f.alice.user.id], contacts: [] } })).status, 200);
 });
