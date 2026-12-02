@@ -248,7 +248,7 @@ async function readJson(req, limit = 256 * 1024) {
   }
 }
 
-export function createWeb({ storage, config, store, subscriptions, discord, telegram, slack = null, channels, boxes, llm, orchestrator, brain, bots, tgBots, skBots = null, activity, storeSecret, traces, push = null, voice = null, companyBrain = null, librarian = null, slackApps = null, syncMainSlackApp = null, artifacts = null, vault = null, credentials = null, github = null, mailDomains = null, email = null, googleConnector = null, keyConnectors = null, knowledge = null, agentTransfer = null, voiceCalls = null, harnessUpdates = null, skills = null, meet = null }) {
+export function createWeb({ storage, config, store, subscriptions, discord, telegram, slack = null, channels, boxes, llm, orchestrator, brain, bots, tgBots, skBots = null, activity, storeSecret, traces, push = null, voice = null, companyBrain = null, librarian = null, slackApps = null, syncMainSlackApp = null, artifacts = null, vault = null, credentials = null, github = null, mailDomains = null, email = null, googleConnector = null, keyConnectors = null, knowledge = null, agentTransfer = null, voiceCalls = null, harnessUpdates = null, serverUpdates = null, skills = null, meet = null }) {
   // Tries of a doc rule across the brains in use: they take a while, so the panel follows them.
   const ruleTests = new Map();
   const encrypted = encryptedSpaceFor(store, { llm, knowledge, artifacts, publicOrigin: config.publicHost ? `https://${config.publicHost}` : "" });
@@ -1538,7 +1538,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
         build: assets.build(),
         version: VERSION,
         currentUser: user,
-        access: { hosted: Boolean(cloud), canManage: user.role === "owner" },
+        access: { hosted: Boolean(cloud), canManage: user.role === "owner", serverUpdateAvailable: user.role === "owner" && Boolean(serverUpdates?.available()) },
         transport: channels.active,
         transports: channels.enabled,
         discord: discord.status(),
@@ -1568,6 +1568,24 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
         timezone: config.timezone,
         artifacts: artifacts ? { reviews: artifacts.reviewsFor(user).length, ...(user.role === "owner" ? { space: artifacts.space() } : {}) } : null,
       });
+    }
+    if (path === "/api/server-updates") {
+      if (user.role !== "owner") throw new HttpError(403, "Solo il proprietario gestisce gli aggiornamenti del server.");
+      if (!serverUpdates) throw new HttpError(404, "aggiornamenti del server non disponibili");
+      if (method === "GET") {
+        serverUpdates.recordResult(store, activity);
+        return send(res, 200, serverUpdates.view(assets.build()));
+      }
+      if (method === "PUT") {
+        serverUpdates.setMode((await readJson(req, 2048)).mode);
+        return send(res, 200, serverUpdates.view(assets.build()));
+      }
+      if (method === "POST") {
+        const body = await readJson(req, 2048);
+        if (!["check", "install"].includes(body.action)) throw new HttpError(400, "Azione non valida.");
+        serverUpdates.request(body.action, body);
+        return send(res, 202, serverUpdates.view(assets.build()));
+      }
     }
     if (path === "/api/harnesses/check" && method === "POST") {
       if (user.role !== "owner") throw new HttpError(403, "Solo il proprietario aggiorna gli harness.");
@@ -3153,6 +3171,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
     const shared = shares.match(req);
     if (shared) {
       try {
+        if (serverUpdates?.probation()) return send(res, 503, "Verifica dell’aggiornamento in corso.", { "Retry-After": "5" });
         return await shares.handle(req, res, shared);
       } catch (error) {
         activity({ type: "error", text: `link ${shared.label}: ${error.message}` });
@@ -3162,6 +3181,9 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       }
     }
     try {
+      if (serverUpdates?.probation() && url.pathname !== "/healthz") {
+        return send(res, 503, { error: "Verifica dell’aggiornamento in corso." }, { "Retry-After": "5" });
+      }
       const embedPath = /^\/embed\/([A-Za-z0-9_-]{24})(?:\/(state|messages|visitor|widget\.js))?$/.exec(url.pathname);
       if (embedPath) return await embedRoute(req, res, url, embedPath[1], embedPath[2] || "");
       const mailEvent = /^\/mail\/events\/(ag_[a-z0-9]+)\/([a-f0-9]{24})$/.exec(url.pathname);
@@ -3197,7 +3219,10 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
         if (origin && originHost(origin) !== req.headers.host) throw new HttpError(403, "cross-origin request");
       }
       if (foreignRequest(req, url.pathname)) throw new HttpError(403, "cross-site request");
-      if (url.pathname === "/healthz") return send(res, 200, "ok");
+      if (url.pathname === "/healthz") {
+        const { version, commit } = serverUpdates?.current || { version: VERSION };
+        return send(res, 200, "ok", { "X-Cora-Release-Version": version, ...(commit ? { "X-Cora-Release-Commit": commit } : {}) });
+      }
       moveLegacyCookie(req, res);
       if (url.pathname === "/auth/cloud" || url.pathname === "/auth/link") return signInFrom(req, res, url);
       if (url.pathname === "/auth/preview" && req.method === "GET" && previewWindow.enabled) return previewSignIn(req, res, url);
@@ -3280,6 +3305,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       socket.end(`HTTP/1.1 ${status} ${text}\r\nConnection: close\r\nContent-Length: 0\r\n\r\n`);
     };
     try {
+      if (serverUpdates?.probation()) return reject(503, "Service Unavailable");
       if (shares.match(req)) return reject(404, "Not Found");
       if (!authed(req)) return reject(401, "Unauthorized");
       const origin = req.headers.origin;

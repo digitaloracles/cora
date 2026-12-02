@@ -49,9 +49,11 @@ import { Meet } from "./meet.js";
 import { createWeb } from "./web.js";
 import { HarnessUpdates } from "./harness-updates.js";
 import { Skills } from "./skills.js";
+import { ServerUpdates } from "./server-updates.js";
 
 export function startCora(overrides = {}) {
   const cfg = { ...config, ...overrides };
+  const serverUpdates = new ServerUpdates({ home: cfg.home, cloudSpace: cfg.cloudSpace });
   const store = new Store(cfg.home);
   if (cfg.useResidentSubscriptions !== undefined) store.updateSettings({ useResidentSubscriptions: cfg.useResidentSubscriptions });
   let web = null;
@@ -309,7 +311,6 @@ export function startCora(overrides = {}) {
     store, boxes, apiBase: cfg.githubApi, webBase: cfg.githubWeb, keyFor: tokenFor, storeSecret, sessionKey: cfg.sessionKey, instanceUrl, log: activity,
   });
   brain.github = github;
-  github.start();
   const librarian = new Librarian({
     brain: companyBrain, store, llm, log: activity, traces, timezone: cfg.timezone, knowledge,
     channelLabel: (id) => brain.channelLabel(id),
@@ -323,7 +324,7 @@ export function startCora(overrides = {}) {
   // Cora's own app on Slack keeps its name and wears Cora's mark, served by this instance.
   const syncMainSlackApp = (options) => slackApps.sync({ key: "main", botToken: slack.botToken, name: "Cora", iconUrl: instanceUrl ? `${instanceUrl}/assets/icon-512.png` : "" }, options);
   const agentTransfer = new AgentTransfer({ store, knowledge, companyBrain, vault, keyConnectors, activity, timezone: cfg.timezone, allowLocal: cfg.agentImportAllowLocal === true });
-  web = createWeb({ storage, config: { ...cfg, filesDir }, store, subscriptions, discord, telegram, slack, channels, boxes, llm, orchestrator, brain, bots, tgBots, skBots, activity, storeSecret, traces, push, voice, companyBrain, librarian, slackApps, syncMainSlackApp, artifacts, vault, credentials, github, mailDomains, email, googleConnector, keyConnectors, knowledge, agentTransfer, voiceCalls, harnessUpdates, skills, meet });
+  web = createWeb({ storage, config: { ...cfg, filesDir }, store, subscriptions, discord, telegram, slack, channels, boxes, llm, orchestrator, brain, bots, tgBots, skBots, activity, storeSecret, traces, push, voice, companyBrain, librarian, slackApps, syncMainSlackApp, artifacts, vault, credentials, github, mailDomains, email, googleConnector, keyConnectors, knowledge, agentTransfer, voiceCalls, harnessUpdates, serverUpdates, skills, meet });
 
   discord.on("message", (message) => {
     // An agent already receives guild messages on its own gateway.
@@ -346,7 +347,7 @@ export function startCora(overrides = {}) {
     const ids = orchestrator.resumeInterrupted();
     if (ids.length) activity({ type: "settings", text: `riprendo ${ids.length} lavori interrotti dal riavvio` });
   };
-  const resumeFallback = setTimeout(resume, 20000);
+  let resumeFallback = null;
   // Give the gateway a moment to deliver the servers' channels, then answer what was missed.
   const catchUpSoon = () => {
     if (stopping) return;
@@ -421,7 +422,19 @@ export function startCora(overrides = {}) {
   });
 
   const ready = Promise.all([bridge.start(), (store.settings.useResidentSubscriptions ? subscriptions.discoverResidents() : Promise.resolve()).then(() => subscriptions.consolidate())]).then(() => new Promise((resolve) => web.server.listen(cfg.port, cfg.host, resolve)));
-  ready.then(() => {
+  let activationTimer = null;
+  let updateActivityTimer = null;
+  const activate = () => {
+    if (stopping) return;
+    if (serverUpdates.probation()) {
+      activationTimer = setTimeout(activate, 250);
+      return;
+    }
+    const reportUpdate = () => serverUpdates.recordResult(store, activity);
+    reportUpdate();
+    updateActivityTimer = setInterval(reportUpdate, 5000).unref();
+    resumeFallback = setTimeout(resume, 20000);
+    github.start();
     if (overrides.subscriptionUsageIntervalMs !== 0) subscriptions.usage.start(overrides.subscriptionUsageIntervalMs);
     console.log(`> cora on http://${cfg.host}:${web.server.address().port}`);
     if (!cfg.adminPassword) console.error("! CORA_ADMIN_PASSWORD is not set: the panel refuses every login");
@@ -455,13 +468,16 @@ export function startCora(overrides = {}) {
         if (agent.enabled && agent.tools) boxes.ensure(agent, { upgrade: true }).catch((error) => activity({ type: "error", agentId: agent.id, text: `desktop: ${error.message}` }));
       }
     }
-  });
+  };
+  ready.then(activate);
 
   let botTimer = null;
   let slackCatalogTimer = null;
   const stop = async () => {
     stopping = true;
     clearTimeout(catchUpTimer);
+    clearTimeout(activationTimer);
+    clearInterval(updateActivityTimer);
     clearTimeout(resumeFallback);
     clearInterval(botTimer);
     clearInterval(slackCatalogTimer);

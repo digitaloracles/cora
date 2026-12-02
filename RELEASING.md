@@ -12,10 +12,10 @@ How a Cora server release is made, published and rolled out to spaces. This is t
 ## What a release is
 
 1. **One Linear issue per release** (team NOT), listing the issues and pull requests it carries. It stays open until the served version is verified.
-2. **Release pull request on `main`** that only sets the new version (`npm version X.Y.Z --no-git-tag-version`, which updates `package.json` and `package-lock.json`). Never a release from a branch or from a commit that is not on `main`.
+2. **Release pull request on `main`** that sets the new version (`npm version X.Y.Z --no-git-tag-version`, which updates `package.json` and `package-lock.json`) and adds the matching section to [`CHANGELOG.md`](CHANGELOG.md) for the GitHub Release. Never a release from a branch or from a commit that is not on `main`.
 3. **Changelog** in the cora-website repository, in a pull request of the same version: the entry in `cloud/docs/changelog.md` (date of the tag; *New*, *Improved*, *Fixed*, and *Upgrade notes* when a step is needed after updating), the row in its table, and the "current release" line in `cloud/docs/introduction.md`.
 4. **Gate**: the tests that cover the release's changes pass on the release commit, run on the agent's own computer and never as the whole suite (owner's rule, 2/12/2026: see [Testing before a merge or deploy](AGENTS.md#testing-before-a-merge-or-deploy)), and the QA gate is passed on a running candidate before the tag.
-5. **Tag and GitHub Release**: after the merge, `vX.Y.Z` is tagged on that `main` commit and a GitHub Release with the same name is published, with the changelog entry as its notes and a link to `https://usecora.space/docs/changelog`. The changelog and the documentation go live on usecora.space together with the release.
+5. **Tag and GitHub Release**: after the merge, the server release workflow tags that `main` commit as `vX.Y.Z` and publishes a GitHub Release with the bundled server, the changelog entry as its notes and a link to `https://usecora.space/docs/changelog`. The changelog and the documentation go live on usecora.space together with the release.
 6. **Rollout** to spaces, only from the tag (see below).
 7. **Done** only after the served version is verified on each space that was updated: `version` in `/api/state` equals the tag, `/healthz` answers `ok`, and the journeys the release changed work on the served build.
 
@@ -27,7 +27,7 @@ Every space runs a tagged release. Each space owner chooses in Settings → Upda
 
 | Mode | What happens |
 | --- | --- |
-| **Manual** | Nothing is shown; the owner updates when they decide. |
+| **Manual** | The owner checks for releases and installs them on request. |
 | **Notify** | Settings shows that a new release is available, with its notes. The update runs only when the owner presses **Update**. |
 | **Automatic** | The space updates itself in a nightly window, when no turn is running. |
 
@@ -38,10 +38,10 @@ An update, whether from the panel or by hand, always:
 1. waits until no agent turn is running;
 2. backs up the database and the current source in `<home>/backups` (release backups are kept for `releaseDays`, 3 by default);
 3. installs the tagged release (`npm ci`), switches to it and restarts the service;
-4. checks `/healthz` and `version` in `/api/state`;
+4. checks the version and commit from `/healthz` before enabling traffic;
 5. rolls back to the previous release, with the backup, if the check fails, and records the outcome in the activity log.
 
-Until the updater in Settings ships (NOT-169), these steps are done by hand: a checkout of the tag deployed with `deploy/linux.sh` (or `deploy/macos.sh`) after the backup, and a manual rollback if the check fails.
+To bootstrap an existing self-managed space, deploy a tagged bundle with the usual host script and set up its separate updater. See [Updating](deploy/ON-PREM.md#updating) for host settings and the notification lock for notseb.
 
 ## Rolling back
 
