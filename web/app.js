@@ -10546,7 +10546,7 @@ function artifactFunction(data) {
         item.reason ? h("small", {}, raw(tr(REASONS[item.reason] || item.why, { name: status.author || tr("chi l'ha caricata") }))) : null),
       tag(tr(item.write ? "Legge e scrive" : item.read ? "Legge" : "Nessun accesso"), item.write ? "ok" : item.read ? "" : "err"))));
     slot.replaceChildren(
-      panel({ icon: "code", title: "Funzione", hint: "Il programma di questa cartella risponde alle richieste sotto /api/ sui link della cartella, solo sulla versione in onda. Immagine e comando li sceglie function.json, il resto lo fissa Cora. È in onda da quando la versione è pubblicata: una versione nuova parte accanto alla precedente e prende le richieste quando risponde. Dopo 5 minuti senza richieste va in pausa e si riattiva alla richiesta successiva.", actions: [refresh, restart] },
+      panel({ icon: "code", title: "Funzione", cls: "fn-panel", hint: "Il programma di questa cartella risponde alle richieste sotto /api/ sui link della cartella, solo sulla versione in onda. Immagine e comando li sceglie function.json, il resto lo fissa Cora. È in onda da quando la versione è pubblicata: una versione nuova parte accanto alla precedente e prende le richieste quando risponde. Dopo 5 minuti senza richieste va in pausa e si riattiva alla richiesta successiva.", actions: [refresh, restart] },
         h("div", { class: "fn-state" }, h("i", { class: `led ${led}`, "aria-hidden": "true" }), h("b", {}, tr(label)),
           status.version ? h("code", {}, raw(status.version.slice(3, 10))) : null,
           status.startedAt ? h("small", {}, raw(tr("partita {time}", { time: when(status.startedAt) }))) : null,

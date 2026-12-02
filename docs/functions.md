@@ -134,7 +134,7 @@ that brought it), with one more rule for writes:
 
 | Request | Answer |
 | --- | --- |
-| `GET /folders` | `{ self, folders: [{ path, read, write, why, reason, self }] }`: the folders it reaches and what it may do there. |
+| `GET /folders` | `{ self, folders: [{ path, read, write, why, reason, self }] }`: the folders it reaches and what it may do there. A name or a level of `artifacts` that reaches no folder is listed too, with `reason: "missing"`. |
 | `GET /files?folder=<path>` | The files of the folder's published version: `{ folder, version, write, files: [{ path, size }] }`. |
 | `GET` or `HEAD /file?folder=<path>&path=<file>` | The file's bytes at the published version, with the version in `X-Cora-Version`. |
 | `PUT /file?folder=<path>&path=<file>` | Writes the body (25 MB at most) as that file: `201 { published, folder, path, version }`, or 200 when nothing changed. |

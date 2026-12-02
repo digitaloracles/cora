@@ -66,6 +66,8 @@ const PLAIN_DOCKER = /^(?:docker|\/(?:usr\/(?:local\/)?|opt\/homebrew\/|snap\/)?
 const HOP = new Set(["connection", "keep-alive", "proxy-authenticate", "proxy-authorization", "proxy-connection", "te", "trailer", "transfer-encoding", "upgrade", "host"]);
 const CORA_COOKIES = new Set(["__Host-cora_share", "cora_share", "__Host-cora_raw", "cora_raw"]);
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+// Cora froze or thawed the container: when, so that an older list of Docker's does not undo it.
+const moved = (live, paused) => { live.paused = paused; live.movedAt = Date.now(); };
 const hash = (...parts) => createHash("sha256").update(parts.map(String).join("\0")).digest("hex");
 const lastLines = (text, count = 8) => String(text || "").trim().split("\n").slice(-count).join("\n").slice(-2000);
 
@@ -492,7 +494,7 @@ export class Functions {
       if (!live.busy) {
         if (tries > 2) break;
         live.busy = this.freeze(live.name, "unpause")
-          .then((result) => { if (result.code === 0 || /not paused/i.test(String(result.stderr))) live.paused = false; })
+          .then((result) => { if (result.code === 0 || /not paused/i.test(String(result.stderr))) moved(live, false); })
           .finally(() => { live.busy = null; });
       }
       await live.busy;
@@ -520,7 +522,7 @@ export class Functions {
   async doze(live, now = Date.now()) {
     if (live.busy || live.paused || live.inflight > 0 || now - live.lastUsed < this.idleMs) return;
     live.busy = this.freeze(live.name, "pause")
-      .then((result) => { if (result.code === 0) live.paused = true; })
+      .then((result) => { if (result.code === 0) moved(live, true); })
       .finally(() => { live.busy = null; });
     await live.busy;
   }
@@ -532,10 +534,10 @@ export class Functions {
     let release = () => {};
     live.busy = new Promise((resolve) => { release = resolve; });
     try {
-      if (!was && (await this.freeze(live.name, "pause")).code === 0) live.paused = true;
+      if (!was && (await this.freeze(live.name, "pause")).code === 0) moved(live, true);
       return await work();
     } finally {
-      if (!was && live.paused && (await this.freeze(live.name, "unpause")).code === 0) live.paused = false;
+      if (!was && live.paused && (await this.freeze(live.name, "unpause")).code === 0) moved(live, false);
       live.busy = null;
       release();
     }
@@ -854,7 +856,10 @@ export class Functions {
   artifactFolders(self, spec, author) {
     const entries = spec?.artifacts || [];
     const paths = new Set([self.path]);
-    for (const folder of this.store.artifactFolders()) if (artifactListed(entries, folder.path)) paths.add(folder.path);
+    const folders = this.store.artifactFolders();
+    for (const folder of folders) if (artifactListed(entries, folder.path)) paths.add(folder.path);
+    // A name or a level that reaches no folder, a typo or a folder not made yet, is listed as missing rather than left out.
+    for (const entry of entries) if (entry !== "*" && !folders.some((folder) => artifactListed([entry], folder.path))) paths.add(entry);
     return [...paths].map((path) => ({ ...this.artifactAccess(path, author), self: path === self.path }));
   }
 
@@ -1086,6 +1091,7 @@ export class Functions {
       this.timer = null;
       return;
     }
+    const listedAt = Date.now();
     const rows = await this.listContainers();
     if (!rows) return;
     const states = new Map(rows.map((row) => [row.name, row.state]));
@@ -1096,7 +1102,8 @@ export class Functions {
         this.revive(id, live);
         continue;
       }
-      if (state === "paused") live.paused = true;
+      // A request that thawed it, or a freeze, while Docker was listing is newer than the list.
+      if (!(live.movedAt >= listedAt)) live.paused = state === "paused";
       await this.doze(live, now);
     }
   }

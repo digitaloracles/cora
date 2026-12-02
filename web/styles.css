@@ -3672,3 +3672,6 @@ img.ico.brand-logo { object-fit: contain; stroke: none; -webkit-user-drag: none;
 .fn-request.warn .fn-status { background: var(--amber-wash); color: var(--accent-strong); }
 .fn-request.bad .fn-status { background: var(--err-soft); color: var(--err-text); }
 .fn-method { color: var(--muted); font: 600 12px/1.4 var(--mono); }
+@media (max-width: 600px) {
+  .fn-panel > .panel-head .panel-actions { flex-basis: 100%; justify-content: flex-start; padding-left: 40px; }
+}

@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Readable } from "node:stream";
 import { test } from "node:test";
-import { FUNCTION_LOGS, FUNCTION_ROUTES, HELPER_DOCKERFILE, HELPER_IMAGE, artifactListed, engineSocket, imageRegistry, imageRepository, mask, parseFunctionSpec, routeMatches, tarStream, validEnvName } from "../src/functions.js";
+import { FUNCTION_LOGS, FUNCTION_ROUTES, Functions, HELPER_DOCKERFILE, HELPER_IMAGE, artifactListed, engineSocket, imageRegistry, imageRepository, mask, parseFunctionSpec, routeMatches, tarStream, validEnvName } from "../src/functions.js";
 import { startCora } from "../src/main.js";
 import { executeTool } from "../src/tools.js";
 import { passKeys, signPass } from "../src/pass.js";
@@ -543,7 +543,7 @@ test("a function reads and writes the artifacts its function.json names, with th
 
   put("site/index.html", "<h1>Demo</h1>");
   put("site/server.js", SERVER);
-  put("site/function.json", JSON.stringify({ image: "node:22-alpine", command: ["node", "server.js"], artifacts: ["progetti/report", "progetti/bozze", "archivio/*"] }));
+  put("site/function.json", JSON.stringify({ image: "node:22-alpine", command: ["node", "server.js"], artifacts: ["progetti/report", "progetti/bozze", "archivio/*", "progetti/mancante", "vuoto/*"] }));
   const { folder } = await publish("sito", { title: "Demo", description: "Prova", kind: "site" });
   await waitFor(() => app.functions.live.has(folder.id), "the start at publication");
   const live = app.functions.live.get(folder.id);
@@ -558,7 +558,11 @@ test("a function reads and writes the artifacts its function.json names, with th
   const listed = await door(app, folder.id, "GET", "/folders");
   assert.equal(listed.status, 200, listed.body);
   const reach = Object.fromEntries(listed.json.folders.map((item) => [item.path, item]));
-  assert.deepEqual(Object.keys(reach).sort(), ["archivio/2025", "archivio/riservato", "progetti/bozze", "progetti/demo", "progetti/report"]);
+  assert.deepEqual(Object.keys(reach).sort(), ["archivio/2025", "archivio/riservato", "progetti/bozze", "progetti/demo", "progetti/mancante", "progetti/report", "vuoto/*"]);
+  for (const path of ["progetti/mancante", "vuoto/*"]) {
+    assert.deepEqual([reach[path].read, reach[path].write, reach[path].reason], [false, false, "missing"], `${path}: a name or a level that reaches no folder says so, rather than being left out`);
+  }
+  assert.deepEqual((await app.functions.status(app.store.artifactFolder(folder.id))).artifacts.filter((item) => item.reason === "missing").map((item) => item.path), ["progetti/mancante", "vuoto/*"], "the panel's Artefatti shows them too");
   assert.equal(reach["progetti/report"].write, true);
   assert.equal(reach["progetti/bozze"].write, false);
   assert.match(reach["progetti/bozze"].why, /does not publish at once/);
@@ -664,4 +668,29 @@ test("a page written above the code, or a version restored, never hands the func
   assert.equal(afterTakeover["archivio/riservato"].write, true, "a new function.json takes the function over");
   const all = await door(app, first.folder.id, "GET", "/files?folder=altro/fuori");
   assert.equal(all.status, 200, all.body);
+});
+
+test("a request that wakes a function while Cora lists the containers leaves it awake in Cora's eyes, and frozen again once idle", async () => {
+  const functions = new Functions({ docker: "/missing/docker", home: tempHome(), store: null, artifacts: null, idleMs: 1000 });
+  const actions = [];
+  functions.freeze = async (name, action) => { actions.push(action); return { code: 0, stderr: "" }; };
+  let listed;
+  functions.listContainers = () => new Promise((resolve) => { listed = resolve; });
+  const live = { name: "cora-fn-af_x-a", paused: true, busy: null, inflight: 0, lastUsed: Date.now() - 60000 };
+  functions.live.set("af_x", live);
+  const reaping = functions.reap();
+  assert.equal(await functions.awake("af_x", live), true, "the request thaws it while Docker is still listing");
+  listed([{ name: "cora-fn-af_x-a", state: "paused", id: "af_x" }]);
+  await reaping;
+  assert.equal(live.paused, false, "a list taken before the thaw does not make Cora think it frozen");
+  live.lastUsed = Date.now() - 60000;
+  functions.listContainers = async () => [{ name: "cora-fn-af_x-a", state: "running", id: "af_x" }];
+  await functions.reap();
+  assert.equal(live.paused, true, "idle again, it is frozen again");
+  assert.deepEqual(actions, ["unpause", "pause"]);
+  live.paused = true;
+  live.movedAt = 0;
+  await functions.reap();
+  assert.equal(live.paused, true, "Cora took it for frozen while Docker runs it: the next check freezes it");
+  assert.deepEqual(actions, ["unpause", "pause", "pause"]);
 });
