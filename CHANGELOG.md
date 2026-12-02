@@ -2,6 +2,14 @@
 
 Release entries are copied into GitHub Releases. See the [public changelog](https://usecora.space/docs/changelog).
 
+## 0.7.1
+
+All changes since 0.7.0: [v0.7.0...v0.7.1](https://github.com/digitaloracles/cora/compare/v0.7.0...v0.7.1).
+
+### Fixed
+
+- **Model chain.** Each place in the *Where it runs* list shows its provider's logo again (Ollama Cloud, DeepSeek, Mistral, Kimi, and Claude and ChatGPT for Pi), or its own icon where there is no logo, both in the list and in the closed field.
+
 ## 0.7.0
 
 All changes since 0.6.1: [v0.6.1...v0.7.0](https://github.com/digitaloracles/cora/compare/v0.6.1...v0.7.0).
