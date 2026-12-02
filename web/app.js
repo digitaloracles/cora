@@ -2807,6 +2807,63 @@ function chainAccount(modelId, subscriptionId = "", credentialId = "") {
 const chainHarnesses = () => Object.keys(HARNESSES).filter((key) => (key === "cora" ? (S.data.models || []).some((model) => harnessOf(model.id) === "cora") : harnessReady(key)));
 
 /**
+ * The grip that opens a row of an ordered list (the model chain, the backups of the librarian and of
+ * the decider): dragged with the mouse or a finger it moves its row anywhere in the list, and the
+ * arrow keys do the same once it has the focus. `move(from, to, keyboard)` reorders and answers
+ * whether anything moved; `idle` runs when a drag ends where it started.
+ */
+function reorderGrip({ list, rows, row, index, label, move, idle = () => {} }) {
+  const grip = h("button", { type: "button", class: "chain-drag", title: tr("Trascina per riordinare, o usa le frecce"), "aria-label": label }, icon("grip"));
+  grip.addEventListener("keydown", (event) => {
+    const step = event.key === "ArrowUp" ? -1 : event.key === "ArrowDown" ? 1 : 0;
+    if (!step) return;
+    event.preventDefault();
+    move(index, index + step, true);
+  });
+  grip.addEventListener("pointerdown", (event) => {
+    if (event.pointerType === "mouse" && event.button > 0) return;
+    event.preventDefault();
+    grip.focus?.();
+    const items = [...list.querySelectorAll(rows)];
+    const place = (y) => {
+      for (let at = 0; at < items.length; at += 1) {
+        const rect = items[at].getBoundingClientRect?.();
+        if (rect && y < rect.top + rect.height / 2) return at;
+      }
+      return items.length;
+    };
+    const clear = () => { for (const item of items) item.classList.remove("drop-before", "drop-after"); };
+    let to = index;
+    row.classList.add("dragging");
+    try { grip.setPointerCapture(event.pointerId); } catch {}
+    const moved = (moving) => {
+      const at = place(moving.clientY);
+      to = at > index ? at - 1 : at;
+      clear();
+      if (to === index) return;
+      if (at < items.length) items[at].classList.add("drop-before");
+      else items.at(-1)?.classList.add("drop-after");
+    };
+    const done = () => {
+      grip.removeEventListener("pointermove", moved);
+      grip.removeEventListener("pointerup", done);
+      grip.removeEventListener("pointercancel", done);
+      row.classList.remove("dragging");
+      clear();
+      if (!move(index, to, false)) idle();
+    };
+    moved(event);
+    grip.addEventListener("pointermove", moved);
+    grip.addEventListener("pointerup", done);
+    grip.addEventListener("pointercancel", done);
+  });
+  return grip;
+}
+
+/** After a row moved from the keyboard, its grip keeps the focus in the row's new place. */
+const focusGrip = (list, rows, at) => list.querySelectorAll(rows)[at]?.querySelector(".chain-drag")?.focus();
+
+/**
  * The agent's models as a chain: the first answers; when it hits a limit or fails, even halfway
  * through a task, the next one takes over from what was already done. The first link and every
  * reserve are edited the same way: the harness, where it runs, the model, the account.
@@ -2958,52 +3015,13 @@ function modelChain(agent) {
     const remove = !first ? btn("", { icon: "trash", cls: "ghost sm only-icon", title: tr("Togli questa riserva"), onclick: () => { endJoin(entry); links.splice(index - 1, 1); draw(); } }) : null;
     remove?.setAttribute("aria-label", tr("Togli la riserva {number}", { number: index }));
     const up = index > 1 ? h("button", { type: "button", class: "btn ghost sm only-icon", title: tr("Prima nella catena"), "aria-label": tr("Sposta prima la riserva {number}", { number: index }), onclick: () => move(index, index - 1) }, icon("arrowUp")) : null;
-    const grip = entry.model ? h("button", { type: "button", class: "chain-drag", title: tr("Trascina per riordinare, o usa le frecce"), "aria-label": tr("Sposta il modello {number} nella catena", { number: index + 1 }) }, icon("grip")) : null;
-    grip?.addEventListener("keydown", (event) => {
-      const step = event.key === "ArrowUp" ? -1 : event.key === "ArrowDown" ? 1 : 0;
-      if (!step) return;
-      event.preventDefault();
-      if (move(index, index + step)) box.querySelectorAll(".chain-drag")[index + step]?.focus();
-    });
-    grip?.addEventListener("pointerdown", (event) => {
-      if (event.pointerType === "mouse" && event.button > 0) return;
-      event.preventDefault();
-      grip.focus?.();
-      const rows = [...box.querySelectorAll(".chain-link")];
-      const place = (y) => {
-        for (let at = 0; at < rows.length; at += 1) {
-          const rect = rows[at].getBoundingClientRect?.();
-          if (rect && y < rect.top + rect.height / 2) return at;
-        }
-        return rows.length;
-      };
-      const mark = (at) => {
-        for (const row of rows) row.classList.remove("drop-before", "drop-after");
-        if (at < rows.length) rows[at].classList.add("drop-before");
-        else rows[rows.length - 1]?.classList.add("drop-after");
-      };
-      let to = index;
-      node.classList.add("dragging");
-      try { grip.setPointerCapture(event.pointerId); } catch {}
-      const moved = (moving) => {
-        const at = place(moving.clientY);
-        to = at > index ? at - 1 : at;
-        if (to === index) for (const row of rows) row.classList.remove("drop-before", "drop-after");
-        else mark(at);
-      };
-      const done = () => {
-        grip.removeEventListener("pointermove", moved);
-        grip.removeEventListener("pointerup", done);
-        grip.removeEventListener("pointercancel", done);
-        node.classList.remove("dragging");
-        for (const row of rows) row.classList.remove("drop-before", "drop-after");
-        if (!move(index, to)) draw();
-      };
-      moved(event);
-      grip.addEventListener("pointermove", moved);
-      grip.addEventListener("pointerup", done);
-      grip.addEventListener("pointercancel", done);
-    });
+    const grip = entry.model ? reorderGrip({ list: box, rows: ".chain-link", row: node, index, idle: draw,
+      label: tr("Sposta il modello {number} nella catena", { number: index + 1 }),
+      move: (from, to, keyboard) => {
+        const moved = move(from, to);
+        if (moved && keyboard) focusGrip(box, ".chain-link", to);
+        return moved;
+      } }) : null;
     const head = h("div", { class: "chain-row" },
       grip,
       h("button", { type: "button", class: "chain-head", "aria-expanded": String(entry.open), onclick: () => { entry.open = !entry.open; draw(); } },
@@ -3165,6 +3183,59 @@ function brainAccountChange(modelId, value, plain = false) {
   const keyed = Boolean(keyBackendOf(modelId));
   if (plain) return { subscriptionId: keyed ? "" : value, credentialId: keyed ? value : "" };
   return { brainSubscriptionId: keyed ? "" : value, brainCredentialId: keyed ? value : "" };
+}
+
+/**
+ * The models the librarian or the decider try in order when their own does not answer. Every
+ * change is saved at once; a grip moves a backup anywhere in the list, and when the save fails the
+ * list goes back to the saved order.
+ */
+function modelBackups({ key, name, row, label, empty, first, max = 3 }) {
+  const box = h("div", { class: "brain-backups" });
+  const pickedOf = (picker) => picker.querySelector("input").value.trim() || picker.querySelector("select").value;
+  const draw = (backups = (S.data.settings[key] || []).map((entry) => ({ ...entry }))) => {
+    const save = (next) => saveSettings({ [key]: next }, row).then((saved) => { draw(); return saved; });
+    const move = (from, to, keyboard) => {
+      if (from === to || to < 0 || to >= backups.length) return false;
+      const next = [...backups];
+      next.splice(to, 0, next.splice(from, 1)[0]);
+      draw(next);
+      if (keyboard) focusGrip(box, ".brain-backup", to);
+      save(next).then((saved) => { if (keyboard) focusGrip(box, ".brain-backup", saved ? to : from); });
+      return true;
+    };
+    const rows = backups.map((entry, index) => {
+      const picker = modelPicker(`${name}${index}`, entry.model, {});
+      picker.querySelector("select").setAttribute("aria-label", tr(label, { number: index + 1 }));
+      picker.querySelector("input").setAttribute("aria-label", tr("ID della riserva {number}", { number: index + 1 }));
+      const slot = h("div", { class: "brain-account" });
+      const drawSlot = (modelId) => {
+        const select = brainAccountSelect(modelId, entry, "Account della riserva");
+        slot.replaceChildren(...(select ? [select] : []));
+        select?.addEventListener("change", () => save(backups.map((item, at) => at === index ? { ...item, ...brainAccountChange(modelId, select.value, true) } : item)));
+      };
+      drawSlot(entry.model);
+      picker.addEventListener("change", () => {
+        const value = pickedOf(picker);
+        if (value && value !== entry.model) save(backups.map((item, at) => at === index ? { model: value, subscriptionId: "", credentialId: "" } : item));
+      });
+      const node = h("div", { class: "brain-backup" });
+      node.append(
+        h("div", { class: "brain-backup-lead" },
+          reorderGrip({ list: box, rows: ".brain-backup", row: node, index, move, label: tr("Sposta la riserva {number}", { number: index + 1 }) }),
+          h("span", { class: "brain-backup-n", "aria-hidden": "true" }, String(index + 1))),
+        h("div", { class: "grow stack-sm" }, picker, slot),
+        btn("", { icon: "trash", cls: "ghost", title: tr("Togli questa riserva"), onclick: () => save(backups.filter((_, at) => at !== index)) }));
+      return node;
+    });
+    const add = backups.length < max ? btn("Aggiungi riserva", { icon: "plus", cls: backups.length ? "ghost" : "", onclick: () => {
+      const model = first();
+      if (model) save([...backups, { model, subscriptionId: "", credentialId: "" }]);
+    } }) : null;
+    box.replaceChildren(...rows, ...(rows.length ? [] : [h("p", { class: "muted" }, tr(empty))]), ...(add ? [add] : []));
+  };
+  draw();
+  return box;
 }
 
 /** The model a form asks for: the typed id if there is one, otherwise the list. */
@@ -8647,37 +8718,10 @@ function renderBrain() {
         drawAccount(value);
       }
     });
-    const backupsRow = setRow("Modelli di riserva", "Se il modello non risponde (scollegato, crediti finiti), il bibliotecario e il sonno degli agenti provano questi, in ordine. Valgono anche per le risposte di un agente il cui account non risponde.", null, { stack: true });
-    const backupsBox = h("div", { class: "brain-backups" });
-    backupsRow.append(h("div", { class: "set-control" }, backupsBox));
-    const drawBackups = () => {
-      const backups = (S.data.settings.brainBackups || []).map((entry) => ({ ...entry }));
-      const save = (next) => saveSettings({ brainBackups: next }, backupsRow).then(drawBackups);
-      const rows = backups.map((entry, index) => {
-        const picker = modelPicker(`brainBackup${index}`, entry.model, {});
-        const slot = h("div", { class: "brain-account" });
-        const drawSlot = (modelId) => {
-          const select = brainAccountSelect(modelId, entry, "Account della riserva");
-          slot.replaceChildren(...(select ? [select] : []));
-          select?.addEventListener("change", () => save(backups.map((item, at) => at === index ? { ...item, ...brainAccountChange(modelId, select.value, true) } : item)));
-        };
-        drawSlot(entry.model);
-        picker.addEventListener("change", () => {
-          const value = pickedOf(picker);
-          if (value && value !== entry.model) save(backups.map((item, at) => at === index ? { model: value, subscriptionId: "", credentialId: "" } : item));
-        });
-        return h("div", { class: "brain-backup" },
-          h("span", { class: "brain-backup-n", "aria-hidden": "true" }, String(index + 1)),
-          h("div", { class: "grow stack-sm" }, picker, slot),
-          btn("", { icon: "trash", cls: "ghost", title: tr("Togli questa riserva"), onclick: () => save(backups.filter((_, at) => at !== index)) }));
-      });
-      const add = backups.length < 3 ? btn("Aggiungi riserva", { icon: "plus", cls: backups.length ? "ghost" : "", onclick: () => {
-        const fallback = (S.data.models || []).find((item) => item.id !== (S.data.settings.brainModel || S.data.settings.defaultModel))?.id || S.data.settings.defaultModel;
-        if (fallback) save([...backups, { model: fallback, subscriptionId: "", credentialId: "" }]);
-      } }) : null;
-      backupsBox.replaceChildren(...rows, ...(rows.length ? [] : [h("p", { class: "muted" }, tr("Nessuna riserva: se il modello non risponde, il brain resta fermo."))]), ...(add ? [add] : []));
-    };
-    drawBackups();
+    const backupsRow = setRow("Modelli di riserva", "Se il modello non risponde (scollegato, crediti finiti), il bibliotecario e il sonno degli agenti provano questi, in ordine. Valgono anche per le risposte di un agente il cui account non risponde. Trascina la maniglia per cambiare l'ordine.", null, { stack: true });
+    backupsRow.append(h("div", { class: "set-control" }, modelBackups({ key: "brainBackups", name: "brainBackup", row: backupsRow, label: "Riserva del bibliotecario {number}",
+      empty: "Nessuna riserva: se il modello non risponde, il brain resta fermo.",
+      first: () => (S.data.models || []).find((item) => item.id !== (S.data.settings.brainModel || S.data.settings.defaultModel))?.id || S.data.settings.defaultModel })));
     const embed = h("input", { type: "text", class: "mono", value: settings.brainEmbedModel || "", autocomplete: "off", spellcheck: "false", "aria-label": tr("Modello per la ricerca") });
     const embedRow = setRow("Modello per la ricerca", "Un modello di embedding dell'Ollama di questa macchina, es. bge-m3. Vuoto: ricerca solo per parole.", embed);
     embed.addEventListener("change", () => saveSettings({ brainEmbedModel: embed.value.trim() }, embedRow));
@@ -12838,39 +12882,10 @@ function renderSettings() {
         drawAccount(value);
       }
     });
-    const backupsRow = setRow("Modelli di riserva", "Se il decisore non risponde, prova queste riserve in ordine. Modelli e account sono indipendenti dal bibliotecario. Un agente il cui account non risponde prova prima le riserve del bibliotecario, poi queste.", null, { stack: true });
-    const backupsBox = h("div", { class: "brain-backups" });
-    backupsRow.append(h("div", { class: "set-control" }, backupsBox));
-    const drawBackups = () => {
-      const backups = (S.data.settings.decisionBackups || []).map((entry) => ({ ...entry }));
-      const save = (next) => saveSettings({ decisionBackups: next }, backupsRow).then(drawBackups);
-      const rows = backups.map((entry, index) => {
-        const picker = modelPicker(`decisionBackup${index}`, entry.model, {});
-        picker.querySelector("select").setAttribute("aria-label", tr("Riserva del decisore {number}", { number: index + 1 }));
-        picker.querySelector("input").setAttribute("aria-label", tr("ID della riserva {number}", { number: index + 1 }));
-        const slot = h("div", { class: "brain-account" });
-        const drawSlot = (modelId) => {
-          const select = brainAccountSelect(modelId, entry, "Account della riserva");
-          slot.replaceChildren(...(select ? [select] : []));
-          select?.addEventListener("change", () => save(backups.map((item, at) => at === index ? { ...item, ...brainAccountChange(modelId, select.value, true) } : item)));
-        };
-        drawSlot(entry.model);
-        picker.addEventListener("change", () => {
-          const value = pickedOf(picker);
-          if (value && value !== entry.model) save(backups.map((item, at) => at === index ? { model: value, subscriptionId: "", credentialId: "" } : item));
-        });
-        return h("div", { class: "brain-backup" },
-          h("span", { class: "brain-backup-n", "aria-hidden": "true" }, String(index + 1)),
-          h("div", { class: "grow stack-sm" }, picker, slot),
-          btn("", { icon: "trash", cls: "ghost", title: tr("Togli questa riserva"), onclick: () => save(backups.filter((_, at) => at !== index)) }));
-      });
-      const add = backups.length < 3 ? btn("Aggiungi riserva", { icon: "plus", cls: backups.length ? "ghost" : "", onclick: () => {
-        const fallback = (S.data.models || []).find((item) => item.usable !== false && item.id !== S.data.settings.decisionModel)?.id || "ollama/gpt-oss:20b";
-        if (fallback) save([...backups, { model: fallback, subscriptionId: "", credentialId: "" }]);
-      } }) : null;
-      backupsBox.replaceChildren(...rows, ...(rows.length ? [] : [h("p", { class: "muted" }, tr("Nessuna riserva: resta disponibile lo sgancio esplicito dell’agente."))]), ...(add ? [add] : []));
-    };
-    drawBackups();
+    const backupsRow = setRow("Modelli di riserva", "Se il decisore non risponde, prova queste riserve in ordine. Modelli e account sono indipendenti dal bibliotecario. Un agente il cui account non risponde prova prima le riserve del bibliotecario, poi queste. Trascina la maniglia per cambiare l'ordine.", null, { stack: true });
+    backupsRow.append(h("div", { class: "set-control" }, modelBackups({ key: "decisionBackups", name: "decisionBackup", row: backupsRow, label: "Riserva del decisore {number}",
+      empty: "Nessuna riserva: resta disponibile lo sgancio esplicito dell’agente.",
+      first: () => (S.data.models || []).find((item) => item.usable !== false && item.id !== S.data.settings.decisionModel)?.id || "ollama/gpt-oss:20b" })));
     return panel({ icon: "chip", title: "Decisore", hint: "Scelte brevi sulla conversazione, con una configurazione propria." }, setRows(modelRow, backupsRow));
   };
   page("regia", panel({ icon: "sliders", title: "Regia", hint: "I turni degli agenti e la continuità delle conversazioni." },
