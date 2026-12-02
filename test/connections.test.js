@@ -286,8 +286,8 @@ test("an account says whose it is, and a member's new agent starts on the accoun
       return { ...before, keys, after: open(), active: items().filter((item) => item.className.includes("active")).map((item) => item.attributes["data-page"]) };
     })()`);
   })();
-  assert.deepEqual(connections.groups, ["Context", "Channels", "Connectors", "Intelligence", "Agents", "People", "General"], "the agents' context opens Settings");
-  assert.deepEqual(connections.ids.slice(0, 11), ["contesto", "discord", "telegram", "slack", "google-meet", "email", "connettori", "mcp", "app", "server", "claude"]);
+  assert.deepEqual(connections.groups, ["Channels", "Connectors", "Intelligence", "Agents", "People", "General"], "the agents' context lives in the Brain, not in Settings");
+  assert.deepEqual(connections.ids.slice(0, 10), ["discord", "telegram", "slack", "google-meet", "email", "connettori", "mcp", "app", "server", "claude"]);
   const firstKey = connections.ids.indexOf("chiavi-api");
   assert.ok(firstKey > connections.ids.indexOf("codex"));
   assert.equal(connections.ids.filter((id) => ["ollama", "orcarouter", "deepseek", "typesafe", "soniox"].includes(id)).length, 0);

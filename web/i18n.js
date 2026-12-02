@@ -1796,7 +1796,7 @@ export const EN = {
   "ultimo giro: {created} nuove, {updated} modificate{errors}": "last run: {created} new, {updated} changed{errors}",
   ", con errori": ", with errors",
   "il bibliotecario non è ancora passato": "the librarian has not run yet",
-  "Quello che sa l'azienda: clienti, progetti, persone, decisioni e procedure, con le fonti.": "What the company knows: clients, projects, people, decisions and procedures, with their sources.",
+  "Quello che sa il team: clienti, progetti, persone, decisioni e procedure, con le fonti.": "What the team knows: clients, projects, people, decisions and procedures, with their sources.",
   "Torna al brain": "Back to the brain",
   "Pagina archiviata": "Page archived",
   "Riassunto": "Summary",
