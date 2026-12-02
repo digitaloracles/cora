@@ -3112,7 +3112,7 @@ describe("panel auth", () => {
     }
   });
 
-  test("opens Agents with skeletons, global usage above the roster and individual usage below", async () => {
+  test("opens Agents with skeletons, global usage above the roster and individual usage on request", async () => {
     const first = app.store.createAgent({ name: "Memoria", model: "ollama/test-model", enabled: false, tools: false });
     const second = app.store.createAgent({ name: "Pannello", model: "ollama/test-model", enabled: false, tools: false });
     for (const [agent, tokens] of [[first, 150], [second, 250]]) {
@@ -3133,17 +3133,29 @@ describe("panel auth", () => {
       assert.ok(panel.app.querySelectorAll(".loading-skeleton").length, "startup reserves space before the state arrives");
       assert.equal(panel.app.querySelector(".sk-quotas"), null, "startup reserves only the selected usage view");
       await boot;
-      assert.deepEqual(panel.app.querySelectorAll("h2").map((node) => node.textContent), ["Global usage", "Quotas and balances", "The agents", "Usage by agent"]);
+      assert.deepEqual(panel.app.querySelectorAll("h2").map((node) => node.textContent), ["Global usage", "Quotas and balances", "Usage by agent", "The agents"]);
       assert.equal(paths.filter((path) => path === "/api/usage").length, 1, "both panels share one request");
       assert.ok(panel.app.querySelector(".agent-roster").querySelector(".panel-actions").querySelector("a"), "creation belongs in the roster header");
       assert.doesNotMatch(panel.app.querySelector(".page-head").textContent, /on air|Nuovo agente|New agent/);
       assert.ok(!paths.some((path) => path.includes("/rooms/")), "opening the app never opens the lounge");
-      assert.equal(panel.app.querySelectorAll(".loading-skeleton").length, 3, "one chart skeleton globally and one per agent");
+      assert.equal(panel.app.querySelectorAll(".loading-skeleton").filter((node) => node.className.includes("sk-heat")).length, 3, "one chart skeleton globally and one per agent");
       usageReady.resolve();
       await waitFor(() => panel.app.querySelectorAll(".heat-block").length === 3);
       assert.equal(panel.app.querySelectorAll(".loading-skeleton").length, 0);
       assert.deepEqual(panel.app.querySelectorAll(".heat-total").map((node) => node.textContent), ["400 tokens", "150 tokens", "250 tokens"]);
       assert.equal(panel.app.querySelectorAll(".heat-head")[1].querySelector("b").textContent, "Memoria", "agent names are never translated");
+      const byAgent = panel.app.querySelector(".agent-usage"), openers = () => panel.app.querySelectorAll(".agent-usage-toggle");
+      assert.equal(byAgent.hidden, true, "individual usage waits for the button");
+      assert.equal(openers().length, 2, "the button sits in both views of the top panel");
+      assert.deepEqual(openers().map((button) => [button.textContent, button.getAttribute("aria-expanded"), button.getAttribute("aria-controls")]), [["By agent", "false", "agent-usage"], ["By agent", "false", "agent-usage"]]);
+      openers()[0].click();
+      assert.equal(byAgent.hidden, false);
+      assert.deepEqual(openers().map((button) => [button.getAttribute("aria-expanded"), button.getAttribute("title")]), [["true", "Hide usage by agent"], ["true", "Hide usage by agent"]]);
+      await panel.run("renderAgents()");
+      assert.equal(panel.app.querySelector(".agent-usage").hidden, false, "a live redraw keeps it open");
+      openers()[1].click();
+      assert.equal(panel.app.querySelector(".agent-usage").hidden, true);
+      assert.equal(openers()[0].getAttribute("aria-expanded"), "false");
       await panel.navigate("#/salotto");
       await waitFor(() => panel.app.querySelector(".chat-input"));
       assert.ok(paths.includes("/api/rooms/web/messages"), "the dedicated lounge still opens its history");
