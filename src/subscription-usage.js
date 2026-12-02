@@ -139,6 +139,7 @@ export function parseSubscriptionBalances(provider, data) {
     const included = fields(fields(root).included), purchased = fields(fields(root).purchased);
     add("included", "USD", included.balance_usd); add("allowance", "USD", included.allowance_usd); add("purchased", "USD", purchased.balance_usd);
   }
+  if (provider === "martllm") add("total", "USD", root.balance_usd);
   return balances;
 }
 

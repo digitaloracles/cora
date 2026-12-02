@@ -182,7 +182,7 @@ const PROVIDER_HINTS = {
 };
 const PROVIDER_SHORT = { claude: "Claude", codex: "ChatGPT", grok: "Grok", muse: "Meta", gemini: "Gemini", kimi: "Kimi", qwen: "Qwen", mistral: "Mistral", pi: "Pi", ollama: "Ollama", orcarouter: "OrcaRouter", hermes: "Hermes", deepseek: "DeepSeek" };
 /** Each subscription's mark, so two accounts are told apart at a glance. */
-const SUBSCRIPTION_ICONS = { claude: "brand:claude", codex: "brand:openai", grok: "brand:grok", muse: "brand:meta", gemini: "brand:gemini", kimi: "brand:kimi", qwen: "brand:qwen", mistral: "brand:mistral", pi: "brand:pi", ollama: "brand:ollama", deepseek: "brand:deepseek" };
+const SUBSCRIPTION_ICONS = { claude: "brand:claude", codex: "brand:openai", grok: "brand:grok", muse: "brand:meta", gemini: "brand:gemini", kimi: "brand:kimi", qwen: "brand:qwen", mistral: "brand:mistral", pi: "brand:pi", ollama: "brand:ollama", deepseek: "brand:deepseek", martllm: "grid" };
 /** The account's name and the program that uses it, as Settings lists them. */
 const SUBSCRIPTION_NAMES = { claude: "Claude", codex: "ChatGPT / Codex", grok: "Grok / Grok Build", muse: "Meta / Muse Code", gemini: "Gemini / Antigravity", kimi: "Kimi / Kimi Code", qwen: "Qwen / Qwen Code", mistral: "Mistral / Mistral Vibe", pi: "Pi" };
 /** The services a Pi account signs in to itself, as the server names them. */
@@ -1474,8 +1474,11 @@ function runsOnAccount(model, provider) {
 }
 
 function quotaAgents(record) {
-  return S.data.agents.filter((agent) => runsOnAccount(agent.model || S.data.settings?.defaultModel, record.provider)
-    && (record.server || agent.subscriptionId === record.id || (record.resident && !agent.subscriptionId)));
+  return S.data.agents.filter((agent) => {
+    const model = agent.model || S.data.settings?.defaultModel;
+    if (record.server && record.provider === "martllm") return hermesBackendOf(model) === "martllm" && !agent.credentialId;
+    return runsOnAccount(model, record.provider) && (record.server || agent.subscriptionId === record.id || (record.resident && !agent.subscriptionId));
+  });
 }
 
 function quotaAccounts() {
@@ -1485,7 +1488,7 @@ function quotaAccounts() {
 }
 
 function quotaSignature(records) {
-  return JSON.stringify([S.data.currentUser?.id, records.map(({ id, provider, label, email }) => [id, provider, label, email]), S.data.agents.map(({ id, name, model, subscriptionId }) => [id, name, model, subscriptionId])]);
+  return JSON.stringify([S.data.currentUser?.id, records.map(({ id, provider, label, email }) => [id, provider, label, email]), S.data.agents.map(({ id, name, model, subscriptionId, credentialId }) => [id, name, model, subscriptionId, credentialId])]);
 }
 
 function subscriptionUsagePanel() {
@@ -1495,8 +1498,8 @@ function subscriptionUsagePanel() {
   const body = h("div", { class: "quota-accounts" });
   const tabs = h("div", { class: "quota-tabs", role: "tablist", "aria-label": "Abbonamenti" });
   const slots = new Map(), snapshots = new Map(), buttons = new Map();
-  const labels = { claude: "Claude", codex: "ChatGPT", gemini: "Gemini", grok: "Grok", muse: "Muse", kimi: "Kimi", qwen: "Qwen", mistral: "Mistral", pi: "Pi", ollama: "Ollama", deepseek: "DeepSeek" };
-  const names = { ...SUBSCRIPTION_NAMES, ollama: "Ollama Cloud", deepseek: "DeepSeek API" };
+  const labels = { claude: "Claude", codex: "ChatGPT", gemini: "Gemini", grok: "Grok", muse: "Muse", kimi: "Kimi", qwen: "Qwen", mistral: "Mistral", pi: "Pi", ollama: "Ollama", deepseek: "DeepSeek", martllm: "MartLLM" };
+  const names = { ...SUBSCRIPTION_NAMES, ollama: "Ollama Cloud", deepseek: "DeepSeek API", martllm: "MartLLM" };
   const date = (value) => Number.isFinite(Date.parse(value)) ? new Date(value).toLocaleString(LOCALE, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : "";
   const foot = (data) => [h("span", {}, data.fetchedAt ? tr("Lettura {date}", { date: date(data.fetchedAt) }) : tr("Nessuna lettura disponibile")),
     data.nextCheckAt ? h("span", {}, tr("Prossima verifica {date}", { date: date(data.nextCheckAt) })) : null].filter(Boolean);

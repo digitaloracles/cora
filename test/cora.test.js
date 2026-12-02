@@ -291,52 +291,82 @@ describe("subscription usage", () => {
     await f.app.subscriptions.usage.close();
   });
 
-  test("backend reads Ollama allowances and DeepSeek balances once, while server finances stay owner-only", async (t) => {
+  test("backend reads Ollama allowances and DeepSeek and MartLLM balances once, while server finances stay owner-only", async (t) => {
     const calls = [];
     const server = http.createServer((req, res) => {
       calls.push({ path: req.url, authorization: req.headers.authorization });
       res.setHeader("Content-Type", "application/json");
       if (req.url === "/user/balance") return res.end(JSON.stringify({ is_available: true, balance_infos: [{ currency: "USD", total_balance: "12.50", granted_balance: "2.50", topped_up_balance: "10.00" }] }));
       if (req.url === "/api/balance") return res.end(JSON.stringify({ included: { balance_usd: 3, allowance_usd: 100, period: { until: reset } }, purchased: { balance_usd: 25 } }));
+      if (req.url === "/v1/balance") return res.end(JSON.stringify({ object: "balance", balance_usd: 19.5 }));
       res.end(JSON.stringify({ data: [] }));
     });
     await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
     t.after(() => new Promise((resolve) => server.close(resolve)));
     const endpoint = `http://127.0.0.1:${server.address().port}`;
-    const f = await knowledgeWorld({ subscriptionUsageIntervalMs: 0, ollamaKey: "synthetic-ollama-key", deepseekKey: "synthetic-deepseek-key", deepseekApi: endpoint, ollamaBalanceApi: endpoint + "/api/balance" });
+    const f = await knowledgeWorld({ subscriptionUsageIntervalMs: 0, ollamaKey: "synthetic-ollama-key", deepseekKey: "synthetic-deepseek-key", deepseekApi: endpoint, ollamaBalanceApi: endpoint + "/api/balance",
+      martllmKey: "synthetic-martllm-key", hermesEnds: { martllm: { authUrl: endpoint + "/v1/balance" } } });
     t.after(f.close);
     const owner = (await f.request(f.admin, "/api/state")).data.currentUser.id;
-    for (const provider of ["ollama", "deepseek"]) {
-      f.app.store.createAgent({ name: provider, model: `${provider}/test`, brainOwnerId: owner, enabled: false, tools: false });
+    const martllmModel = "hermes/martllm/vendor/model";
+    const shared = f.app.store.createAgent({ name: "Space MartLLM", model: martllmModel, brainOwnerId: owner, enabled: false, tools: false });
+    const personal = f.app.llm.credentials.create({ provider: "martllm", secret: "synthetic-personal-key", label: "Personal", connectedBy: { id: owner } });
+    f.app.store.createAgent({ name: "Personal MartLLM", model: martllmModel, credentialId: personal.id, brainOwnerId: owner, enabled: false, tools: false });
+    for (const provider of ["ollama", "deepseek", "martllm"]) {
+      if (provider !== "martllm") f.app.store.createAgent({ name: provider, model: `${provider}/test`, brainOwnerId: owner, enabled: false, tools: false });
       assert.equal((await f.request(f.alice, `/api/providers/${provider}/usage`)).status, 404);
       assert.equal((await f.request(f.admin, `/api/providers/${provider}/usage`)).status, 200);
     }
     assert.equal(calls.length, 0, "cache-only endpoints never call the upstream");
     assert.deepEqual((await f.request(f.alice, "/api/state")).data.providerUsage, []);
     await f.app.subscriptions.usage.refreshAll();
-    assert.equal(calls.length, 2);
+    assert.equal(calls.length, 3);
     const ollama = (await f.request(f.admin, "/api/providers/ollama/usage")).data;
     assert.equal(ollama.state, "ready"); assert.equal(ollama.windows[0].usedPercent, 97);
     assert.deepEqual(ollama.balances.map((item) => item.amount), ["3", "100", "25"]);
     const deepseek = (await f.request(f.admin, "/api/providers/deepseek/usage")).data;
     assert.equal(deepseek.state, "ready"); assert.deepEqual(deepseek.balances.map((item) => item.amount), ["12.50", "2.50", "10.00"]);
     assert.deepEqual(deepseek.windows, [], "API balances must not become invented percentages");
-    for (let i = 0; i < 10; i++) await f.request(f.admin, "/api/providers/deepseek/usage");
-    assert.equal(calls.length, 2);
+    const balance = [{ kind: "total", currency: "USD", amount: "19.5" }];
+    const martllm = (await f.request(f.admin, "/api/providers/martllm/usage")).data;
+    assert.equal(martllm.state, "ready"); assert.deepEqual(martllm.balances, balance); assert.deepEqual(martllm.windows, []);
+    assert.deepEqual(calls.find((call) => call.path === "/v1/balance"), { path: "/v1/balance", authorization: "Bearer synthetic-martllm-key" });
+    for (let i = 0; i < 10; i++) await f.request(f.admin, "/api/providers/martllm/usage");
+    assert.equal(calls.length, 3);
     const state = (await f.request(f.admin, "/api/state")).data;
-    assert.equal(state.providerUsage.length, 2);
-    assert.doesNotMatch(JSON.stringify(state), /synthetic-ollama-key|synthetic-deepseek-key|usageIdentity/);
+    assert.equal(state.providerUsage.length, 3);
+    assert.deepEqual(state.providerUsage.find((item) => item.provider === "martllm").usage.balances, balance);
+    assert.doesNotMatch(JSON.stringify(state), /synthetic-(ollama|deepseek|martllm)-key|usageIdentity/);
+    const snapshot = async (actor) => {
+      const pair = await f.request(actor, "/api/app/pairings", { method: "POST", body: {} });
+      assert.equal(pair.status, 201);
+      const exchange = await f.request(actor, "/app/v1/session", { method: "POST",
+        body: { code: new URL(pair.data.link).searchParams.get("code"), name: "Quota app", platform: "iOS" } });
+      assert.equal(exchange.status, 201);
+      const result = await f.request({ headers: { Authorization: `Bearer ${exchange.data.token}` } }, "/app/v1/snapshot");
+      assert.equal(result.status, 200);
+      return result.data;
+    };
+    const native = (await snapshot(f.admin)).accounts.find((item) => item.provider === "martllm");
+    assert.deepEqual(native.usage.balances, balance);
+    assert.deepEqual(native.agentIds, [shared.id]);
+    assert.ok(!(await snapshot(f.alice)).accounts.some((item) => item.provider === "martllm"));
+    f.app.llm.martllmKey = "synthetic-martllm-replacement";
+    assert.deepEqual((await f.request(f.admin, "/api/providers/martllm/usage")).data.balances, [], "a rotated MartLLM key cannot show the old balance");
+    f.app.llm.martllmKey = "";
+    assert.equal((await f.request(f.admin, "/api/providers/martllm/usage")).status, 404);
     f.app.llm.deepseek.key = "synthetic-replacement-key";
     assert.deepEqual((await f.request(f.admin, "/api/providers/deepseek/usage")).data.balances, [], "new credentials cannot expose the previous account's balance");
   });
 
-  test("Agents includes Ollama residual percentage and DeepSeek balances in one selected account", async (t) => {
+  test("Agents includes Ollama residual percentages and DeepSeek and MartLLM balances", async (t) => {
     const f = await subscriptionApp(t);
     f.app.llm.ollamaKey = "synthetic-ollama-key"; f.app.llm.deepseek.key = "synthetic-deepseek-key";
+    f.app.llm.martllmKey = "synthetic-martllm-key";
     for (const provider of ["ollama", "deepseek"]) f.app.store.createAgent({ name: provider, model: `${provider}/test`, enabled: false, tools: false });
     f.app.subscriptions.usage.read = async (record) => record.provider === "ollama"
       ? { included: { balance_usd: 3, allowance_usd: 100, period: { until: reset } }, purchased: { balance_usd: 25 } }
-      : { balance_infos: [{ currency: "CNY", total_balance: "110.00", granted_balance: "10.00", topped_up_balance: "100.00" }] };
+      : record.provider === "martllm" ? { balance_usd: 0 } : { balance_infos: [{ currency: "CNY", total_balance: "110.00", granted_balance: "10.00", topped_up_balance: "100.00" }] };
     await f.app.subscriptions.usage.refreshAll();
     const panel = panelHarness({ hash: "#/agenti", fetch: async (path, options = {}) => {
       const response = await f.request(path, { method: options.method || "GET", body: options.body ? JSON.parse(options.body) : undefined });
@@ -344,12 +374,17 @@ describe("subscription usage", () => {
     } });
     await panel.run("boot()");
     const quota = panel.app.querySelector(".subscription-usage"), slots = quota.querySelectorAll("article"), tabs = quota.querySelector(".quota-tabs").querySelectorAll("button");
-    assert.equal(tabs.length, 2); assert.equal(slots.filter((slot) => !slot.hidden).length, 1);
+    assert.equal(tabs.length, 3); assert.equal(slots.filter((slot) => !slot.hidden).length, 1);
     assert.match(slots[0].textContent, /3%disponibile/);
     tabs[1].click();
     assert.equal(slots[1].hidden, false); assert.equal(slots[0].hidden, true);
     assert.equal(slots[1].querySelectorAll("progress").length, 0);
     assert.match(slots[1].textContent, /Saldo disponibile/); assert.match(slots[1].textContent, /110,00.*CNY/);
+    tabs[2].click();
+    assert.equal(slots[2].hidden, false);
+    assert.equal(slots[2].querySelectorAll("progress").length, 0);
+    assert.match(slots[2].textContent, /MartLLM/);
+    assert.match(slots[2].textContent, /Saldo disponibile0,00.*USD/);
   });
 
   test("Agents shows remaining allowance in compact tabs without reloading on live updates", async (t) => {

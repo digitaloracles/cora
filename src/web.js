@@ -567,8 +567,12 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
     return privateOwner(entry) === viewer?.id || (!privateOwner(entry) && !entry.text && !entry.item && !entry.trace && !entry.agentId && !entry.id);
   };
   const quotaAgentsFor = (viewer) => knowledge?.agentsFor(viewer) || store.agents();
-  const usesQuotaAccount = (agent, record) => runsOnAccount(agent.model || store.settings.defaultModel, record.provider)
-    && (record.server || agent.subscriptionId === record.id || (record.resident && store.settings.useResidentSubscriptions && !agent.subscriptionId));
+  const usesQuotaAccount = (agent, record) => {
+    const model = agent.model || store.settings.defaultModel;
+    if (record.server && record.provider === "martllm") return modelKeyBackend(model) === "martllm" && !agent.credentialId;
+    return runsOnAccount(model, record.provider)
+      && (record.server || agent.subscriptionId === record.id || (record.resident && store.settings.useResidentSubscriptions && !agent.subscriptionId));
+  };
   const canReadQuota = (record, viewer) => Boolean(record && (!knowledge?.ownerMemory || (record.connectedBy?.id && record.connectedBy.id === viewer?.id)
     || (record.server && viewer?.role === "owner") || quotaAgentsFor(viewer).some((agent) => usesQuotaAccount(agent, record)
     && (record.server || (record.connectedBy?.id && knowledge.proprietorIds(agent).includes(record.connectedBy.id))))));
@@ -1658,7 +1662,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       if (action === "cancel" && method === "POST") return send(res, 200, await subscriptions.cancel(id));
       if (action === "check" && method === "POST") return send(res, 200, await subscriptions.check(id));
     }
-    const providerUsageMatch = /^\/api\/providers\/(ollama|deepseek)\/usage$/.exec(path);
+    const providerUsageMatch = /^\/api\/providers\/(ollama|deepseek|martllm)\/usage$/.exec(path);
     if (providerUsageMatch && method === "GET") {
       if (user.role !== "owner" || !canReadQuota(subscriptions.usage.record(`provider_${providerUsageMatch[1]}`), user)) throw new HttpError(404, "collegamento non trovato");
       return send(res, 200, subscriptions.usage.get(`provider_${providerUsageMatch[1]}`));
@@ -1708,7 +1712,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       else if (provider === "martllm") llm.martllmKey = key;
       else if (provider === "mistral") llm.mistralKey = key;
       else llm.routers.orcarouter.key = key;
-      if (["ollama", "deepseek"].includes(provider)) subscriptions.usage.invalidate(`provider_${provider}`);
+      if (["ollama", "deepseek", "martllm"].includes(provider)) subscriptions.usage.invalidate(`provider_${provider}`);
       llm.cache = { at: 0, models: [] };
       return send(res, 200, { provider, configured: true, keyHint: keyHint(key) });
     }

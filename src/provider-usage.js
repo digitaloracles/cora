@@ -6,13 +6,17 @@ export function providerUsageRecords(llm) {
     usageIdentity: createHash("sha256").update(identity).digest("hex") });
   if (llm.ollamaKey || llm.cloudAccount?.signedIn) add("ollama", "Ollama Cloud", llm.ollamaKey || `${llm.ollamaUrl}:${llm.cloudAccount.name || ""}`);
   if (llm.deepseek?.key) add("deepseek", "DeepSeek API", llm.deepseek.key);
+  if (llm.martllmKey) add("martllm", "MartLLM", llm.martllmKey);
   return records;
 }
 
 export async function providerUsageData(record, { llm, config }, signal) {
-  const key = record.provider === "deepseek" ? llm.deepseek.key : llm.ollamaKey;
-  const url = record.provider === "deepseek" ? `${config.deepseekApi || "https://api.deepseek.com"}/user/balance`
-    : config.ollamaBalanceApi || (key ? "https://ollama.com/api/balance" : `${llm.ollamaUrl}/api/balance`);
+  const endpoints = {
+    deepseek: { key: llm.deepseek.key, url: `${config.deepseekApi || "https://api.deepseek.com"}/user/balance` },
+    martllm: { key: llm.martllmKey, url: llm.hermesEnds.martllm.authUrl },
+    ollama: { key: llm.ollamaKey, url: config.ollamaBalanceApi || (llm.ollamaKey ? "https://ollama.com/api/balance" : `${llm.ollamaUrl}/api/balance`) },
+  };
+  const { key, url } = endpoints[record.provider];
   const response = await fetch(url, { headers: { Accept: "application/json", ...(key ? { Authorization: `Bearer ${key}` } : {}) }, redirect: "error",
     signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(12000)]) : AbortSignal.timeout(12000) });
   const error = (code, retryAfterMs = 0) => Object.assign(new Error("Provider usage unavailable"), { code, retryAfterMs, httpStatus: response.status });
