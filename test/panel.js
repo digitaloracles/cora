@@ -62,6 +62,7 @@ class Element {
   get isConnected() { return this.tagName === "document" || Boolean(this.parent?.isConnected); }
   setAttribute(key, value) { this.attributes[key] = String(value); }
   getAttribute(key) { return this.attributes[key] ?? null; }
+  removeAttribute(key) { delete this.attributes[key]; }
   addEventListener(type, handler) { (this.listeners[type] ||= []).push(handler); }
   removeEventListener(type, handler) { this.listeners[type] = (this.listeners[type] || []).filter((each) => each !== handler); }
   /** What a real click does to the panel, so a test can follow a choice through. */
