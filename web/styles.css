@@ -3664,6 +3664,10 @@ img.ico.brand-logo { object-fit: contain; stroke: none; -webkit-user-drag: none;
 .fn-fact code { color: var(--text-soft); font: 400 12.5px/1.5 var(--mono); }
 .fn-pre { margin-top: 12px; }
 .fn-pre pre { max-height: 360px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.fn-reach { align-items: center; }
+.fn-reach > .ico { flex: none; width: 16px; height: 16px; color: var(--muted); }
+.fn-reach-name { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.fn-reach > .tag { flex: none; }
 .fn-request .fn-status { display: grid; place-items: center; min-width: 42px; height: 26px; flex: none; padding: 0 6px; border-radius: var(--r-sm); background: var(--panel-2); color: var(--ok-text); font: 600 12px/1 var(--mono); }
 .fn-request.warn .fn-status { background: var(--amber-wash); color: var(--accent-strong); }
 .fn-request.bad .fn-status { background: var(--err-soft); color: var(--err-text); }

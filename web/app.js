@@ -10486,7 +10486,16 @@ function artifactLog(data) {
 function artifactFunction(data) {
   const { folder } = data;
   const slot = h("div", { class: "stack" }, panel({}, skeleton("rows", 3)));
-  const STATES = { running: ["In esecuzione", "on"], stopped: ["Ferma: parte alla prossima richiesta", "none"], stale: ["Gira su una versione precedente: riavviala", "warn"], error: ["Errore", "err"] };
+  const STATES = {
+    running: ["In esecuzione", "on"], frozen: ["In pausa: si riattiva alla prossima richiesta", "none"], starting: ["In avvio", "warn"],
+    switching: ["Risponde la versione precedente mentre parte la nuova", "warn"], held: ["La nuova versione non parte: risponde ancora la precedente", "err"],
+    stale: ["Gira su una versione precedente: riavviala", "warn"], stopped: ["Ferma: riavviala", "none"], error: ["Errore", "err"],
+  };
+  const stateOf = (status) => (status.state === "running" && status.frozen ? "frozen" : status.state === "stale" ? (status.starting ? "switching" : status.error ? "held" : "stale") : status.state);
+  const REASONS = {
+    missing: "Non esiste", closed: "Cifrata o di un agente sigillato: le funzioni non la vedono", author: "{name} non può leggerla",
+    "author-write": "Solo lettura: {name} non può caricarci", review: "Solo lettura: ogni caricamento aspetta una revisione",
+  };
   const when = (at) => fmtTime(new Date(at).toISOString(), true);
   const block = (label, text) => h("div", { class: "md fn-pre" }, h("div", { class: "md-pre" }, h("div", { class: "md-pre-head" }, h("span", {}, label)), h("pre", {}, h("code", {}, raw(text)))));
   async function load() {
@@ -10512,10 +10521,10 @@ function artifactFunction(data) {
   }
   function draw(status) {
     if (!status.enabled) { slot.replaceChildren(empty("code", "La versione in onda non ha un function.json: questa cartella è un sito statico.")); return; }
-    const [label, led] = STATES[status.state] || STATES.stopped;
+    const [label, led] = STATES[stateOf(status)] || STATES.stopped;
     const restart = btn("Riavvia", { icon: "refresh", cls: "sm", onclick: async () => {
       restart.disabled = true;
-      try { draw(await api(`/api/artifacts/folders/${folder.id}/function/restart`, { method: "POST" })); toast(tr("Funzione fermata: riparte alla prossima richiesta")); }
+      try { draw(await api(`/api/artifacts/folders/${folder.id}/function/restart`, { method: "POST" })); toast(tr("Funzione riavviata")); }
       catch (error) { toast(error.message, true); restart.disabled = false; }
     } });
     const refresh = btn("Ricarica", { icon: "refresh", cls: "ghost sm", onclick: load });
@@ -10523,7 +10532,7 @@ function artifactFunction(data) {
     const limits = status.limits || {};
     const facts = spec ? h("dl", { class: "fn-facts" }, [
       ["Immagine Docker", spec.image], ["Comando", Array.isArray(spec.command) ? JSON.stringify(spec.command) : spec.command],
-      ["Limiti fissati da Cora", `${limits.memory} MB · ${limits.cpus} CPU · ${limits.timeout} s`],
+      ["Limiti fissati da Cora", `${limits.memory} MB · ${limits.cpus} CPU · ${limits.timeout} s`], ["Rotte", (status.routes || []).join(" ")],
     ].map(([key, value]) => h("div", { class: "fn-fact" }, h("dt", {}, tr(key)), h("dd", {}, h("code", {}, raw(value)))))) : null;
     const missing = status.missingSecrets?.length ? h("p", { class: "notice warn" }, icon("alert"), h("span", {}, raw(tr("Mancano nella cassaforte: {names}", { names: status.missingSecrets.join(", ") })))) : null;
     const requests = status.requests.length ? h("ol", { class: "log-list" }, status.requests.map((entry) => h("li", { class: `log-row fn-request${entry.status >= 500 || !entry.status ? " bad" : entry.status >= 400 ? " warn" : ""}` },
@@ -10531,16 +10540,23 @@ function artifactFunction(data) {
       h("span", { class: "grow log-text" }, h("span", {}, h("b", { class: "fn-method" }, raw(entry.method)), " ", h("code", { class: "log-path" }, raw(entry.path))),
         h("small", {}, raw([`${entry.ms} ms`, entry.who, entry.error].filter(Boolean).join(" · ")))),
       h("time", { class: "log-time" }, raw(when(entry.at)))))) : empty("clock", "Ancora nessuna richiesta: le vedi qui appena qualcuno chiama la funzione.");
+    const reach = h("ol", { class: "log-list" }, (status.artifacts || []).map((item) => h("li", { class: "log-row fn-reach" },
+      icon(item.write ? "edit" : item.read ? "eye" : "lock"),
+      h("span", { class: "grow log-text" }, h("span", { class: "fn-reach-name" }, h("code", { class: "log-path" }, raw(item.path)), item.self ? tag(tr("questa cartella")) : null),
+        item.reason ? h("small", {}, raw(tr(REASONS[item.reason] || item.why, { name: status.author || tr("chi l'ha caricata") }))) : null),
+      tag(tr(item.write ? "Legge e scrive" : item.read ? "Legge" : "Nessun accesso"), item.write ? "ok" : item.read ? "" : "err"))));
     slot.replaceChildren(
-      panel({ icon: "code", title: "Funzione", hint: "Il programma di questa cartella risponde alle richieste sotto /api/ sui link della cartella, solo sulla versione in onda. Immagine e comando li sceglie function.json, il resto lo fissa Cora. Parte alla prima richiesta e si ferma dopo 10 minuti senza traffico.", actions: [refresh, restart] },
+      panel({ icon: "code", title: "Funzione", hint: "Il programma di questa cartella risponde alle richieste sotto /api/ sui link della cartella, solo sulla versione in onda. Immagine e comando li sceglie function.json, il resto lo fissa Cora. È in onda da quando la versione è pubblicata: una versione nuova parte accanto alla precedente e prende le richieste quando risponde. Dopo 5 minuti senza richieste va in pausa e si riattiva alla richiesta successiva.", actions: [refresh, restart] },
         h("div", { class: "fn-state" }, h("i", { class: `led ${led}`, "aria-hidden": "true" }), h("b", {}, tr(label)),
           status.version ? h("code", {}, raw(status.version.slice(3, 10))) : null,
-          status.startedAt ? h("small", {}, raw(tr("partita {time}", { time: when(status.startedAt) }))) : null),
+          status.startedAt ? h("small", {}, raw(tr("partita {time}", { time: when(status.startedAt) }))) : null,
+          status.lastUsed ? h("small", {}, raw(tr("ultima richiesta {time}", { time: when(status.lastUsed) }))) : null),
         status.error ? block(tr("Errore"), status.error) : null,
         facts),
       panel({ icon: "key", title: "Segreti", hint: "Arrivano al programma come variabili d'ambiente con lo stesso nome, e il loro valore non compare mai in quello che Cora mostra. Li collega solo il proprietario della cartella, mai un commit." },
         missing,
         data.canManage ? secretsEditor(status) : status.secrets.length ? h("div", { class: "row wrap" }, status.secrets.map((name) => tag(name))) : h("small", {}, tr("Nessun segreto collegato."))),
+      panel({ icon: "folder", title: "Artefatti", hint: tr("Le cartelle che il programma legge e scrive con $CORA_API, senza token. Le sceglie function.json: una cartella, un livello con /* o tutte con *. La funzione ha i permessi di {name}, che ha caricato il codice, e scrive solo dove la cartella si pubblica subito: ogni scrittura è una versione pubblicata, firmata dalla funzione.", { name: status.author || tr("chi l'ha caricata") }) }, reach),
       panel({ icon: "clock", title: "Richieste", hint: "Le ultime cento, dalla più recente: chi chiama è l'indirizzo di un link per persone, il tipo di link o l'agente." }, requests),
       panel({ icon: "terminal", title: "Output", hint: tr("Quello che il programma ha scritto, anche nei giri precedenti. Le copie di /data prima di ogni versione nuova: {count}.", { count: status.backups.length }) },
         block("output", status.output || tr("Niente per ora."))));
