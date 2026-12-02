@@ -12,7 +12,7 @@
   },
   "scripts": {
     "start": "node --disable-warning=ExperimentalWarning src/main.js",
-    "test": "node --disable-warning=ExperimentalWarning --test test/*.test.js",
+    "test": "node scripts/test-affected.mjs",
     "test:affected": "node scripts/test-affected.mjs"
   },
   "repository": {

@@ -1,8 +1,9 @@
 #!/usr/bin/env node
 // Runs only the tests that cover the files changed against a base ref (default origin/main).
-// Usage: node scripts/test-affected.mjs [--base <ref>] [--full] [--dry-run]
+// It never runs the whole suite (owner's rule, 2/12/2026): when it cannot tell which tests cover a change it stops and says why.
+// Usage: node scripts/test-affected.mjs [--base <ref>] [--dry-run]
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, readdirSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 
 const args = process.argv.slice(2);
 const flag = (name) => args.includes(name);
@@ -13,8 +14,13 @@ const option = (name, fallback) => {
 const base = option("--base", "origin/main");
 const dryRun = flag("--dry-run");
 
-// Shared core: every test path goes through these files, so a change here runs the whole suite.
-const FULL = [
+if (flag("--full")) {
+  console.log("--full is gone: the whole suite is never run (owner's rule, 2/12/2026). Pick the test files that cover your change.");
+  process.exit(2);
+}
+
+// Shared core: every test path goes through these files, so a change here names no tests by itself; the ones that cover the changed functions are picked by hand.
+const CORE = [
   /^package(-lock)?\.json$/,
   /^src\/(main|store|orchestrator|brain|tools|mcp-server|bridge|cli|llm|config|thread-state|rooms|channels|harnesses)\.m?js$/,
   /^test\/(helpers|panel)\.js$/,
@@ -82,13 +88,51 @@ const changed = [...new Set([
   ...git("ls-files", "--others", "--exclude-standard"),
 ])];
 
-const full = flag("--full") ? ["--full"] : changed.filter((f) => FULL.some((r) => r.test(f)));
+const CORA = "test/cora.test.js";
+// The top-level groups of test/cora.test.js whose lines changed against the merge base (working tree included), and the changed lines outside every group.
+const coraChanges = () => {
+  const diff = execFileSync("git", ["diff", "-U0", "--no-color", git("merge-base", base, "HEAD")[0], "--", CORA], { encoding: "utf8" });
+  const lines = readFileSync(CORA, "utf8").split("\n");
+  const touched = new Set();
+  for (const [, start, count] of diff.matchAll(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,(\d+))? @@/gm)) {
+    const from = Number(start), n = count === undefined ? 1 : Number(count);
+    if (n === 0) [from, from + 1].forEach((l) => touched.add(Math.max(l, 1)));
+    else for (let l = from; l < from + n; l++) touched.add(l);
+  }
+  const groups = [];
+  lines.forEach((text, i) => {
+    const open = text.match(/^(?:test|describe)\((["'`])((?:\\.|(?!\1)[^\\])*)\1/);
+    if (!open) return;
+    let end = i + 1;
+    while (end < lines.length && !lines[end].startsWith("}")) end++;
+    groups.push({ name: open[2].replace(/\\(.)/g, "$1"), start: i + 1, end: end + 1 });
+  });
+  const names = new Set();
+  const outside = [];
+  for (const l of [...touched].sort((a, b) => a - b)) {
+    if (l > lines.length || !lines[l - 1].trim()) continue;
+    const group = groups.find((g) => l >= g.start && l <= g.end);
+    if (group) names.add(group.name);
+    else outside.push(l);
+  }
+  return { names: [...names], outside };
+};
+
+const core = changed.filter((f) => CORE.some((r) => r.test(f)));
 const files = new Set(["units"]);
 const cora = new Set();
 const areas = new Set();
 const unknown = [];
+let coraOutside = [];
 for (const f of changed) {
-  if (FULL.some((r) => r.test(f)) || NONE.some((r) => r.test(f))) continue;
+  if (CORE.some((r) => r.test(f)) || NONE.some((r) => r.test(f))) continue;
+  if (f === CORA) {
+    if (!existsSync(CORA)) continue;
+    const { names, outside } = coraChanges();
+    names.forEach((x) => cora.add(x));
+    coraOutside = outside;
+    continue;
+  }
   const test = f.match(/^test\/([a-z0-9-]+)\.test\.js$/);
   if (test) { files.add(test[1]); continue; }
   const hits = AREAS.filter((a) => a.paths.some((r) => r.test(f)));
@@ -102,23 +146,28 @@ const run = (extra, list) => {
   if (dryRun) return 0;
   return spawnSync(process.execPath, [...nodeArgs, ...extra, ...list], { stdio: "inherit" }).status ?? 1;
 };
+const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const list = [...files].map((f) => `test/${f}.test.js`).filter((f) => existsSync(f) && f !== CORA);
 
 console.log(`changed against ${base}: ${changed.length} file(s)`);
-if (full.length || unknown.length) {
-  const why = full.length ? `shared core changed (${full.join(", ")})` : `no test mapping for ${unknown.join(", ")}`;
-  console.log(`FULL SUITE: ${why}`);
-  const all = readdirSync("test").filter((f) => f.endsWith(".test.js")).map((f) => `test/${f}`);
-  process.exit(run([], all));
+const why = [
+  core.length && `shared core changed (${core.join(", ")})`,
+  unknown.length && `no test mapping for ${unknown.join(", ")}`,
+  coraOutside.length && `${CORA} changed outside its groups (lines ${coraOutside.join(", ")})`,
+].filter(Boolean);
+if (why.length) {
+  console.log(`Not running the whole suite (owner's rule, 2/12/2026): ${why.join("; ")}.`);
+  console.log("Run the tests that cover the changed functions yourself, for example:");
+  console.log(`  node ${nodeArgs.join(" ")} ${list.join(" ") || "test/<area>.test.js"}`);
+  console.log(`  node ${nodeArgs.join(" ")} --test-name-pattern="^(${cora.size ? [...cora].map(escape).join("|") : "<group name>"})" ${CORA}`);
+  process.exit(2);
 }
-if (!areas.size && files.size === 1) {
+if (!areas.size && files.size === 1 && !cora.size) {
   console.log("Only docs/deploy files changed: running the fast unit tests.");
 }
 console.log(`areas: ${[...areas].join(", ") || "none"}`);
-const list = [...files].map((f) => `test/${f}.test.js`).filter((f) => existsSync(f) && (f !== "test/cora.test.js" || !cora.size));
 let status = run([], list);
-if (cora.size && !files.has("cora")) {
-  const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const pattern = `^(${[...cora].map(escape).join("|")})`;
-  status = run([`--test-name-pattern=${pattern}`], ["test/cora.test.js"]) || status;
+if (cora.size) {
+  status = run([`--test-name-pattern=^(${[...cora].map(escape).join("|")})`], [CORA]) || status;
 }
 process.exit(status);

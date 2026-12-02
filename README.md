@@ -307,6 +307,8 @@ Secrets in hush: `CORA_CLOUD_SEED` (sessions and the signing key), `CORA_CLOUD_G
 npm test
 ```
 
+`npm test` runs only the tests that cover your changes against `origin/main` (`scripts/test-affected.mjs`); it never runs every test file. When a shared core file changed it stops with exit 2 and lists what it found: run the test files that cover the change yourself with `node --test`.
+
 The integration tests run the whole service against stand-ins for Discord (REST + Gateway WebSocket), Telegram (Bot API), Slack (Web API + Socket Mode), Ollama, the `claude` / `codex` CLIs (driving the real MCP server), `docker`, and a Web Push service that decrypts what it receives. `test/cloud.test.js` runs usecora.space against stand-ins for Google, GitHub and a space.
 
 ## License
