@@ -3276,9 +3276,11 @@ function modelChain(source, {
       if (key === "hermes") return hermesPlaceOf(id);
       if (key === "pi") return piPlaceOf(id);
       if (String(id).startsWith("orcarouter/")) return "orcarouter";
-      // A local model Ollama does not list right now (it is off, or not installed) still belongs to this machine.
       const known = (S.data.models || []).find((model) => model.id === id);
-      return known ? (known.local ? "local" : "ollama") : /(^|[:-])cloud$/i.test(id) ? "ollama" : "local";
+      if (known) return known.local ? "local" : "ollama";
+      // With this machine's Ollama off or missing nothing local is listed: a model it does not list stays here, where it can be started.
+      const silent = S.data.providers?.ollamaLocal && !(S.data.models || []).some((model) => model.provider === "ollama" && model.local);
+      return silent && !/(^|[:-])cloud$/i.test(id) ? "local" : "ollama";
     };
     const places = placeBook ? Object.keys(placeBook).filter((each) => {
       if (each === "kimi") return Boolean(S.data.providers?.kimi);

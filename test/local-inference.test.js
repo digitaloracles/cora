@@ -230,11 +230,21 @@ test("on Ollama Cloud, a machine nobody paired says so and offers to pair it", a
   assert.equal(body().querySelector(".card-strip"), null, "the cloud place has no machine to show");
 });
 
-test("a link keeps its place: a local model Ollama does not list right now stays on this machine, a router's model on the router", async () => {
-  const cases = [["ollama/qwen3.5:9b", "local"], ["ollama/assente:8b", "local"], ["ollama/gpt-oss:120b-cloud", "ollama"], ["ollama/nuovo:cloud", "ollama"], ["orcarouter/deepseek/deepseek-v4.1-flash", "orcarouter"]];
-  for (const [model, place] of cases) {
-    const { select } = brain({ agent: { id: "ag_1", model } });
-    assert.equal(select("Dove gira il modello principale").selectedOptions[0].value, place, model);
+test("a link keeps its place: with Ollama off a local model stays on this machine, where it can be started; a name a running Ollama does not list is in the cloud, a router's model on the router", async () => {
+  const off = { machine: hardware({ hosts: [host({ reachable: false, version: "", models: [], loaded: [] })], setup: { ...SETUP, running: false } }),
+    data: { models: DATA.models.filter((model) => !(model.provider === "ollama" && model.local)) } };
+  const cases = [
+    [{}, "ollama/qwen3.5:9b", "local"],
+    [{}, "ollama/deepseek-v4.1-flash", "ollama"],
+    [{}, "ollama/gpt-oss:120b-cloud", "ollama"],
+    [{}, "orcarouter/deepseek/deepseek-v4.1-flash", "orcarouter"],
+    [off, "ollama/qwen3.5:9b", "local"],
+    [off, "ollama/assente:8b", "local"],
+    [off, "ollama/nuovo:cloud", "ollama"],
+  ];
+  for (const [world, model, place] of cases) {
+    const { select } = brain({ ...world, agent: { id: "ag_1", model } });
+    assert.equal(select("Dove gira il modello principale").selectedOptions[0].value, place, `${model}${world.data ? ", Ollama off" : ""}`);
   }
 });
 
