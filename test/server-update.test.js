@@ -3,7 +3,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { test } from "node:test";
 import { newerVersion, readJsonFile, readVersion, updatePaths, writeJsonFile } from "../src/server-update-state.js";
@@ -162,20 +162,75 @@ test("the release source skips drafts and prereleases, pins the tag commit and c
   await assert.rejects(source.download({ ...release, digest: "sha256:" + "0".repeat(64) }, join(f.home, "rejected")), /checksum mismatch/);
 });
 
-test("the updater leaves an active turn running and keeps the owner request queued", async (t) => {
+test("an owner install restarts with a running turn and keeps its checkpoint", async (t) => {
   const f = fixture(t);
   await f.tick();
   f.panel.request("install", releaseTwo);
   const db = new DatabaseSync(f.dbPath);
   db.exec("INSERT INTO traces VALUES ('running')");
-  await f.tick();
-  assert.equal(f.panel.view().pending, "install");
+  db.close();
+  await f.tick(nightly, {
+    service: async (action) => {
+      f.actions.push(action);
+      const tx = readJsonFile(f.paths.transaction);
+      const running = new ServerUpdates({ root: f.root, home: f.home });
+      assert.equal(running.manualRestart(), true);
+      assert.equal(tx.phase, action === "stop" ? "stopping" : "testing");
+      if (action === "start") {
+        const saved = new DatabaseSync(tx.snapshot, { readOnly: true });
+        try { assert.equal(saved.prepare("SELECT status FROM traces").get().status, "running"); }
+        finally { saved.close(); }
+      }
+    },
+  });
+  assert.deepEqual(f.actions, ["stop", "start"]);
+  assert.equal(readJsonFile(f.paths.status).result.outcome, "installed");
+  assert.equal(new ServerUpdates({ root: f.root, home: f.home }).manualRestart(), false);
+});
+
+test("automatic updates wait if a turn is active now or starts while the release is prepared", async (t) => {
+  const f = fixture(t);
+  f.panel.setMode("automatic");
+  const db = new DatabaseSync(f.dbPath);
+  t.after(() => db.close());
+  db.exec("INSERT INTO traces VALUES ('running')");
+  const withActiveTurnDuringPreparation = async (command, args, options) => {
+    if (command === "npm") db.exec("UPDATE traces SET status = 'running'");
+    return { stdout: execFileSync(command, args, options) };
+  };
+  await f.tick(nightly, { run: () => assert.fail("automatic preparation while a turn is active") });
   assert.deepEqual(f.actions, []);
   db.exec("UPDATE traces SET status = 'done'");
-  db.close();
+  await f.tick(nightly, { run: withActiveTurnDuringPreparation });
+  assert.deepEqual(f.actions, []);
+  assert.equal(existsSync(f.paths.transaction), false);
+  assert.equal(readJsonFile(f.paths.status).lastAutomaticDay, undefined);
+  db.exec("UPDATE traces SET status = 'done'");
   await f.tick();
   assert.deepEqual(f.actions, ["stop", "start"]);
   assert.equal(readJsonFile(f.paths.status).result.outcome, "installed");
+});
+
+test("the installed runner switches atomically to the accepted release implementation", async (t) => {
+  const f = fixture(t);
+  const runner = join(dirname(f.paths.installation), "runner");
+  const worker = "server-update-worker.js";
+  const entry = join(runner, worker);
+  mkdirSync(runner);
+  writeJsonFile(join(runner, "package.json"), { type: "module" });
+  writeFileSync(entry, "throw new Error('stale worker');");
+  mkdirSync(join(f.root, "src"));
+  for (const file of [worker, "server-update-state.js"]) {
+    copyFileSync(new URL("../src/" + file, import.meta.url), join(f.root, "src", file));
+  }
+  f.panel.refreshRunner();
+  f.panel.refreshRunner();
+
+  const stage = mkdtempSync(join(f.home, "accepted-"));
+  writeJsonFile(f.paths.transaction, { id: "accepted-fixture", phase: "accepted", stage, release: releaseOne });
+  execFileSync(process.execPath, ["--disable-warning=ExperimentalWarning", entry, f.home]);
+  assert.equal(readJsonFile(f.paths.status).result.outcome, "installed");
+  assert.equal(existsSync(f.paths.transaction), false);
 });
 
 test("the next worker run rolls back an interrupted switch", async (t) => {

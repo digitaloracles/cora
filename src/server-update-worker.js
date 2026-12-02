@@ -1,12 +1,12 @@
 import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { createReadStream, createWriteStream } from "node:fs";
+import { createReadStream, createWriteStream, realpathSync } from "node:fs";
 import { chmod, copyFile, mkdir, mkdtemp, readdir, rename, rm, stat } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as delay } from "node:timers/promises";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import { COMMIT_PATTERN, RELEASE_REPOSITORY, VERSION_PATTERN, newerVersion, readJsonFile, readVersion, removeFile, updatePaths, updatePolicy, writeJsonFile } from "./server-update-state.js";
 
@@ -208,7 +208,7 @@ export async function serverUpdateTick({ home, installation, source, service = s
     if (scheduled) save({ lastAutomaticDay: day });
     return;
   }
-  if (hasActiveTurns(database)) return;
+  if (!manual && hasActiveTurns(database)) return;
 
   const id = request?.id || randomUUID();
   const stage = await mkdtemp(join(dirname(root), ".cora-update-"));
@@ -216,7 +216,7 @@ export async function serverUpdateTick({ home, installation, source, service = s
   const archive = join(stage, "release.tar.gz");
   const backups = join(home, "backups");
   const snapshot = join(backups, "cora-before-update-" + latest.version + "-" + id + ".db");
-  const tx = { id, stage, snapshot, release: latest, previous: current, phase: "preparing" };
+  const tx = { id, stage, snapshot, release: latest, previous: current, manual, phase: "preparing" };
   try {
     transaction(tx);
     await source.download(latest, archive);
@@ -239,7 +239,7 @@ export async function serverUpdateTick({ home, installation, source, service = s
     await run("tar", ["-czf", backupInProgress, "--exclude=./node_modules", "--exclude=.env*", "--exclude=*.log", "-C", root, "."], { timeout: 120000 });
     await copyFile(backupInProgress, sourceBackup);
     await chmod(sourceBackup, 0o600);
-    if (hasActiveTurns(database) || !manual && updatePolicy(paths, installation) !== "automatic") {
+    if (!manual && (hasActiveTurns(database) || updatePolicy(paths, installation) !== "automatic")) {
       removeFile(paths.transaction);
       await rm(sourceBackup, { force: true });
       await rm(stage, { recursive: true, force: true });
@@ -278,7 +278,10 @@ export async function serverUpdateTick({ home, installation, source, service = s
   await finish(tx, "installed");
 }
 
-if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+const isMain = (() => {
+  try { return realpathSync(process.argv[1]) === fileURLToPath(import.meta.url); } catch { return false; }
+})();
+if (isMain) {
   process.umask(0o077);
   const home = resolve(process.argv[2]);
   const installation = readJsonFile(updatePaths(home).installation);

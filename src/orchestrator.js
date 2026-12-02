@@ -2009,11 +2009,10 @@ export class Orchestrator {
   }
 
   /**
-   * After a restart: the long tasks that the restart cut short are picked up
-   * again, in the same place, by the same agents, if they started in the last
-   * hours and used the agent's computer.
+   * Pick up recently interrupted tasks in the same place, with the same agents.
+   * An owner-requested update can interrupt a turn before it uses its first tool.
    */
-  resumeInterrupted({ withinMs = 8 * 3600 * 1000 } = {}) {
+  resumeInterrupted({ withinMs = 8 * 3600 * 1000, manualRestart = false } = {}) {
     const pendingRuns = this.store.pendingRoutineRuns();
     const ids = [...new Set([...(this.store.interruptedAtStart || []), ...pendingRuns.map((run) => run.traceId).filter(Boolean)])];
     this.store.interruptedAtStart = [];
@@ -2023,9 +2022,9 @@ export class Orchestrator {
       if (!trace || !["chat", "routine", "reminder"].includes(trace.kind) || !trace.channelId) continue;
       const pendingRun = pendingRuns.find((run) => run.traceId === trace.id);
       if (!pendingRun && Date.now() - Date.parse(trace.startedAt) > withinMs) continue;
-      if (!pendingRun && !trace.tools.some((name) => !MEMORY_TOOLS.has(name))) continue;
       const agent = this.store.agent(trace.agentId);
-      if (!agent?.enabled || (!pendingRun && !agent.tools)) continue;
+      if (!agent?.enabled) continue;
+      if (!pendingRun && !manualRestart && (!agent.tools || !trace.tools.some((name) => !MEMORY_TOOLS.has(name)))) continue;
       if (!isWebRoom(trace.channelId) && !this.channels?.isActive(trace.channelId)) continue;
       const latest = this.store.recentMessages(trace.channelId, this.store.settings.historySize).findLast((item) =>
         item.at > Date.parse(trace.startedAt) && item.kind === "owner" &&
