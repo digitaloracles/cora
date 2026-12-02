@@ -19,12 +19,20 @@ test("owner storage API, native scheduler, restart slots and fail-closed backup 
   }
   assert.equal((await change({ keep: 2, time: "13:10", automatic: true, monitor: false })).data.settings.keep, 2);
   const desktopPolicy = join(store.home, "desktop-cache-policy", "policy");
-  assert.equal(readFileSync(desktopPolicy, "utf8"), "on");
+  const written = () => JSON.parse(readFileSync(desktopPolicy, "utf8"));
+  assert.deepEqual(written(), { enabled: true, cacheDays: 7, workDays: 14 });
   assert.equal((await change({ desktopCache: "false" })).status, 400);
   for (const enabled of [false, true]) {
     assert.equal((await change({ desktopCache: enabled })).data.settings.desktopCache, enabled);
-    assert.equal(readFileSync(desktopPolicy, "utf8"), enabled ? "on" : "off");
+    assert.equal(written().enabled, enabled);
   }
+  for (const body of [{ cacheDays: 0 }, { cacheDays: 366 }, { workDays: 3 }, { workDays: 366 }, { workDays: 7.5 }, { releaseKeep: 0 }, { releaseKeep: 91 }]) {
+    assert.equal((await change(body)).status, 400, JSON.stringify(body));
+  }
+  const tuned = (await change({ cacheDays: 10, workDays: 0, releaseKeep: 5 })).data.settings;
+  assert.deepEqual([tuned.cacheDays, tuned.workDays, tuned.releaseKeep], [10, 0, 5]);
+  assert.deepEqual(written(), { enabled: true, cacheDays: 10, workDays: 0 });
+  assert.equal((await change({ workDays: 14, cacheDays: 7, releaseKeep: 3 })).status, 200);
   const folder = join(store.home, "backups");
   mkdirSync(folder, { recursive: true });
   const sample = { pages: [], revisions: [], notes: [], state: [] };
