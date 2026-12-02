@@ -7,6 +7,7 @@ import { AgentBots } from "./agent-bots.js";
 import { FishLive } from "./fish-live.js";
 import { VoiceCalls } from "./voice-calls.js";
 import { Artifacts } from "./artifacts.js";
+import { LocalNames } from "./local-names.js";
 import { Vault } from "./vault.js";
 import { GithubApps } from "./github-apps.js";
 import { Channels } from "./channels.js";
@@ -231,13 +232,25 @@ export function startCora(overrides = {}) {
   // Shares answer on <label>--<space>.<cloud domain>, routed by the cloud: to a space on its own address too,
   // with the share's host in a pass the cloud signs.
   const shareSuffix = cfg.cloudUrl && cfg.cloudSpace ? `--${cfg.cloudSpace}.${new URL(cfg.cloudUrl).host}` : "";
+  // A space that runs on this computer alone (the Mac app): links answer on <label>.cora.local here, their files sit in the Finder.
+  const loopback = ["127.0.0.1", "localhost", "::1"].includes(String(cfg.host || "").toLowerCase());
+  let localSharesTimer = null;
+  const localShares = !shareSuffix && !cfg.publicHost && loopback && cfg.localShares
+    ? { get port() { return web?.server?.address()?.port || cfg.port; }, dir: cfg.localShareDir, names: new LocalNames({ domain: cfg.localShareDomain, port: cfg.port, log: activity }) }
+    : null;
   const artifacts = new Artifacts({
-    store, home: cfg.home, boxes, companyBrain, log: activity, instanceUrl, shareSuffix,
+    store, home: cfg.home, boxes, companyBrain, log: activity, instanceUrl, shareSuffix, localShares,
     push: { notify: (notice) => (push.enabled ? push.notify(notice) : Promise.resolve()) },
     notice: (channelId, text) => orchestrator.notice(channelId, text),
   });
   artifacts.knowledge = knowledge;
   brain.artifacts = artifacts;
+  if (localShares) {
+    artifacts.syncLocalShares({ now: true });
+    // Links that expire, folders that go: checked once a minute.
+    localSharesTimer = setInterval(() => artifacts.syncLocalShares(), 60000);
+    localSharesTimer.unref();
+  }
   const meet = new Meet({ store, boxes, googleConnector, voice, artifacts, log: activity, instanceUrl, timezone: cfg.timezone,
     notice: (channelId, text) => orchestrator.notice(channelId, text),
     // A meeting is written down in a thread of its own too, beside the conversation that sent the agent.
@@ -475,6 +488,8 @@ export function startCora(overrides = {}) {
   let slackCatalogTimer = null;
   const stop = async () => {
     stopping = true;
+    localShares?.names.close();
+    clearInterval(localSharesTimer);
     clearTimeout(catchUpTimer);
     clearTimeout(activationTimer);
     clearInterval(updateActivityTimer);

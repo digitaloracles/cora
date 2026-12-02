@@ -978,6 +978,8 @@ export async function executeTool(call, ctx) {
         ctx.artifacts.announceShare?.(folder, share, { agent, channelId });
         const what = root ? `${folder.path}/${root}` : folder.path;
         if (!direct) return { text: `REQUESTED, NOT ACTIVE: the link ${share.url || share.label} opens only after the owner or a reviewer of ${folder.path} turns it on in the panel. Say so; do not send the link as if it worked.` };
+        // A space on the person's own computer: the link answers there alone, and the files are in their Finder.
+        if (share.local) return { text: `ACTIVE: ${share.url} opens ${what}${view === "site" ? " as a website" : "'s files"} on this computer, where the space runs (not from other devices)${mode === "password" ? `, with the password ${password} (give it only to ${ctx.requester.name || "the person who asked"})` : ""}. The same files are in the Finder at ${share.finder} (a copy of the version on air, renewed at every publication). Give the person both. The owner sees it in the panel and can change or close it.` };
         const who = mode === "public" ? "anyone with the link" : mode === "password" ? `anyone with the password ${password} (give it only to ${ctx.requester.name || "the person who asked"})` : `only ${[...share.access.emails, ...share.access.domains.map((domain) => `anyone at ${domain}`)].join(", ")}, after signing in`;
         return { text: `ACTIVE: ${share.url} opens ${what}${view === "site" ? " as a website" : "'s files"} to ${who}${share.expiresAt ? `, until ${new Date(share.expiresAt).toISOString().slice(0, 10)}` : ""}. The owner sees it in the panel and can change or close it.` };
       }

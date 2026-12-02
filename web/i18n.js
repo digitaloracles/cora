@@ -1,6 +1,11 @@
 // English for the panel. The UI is written in Italian; keys are the Italian texts,
 // with {placeholders} for the parts that change.
 export const EN = {
+  "Si apre solo su questo computer, dove gira lo spazio: dagli altri dispositivi il link non risponde.": "It opens only on this computer, where the space runs: from other devices the link does not answer.",
+  "Su questo computer": "On this computer",
+  "Mostra nel Finder": "Show in Finder",
+  "Aperto nel Finder": "Opened in the Finder",
+  "Lo spazio gira su questo computer: ogni link ha un indirizzo suo qui, e i suoi file sono anche nel Finder, in Cora › Condivisi.": "The space runs on this computer: every link has an address of its own here, and its files are in the Finder too, in Cora › Condivisi.",
   "Versione server": "Server version",
   "Versione server e release": "Server version and releases",
   "Aggiornamenti": "Updates",
