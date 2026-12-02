@@ -211,6 +211,7 @@ export function panelHarness({ source, fetch, hash = "", language = "it", userAg
     history: { replaceState(_state, _title, url) { location.hash = String(url); } },
     localStorage: { getItem: () => language },
     window: { addEventListener() {} },
+    matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
     requestAnimationFrame: (fn) => fn(),
     setTimeout: () => 1, clearTimeout() {}, setInterval: () => 1, clearInterval() {},
     EventSource: class { close() {} },
