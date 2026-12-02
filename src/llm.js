@@ -10,7 +10,7 @@ import { DEEPSEEK_CATALOG, HERMES_ENDS, HERMES_KEY_LABELS, MISTRAL_CATALOG, herm
 import { imageMime } from "./images.js";
 import { LOCAL_CATALOG, machineInfo, ollamaBinary, runOllamaSetup, setupState } from "./ollama-setup.js";
 import { routerUsage } from "./usage.js";
-import { GENERIC_EFFORTS, PI_EFFORTS, clampEffort, codexEfforts, geminiVariant, grokEfforts } from "./reasoning.js";
+import { GENERIC_EFFORTS, PI_EFFORTS, clampEffort, codexEfforts, geminiVariant, grokEfforts, mistralEfforts } from "./reasoning.js";
 
 const RESTART_NOTE = "[Cora] Your previous attempt at this turn was stopped halfway to update the harness you run on. Check what you already did (messages, files, tool results) before repeating any action, then continue from where you were.";
 const REQUEST_TIMEOUT_MS = 240000;
@@ -310,6 +310,12 @@ const MUSE_MODELS = [
 
 /** What Kimi Code runs when the account has not listed its models yet: the alias its docs name. */
 const KIMI_MODELS = [{ name: "kimi-for-coding", label: "Kimi for Coding", vision: true }];
+
+/** What Mistral Vibe runs before an account lists its catalog: the two models Vibe ships with, under the ids that catalog gives them. */
+const MISTRAL_MODELS = [
+  { name: "mistral-large-4-0", label: "Mistral Large 4", vision: true, ...mistralEfforts(["low", "medium", "high"]) },
+  { name: "mistral-medium-latest", label: "Mistral Medium 3.5", vision: true, ...mistralEfforts(["off", "high"]) },
+];
 
 /** What each subscription CLI can do with a model; which models it runs, its provider says. */
 const CLI_TRAITS = {
@@ -742,8 +748,7 @@ export class LLM {
       kimi: () => KIMI_MODELS,
       // Qwen Code lists the models only for a signed-in account: none to guess before.
       qwen: () => [],
-      // So does Mistral Vibe: its catalog answers a key.
-      mistral: () => [],
+      mistral: () => MISTRAL_MODELS,
     };
     const catalogs = await Promise.all(Object.keys(fallback).map(async (provider) => {
       if (!available[provider]) return [provider, []];
