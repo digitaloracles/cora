@@ -100,6 +100,52 @@ test("an agent whose own account cannot answer replies on the space's backups, a
   assert.deepEqual(asked, ["test-model"]);
 });
 
+test("a limit after the agent asked the owner something still hands the turn over, and the question is not asked again", async (t) => {
+  const asked = [];
+  const prompts = [];
+  const ollama = await fakeOllama(async (body) => {
+    const system = String(body.messages[0]?.content || "");
+    if (!/^Sei Fab\./.test(system)) return { content: /^Giudichi/.test(system) ? JSON.stringify({ met: true, reason: "" }) : "NESSUNO" };
+    asked.push(body.model);
+    prompts.push(body.messages.map((message) => String(message.content || "")).join("\n"));
+    if (body.model === "main-account") {
+      if (asked.length === 1) return { content: "", tool_calls: [{ function: { name: "ask_owner", arguments: { question: "A quali cartelle deve arrivare la funzione?" } } }] };
+      if (asked.length === 2) return { content: "", tool_calls: [{ function: { name: "remember", arguments: { fact: "Fab lavora alle funzioni" } } }] };
+      throw new Error("claude: You've hit your 5-hour limit · resets 9pm (Europe/Rome)");
+    }
+    return { content: `Continuo io con ${body.model}.` };
+  });
+  const home = tempHome();
+  const seed = new Store(home);
+  seed.updateSettings({ ownerIds: [OWNER] });
+  seed.close();
+  const app = startCora({ home, host: "127.0.0.1", port: 0, insecureCookies: true, adminPassword: "fixture-password", sessionKey: "fixture-chain-after-ask",
+    discordToken: "", telegramToken: "", ollamaUrl: ollama.url, ollamaKey: "test-ollama-key", orcaKey: "", cloudUrl: "", cloudKey: "", cloudSpace: "",
+    claudeBin: "/missing/claude", codexBin: "/missing/codex", hermesBin: "/missing/hermes", grokBin: "/missing/grok", museBin: "/missing/muse", botTokenFor: () => "",
+    docker: fakeDocker().path, startBoxes: false, schedulerTickMs: 3600000, ownerInstructions: "/missing/instructions", sshAuthorizedKeys: "/missing/keys",
+  });
+  await app.ready;
+  const questions = [];
+  app.brain.ask = async (agent, request) => { questions.push(request.question); return { id: `q${questions.length}`, where: "general", here: true }; };
+  t.after(async () => {
+    await app.stop();
+    await ollama.close();
+  });
+
+  const fab = app.store.createAgent({ name: "Fab", model: "ollama/main-account", fallbacks: [{ model: "ollama/backup-account" }] });
+  const reply = await app.brain.chatTurn({
+    agent: app.store.agent(fab.id), forced: true, computer: false, channel: { id: CHANNEL, name: "general" },
+    history: [{ id: "m1", kind: "owner", authorId: OWNER, authorName: "Seb", content: "@Fab fai le funzioni", at: Date.now(), addressed: [fab.id] }],
+    say: async () => ({ ok: true, text: "posted" }), inbox: () => [], postFile: async () => ({}), onMessageHandled: () => {},
+  });
+  assert.match(reply.text, /Continuo io con backup-account/, "a question asked earlier in the turn does not leave the agent mute on a limit");
+  assert.deepEqual(asked, ["main-account", "main-account", "main-account", "backup-account"]);
+  assert.deepEqual(questions, ["A quali cartelle deve arrivare la funzione?"], "the owner is asked once");
+  assert.match(prompts.at(-1), /\[Cora: cambio di modello\] ollama\/main-account si è fermato \(.*5-hour limit/);
+  assert.match(prompts.at(-1), /\[Domande già fatte al proprietario: non rifarle, la risposta arriverà in questa conversazione\]\n- A quali cartelle deve arrivare la funzione\?/,
+    "the next model knows the question is already out, even when it fell out of the recorded actions");
+});
+
 test("an agent's own chain: two accounts and another harness, in order, and the spent one is passed over", async (t) => {
   const asked = [];
   const prompts = [];

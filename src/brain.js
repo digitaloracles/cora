@@ -1082,6 +1082,7 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
     const failures = [];
     let handover = null;
     let recorded = "";
+    const questions = [];
     for (let index = 0; index < chain.length; index++) {
       const entry = chain[index];
       const agent = entry.own ? args.agent : { ...args.agent, model: entry.model, subscriptionId: entry.subscriptionId || undefined, credentialId: entry.credentialId || "", ollamaHost: "" };
@@ -1093,7 +1094,7 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
       } catch (error) {
         const last = index === chain.length - 1;
         const later = args.deadline && args.deadline - Date.now() < 30000;
-        if (last || later || error.asked || !(error.untouched ? accountUnavailable(error) || modelFailed(error) : modelFailed(error))) {
+        if (last || later || !(error.untouched ? accountUnavailable(error) || modelFailed(error) : modelFailed(error))) {
           if (failures.length) error.message = `${error.message} (riserve provate: ${failures.join(" · ")})`;
           throw error;
         }
@@ -1103,7 +1104,9 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
         const next = chain[index + 1].model;
         if (!error.untouched || handover) {
           recorded = [recorded, String(error.recorded || "").trim()].filter(Boolean).join("\n").slice(-12000);
+          for (const question of error.askedQuestions || []) if (question && !questions.includes(question)) questions.push(question);
           handover = L`[Cora: cambio di modello] ${entry.model} si è fermato (${reason}) mentre lavorava: continui tu con ${next}, sullo stesso compito.\n\n[Azioni e risultati già registrati: non ripeterli]\n${recorded || L`(nessuno)`}\n\nControlla prima gli effetti incerti sul sistema reale. Riprendi il lavoro ancora aperto senza ripetere messaggi, invii o modifiche già riusciti. Mantieni i permessi e l'obiettivo attuali.`;
+          if (questions.length) handover += `\n\n${L`[Domande già fatte al proprietario: non rifarle, la risposta arriverà in questa conversazione]`}\n${questions.map((question) => `- ${question.slice(0, 600)}`).join("\n")}`;
         }
         this.log?.({ type: "warning", agentId: args.agent.id, channelId: args.channel?.id, text: `${args.agent.name}: ${entry.model} non risponde (${reason.slice(0, 120)}), passo a ${next}` });
       }
@@ -1188,6 +1191,7 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
       trace.add({ type: "note", text: `Obiettivo: ${goal}` });
     }
     let asked = false;
+    const askedQuestions = [];
     // What the Cora harness watches while an agent works: real work done, and calls repeated without progress.
     let worked = 0;
     // Any tool that does something, memory included; talking about it is not doing it,
@@ -1295,6 +1299,7 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
       ask: this.ask ? async (request) => {
         const posted = await this.ask(agent, request, { channelId: channel.id, replyTo, traceId: trace.id });
         asked = true;
+        askedQuestions.push(String(request?.question || "").replace(/\s+/g, " ").trim());
         return posted;
       } : null,
       say: sayTracked ? (text, target = channel.id, options = {}) => {
@@ -1949,6 +1954,7 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
       error.traceId = trace.id;
       error.untouched = !touched;
       error.asked = asked;
+      error.askedQuestions = askedQuestions;
       error.recorded = trace.steps.filter((step) => ["text", "tool"].includes(step.type)).slice(-30)
         .map((step) => step.type === "tool" ? `${step.name} ${JSON.stringify(step.args || {}).slice(0, 1200)} → ${String(step.result || "").slice(-2400)}` : String(step.text || "").slice(-1600)).join("\n");
       throw error;
