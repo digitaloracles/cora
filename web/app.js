@@ -863,7 +863,7 @@ function connectEvents() {
         else if (page === "brain") renderBrain();
         else if (page === "thread") renderThreads();
         else if (page === "agenti") renderAgents();
-        else document.querySelector(".agent-owner-panel")?.refreshOwners();
+        else document.querySelector(".perm-page")?.refreshPermissions();
       });
       return;
     }
@@ -4031,51 +4031,6 @@ function avatarPicker(agent, colorInput) {
   };
 }
 
-/**
- * Who an agent answers to: a real person of the chats, picked among the people who wrote there,
- * by platform. Nobody picked, it answers to the owner of the space.
- */
-function agentOwnerPanel(agent) {
-  const content = h("div", { class: "stack-sm" }, subscriptionProgress("Caricamento…"));
-  const root = panel({ icon: "users", title: "Proprietari", cls: "agent-owner-panel", hint: "Condividi agente, conversazioni, quote, Brain e memorie con le persone scelte." }, content);
-  let saving = false, dirty = false;
-  const load = async (force = false) => {
-    if (saving || dirty) return;
-    try {
-      const data = await api(`/api/agents/${agent.id}/owners`);
-      if (!force && root.ownersVersion === data.version) return;
-      root.ownersVersion = data.version;
-      const chosen = new Set([...data.users, data.primaryId]), contacts = new Set(data.contacts);
-      const primary = data.people.find(person => person.id === data.primaryId);
-      const choices = (people, selected, field) => h("div", { class: "set-switches" }, people.map(person => {
-        const row = switchInput(field, raw(person.name), selected.has(person.id), person.email || person.transport);
-        const input = row.querySelector("input"); input.value = person.id;
-        input.disabled = field === "proprietor" && person.id === data.primaryId;
-        input.addEventListener("change", () => { dirty = true; if (input.checked) selected.add(person.id); else selected.delete(person.id); });
-        return row;
-      }));
-      const feedback = h("p", { class: "muted", role: "status" });
-      const save = btn("Salva proprietari", { icon: "check", cls: "primary", onclick: async () => {
-        if (saving) return; saving = true; save.disabled = true; root.setAttribute("aria-busy", "true");
-        save.textContent = tr("Salvataggio…"); feedback.textContent = "";
-        try {
-          const updated = await api(`/api/agents/${agent.id}/owners`, { method: "PUT", body: { users: [...chosen], contacts: [...contacts], version: data.version } });
-          data.version = updated.ownersVersion; root.ownersVersion = updated.ownersVersion; dirty = false; Object.assign(agent, updated); S.data.agents = S.data.agents.map(item => item.id === agent.id ? updated : item);
-          if (updated.brainOwnerId !== S.data.currentUser?.id && !updated.coOwnerIds.includes(S.data.currentUser?.id)) { await loadState(); location.hash = "#/agenti"; renderAgents(); }
-          else feedback.textContent = tr("Proprietari aggiornati.");
-        } catch (error) { feedback.textContent = tr(error.message); }
-        finally { saving = false; save.disabled = false; save.textContent = tr("Salva proprietari"); root.setAttribute("aria-busy", "false"); }
-      } });
-      content.replaceChildren(
-        h("p", { class: "muted" }, agent.sealed ? tr("I comproprietari accedono a questo agente e ai suoi ricordi personali. Il Brain condiviso resta escluso.") : agent.brainSource === "external" ? tr("L’agente usa un Brain esterno in sola lettura: i comproprietari condividono questa fonte, senza aprire il Brain interno.") : tr("Il Brain di {name} e i ricordi condivisi dai suoi agenti saranno accessibili ai comproprietari.", { name: primary?.name || data.primaryId })),
-        setRows(setRow("Persone dello spazio", "Possono gestire questo agente e il suo Brain.", choices(data.people, chosen, "proprietor"), { stack: true }),
-          setRow("Proprietari in chat", "Le richieste di ciascuno valgono come quelle del proprietario. Non apre il pannello.", data.chatPeople.length ? choices(data.chatPeople, contacts, "chatProprietor") : h("p", { class: "muted" }, "Le persone compaiono dopo aver scritto nei canali dell'agente."), { stack: true })),
-        h("div", { class: "row end" }, btn("Ricarica", { icon: "refresh", cls: "ghost", onclick: async () => { dirty = false; await load(true); } }), save), feedback);
-    } catch (error) { content.replaceChildren(h("p", { class: "notice warn", role: "status" }, raw(error.message))); }
-  };
-  root.refreshOwners = load; root.readyOwners = load(); return root;
-}
-
 /* ---------- the character sheet ---------- */
 
 /**
@@ -4231,7 +4186,6 @@ function agentForm(agent, { only = "", knowledge = null } = {}) {
   const listening = panel({ icon: "radio", title: "Ascolto", hint: "Dove ascolta. Parla solo quando qualcuno lo chiama." },
     setRows(platformsOn().map((kind) => platformRow(agent, kind)),
       setRow("In onda", "Spento non ascolta e non parla, da nessuna parte.", switchInput("enabled", "", agent.enabled ?? true))));
-  const owner = !isNew ? agentOwnerPanel(agent) : null;
   const voice = voicePanel(agent, genderInput);
   const form = h("form", { class: "stack", ...(isNew ? {} : { id: `agent-settings-${agent.id}` }) }, identity,
     wantsBrain ? panel({ icon: "chip", title: "Cervello", hint: "Con che modello pensa e cosa può usare." },
@@ -4244,7 +4198,7 @@ function agentForm(agent, { only = "", knowledge = null } = {}) {
     isNew ? panel({ icon: "lock", title: "Isolamento" }, setRows(setRow("Agente sigillato",
       "Parte senza Brain condiviso. Ricorda solo le sue conversazioni e usa le risorse assegnate per nome. Computer e artefatti restano isolati.",
       switchInput("sealed", "Sigillato", agent.sealed ?? false), { stack: true }))) : null,
-    characterPane.node, listening, owner, voice,
+    characterPane.node, listening, voice,
     h("div", { class: "savebar" },
       isNew ? null : armedButton("Elimina", "Conferma", { onconfirm: async () => {
         if (await guard(api(`/api/agents/${agent.id}`, { method: "DELETE" }), `${agent.name} eliminato`)) {
@@ -4305,7 +4259,7 @@ function agentForm(agent, { only = "", knowledge = null } = {}) {
     ["ascolto", "Ascolto", "radio", "Canali e presenza", [listening]],
     ["voce", "Voce", "mic", "Lingua e risposte vocali", [voice]],
     ["sicurezza", "Sicurezza", "lock", "Isolamento e protezione", [agentSecurityPane(agent, knowledge), agentRemoteAccessPane(agent)]],
-    ["autorizzazioni", "Autorizzazioni", "shield", "Chi può farlo lavorare", [agentPermissionsPane(agent, owner)]],
+    ["autorizzazioni", "Autorizzazioni", "shield", "Chi può farlo lavorare", [agentPermissionsPane(agent)]],
     ...platformsOn().map((kind) => [kind, TRANSPORTS[kind].label, TRANSPORTS[kind].icon, "Account e collegamento", [kind === "slack" ? slackAccount(agent) : kind === "telegram" ? telegramAccount(agent) : discordAccount(agent)]]),
     ["meet", "Google Meet", "mic", "Account e riunioni", [meetPane]],
     ["github", "GitHub", "github", "App e repository", [githubAccount(agent)]],
@@ -11235,102 +11189,140 @@ function subscriptionPlanLabel(plan) {
 }
 
 /**
- * Who may put an agent to work, one tab per platform its people wrote from, and the agent's owners in a tab of their own.
- * Each person is a row with a plain-words state: the owner of the space always may, the others have a switch.
+ * Who may do what with an agent, channel by channel: In app, the panel people who own it, always there and open first;
+ * then one tab per chat platform the agent is on. Each person has one role, picked on their row and saved at once.
  */
-function agentPermissionsPane(agent, ownersPanel = null) {
-  const root = h("div", { class: "perm-page" });
-  const tabs = h("div", { class: "segmented perm-tabs", role: "tablist", "aria-label": tr("Autorizzazioni per piattaforma") });
+const PERM_CHANNELS = ["discord", "slack", "telegram"];
+const CHAT_ROLES = [
+  { id: "owner", label: "Proprietario", hint: "Le sue richieste valgono come le tue." },
+  { id: "work", label: "Affida lavori", hint: "Parla con lui e gli fa usare computer e strumenti." },
+  { id: "talk", label: "Solo chat", hint: "Gli risponde, ma non lavora per lui." },
+  { id: "none", label: "Non risponde", hint: "Non gli risponde e gli dice chi può dare il permesso." },
+];
+const APP_ROLES = [
+  { id: "owner", label: "Proprietario", hint: "Gestisce l'agente, le sue conversazioni e il Brain." },
+  { id: "none", label: "Nessun accesso", hint: "Non vede l'agente nel pannello." },
+];
+
+function agentPermissionsPane(agent) {
+  const tabs = h("div", { class: "segmented perm-tabs", role: "tablist", "aria-label": "Canali" });
   const pane = h("div", { class: "perm-pane", role: "tabpanel" });
-  const list = panel({ icon: "shield", title: "Autorizzazioni", hint: tr("Chi può affidare lavori a {name}, piattaforma per piattaforma.", { name: agent.name }) }, pane);
-  root.append(tabs, list);
-  if (ownersPanel) { ownersPanel.hidden = true; root.append(ownersPanel); }
-  let data, current = "";
-  const saving = new Map();
-  const order = ["discord", "telegram", "slack"];
-  const platforms = () => [...new Set(data.people.map((person) => person.transport))].sort((a, b) => (order.indexOf(a) + 1 || 9) - (order.indexOf(b) + 1 || 9));
-  const on = (person) => person.inherent || (saving.has(person.id) ? saving.get(person.id) : person.allowed);
-  const stateText = (person) => saving.has(person.id) ? tr("Salvo…") : on(person) ? (person.inherent ? tr("Sempre autorizzato") : data.answersAll ? tr("Può affidargli lavori") : tr("Parla e affida lavori")) : data.answersAll ? tr("Solo conversazione") : tr("Non gli risponde");
-  const paint = (node, person) => {
-    node.classList.toggle("is-on", Boolean(on(person)));
-    node.classList.toggle("is-saving", saving.has(person.id));
-    node.setAttribute("aria-busy", String(saving.has(person.id)));
-    const state = node.querySelector(".perm-state");
-    state.className = `perm-state${on(person) ? " yes" : ""}`;
-    state.textContent = stateText(person);
+  const root = panel({ icon: "shield", title: "Autorizzazioni", cls: "perm-page", hint: tr("Chi può parlare con {name} e affidargli lavori, canale per canale.", { name: agent.name }) }, tabs, pane);
+  let chat = null, app = null, chatError = "", appError = "", current = "app";
+  const saving = new Map(), ranks = new Map();
+  const RANK = { owner: 0, work: 1, talk: 2, none: 3 };
+  const channels = () => agentPlatforms(agent).filter((kind) => PERM_CHANNELS.includes(kind)).sort((a, b) => PERM_CHANNELS.indexOf(a) - PERM_CHANNELS.indexOf(b));
+  const initials = (name) => String(name || "?").split(/[\s@._-]+/).filter(Boolean).slice(0, 2).map((part) => part[0]).join("").toUpperCase() || "?";
+  // The order is set when a person is first shown: a row does not jump away while its role changes.
+  const ordered = (people, roleOf, last = () => 0, first = () => false) => {
+    const fresh = people.filter((person) => !ranks.has(person.key)).sort((a, b) => Number(first(b)) - Number(first(a)) || RANK[roleOf(a)] - RANK[roleOf(b)] || last(b) - last(a) || String(a.name).localeCompare(String(b.name)));
+    for (const person of fresh) ranks.set(person.key, ranks.size);
+    return [...people].sort((a, b) => ranks.get(a.key) - ranks.get(b.key));
   };
-  const toggle = async (person, allowed, node, control) => {
-    const started = Date.now();
-    saving.set(person.id, allowed);
-    paint(node, person);
-    let ok = false;
+  const roleControl = (roles, value, name, { disabled = false, onPick }) => h("div", { class: `perm-roles roles-${roles.length}`, role: "radiogroup", "aria-label": tr("Ruolo di {name}", { name }) },
+    roles.map((role) => h("button", { type: "button", role: "radio", "data-role": role.id, class: value === role.id ? "on" : "", "aria-checked": String(value === role.id), title: role.hint, disabled,
+      onclick: () => { if (value !== role.id) onPick(role.id); } }, role.label)));
+  const row = ({ key, name, meta, role, roles, fixed, disabled, onPick }) => {
+    const pending = saving.get(key), shown = pending || role;
+    return h("div", { class: `perm-row${shown !== "none" ? " is-on" : ""}${pending ? " is-saving" : ""}`, "aria-busy": String(Boolean(pending)) },
+      h("span", { class: "perm-mark", "aria-hidden": "true" }, initials(name)),
+      h("span", { class: "perm-who" }, h("b", {}, raw(name)), h("small", {}, pending ? tr("Salvo…") : raw(meta))),
+      fixed ? h("span", { class: "perm-fixed", title: fixed }, icon("lock"), roles.find((item) => item.id === role)?.label)
+        : roleControl(roles, shown, name, { disabled: disabled || Boolean(pending), onPick }));
+  };
+  const legend = (roles) => h("dl", { class: `perm-legend cols-${roles.length}` }, roles.map((role) => h("div", {}, h("dt", {}, role.label), h("dd", {}, role.hint))));
+  const settle = (started) => new Promise((resolve) => setTimeout(resolve, Math.max(0, 260 - (Date.now() - started))));
+
+  const pickChat = async (person, role) => {
+    const key = person.id, started = Date.now(), label = CHAT_ROLES.find((item) => item.id === role)?.label;
+    saving.set(key, role); draw();
     try {
-      const answer = await api(`/api/agents/${agent.id}/permissions`, { method: "PUT", body: { id: person.id, allowed } });
+      const answer = await api(`/api/agents/${agent.id}/permissions`, { method: "PUT", body: { id: person.id, role } });
       const saved = answer.people?.find((item) => item.id === person.id);
-      person.allowed = saved ? Boolean(saved.allowed) : allowed;
-      ok = person.allowed === allowed;
-      if (!ok) throw new Error(tr("Il salvataggio non è stato confermato"));
-      toast(allowed ? tr("{name} può affidare lavori a {agent}", { name: person.name, agent: agent.name }) : tr("{name} non può più affidare lavori a {agent}", { name: person.name, agent: agent.name }));
+      if (saved?.role !== role) throw new Error(tr("Il salvataggio non è stato confermato"));
+      Object.assign(person, saved);
+      toast(`${person.name}: ${tr(label)}`);
     } catch (error) { toast(error.message, true); }
-    await new Promise((resolve) => setTimeout(resolve, Math.max(0, 260 - (Date.now() - started))));
-    saving.delete(person.id);
-    if (!ok) control.checked = Boolean(on(person));
-    if ((ok && !saving.size) || !node.isConnected) return draw();
-    paint(node, person);
+    await settle(started);
+    saving.delete(key); draw();
   };
-  const row = (person, twins) => {
-    const userId = person.id.slice(person.transport.length + 1);
-    const who = person.spaceOwner ? tr("Proprietario dello spazio") : person.inherent ? tr("Referente dell'agente") : "";
-    const meta = [who, twins.has(person.name) ? `id …${userId.slice(-4)}` : "", person.last ? `${tr("ultimo messaggio")} ${new Date(person.last).toLocaleDateString(LOCALE)}` : tr("non ha ancora scritto")].filter(Boolean).join(" · ");
-    const initials = String(person.name || "?").split(/[\s@._-]+/).filter(Boolean).slice(0, 2).map((part) => part[0]).join("").toUpperCase() || "?";
-    const state = h("span", { class: "perm-state", "aria-live": "polite" });
-    let node;
-    if (person.inherent || !data.canManage) {
-      node = h("div", { class: `perm-row${person.inherent ? " is-locked" : ""}` },
-        h("span", { class: "perm-mark", "aria-hidden": "true" }, initials), h("span", { class: "perm-who" }, h("b", {}, raw(person.name)), h("small", {}, raw(meta))),
-        state, person.inherent ? h("span", { class: "perm-lock", title: tr("Non si può togliere") }, icon("lock")) : null);
-    } else {
-      const control = h("input", { type: "checkbox", checked: Boolean(on(person)), "aria-label": tr("Autorizza {name}", { name: person.name }) });
-      node = h("label", { class: "perm-row" },
-        h("span", { class: "perm-mark", "aria-hidden": "true" }, initials), h("span", { class: "perm-who" }, h("b", {}, raw(person.name)), h("small", {}, raw(meta))),
-        state, h("span", { class: "switch" }, control, h("span", { class: "rocker" })));
-      control.addEventListener("change", () => {
-        if (saving.has(person.id)) { control.checked = Boolean(on(person)); return; }
-        toggle(person, control.checked, node, control);
-      });
-    }
-    paint(node, person);
-    return node;
+  const pickApp = async (person, role) => {
+    const key = "app:" + person.id, started = Date.now(), me = person.id === S.data.currentUser?.id;
+    if (me && role === "none" && !confirm(tr("Togli a te stesso l'accesso a {name}? Non lo vedrai più nel pannello.", { name: agent.name }))) return;
+    saving.set(key, role); draw();
+    try {
+      // Read the owners again right before writing: a role changed in a chat tab changes their version.
+      const fresh = await api(`/api/agents/${agent.id}/owners`);
+      const users = new Set([...fresh.users, fresh.primaryId]);
+      if (role === "owner") users.add(person.id); else users.delete(person.id);
+      const updated = await api(`/api/agents/${agent.id}/owners`, { method: "PUT", body: { users: [...users], contacts: fresh.contacts, version: fresh.version } });
+      Object.assign(agent, updated); S.data.agents = S.data.agents.map((item) => item.id === agent.id ? updated : item);
+      if (updated.brainOwnerId !== S.data.currentUser?.id && !updated.coOwnerIds.includes(S.data.currentUser?.id)) { await loadState(); location.hash = "#/agenti"; renderAgents(); return; }
+      app = { ...fresh, users: [...users] };
+      toast(`${person.name}: ${tr(role === "owner" ? "Proprietario" : "Nessun accesso")}`);
+    } catch (error) { toast(error.message, true); }
+    await settle(started);
+    saving.delete(key); draw();
   };
-  const show = (id) => { current = id; draw(); };
-  const draw = () => {
-    const kinds = platforms();
-    if (!current || (current !== "owners" && !kinds.includes(current))) current = kinds[0] || (ownersPanel ? "owners" : "");
-    const tab = (id, label, iconName, count) => h("button", { type: "button", role: "tab", class: current === id ? "on" : "", "aria-selected": String(current === id), onclick: () => show(id) },
-      icon(iconName), h("span", {}, label), count == null ? null : h("span", { class: "perm-count" }, String(count)));
-    tabs.replaceChildren(...[...kinds.map((kind) => tab(kind, raw(TRANSPORTS[kind]?.label || kind), TRANSPORTS[kind]?.icon || "user", data.people.filter((person) => person.transport === kind && on(person)).length + "/" + data.people.filter((person) => person.transport === kind).length)),
-      ownersPanel ? tab("owners", tr("Proprietari"), "users") : null].filter(Boolean));
-    tabs.hidden = !kinds.length && !ownersPanel;
-    if (ownersPanel) ownersPanel.hidden = current !== "owners";
-    list.hidden = current === "owners";
-    if (current === "owners") return;
-    if (!kinds.length) return pane.replaceChildren(h("p", { class: "access-no-rules" }, "Le persone compaiono dopo aver scritto in un canale dell'agente o al suo bot."));
-    const people = data.people.filter((person) => person.transport === current)
-      .sort((a, b) => Number(Boolean(b.inherent)) - Number(Boolean(a.inherent)) || Number(on(b)) - Number(on(a)) || (b.last || 0) - (a.last || 0));
+
+  const appPane = () => {
+    if (appError) return [h("p", { class: "notice warn", role: "status" }, icon("alert"), raw(appError))];
+    if (!app) return [h("p", { class: "muted", role: "status" }, "Caricamento…")];
+    const primary = app.people.find((person) => person.id === app.primaryId);
+    const owners = new Set([...app.users, app.primaryId]);
+    const people = ordered(app.people.map((person) => ({ ...person, key: "app:" + person.id })), (person) => owners.has(person.id) ? "owner" : "none", () => 0, (person) => person.id === app.primaryId);
+    return [
+      h("p", { class: "perm-lead" }, agent.sealed ? tr("I comproprietari accedono a questo agente e ai suoi ricordi personali. Il Brain condiviso resta escluso.")
+        : agent.brainSource === "external" ? tr("L’agente usa un Brain esterno in sola lettura: i comproprietari condividono questa fonte, senza aprire il Brain interno.")
+        : tr("Chi è proprietario nel pannello gestisce {agent}, le sue conversazioni e le quote, e vede il Brain di {name} con i ricordi condivisi dai suoi agenti.", { agent: agent.name, name: primary?.name || app.primaryId })),
+      legend(APP_ROLES),
+      h("div", { class: "perm-list" }, people.map((person) => {
+        const mine = person.id === S.data.currentUser?.id;
+        const meta = [person.id === app.primaryId ? tr("il Brain è suo") : "", mine ? tr("tu") : "", person.email || ""].filter(Boolean).join(" · ");
+        return row({ key: person.key, name: person.name || person.email, meta, role: owners.has(person.id) ? "owner" : "none", roles: APP_ROLES,
+          fixed: person.id === app.primaryId ? tr("È il proprietario originale: resta sempre.") : "", onPick: (role) => pickApp(person, role) });
+      })),
+    ];
+  };
+  const chatPane = (kind) => {
+    const label = TRANSPORTS[kind]?.label || kind;
+    if (chatError) return [h("p", { class: "notice warn", role: "status" }, icon("alert"), raw(chatError))];
+    if (!chat) return [h("p", { class: "muted", role: "status" }, "Caricamento…")];
+    // On a single owner's space the agent answers everyone: «Non risponde» is not a choice there.
+    const roles = chat.answersAll ? CHAT_ROLES.filter((role) => role.id !== "none") : CHAT_ROLES;
+    const roleOf = (person) => chat.answersAll && person.role === "none" ? "talk" : person.role;
+    const listed = chat.people.filter((person) => person.transport === kind).map((person) => Object.assign(person, { key: person.id }));
+    const people = ordered(listed, roleOf, (person) => person.last || 0, (person) => Boolean(person.locked));
     const names = people.map((person) => person.name), twins = new Set(names.filter((name, index) => names.indexOf(name) !== index));
-    const yes = people.filter(on), no = people.filter((person) => !on(person));
-    const label = TRANSPORTS[current]?.label || current;
-    pane.replaceChildren(...[
-      h("p", { class: "perm-lead" }, data.answersAll
-        ? tr("Chi è autorizzato su {platform} può affidare lavori a {name}, che li svolge con il suo computer e i suoi strumenti, e quello che dice entra nella sua memoria. Gli altri possono parlargli, ma non affidargli lavori.", { platform: label, name: agent.name })
-        : tr("Su {platform} {name} risponde solo a chi è autorizzato: può parlargli, affidargli lavori, e quello che dice entra nella sua memoria. Agli altri non risponde e dice chi può dare il permesso.", { platform: label, name: agent.name })),
-      yes.length ? h("div", { class: "perm-group" }, h("h3", {}, tr("Autorizzati"), h("span", {}, String(yes.length))), h("div", { class: "perm-list" }, yes.map((person) => row(person, twins)))) : null,
-      no.length ? h("div", { class: "perm-group" }, h("h3", {}, tr("Non autorizzati"), h("span", {}, String(no.length))), h("div", { class: "perm-list" }, no.map((person) => row(person, twins)))) : null,
-      data.canManage ? null : h("p", { class: "access-note" }, icon("info"), "Solo il proprietario dell'agente cambia le autorizzazioni.")].filter(Boolean));
+    const meta = (person) => [person.spaceOwner ? tr("Proprietario dello spazio") : "", person.handle ? "@" + person.handle : twins.has(person.name) ? `id …${person.id.slice(-4)}` : "",
+      person.last ? `${tr("ultimo messaggio")} ${new Date(person.last).toLocaleDateString(LOCALE)}` : tr("non ha ancora scritto")].filter(Boolean).join(" · ");
+    return [
+      chat.answersAll ? h("p", { class: "perm-lead" }, tr("Su questo spazio {name} risponde a tutti su {platform}: qui scegli chi è proprietario e chi gli affida lavori.", { name: agent.name, platform: label })) : null,
+      legend(roles),
+      people.length ? h("div", { class: "perm-list" }, people.map((person) => row({ key: person.key, name: person.name, meta: meta(person), role: roleOf(person), roles,
+        fixed: person.locked ? tr("È il proprietario dello spazio: è sempre proprietario dei suoi agenti.") : "", disabled: !chat.canManage, onPick: (role) => pickChat(person, role) })))
+        : h("p", { class: "access-no-rules" }, tr("Nessuno ha ancora scritto a {name} su {platform}. Le persone compaiono qui dopo il loro primo messaggio.", { name: agent.name, platform: label })),
+      chat.canManage ? null : h("p", { class: "access-note" }, icon("info"), "Solo il proprietario dell'agente cambia le autorizzazioni."),
+    ].filter(Boolean);
   };
-  pane.replaceChildren(h("p", { class: "muted", role: "status" }, "Caricamento…"));
-  api(`/api/agents/${agent.id}/permissions`).then((value) => { data = value; draw(); })
-    .catch((error) => pane.replaceChildren(h("p", { class: "notice warn" }, icon("alert"), raw(error.message))));
+  const draw = () => {
+    const kinds = channels();
+    if (current !== "app" && !kinds.includes(current)) current = "app";
+    const tab = (id, label, iconName) => h("button", { type: "button", role: "tab", class: current === id ? "on" : "", "aria-selected": String(current === id), onclick: () => { current = id; draw(); } }, icon(iconName), h("span", {}, label));
+    tabs.replaceChildren(tab("app", tr("In app"), "monitor"), ...kinds.map((kind) => tab(kind, raw(TRANSPORTS[kind]?.label || kind), TRANSPORTS[kind]?.icon || "user")));
+    pane.replaceChildren(...(current === "app" ? appPane() : chatPane(current)));
+  };
+  const load = async () => {
+    if (saving.size) return;
+    const [chatAnswer, appAnswer] = await Promise.allSettled([api(`/api/agents/${agent.id}/permissions`), api(`/api/agents/${agent.id}/owners`)]);
+    if (saving.size) return;
+    chat = chatAnswer.status === "fulfilled" ? chatAnswer.value : chat; chatError = chatAnswer.status === "rejected" ? chatAnswer.reason.message : "";
+    app = appAnswer.status === "fulfilled" ? appAnswer.value : app; appError = appAnswer.status === "rejected" ? (appAnswer.reason.status === 403 ? tr("Solo i proprietari di {name} vedono chi lo gestisce.", { name: agent.name }) : appAnswer.reason.message) : "";
+    draw();
+  };
+  root.refreshPermissions = load;
+  draw();
+  load();
   return root;
 }
 

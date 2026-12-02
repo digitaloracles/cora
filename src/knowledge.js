@@ -190,10 +190,10 @@ export class KnowledgeSources {
     const transport = transportOf(message.channelId || "");
     return transport === "web" || !message.authorId ? "" : `${transport}:${message.authorId}`;
   }
-  /** A person the owner allowed to talk to this agent (Settings → Permissions): what they say is part of what the agent knows. */
+  /** A person the owner allowed to talk to this agent, with or without work (Authorizations): what they say is part of what the agent knows. */
   authorizedFor(agent, message) {
     const contact = this.chatContact(message);
-    return Boolean(contact) && !this.isExternal(agent) && !this.isSealed(agent) && this.afterReset(message) && !this.sealedChannel(message.channelId) && this.store.hasAgentPermission(contact, agent.id);
+    return Boolean(contact) && !this.isExternal(agent) && !this.isSealed(agent) && this.afterReset(message) && !this.sealedChannel(message.channelId) && this.store.mayTalkToAgent(contact, agent.id);
   }
   ownerAgents(ownerId) { return this.store.agents().filter((agent) => !this.isExternal(agent) && !this.isSealed(agent) && this.ownerId(agent) === ownerId); }
   /** Whether the message is said by a person authorized to talk to at least one of this owner's agents. */
@@ -201,7 +201,7 @@ export class KnowledgeSources {
   /** The contacts with a permission grant on at least one of this owner's agents. */
   authorizedContacts(ownerId) {
     const agents = this.ownerAgents(ownerId);
-    return [...new Set((this.store.settings.permissions || []).map((grant) => grant.id).filter((id) => agents.some((agent) => this.store.hasAgentPermission(id, agent.id))))];
+    return [...new Set((this.store.settings.permissions || []).map((grant) => grant.id).filter((id) => agents.some((agent) => this.store.mayTalkToAgent(id, agent.id))))];
   }
   ownerIds() { return [...new Set([...(this.store.value("brainOwnerScopes", [])), ...this.store.agents().filter((agent) => !this.isExternal(agent)).map((agent) => this.ownerId(agent)), ...this.store.panelUsers().filter((user) => !user.blocked).map((user) => user.id)])]; }
   contactFor(ownerId) { return this.store.agents().find((agent) => this.ownerId(agent) === ownerId && agent.ownerId)?.ownerId || ""; }
@@ -244,7 +244,7 @@ export class KnowledgeSources {
     if (!sender && this.store.agentOwnerChats(agent).includes(`${transportOf(channelId)}:${message.authorId}`)) return true;
     if (!sender && ["owner", "human"].includes(message.kind) && transportOf(channelId) !== "web") {
       const contact = `${transportOf(channelId)}:${message.authorId}`;
-      if (this.store.hasAgentPermission(contact, agent.id)) return true;
+      if (this.store.mayTalkToAgent(contact, agent.id)) return true;
     }
     const person = !sender && this.store.panelUser(message.authorId);
     if (person && !person.blocked && this.proprietorIds(agent).includes(person.id)) return true;

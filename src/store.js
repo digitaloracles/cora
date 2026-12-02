@@ -453,10 +453,13 @@ function cleanPermissions(list) {
     const id = String(grant?.id || "");
     if (!PERSON_ID.test(id) || seen.has(id)) continue;
     const agents = [...new Set((Array.isArray(grant.agents) ? grant.agents : []).map(String).filter((agent) => agent === "*" || AGENT_ID.test(agent)))];
-    if (!agents.length) continue;
-    seen.add(id);
     const excludedAgents = agents.includes("*") ? [...new Set((Array.isArray(grant.excludedAgents) ? grant.excludedAgents : []).map(String).filter((agent) => AGENT_ID.test(agent)))].slice(0, 50) : [];
-    grants.push({ id, name: cleanText(grant.name, 80).trim(), agents: agents.includes("*") ? ["*"] : agents.slice(0, 50), ...(excludedAgents.length ? { excludedAgents } : {}) });
+    const works = (agent) => agents.includes(agent) || (agents.includes("*") && !excludedAgents.includes(agent));
+    // Talk only: the agent answers this person, and takes no work from them. Work already includes talk.
+    const talk = [...new Set((Array.isArray(grant.talk) ? grant.talk : []).map(String).filter((agent) => AGENT_ID.test(agent) && !works(agent)))].slice(0, 50);
+    if (!agents.length && !talk.length) continue;
+    seen.add(id);
+    grants.push({ id, name: cleanText(grant.name, 80).trim(), agents: agents.includes("*") ? ["*"] : agents.slice(0, 50), ...(excludedAgents.length ? { excludedAgents } : {}), ...(talk.length ? { talk } : {}) });
   }
   return grants.slice(0, 100);
 }
@@ -1391,6 +1394,11 @@ CREATE INDEX IF NOT EXISTS thread_sessions_channel ON thread_sessions(channel_id
 
   hasAgentPermission(contact, agentId) {
     return this.settings.permissions.some((grant) => grant.id === contact && (grant.agents.includes(agentId) || (grant.agents.includes("*") && !grant.excludedAgents?.includes(agentId))));
+  }
+
+  /** Whether an agent answers this chat person: allowed to give it work, or only to talk with it. */
+  mayTalkToAgent(contact, agentId) {
+    return this.hasAgentPermission(contact, agentId) || this.settings.permissions.some((grant) => grant.id === contact && grant.talk?.includes(agentId));
   }
 
   /** The newest request in each panel room that the owner has not answered yet (requests on Discord or Telegram are answered there). */

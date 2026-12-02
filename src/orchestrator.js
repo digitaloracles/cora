@@ -2388,6 +2388,12 @@ export class Orchestrator {
     return { id: thread.id, name: thread.name, kind: "discord", guildId: parent.guildId, thread: true, parentId };
   }
 
+  /** The names a chat person was heard by since Cora started (a Discord nickname, a username), on every server of that platform. */
+  personNames(transport, id) {
+    const spaces = transport === "slack" ? ["slack"] : transport === "discord" ? [...this.knownPeople.keys()].filter((space) => space !== "slack") : [];
+    return [...new Set(spaces.flatMap((space) => [...(this.knownPeople.get(space)?.get(id) || [])]))];
+  }
+
   learnPerson(space, id, names) {
     if (!space || !id) return;
     if (!this.knownPeople.has(space)) this.knownPeople.set(space, new Map());
