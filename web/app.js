@@ -1813,8 +1813,9 @@ function fitOf(model, card, reclaimable = 0) {
   // For the models it recommends Ollama says how much of a card they take; the others are guessed from their weights.
   const neededMib = (model.vram || VRAM_NEEDED(model.size)) / 1_048_576;
   if (neededMib <= freeMib) return { kind: "on", text: "entra" };
-  // On an Apple M chip the card is the Mac's own memory: what frees it is closing apps.
-  if (neededMib <= card.memoryTotal) return { kind: "warn", text: card.unified ? "stretta: chiudi qualche app per liberare memoria" : "stretta: libera la scheda" };
+  // On an Apple M chip the card is the Mac's own memory, and with no card a model runs in the machine's: what frees it is closing apps.
+  if (neededMib <= card.memoryTotal) return { kind: "warn", text: card.unified || card.machine ? "stretta: chiudi qualche app per liberare memoria" : "stretta: libera la scheda" };
+  if (card.machine) return { kind: "err", text: "non entra nella memoria di questa macchina" };
   return { kind: "err", text: card.unified ? "non entra nella memoria della GPU: girerebbe in parte sul processore" : "non entra: girerebbe sul processore" };
 }
 
@@ -1825,6 +1826,8 @@ function fitOf(model, card, reclaimable = 0) {
  */
 function residencyOf(loaded, card) {
   if (!loaded.size) return null;
+  // With no card the processor is where every model runs: nothing is left behind.
+  if (card?.machine && !loaded.vram) return { kind: "on", text: tr("acceso, sul processore") };
   const share = Math.round((loaded.vram / loaded.size) * 100);
   if (card?.unified) {
     if (share >= 99) return { kind: "on", text: tr("acceso, tutto sulla GPU") };
@@ -1869,15 +1872,29 @@ function machineView(hardware, url = "") {
   const cards = hardware?.gpus || [];
   const host = hosts.find((item) => item.url === url) || hosts[0] || null;
   const card = host?.gpu ? cards.find((item) => item.uuid === host.gpu) || null : cards.length === 1 ? cards[0] : null;
+  const memory = card || (host?.local ? sharedMemory(cards, hardware?.machine) : null);
   // What Ollama holds for the model loaded now is not lost to the next one: it unloads.
-  const held = (host?.loaded || []).reduce((sum, item) => sum + (item.vram || 0), 0);
-  return { hardware, hosts, cards, host, card, held };
+  const held = (host?.loaded || []).reduce((sum, item) => sum + (memory?.machine ? Math.max(0, (item.size || 0) - (item.vram || 0)) : item.vram || 0), 0);
+  return { hardware, hosts, cards, host, card, memory, held };
+}
+
+/**
+ * What a local model has to fit in when its Ollama is no one card's. One Ollama sees every card of the
+ * machine and spreads a model too big for one over the others, so it is all of them together; with no
+ * card the model runs on the processor, in the machine's own memory.
+ */
+function sharedMemory(cards, machine) {
+  if (cards.length === 1) return cards[0];
+  const total = (key) => cards.reduce((sum, item) => sum + (Number(item[key]) || 0), 0);
+  if (cards.length) return { name: cards.map((item) => item.name).join(" + "), memoryTotal: total("memoryTotal"), memoryUsed: total("memoryUsed") };
+  if (!machine?.ram) return null;
+  return { name: tr("questa macchina"), memoryTotal: machine.ram, memoryUsed: machine.free ? Math.max(0, machine.ram - machine.free) : 0, machine: true };
 }
 
 /** What a local model makes of this machine: the share the card took when it is loaded now, otherwise whether it fits. */
 function verdictOf(name, size, view) {
   const loaded = (view.host?.loaded || []).find((item) => item.name === name);
-  return loaded ? residencyOf(loaded, view.card) : fitOf({ size }, view.card, view.held);
+  return loaded ? residencyOf(loaded, view.memory) : fitOf({ size }, view.memory, view.held);
 }
 
 /** The name Ollama knows a local model by, whichever harness runs it. */
@@ -1916,7 +1933,10 @@ function machineStrip({ hardware, hosts, cards, host, card, held }) {
     return h("div", { class: "card-strip" }, h("div", { class: "card-line" },
       icon("chip"),
       h("b", {}, raw(machine.cpu || tr("Processore"))),
-      h("span", { class: "card-meta" }, raw(tr("{cores} core · RAM {ram} GB", { cores: machine.cores, ram: gbFromMib(machine.ram) })))),
+      h("span", { class: "card-meta" }, raw(tr("{cores} core · RAM {ram} GB", { cores: machine.cores, ram: gbFromMib(machine.ram) })),
+        // The verdicts below are on what is free of it now, and the model loaded now is let go when the agent changes model.
+        machine.free ? [" · ", raw(tr("{free} GB liberi", { free: gbFromMib(machine.free) }))] : null,
+        held ? [" · ", raw(tr("{held} GB al modello acceso, che si libera cambiando", { held: gbFromBytes(held) }))] : null)),
       h("small", { class: "muted" }, tr("Nessuna scheda dedicata: i modelli locali girano sul processore.")));
   }
   return hosts.length ? h("small", { class: "muted" }, "Nessuna scheda dedicata: i modelli locali girano sul processore.") : null;
@@ -1979,16 +1999,18 @@ const downloadGb = (model) => (model.sizeMin && model.sizeMin < model.size ? `${
  * that fit the card, the suggested one first, then Ollama's picks and those picked by hand, and how
  * many more do not fit.
  */
-function ollamaDownloads({ hardware, host, card, held }, { harness, onReady }) {
+function ollamaDownloads({ hardware, host, memory, held }, { harness, onReady }) {
   const have = new Set((host?.models || []).filter((model) => model.local).map((model) => model.name));
   const wanted = (hardware?.catalog || []).filter((model) => !have.has(model.name) && !have.has(`${model.name}:latest`))
     .filter((model) => harness !== "hermes" || model.context >= HERMES_MIN_CONTEXT);
-  const judged = wanted.map((model) => ({ model, fit: fitOf(model, card, held) }));
-  const fits = judged.filter((item) => !item.fit || item.fit.kind !== "err");
-  const tooBig = judged.length - fits.length;
-  const suggested = suggestedDownload(fits);
-  const where = card?.name || host?.label || tr("questa macchina");
-  const title = card?.unified ? "Da scaricare per questo Mac" : "Da scaricare per questa macchina";
+  const judged = wanted.map((model) => ({ model, fit: fitOf(model, memory, held) }));
+  // Only what is known to fit: a model nothing can be measured against is not offered either.
+  const fits = judged.filter((item) => item.fit && item.fit.kind !== "err");
+  const tooBig = judged.filter((item) => item.fit?.kind === "err").length;
+  // With no card nothing is suggested, as before: the biggest that fits would be the slowest on the processor.
+  const suggested = memory?.machine ? "" : suggestedDownload(fits);
+  const where = memory?.name || host?.label || tr("questa macchina");
+  const title = memory?.unified ? "Da scaricare per questo Mac" : "Da scaricare per questa macchina";
   const note = tooBig ? h("small", { class: "muted" }, raw(tr("{count} modelli più grandi non entrano nella memoria di {card}.", { count: tooBig, card: where }))) : null;
   if (!fits.length) return note ? h("div", { class: "chain-downloads" }, h("span", { class: "label" }, title), note) : null;
   const rank = ({ model }) => (model.name === suggested ? 0 : model.recommended ? 1 : model.curated ? 2 : 3);

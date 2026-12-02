@@ -307,6 +307,38 @@ test("a model bigger than the card is never offered, even when the model loaded 
   assert.match(text(body()), /2 modelli più grandi non entrano nella memoria di NVIDIA RTX A6000\./);
 });
 
+test("with no card a model runs in the machine's own memory: only what fits it is offered, and every verdict is on it", async () => {
+  // A server with no card: before, nothing was measured, and the whole library was offered, 400 GB models too.
+  const machine = { ...hardware({ machine: { platform: "linux", arch: "x64", cpu: "Intel Xeon E5-2680 v4", cores: 28, ram: 24576, free: 12288 },
+    hosts: [host({ loaded: [{ name: "qwen3.5:9b", size: 7.4 * GB, vram: 0 }] })] }), catalog: LIBRARY };
+  const { options, body } = brain({ machine, agent: { id: "ag_1", model: "ollama/qwen3.5:9b" } });
+  await settle();
+  assert.match(text(body().querySelector(".card-strip")), /Intel Xeon E5-2680 v4\s*28 core · RAM 24 GB · 12 GB liberi · 7\.4 GB al modello acceso, che si libera cambiando/);
+  const offered = options("Da scaricare per questa macchina");
+  assert.deepEqual(offered.map((option) => option.value), ["gemma4:12b", "qwen3.5:4b", "llama3.1:8b", "qwen3.5:27b", "tiny:1b"]);
+  assert.deepEqual(badges(offered[0]), [["entra", "on"]], "on the processor alone nothing is suggested, as before");
+  assert.deepEqual(badges(offered[3]), [["stretta: chiudi qualche app per liberare memoria", "warn"]], "fits once the memory is freed");
+  assert.match(text(body()), /2 modelli più grandi non entrano nella memoria di questa macchina\./, "deepseek-r1:70b and qwen3.8:27b are only counted");
+  const installed = options("Modello principale");
+  assert.deepEqual(badges(installed.find((option) => option.value === "ollama/qwen3.5:9b")), [["acceso, sul processore", "on"]]);
+  assert.deepEqual(badges(installed.find((option) => option.value === "ollama/llama3.3:70b")), [["non entra nella memoria di questa macchina", "err"]]);
+});
+
+test("one Ollama with two cards spreads a model too big for one over both: what fits is measured on the two together", async () => {
+  const a6000 = { index: 0, uuid: "GPU-a6000", name: "NVIDIA RTX A6000", memoryTotal: 49140, memoryUsed: 620, load: 0 };
+  const rtx3090 = { index: 1, uuid: "GPU-3090", name: "NVIDIA GeForce RTX 3090", memoryTotal: 24576, memoryUsed: 300, load: 0 };
+  const machine = { ...hardware({ gpus: [a6000, rtx3090], hosts: [host({ loaded: [] })], machine: { cpu: "AMD Ryzen 9 7950X", cores: 32, ram: 131072 } }),
+    catalog: [...LIBRARY, { name: "gpt-oss:120b", size: 65 * GB, context: 131072, tools: true }, { name: "qwen3.5:122b", size: 81 * GB, context: 262144, tools: true }] };
+  const { options, body } = brain({ machine, agent: { id: "ag_1", model: "ollama/qwen3.5:9b" } });
+  await settle();
+  const offered = options("Da scaricare per questa macchina");
+  assert.deepEqual(offered.map((option) => option.value), ["qwen3.8:27b", "gemma4:12b", "qwen3.5:4b", "llama3.1:8b", "qwen3.5:27b", "deepseek-r1:70b", "tiny:1b"],
+    "43 GB fit 72 GB of two cards; 65 and 81 GB do not");
+  assert.deepEqual(badges(offered[0]), [["consigliato", "on"], ["entra", "on"]]);
+  assert.match(text(body()), /2 modelli più grandi non entrano nella memoria di NVIDIA RTX A6000 \+ NVIDIA GeForce RTX 3090\./);
+  assert.deepEqual(badges(options("Modello principale").find((option) => option.value === "ollama/llama3.3:70b")), [["entra", "on"]]);
+});
+
 test("a new read of the library reaches the chain that is open, and a finished download's line does not stay forever", async () => {
   let catalog = CATALOG;
   const { panel, options, button, hear, body } = brain({ machine: () => ({ ...MAC, catalog }), agent: { id: "ag_1", model: "ollama/qwen3.5:9b" } });
