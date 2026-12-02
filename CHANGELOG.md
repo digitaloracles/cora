@@ -2,6 +2,25 @@
 
 Release entries are copied into GitHub Releases. See the [public changelog](https://usecora.space/docs/changelog).
 
+## 0.7.0
+
+All changes since 0.6.1: [v0.6.1...v0.7.0](https://github.com/digitaloracles/cora/compare/v0.6.1...v0.7.0).
+
+### New
+
+- **Disk space on the Banco.** The space owner's Banco shows the free disk space, warns when it runs low, and runs a cleanup preview or the cleanup itself right away. The rules stay in Settings → Pulizia e backup.
+- **Agents drive the pages in the Cora app.** On the owner's request an agent can read, click and type in the pages open beside the panel in the owner's Cora app on the Mac, with its cursor drawn over the page.
+- **Share links on a local space.** A space that runs on the person's own computer shares folders at `http://<label>.cora.local:<port>/`, and keeps a copy of what each link shares in the Finder, under Cora › Condivisi.
+
+### Improved
+
+- **Automatic cleanup.** Every desktop also removes the entries of `~/.cache` unchanged for 7 days and the top-level entries of `~/work` unchanged for 14 days, keeping what routines and reminders name, what is in use, folders holding `.cora-keep` and git repositories with work not on GitHub. Every night only the newest 3 database copies taken before releases are kept, and Grok executables are always deduplicated. The days and the copies are set in Settings → Pulizia e backup. See [Automatic cleanup](https://usecora.space/docs/routines-and-reminders#automatic-cleanup).
+- **Desktop browser tabs.** Tabs an agent opens for a task are closed when the task ends, unless the agent hands them over.
+
+### Upgrade notes
+
+- Each desktop runs the new cleanup right after the update and removes every `~/work` entry unchanged for 14 days. To keep a folder, add a `.cora-keep` file to it before updating; afterwards the days (0 turns it off) are in Settings → Pulizia e backup.
+
 ## 0.6.1
 
 All changes since 0.6.0: [v0.6.0...v0.6.1](https://github.com/digitaloracles/cora/compare/v0.6.0...v0.6.1).
