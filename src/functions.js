@@ -454,13 +454,16 @@ export class Functions {
     if (ready.code !== 0) throw new FunctionError("the function's firewall is unavailable: it was not started", 503);
   }
 
-  /** /data, the folder's own: made once, owned by the function's user. True when it was just made. */
+  /**
+   * /data, the folder's own: made once, owned by the function's user. True when it was just made.
+   * The mode is set while root still owns it: without CAP_FOWNER root cannot chmod it after the chown.
+   */
   async ensureData(id) {
     const volume = this.dataVolume(id);
     if (await this.volumeExists(volume)) return false;
     await this.must(["volume", "create", "--label", `cora.function=${id}`, "--label", "cora.functionData=1", volume], "could not create /data");
     await this.must(["run", "--rm", "--network", "none", "--user", "0:0", "--cap-drop", "ALL", "--cap-add", "CHOWN", "--security-opt", "no-new-privileges",
-      "-v", `${volume}:/data`, "--entrypoint", "/bin/sh", this.helperImage, "-c", "chown 1000:1000 /data && chmod 700 /data"], "could not prepare /data");
+      "-v", `${volume}:/data`, "--entrypoint", "/bin/sh", this.helperImage, "-c", "chmod 700 /data && chown 1000:1000 /data"], "could not prepare /data");
     return true;
   }
 

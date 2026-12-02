@@ -1554,7 +1554,12 @@ if (command === "run") {
     const result = spawnSync("tar", ["-x", "-f", "-", "-C", mounts["/app"]], { stdio: ["inherit", "inherit", "inherit"] });
     process.exit(result.status ?? 1);
   }
-  if (mounts["/data"] && script.includes("chown 1000:1000 /data")) { mkdirSync(mounts["/data"], { recursive: true }); process.exit(0); }
+  if (mounts["/data"] && script.includes("chown 1000:1000 /data")) {
+    // As on a real host: with only CAP_CHOWN, root cannot chmod /data once it belongs to uid 1000.
+    if (script.indexOf("chmod") > script.indexOf("chown")) { console.error("chmod: /data: Operation not permitted"); process.exit(1); }
+    mkdirSync(mounts["/data"], { recursive: true });
+    process.exit(0);
+  }
   if (mounts["/data"] && script.startsWith("tar -c")) {
     const result = spawnSync("tar", ["-c", "-f", "-", "-C", mounts["/data"], "."], { stdio: ["ignore", "inherit", "inherit"] });
     process.exit(result.status ?? 1);
