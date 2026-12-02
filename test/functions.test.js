@@ -417,3 +417,21 @@ test("agents who may push to the folder try its function and read its log; the o
   app.store.writeArtifactFolder({ ...app.store.artifactFolderByPath("progetti/demo"), writers: [agent.id] });
   assert.match((await executeTool({ name: "artifact_function_logs", args: { folder: "progetti/demo" } }, { ...ctx, agent: other })).text, /^error: a folder's function is used only by the agents who may push to it/);
 });
+
+test("a level's link runs each folder's function under that folder's path", async (t) => {
+  const { port, call, put, publish } = await fixture(t);
+  put("site/index.html", "<h1>Demo</h1>");
+  put("site/server.js", SERVER);
+  put("site/function.json", JSON.stringify({ command: "node server.js", env: { VERSION: "L" } }));
+  await publish("sito", { title: "Demo", description: "Prova", kind: "site" });
+  const made = await call(`/api/artifacts/level/shares?${new URLSearchParams({ path: "progetti" })}`, { method: "POST", body: { label: "livello", access: { mode: "public" } } });
+  assert.equal(made.status, 201, JSON.stringify(made.data));
+  const host = "livello--acme.usecora.test";
+  const answer = await hit(port, host, "/demo/api/items?x=2", { method: "POST", body: "z" });
+  assert.equal(answer.status, 200, answer.body);
+  assert.equal(answer.json.url, "/api/items?x=2", "the function sees its own paths");
+  assert.equal(answer.json.access, "public");
+  assert.equal(answer.json.version, "L");
+  assert.equal((await hit(port, host, "/demo/index.html")).status, 200);
+  assert.equal((await hit(port, host, "/api/items", { method: "POST" })).status, 405, "outside a folder's path there is no function");
+});
