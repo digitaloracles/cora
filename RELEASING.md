@@ -33,13 +33,20 @@ Every space runs a tagged release. Each space owner chooses in Settings → Upda
 
 A space whose updates need the owner's explicit approval uses **Notify**. Local spaces created by the macOS app are updated together with the app.
 
-An update, whether from the panel or by hand, always:
+**Update now** starts at the next updater tick, including when agents are working. Active turns
+are interrupted at restart and picked up from their saved traces once the new version is healthy.
+Automatic updates wait for an idle space within the nightly window.
 
-1. waits until no agent turn is running;
-2. backs up the database and the current source in `<home>/backups` (release backups are kept for `releaseDays`, 3 by default);
-3. installs the tagged release (`npm ci`), switches to it and restarts the service;
-4. checks the version and commit from `/healthz` before enabling traffic;
-5. rolls back to the previous release, with the backup, if the check fails, and records the outcome in the activity log.
+Every update:
+
+1. backs up the database and the current source in `<home>/backups` (release backups are kept for `releaseDays`, 3 by default);
+2. installs the tagged release (`npm ci`), switches to it and restarts the service;
+3. checks the version and commit from `/healthz` before enabling traffic;
+4. rolls back to the previous release, with the backup, if the check fails, and records the outcome in the activity log.
+
+The separate updater switches to the new release's updater code after a healthy startup.
+Spaces on a version whose updater still waits for idle turns can take the first upgrade during
+an idle period or install the tagged bundle from the host.
 
 To bootstrap an existing self-managed space, deploy a tagged bundle with the usual host script and set up its separate updater. See [Updating](deploy/ON-PREM.md#updating) for host settings.
 

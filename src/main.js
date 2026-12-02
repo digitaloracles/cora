@@ -57,6 +57,7 @@ import { ServerUpdates } from "./server-updates.js";
 export function startCora(overrides = {}) {
   const cfg = { ...config, ...overrides };
   const serverUpdates = new ServerUpdates({ home: cfg.home });
+  const manualRestart = serverUpdates.manualRestart();
   const store = new Store(cfg.home);
   if (cfg.useResidentSubscriptions !== undefined) store.updateSettings({ useResidentSubscriptions: cfg.useResidentSubscriptions });
   let web = null;
@@ -364,7 +365,7 @@ export function startCora(overrides = {}) {
   const resume = () => {
     if (stopping || resumed) return;
     resumed = true;
-    const ids = orchestrator.resumeInterrupted();
+    const ids = orchestrator.resumeInterrupted({ manualRestart });
     if (ids.length) activity({ type: "settings", text: `riprendo ${ids.length} lavori interrotti dal riavvio` });
   };
   let resumeFallback = null;
@@ -450,6 +451,8 @@ export function startCora(overrides = {}) {
       activationTimer = setTimeout(activate, 250);
       return;
     }
+    try { serverUpdates.refreshRunner(); }
+    catch (error) { activity({ type: "error", text: `aggiornamento dell’updater: ${error.message}` }); }
     const reportUpdate = () => serverUpdates.recordResult(store, activity);
     reportUpdate();
     updateActivityTimer = setInterval(reportUpdate, 5000).unref();

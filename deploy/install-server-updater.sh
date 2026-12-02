@@ -38,7 +38,9 @@ export PATH="$(dirname "$NODE"):$PATH"
   fs.writeFileSync(temp, JSON.stringify(installation) + "\n", { flag: "wx" });
   fs.renameSync(temp, file);
 ' "$STATE/installation.pending.json" "$STATE/installation.json" "$ROOT" "$PORT" "$TIMEZONE" "$UNIT" "$BOX_IMAGE"
-cp "$ROOT/src/server-update-state.js" "$ROOT/src/server-update-worker.js" "$RUNNER/"
+cp "$ROOT/src/server-update-state.js" "$RUNNER/server-update-state.js"
+cp "$ROOT/src/server-update-worker.js" "$RUNNER/server-update-worker.pending-$$.js"
+mv -f "$RUNNER/server-update-worker.pending-$$.js" "$RUNNER/server-update-worker.js"
 cat > "$RUNNER/package.json" <<'JSON'
 {"type":"module"}
 JSON

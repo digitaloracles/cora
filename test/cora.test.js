@@ -11743,6 +11743,30 @@ test("harness panel update runs in the background, restarts, verifies and releas
   assert.equal(deepseek.verifiedVersion, "0.2.2");
 });
 
+test("an owner update resumes a chat interrupted before its first tool", async (t) => {
+  const f = await knowledgeWorld();
+  t.after(f.close);
+  const { app } = f;
+  const agent = app.store.createAgent({ name: "Update recovery", model: "ollama/test-model", tools: false, brainOwnerId: f.alice.user.id });
+  const channelId = "web-" + agent.id;
+  const trace = app.traces.start({ agentId: agent.id, kind: "chat", channelId, prompt: "Check the saved work." });
+  trace.finish({ status: "interrupted" });
+
+  app.store.interruptedAtStart = [trace.id];
+  assert.deepEqual(app.orchestrator.resumeInterrupted(), []);
+  let resumedPrompt = "";
+  f.state.answer = (body) => {
+    resumedPrompt = body.messages.find((message) => message.role === "user").content;
+    return { content: "The saved work is verified." };
+  };
+  app.store.interruptedAtStart = [trace.id];
+  assert.deepEqual(app.orchestrator.resumeInterrupted({ manualRestart: true }), [trace.id]);
+  await waitFor(() => app.store.recentMessages(channelId, 10).some((item) => item.content === "The saved work is verified."),
+    { what: "the resumed response in the original conversation" });
+  assert.match(resumedPrompt, /Check the saved work[\s\S]*Cora si è riavviata/);
+  assert.deepEqual(app.orchestrator.resumeInterrupted({ manualRestart: true }), []);
+});
+
 test("server update settings are owner-only and the selected mode persists on notseb", async (t) => {
   const updateHome = tempHome();
   const paths = updatePaths(updateHome);

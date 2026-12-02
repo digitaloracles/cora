@@ -1,7 +1,8 @@
 import { randomUUID } from "node:crypto";
-import { join } from "node:path";
+import { copyFileSync, lstatSync, mkdirSync, readlinkSync, renameSync, symlinkSync } from "node:fs";
+import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { UPDATE_MODES, newerVersion, readJsonFile, readVersion, updatePaths, updatePolicy, writeJsonFile } from "./server-update-state.js";
+import { UPDATE_MODES, newerVersion, readJsonFile, readVersion, removeFile, updatePaths, updatePolicy, writeJsonFile } from "./server-update-state.js";
 
 const codeRoot = fileURLToPath(new URL("../", import.meta.url));
 
@@ -15,6 +16,7 @@ class UpdateError extends Error {
 export class ServerUpdates {
   constructor({ home, root = codeRoot }) {
     this.paths = updatePaths(home);
+    this.root = root;
     this.current = readVersion(root);
   }
 
@@ -26,6 +28,38 @@ export class ServerUpdates {
     if (!this.current.commit) return false;
     const test = readJsonFile(this.paths.transaction);
     return test?.phase === "testing" && test.release?.commit === this.current.commit;
+  }
+
+  manualRestart() {
+    const transaction = readJsonFile(this.paths.transaction);
+    if (!transaction?.manual || transaction.phase === "preparing") return false;
+    return Boolean(this.current.commit &&
+      [transaction.release?.commit, transaction.previous?.commit].includes(this.current.commit));
+  }
+
+  refreshRunner() {
+    const installation = this.installation();
+    if (!this.current.commit || !installation || resolve(installation.root) !== resolve(this.root)) return;
+    const runner = join(dirname(this.paths.installation), "runner");
+    const worker = "server-update-worker.js";
+    const entry = join(runner, worker);
+    const existing = lstatSync(entry, { throwIfNoEntry: false });
+    if (!existing) return;
+    const release = join(runner, "releases", this.current.commit);
+    const target = relative(runner, join(release, worker));
+    if (existing.isSymbolicLink() && readlinkSync(entry) === target) return;
+
+    mkdirSync(release, { recursive: true, mode: 0o700 });
+    for (const file of [worker, "server-update-state.js"]) {
+      copyFileSync(join(this.root, "src", file), join(release, file));
+    }
+    const temp = entry + "." + randomUUID();
+    try {
+      symlinkSync(target, temp);
+      renameSync(temp, entry);
+    } finally {
+      removeFile(temp);
+    }
   }
 
   available() {
