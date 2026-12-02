@@ -65,7 +65,7 @@ const HARNESSES = {
   mistral: { label: "Mistral Vibe", hint: "Mistral Vibe guida sé stesso con l'account Mistral scelto qui sotto, collegato con l'accesso Mistral o con una chiave API.", providers: ["mistral"] },
   pi: { label: "Pi", hint: "Pi guida sé stesso: su questa macchina, con una chiave DeepSeek o Ollama Cloud, o con un abbonamento Kimi, Claude o ChatGPT.", providers: ["pi"] },
   hermes: { label: "Hermes", hint: "Hermes guida sé stesso: su questa macchina, su Ollama Cloud, su DeepSeek, su MartLLM o con l'abbonamento Kimi.", providers: ["hermes"] },
-  deepseek: { label: "DeepSeek Harness", hint: "dsh, l'harness di DeepSeek, guida sé stesso con la tua chiave DeepSeek o quella dello space.", providers: ["deepseek"] },
+  deepseek: { label: "DeepSeek Harness", hint: "dsh, l'harness di DeepSeek, guida sé stesso: su DeepSeek, su Ollama Cloud, su MartLLM, su Mistral o su OrcaRouter, con la tua chiave o quella dello space.", providers: ["deepseek"] },
 };
 const harnessOf = (model) => {
   const provider = String(model || "").split("/")[0];
@@ -178,7 +178,7 @@ const PROVIDER_HINTS = {
   ollamaCloud: "questa macchina non è collegata a Ollama Cloud, e manca CORA_OLLAMA_API_KEY in hush",
   orcarouter: "manca CORA_ORCAROUTER_API_KEY in hush",
   hermes: "Hermes non trovato su questa macchina",
-  deepseek: "serve dsh su questa macchina e una chiave DeepSeek, tua o dello space",
+  deepseek: "serve dsh su questa macchina e una chiave per dove gira (DeepSeek, Ollama Cloud, MartLLM, Mistral o OrcaRouter), tua o dello space",
 };
 const PROVIDER_SHORT = { claude: "Claude", codex: "ChatGPT", grok: "Grok", muse: "Meta", gemini: "Gemini", kimi: "Kimi", qwen: "Qwen", mistral: "Mistral", pi: "Pi", ollama: "Ollama", orcarouter: "OrcaRouter", hermes: "Hermes", deepseek: "DeepSeek" };
 /** Each subscription's mark, so two accounts are told apart at a glance. */
@@ -1582,7 +1582,10 @@ function runsOnAccount(model, provider) {
 function quotaAgents(record) {
   return S.data.agents.filter((agent) => {
     const model = agent.model || S.data.settings?.defaultModel;
-    if (record.server && record.provider === "martllm") return hermesBackendOf(model) === "martllm" && !agent.credentialId;
+    if (record.server && record.provider === "martllm") return keyBackendOf(model) === "martllm" && !agent.credentialId;
+    // DeepSeek Harness on another provider spends that provider's space key, never DeepSeek's.
+    const place = deepseekPlaceOf(model);
+    if (place && place !== "deepseek") return Boolean(record.server) && record.provider === place && !agent.credentialId;
     return runsOnAccount(model, record.provider) && (record.server || agent.subscriptionId === record.id || (record.resident && !agent.subscriptionId));
   });
 }
@@ -2024,7 +2027,7 @@ const HARNESS_NEEDS = {
   mistral: "Mistral Vibe non è installato su questa macchina: installalo dal pannello o sul server con l'utente di Cora (curl -LsSf https://mistral.ai/vibe/install.sh | bash).",
   pi: "Pi non è installato su questa macchina: installalo sul server con l'utente di Cora (npm i -g @earendil-works/pi-coding-agent).",
   hermes: "Hermes non è installato su questa macchina: installalo sul server con l'utente di Cora.",
-  deepseek: "DeepSeek Harness ha bisogno di dsh sul server (npm i -g @deepseek-ai/dsh) e di una chiave DeepSeek: la tua, oppure quella dello space in Impostazioni → DeepSeek.",
+  deepseek: "DeepSeek Harness ha bisogno di dsh sul server (npm i -g @deepseek-ai/dsh) e di una chiave per dove gira: DeepSeek, Ollama Cloud, MartLLM, Mistral o OrcaRouter, la tua oppure quella dello space.",
   ollama: "Nessun Ollama su questa macchina e nessuna chiave Ollama Cloud.",
   orcarouter: "Nessuna chiave OrcaRouter.",
 };
@@ -2091,11 +2094,19 @@ const KEYED_ENDS = {
   mistral: { via: "Mistral", placeholder: "mistral-medium-latest", empty: "I modelli compaiono appena la chiave risponde.", slashes: false },
 };
 
-/** The key a model id needs: a keyed Hermes or Pi end, or DeepSeek Harness itself. */
+/** The key a model id needs: a keyed Hermes or Pi end, or DeepSeek Harness on its place (OrcaRouter runs on the space's router key). */
 function keyBackendOf(model) {
   const parts = String(model || "").split("/");
   if (parts[0] === "hermes" || parts[0] === "pi") return hermesBackendOf(model);
-  return parts[0] === "deepseek" ? "deepseek" : "";
+  const place = deepseekPlaceOf(model);
+  return place === "orcarouter" ? "" : place;
+}
+
+/** Where a DeepSeek Harness model runs: DeepSeek's API (`deepseek/<model>`) or another provider (`deepseek/<place>/<model>`). */
+function deepseekPlaceOf(id) {
+  const parts = String(id || "").split("/");
+  if (parts[0] !== "deepseek") return "";
+  return parts.length > 2 && Object.keys(DEEPSEEK_PLACES).includes(parts[1]) && parts[1] !== "deepseek" ? parts[1] : "deepseek";
 }
 
 /** Pi's places that are an account it signs in to, and the service each one is. */
@@ -2136,6 +2147,15 @@ const HERMES_PLACES = {
   mistral: ["Mistral", "I modelli dell'API Mistral, con la tua chiave o quella dello space.", "spark"],
   orcarouter: ["OrcaRouter", "I modelli del router, con la chiave dello space.", "swap"],
   kimi: ["Kimi", "I modelli dell'abbonamento Kimi, con l'account scelto qui sotto.", "layers"],
+};
+
+/** Where DeepSeek Harness runs a model: DeepSeek's API, or a provider that sells DeepSeek's models too, as Hermes does. */
+const DEEPSEEK_PLACES = {
+  deepseek: ["DeepSeek", "I modelli DeepSeek, con la tua chiave o quella dello space.", "spark"],
+  ollama: ["Ollama Cloud", "I modelli cloud di Ollama, con la tua chiave o quella dello space.", "layers"],
+  martllm: ["MartLLM", "I modelli del marketplace MartLLM, con la tua chiave o quella dello space.", "grid"],
+  mistral: ["Mistral", "I modelli dell'API Mistral, con la tua chiave o quella dello space.", "spark"],
+  orcarouter: ["OrcaRouter", "I modelli del router, con la chiave dello space.", "swap"],
 };
 
 /** Where Cora's own harness can find a model, while it has none yet. */
@@ -3270,11 +3290,12 @@ function modelChain(source, {
         draw();
         changed();
       } }, harnessMark(each), h("span", {}, tr(HARNESSES[each].label)))));
-    const placeBook = key === "hermes" ? HERMES_PLACES : key === "pi" ? PI_PLACES : key === "cora" ? CORA_PLACES : null;
+    const placeBook = key === "hermes" ? HERMES_PLACES : key === "pi" ? PI_PLACES : key === "cora" ? CORA_PLACES : key === "deepseek" ? DEEPSEEK_PLACES : null;
     const placeOf = (id) => {
       if (!id) return "";
       if (key === "hermes") return hermesPlaceOf(id);
       if (key === "pi") return piPlaceOf(id);
+      if (key === "deepseek") return deepseekPlaceOf(id);
       if (String(id).startsWith("orcarouter/")) return "orcarouter";
       const known = (S.data.models || []).find((model) => model.id === id);
       if (known) return known.local ? "local" : "ollama";
@@ -3284,7 +3305,7 @@ function modelChain(source, {
     };
     const places = placeBook ? Object.keys(placeBook).filter((each) => {
       if (each === "kimi") return Boolean(S.data.providers?.kimi);
-      if (each === "orcarouter") return (S.data.models || []).some((model) => (key === "hermes" ? String(model.id).startsWith("hermes/orcarouter/") : model.provider === "orcarouter"));
+      if (each === "orcarouter") return (S.data.models || []).some((model) => (key === "hermes" || key === "deepseek" ? String(model.id).startsWith(`${key}/orcarouter/`) : model.provider === "orcarouter"));
       return true;
     }) : [];
     const place = places.includes(entry.place) ? entry.place : places.includes(placeOf(entry.model)) ? placeOf(entry.model) : places[0] || "";
@@ -3547,6 +3568,7 @@ function modelSelect(name, current, { allowDefault = true, harness = "", place =
     if (!place) return true;
     if (harness === "hermes") return hermesPlaceOf(model.id) === place;
     if (harness === "pi") return piPlaceOf(model.id) === place;
+    if (harness === "deepseek") return deepseekPlaceOf(model.id) === place;
     if (harness === "cora") {
       if (place === "orcarouter") return model.provider === "orcarouter";
       if (place === "local") return model.provider === "ollama" && Boolean(model.local);
@@ -13140,8 +13162,8 @@ function renderSettings() {
     const about = provider === "typesafe" ? docStatus()
       : provider === "soniox" ? h("p", {}, "Gli agenti ascoltano i messaggi vocali e rispondono con una voce loro. La voce si sceglie in Impostazioni → Voce dell'agente.")
         : provider === "deepseek" ? h("p", {}, S.data.providers?.deepseekInstalled ? "La usa DeepSeek Harness, per gli agenti che scelgono quell'harness nel loro Cervello." : "La usa DeepSeek Harness, che su questa macchina non è ancora installato.")
-        : provider === "martllm" ? h("p", {}, "La usa Hermes per i modelli del marketplace MartLLM, per gli agenti che la scelgono nel loro Cervello. Ognuno può usare anche una chiave sua.")
-          : provider === "mistral" ? h("p", {}, "La usa Hermes per i modelli dell'API Mistral, quando un agente non sceglie una chiave sua. Mistral Vibe usa invece gli account Mistral in Impostazioni → Mistral.")
+        : provider === "martllm" ? h("p", {}, "La usano Hermes e DeepSeek Harness per i modelli del marketplace MartLLM, per gli agenti che la scelgono nel loro Cervello. Ognuno può usare anche una chiave sua.")
+          : provider === "mistral" ? h("p", {}, "La usano Hermes e DeepSeek Harness per i modelli dell'API Mistral, quando un agente non sceglie una chiave sua. Mistral Vibe usa invece gli account Mistral in Impostazioni → Mistral.")
           : provider !== "ollama" ? h("p", {}, "La chiave vale per tutti gli agenti di questa istanza.")
             : h("div", { class: "stack-sm" },
               h("p", {}, "Serve solo per i modelli di Ollama Cloud. L'Ollama di questa macchina non ne ha bisogno."),

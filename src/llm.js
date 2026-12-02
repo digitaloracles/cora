@@ -6,7 +6,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { runClaude, runCodex, runDeepSeek, runGemini, runGrok, runHermes, runKimi, runMistral, runMuse, runPi, runQwen } from "./cli.js";
 import { isSubscriptionProvider, subscriptionProviderOf } from "./harnesses.js";
-import { DEEPSEEK_CATALOG, HERMES_ENDS, HERMES_KEY_LABELS, MISTRAL_CATALOG, hermesKeyBackend, hermesRemoteModel, mistralKeyModels } from "./hermes-keys.js";
+import { DEEPSEEK_CATALOG, DSH_PLACES, HERMES_ENDS, HERMES_KEY_LABELS, MISTRAL_CATALOG, dshPlace, hermesKeyBackend, hermesRemoteModel, mistralKeyModels, modelKeyBackend } from "./hermes-keys.js";
 import { imageMime } from "./images.js";
 import { LOCAL_CATALOG, machineInfo, ollamaBinary, runOllamaSetup, setupState } from "./ollama-setup.js";
 import { routerUsage } from "./usage.js";
@@ -206,6 +206,9 @@ const ROUTERS = {
 
 /** An Ollama name that answers from the cloud, not from this machine: name:cloud, name:tag-cloud. */
 const CLOUD_NAME = /(^|[:-])cloud$/i;
+
+/** What DeepSeek Harness's places besides DeepSeek are called on its models. */
+const DSH_VIA = { ollama: "Ollama Cloud", martllm: "MartLLM", mistral: "Mistral", orcarouter: "OrcaRouter" };
 
 /** Model families that take images, for routers whose model list does not say. */
 const VISION = /(gpt-4o|gpt-4\.1|gpt-5|o3|o4|claude|gemini|grok-4|pixtral|vision|-vl|llava|qwen.*vl)/i;
@@ -463,7 +466,8 @@ export class LLM {
       const listed = (tags.models || []).map((model) => ({
         name: model.name,
         size: Number(model.size) || 0,
-        remote: model.remote === true || /:cloud$/.test(model.name),
+        // A cloud model a local Ollama proxies names the cloud it answers from (remote_host), whatever its tag.
+        remote: model.remote === true || Boolean(model.remote_host || model.remote_model) || CLOUD_NAME.test(model.name),
         caps: Array.isArray(model.capabilities) ? model.capabilities : null,
       }));
       // Older Ollama answers /api/tags without capabilities. Assuming tools there would
@@ -599,7 +603,7 @@ export class LLM {
     const { provider, name } = splitModel(model);
     // MartLLM's catalog says how much each of its models holds.
     if (provider !== "ollama") {
-      if (hermesKeyBackend(model) !== "martllm") return 0;
+      if (modelKeyBackend(model) !== "martllm") return 0;
       return (await this.martllmCatalog()).find((item) => item.name === hermesRemoteModel(model))?.context || 0;
     }
     const url = host || this.ollamaUrl;
@@ -699,7 +703,7 @@ export class LLM {
     const data = await response.json().catch(() => ({}));
     if (backend === "martllm") return martllmChatModels(data);
     // Mistral lists every model with its capabilities: the chat models that call tools, one row each.
-    if (backend === "mistral") return mistralKeyModels(data, { minContext: HERMES_MIN_CONTEXT }).map(({ name, label, vision }) => ({ name, label, vision }));
+    if (backend === "mistral") return mistralKeyModels(data, { minContext: HERMES_MIN_CONTEXT }).map(({ name, label, vision, context }) => ({ name, label, vision, ...(context ? { context } : {}) }));
     if (backend === "deepseek") {
       const ids = (data.data || []).map((model) => model.id).filter(Boolean);
       const names = ids.length ? ids : DEEPSEEK_MODELS.map((model) => model.name);
@@ -728,6 +732,25 @@ export class LLM {
       model: hermesRemoteModel(`hermes/${name}`),
       home: `${this.hermes.home}-${backend}`,
     };
+  }
+
+  /**
+   * Where a DeepSeek Harness model that is not on DeepSeek's API runs: the provider's endpoint,
+   * the person's key or the space's for it (OrcaRouter: the space's router key), and what the
+   * model holds, so dsh sizes its context and sends images only to a model that sees them.
+   */
+  async dshRoute(model, credentialId = "") {
+    const place = dshPlace(model);
+    const router = place === "orcarouter" ? this.routers.orcarouter : null;
+    const end = router ? { baseUrl: router.url } : this.hermesEnds[place];
+    if (!end) throw new Error(`deepseek: ${model} non ha un posto dove girare`);
+    const label = DSH_VIA[place];
+    const key = router ? router.key : credentialId ? (this.credentials?.secret(credentialId) || "") : this.spaceKey(place);
+    if (!key) throw new Error(credentialId && !router ? "chiave API non trovata" : `manca la chiave ${label} dello space`);
+    // A model only a person's key lists is not in the space's list: MartLLM's public catalog still says what it holds.
+    const known = (await this.listModels().catch(() => [])).find((item) => item.id === model)
+      || (place === "martllm" ? await this.capabilities(model).catch(() => null) : null);
+    return { place, label, baseUrl: end.baseUrl, key, model: hermesRemoteModel(model), vision: Boolean(known?.vision), context: Number(known?.context) || 0 };
   }
 
   /** The space's own key for a keyed end: Ollama Cloud's, DeepSeek's or Mistral's. */
@@ -841,6 +864,10 @@ export class LLM {
       const auto = ROUTERS[provider].auto;
       if (auto && !ids.has(auto)) models.unshift({ id: `${provider}/${auto}`, provider, label: `${auto} (sceglie il router)`, tools: true, vision: false, thinking: false });
     }
+    // MartLLM and Mistral answer once for Hermes and DeepSeek Harness alike.
+    const once = (fn) => { let asked = null; return () => (asked ||= fn()); };
+    const martllmListed = once(() => (this.martllmKey ? this.listHermesKeyModels("martllm", this.martllmKey).catch(() => []) : Promise.resolve([])));
+    const mistralListed = once(() => (this.mistralKey ? this.listHermesKeyModels("mistral", this.mistralKey).catch(() => MISTRAL_CATALOG) : Promise.resolve(MISTRAL_CATALOG)));
     // Hermes drives any OpenAI-compatible endpoint, so every cloud model Cora can reach is
     // one Hermes can run too. Ollama Cloud answers through the local Ollama under its cloud
     // name; a router answers at its own address, which the id carries as a first segment.
@@ -870,8 +897,7 @@ export class LLM {
       }
       // MartLLM's catalog, once the space has its key: a person's own key lists them in the panel.
       if (this.martllmKey) {
-        const listed = await this.listHermesKeyModels("martllm", this.martllmKey).catch(() => []);
-        for (const model of listed) {
+        for (const model of await martllmListed()) {
           const id = `hermes/martllm/${model.name}`;
           if (seen.has(id)) continue;
           seen.add(id);
@@ -882,9 +908,7 @@ export class LLM {
         }
       }
       // Mistral's models with tools: the ones the space key lists, else Mistral's own families.
-      let mistralListed = MISTRAL_CATALOG;
-      if (this.mistralKey) mistralListed = await this.listHermesKeyModels("mistral", this.mistralKey).catch(() => MISTRAL_CATALOG);
-      for (const model of mistralListed) {
+      for (const model of await mistralListed()) {
         const id = `hermes/mistral/${model.name}`;
         if (seen.has(id)) continue;
         seen.add(id);
@@ -896,6 +920,33 @@ export class LLM {
         seen.add(id);
         models.push({ id, provider: "hermes", label: model.label, via: ROUTERS[model.provider].label, local: false, tools: model.tools, vision: false, thinking: false });
       }
+    }
+    // DeepSeek Harness on the providers Hermes reaches with a key, which often sell DeepSeek's
+    // models for less than DeepSeek: the same models, run by dsh through a route of its own.
+    if (available.deepseek) {
+      const seen = new Set();
+      const rows = [];
+      const add = (place, row) => {
+        const id = `deepseek/${place}/${row.name}`;
+        if (seen.has(id)) return;
+        seen.add(id);
+        rows.push({ id, provider: "deepseek", label: row.label || row.name, via: DSH_VIA[place], backend: place, local: false,
+          tools: row.tools !== false, vision: Boolean(row.vision), thinking: false, efforts: [],
+          ...(row.context ? { context: row.context } : {}), ...(row.reason ? { usable: false, reason: row.reason } : {}) });
+      };
+      // dsh reaches Ollama Cloud at ollama.com, which knows a model by its own name, not by the local proxy's -cloud tag.
+      for (const model of models.filter((item) => item.provider === "ollama" && !item.local)) {
+        const name = splitModel(model.id).name;
+        if (!/^argo-/i.test(name)) add("ollama", { name: name.replace(/[:-]cloud$/i, ""), tools: model.tools, vision: model.vision });
+      }
+      // Hermes's 64K floor is Hermes's own: dsh turns away only what MartLLM does not offer now.
+      for (const model of await martllmListed()) add("martllm", { ...model, reason: model.available === false ? MARTLLM_UNAVAILABLE : "" });
+      for (const model of await mistralListed()) add("mistral", model);
+      for (const model of models.filter((item) => item.provider === "orcarouter")) add("orcarouter", { name: splitModel(model.id).name, label: model.label, tools: model.tools, vision: model.vision });
+      // In every place DeepSeek's own models come first: they are what the harness is for, and a place opens on its first model.
+      const rank = (row) => [DSH_PLACES.indexOf(row.backend), /deepseek/i.test(hermesRemoteModel(row.id)) ? 0 : 1];
+      models.push(...rows.map((row, index) => ({ row, index, key: rank(row) }))
+        .sort((a, b) => a.key[0] - b.key[0] || a.key[1] - b.key[1] || a.index - b.index).map(({ row }) => row));
     }
     // Kimi's subscription models, run by Hermes or Pi through a Kimi Code account.
     const kimiListed = models.filter((model) => model.provider === "kimi");
@@ -968,7 +1019,7 @@ export class LLM {
     const base = variant && listed.find((item) => item.id === `gemini/${variant.name}`);
     if (base) return { ...base, id: model, variantEffort: variant.effort };
     // A MartLLM model on a person's own key is not in the space's list: its public catalog says what it can do.
-    if (hermesKeyBackend(model) === "martllm") {
+    if (modelKeyBackend(model) === "martllm") {
       const found = (await this.martllmCatalog()).find((item) => item.name === hermesRemoteModel(model));
       if (found) return deriveEfforts([{ id: model, provider, label: found.label, backend: "martllm", tools: found.tools, vision: found.vision, thinking: found.reasoning, reasoning: found.reasoning, ...(found.context ? { context: found.context } : {}) }])[0];
     }
@@ -1082,6 +1133,10 @@ export class LLM {
           return await runHermes({ bin: this.hermes.bin, ...options, home: `${endpoint.home}-${createHash("sha256").update(`${endpoint.model}:${Boolean(vision)}`).digest("hex").slice(0, 12)}`, baseUrl: endpoint.baseUrl, model: endpoint.model, apiKey: endpoint.key, vision });
         }
         if (provider === "deepseek") {
+          if (dshPlace(model) !== "deepseek") {
+            const route = await this.dshRoute(model, credentialId);
+            return await runDeepSeek({ bin: this.deepseek.bin, ...options, home: this.deepseek.home, apiKey: route.key, route });
+          }
           const apiKey = credentialId ? (this.credentials?.secret(credentialId) || "") : this.deepseek.key;
           if (!apiKey) throw new Error(credentialId ? "chiave API non trovata" : "manca la chiave DeepSeek dello space");
           return await runDeepSeek({ bin: this.deepseek.bin, ...options, home: this.deepseek.home, apiKey });

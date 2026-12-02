@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
-import { existsSync } from "node:fs";
+import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import http from "node:http";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
-import { DSH_OFF, dshPatch } from "../src/cli.js";
+import { DSH_OFF, DSH_ROUTES, dshPatch } from "../src/cli.js";
+import { dshPlace, modelKeyBackend } from "../src/hermes-keys.js";
 import { Credentials } from "../src/credentials.js";
+import { LLM } from "../src/llm.js";
 import { startCora } from "../src/main.js";
 import { Store } from "../src/store.js";
 import { GUILD, MAIN_TOKEN, OWNER, fakeCli, fakeDiscord, fakeDocker, fakeOllama, tempHome, waitFor } from "./helpers.js";
@@ -71,7 +75,7 @@ test("an agent on DeepSeek Harness runs on the instance's own DeepSeek key, with
   assert.equal(vault.CORA_DEEPSEEK_API_KEY, "ds-fixture-key", "its own key, not the machine's DEEPSEEK_API_KEY");
   state = (await call("/api/state")).data;
   assert.equal(state.providers.deepseek, true);
-  assert.deepEqual(state.models.filter((model) => model.provider === "deepseek").map((model) => model.id), ["deepseek/deepseek-flash", "deepseek/deepseek-v4-pro"]);
+  assert.deepEqual(state.models.filter((model) => dshPlace(model.id) === "deepseek").map((model) => model.id), ["deepseek/deepseek-flash", "deepseek/deepseek-v4-pro"], "DeepSeek's own two, on DeepSeek's API");
 
   const dee = (await call("/api/agents", { method: "POST", body: { name: "Dee", model: "deepseek/deepseek-flash", effort: "high", chattiness: 0, tools: false } })).data;
   assert.equal(dee.model, "deepseek/deepseek-flash");
@@ -177,4 +181,165 @@ test("dsh's overlay leaves DeepSeek's effort alone unless asked and carries no t
   assert.match(dshPatch({ model: "deepseek-flash", effort: "max", workDir: "/tmp/w" }), /reasoningEffort: max/);
   assert.match(dshPatch({ model: "deepseek-flash", effort: "off", workDir: "/tmp/w" }), /reasoningEffort: off/);
   assert.doesNotMatch(dshPatch({ model: "deepseek-flash", effort: "medium", workDir: "/tmp/w" }), /reasoningEffort/, "a level DeepSeek does not have is never written as it is");
+});
+
+/** An OpenAI-compatible provider's model list, as Hermes and dsh reach it with a key: it answers only the keys it knows. */
+async function keyedApi(keys, models) {
+  const allowed = new Set(keys.map((key) => `Bearer ${key}`));
+  const server = http.createServer((req, res) => {
+    const ok = allowed.has(String(req.headers.authorization || "")) && req.url === "/v1/models";
+    res.writeHead(ok ? 200 : 401, { "Content-Type": "application/json" });
+    res.end(JSON.stringify(ok ? { object: "list", data: models } : { detail: "Unauthorized" }));
+  });
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const url = `http://127.0.0.1:${server.address().port}`;
+  return { url, end: { baseUrl: `${url}/v1`, modelsUrl: `${url}/v1/models` }, close: () => new Promise((resolve) => server.close(resolve)) };
+}
+
+test("DeepSeek Harness runs on the providers Hermes reaches with a key: their models, the key of the agent's place, and dsh on a route of its own", async (t) => {
+  const mistral = await keyedApi(["sk-mistral-SPACE", "sk-mistral-MINE"], [
+    { id: "deepseek-v4-1-flash-1017", name: "deepseek-v4-1-flash-1017", capabilities: { completion_chat: true, function_calling: true, vision: true }, max_context_length: 1048576 },
+    { id: "mistral-small-latest", name: "mistral-small-2603", aliases: ["mistral-small-2603"], capabilities: { completion_chat: true, function_calling: true, vision: true }, max_context_length: 262144 },
+  ]);
+  const discord = await fakeDiscord();
+  const ollama = await fakeOllama(async () => ({ content: "PASS" }));
+  const cli = fakeCli();
+  cli.set({ reply: "Me lo segno.", tool: "remember", args: { fact: "Sam beve il tè verde" } });
+  const home = tempHome();
+  const seed = new Store(home);
+  seed.updateSettings({ guildIds: [GUILD], ownerIds: [OWNER] });
+  seed.close();
+  const app = startCora({ home, host: "127.0.0.1", port: 0, insecureCookies: true, adminPassword: "fixture-password", sessionKey: "fixture-deepseek-routes",
+    discordToken: MAIN_TOKEN, discordApi: discord.url, ollamaUrl: ollama.url, ollamaKey: "test-ollama-key", orcaKey: "", cloudUrl: "", cloudKey: "", cloudSpace: "",
+    claudeBin: "/missing/claude", codexBin: "/missing/codex", hermesBin: "/missing/hermes", grokBin: "/missing/grok", museBin: "/missing/muse", botTokenFor: () => "",
+    deepseekBin: cli.dsh, deepseekKey: "", mistralKey: "sk-mistral-SPACE", martllmKey: "", hermesEnds: { mistral: mistral.end },
+    docker: fakeDocker().path, startBoxes: false, schedulerTickMs: 3600000, ownerInstructions: "/missing/instructions", sshAuthorizedKeys: "/missing/keys",
+  });
+  await app.ready;
+  t.after(async () => {
+    await app.stop();
+    await Promise.all([discord.close(), ollama.close(), mistral.close()]);
+  });
+  await waitFor(() => app.discord.state === "ready", { what: "gateway ready" });
+  const base = `http://127.0.0.1:${app.server.address().port}`;
+  const login = await fetch(`${base}/api/login`, { method: "POST", headers: { "Content-Type": "application/json", "X-Cora": "1" }, body: JSON.stringify({ password: "fixture-password" }) });
+  const cookie = login.headers.get("set-cookie").split(";")[0];
+  const call = async (path, { method = "GET", body } = {}) => {
+    const response = await fetch(`${base}${path}`, { method, headers: { Cookie: cookie, "X-Cora": "1", "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
+    return { status: response.status, data: await response.json() };
+  };
+
+  // Besides DeepSeek's own two, dsh lists what Hermes reaches with a key: Ollama Cloud's cloud models, by the name
+  // ollama.com knows them by (the local Ollama's test-model-big:cloud), and the Mistral key's.
+  const state = (await call("/api/state")).data;
+  const dsh = state.models.filter((model) => model.provider === "deepseek");
+  assert.deepEqual(dsh.map((model) => model.id), ["deepseek/deepseek-flash", "deepseek/deepseek-v4-pro",
+    "deepseek/ollama/test-model-big", "deepseek/mistral/deepseek-v4-1-flash-1017", "deepseek/mistral/mistral-small-latest"]);
+  const onMistral = dsh.find((model) => model.id === "deepseek/mistral/deepseek-v4-1-flash-1017");
+  assert.deepEqual([onMistral.via, onMistral.backend, onMistral.local, onMistral.vision, onMistral.context, onMistral.efforts], ["Mistral", "mistral", false, true, 1048576, []],
+    "the level is the provider's: there is none to pick");
+  assert.equal(state.keys.deepseek, false, "no DeepSeek key anywhere");
+
+  // An agent on DeepSeek V4.1 Flash served by Mistral runs on the space's Mistral key, with no DeepSeek key at all.
+  const dee = await call("/api/agents", { method: "POST", body: { name: "Dee", model: "deepseek/mistral/deepseek-v4-1-flash-1017", effort: "high", chattiness: 0, tools: false } });
+  assert.equal(dee.status, 201, JSON.stringify(dee.data));
+  discord.say({ content: "@Dee, ricordati che bevo il tè verde" });
+  const post = await waitFor(() => discord.state.webhookPosts.find((item) => item.username === "Dee"), { what: "Dee's answer" });
+  assert.match(post.content, /^Me lo segno\./);
+  assert.ok(app.store.memories(dee.data.id).some((memory) => /tè verde/.test(memory.text)), "Cora's tool ran through the bridge");
+  let run = cli.calls().filter((item) => item.flavor === "dsh").at(-1);
+  assert.deepEqual([run.env.CORA_DSH_KEY, run.env.DEEPSEEK_API_KEY, run.providerKeyLast4], ["set", "", "PACE"], "the space's Mistral key, by environment only");
+  assert.match(run.dshPatch, new RegExp([
+    "- id: llm-pi-ai", "  config:", "    providers:", "      mistral:", '        displayName: "Mistral"', "        apiKeyEnv: CORA_DSH_KEY",
+    `        baseURL: "${mistral.url}"`, "        models:", '          - id: "deepseek-v4-1-flash-1017"', "            contextWindow: 1048576", "            maxTokens: 32768", "            input: \\[text, image\\]",
+    "- id: agent-default-model", "  config:", "    provider: mistral", '    model: "deepseek-v4-1-flash-1017"', "- id: system-prompt",
+  ].join("\n")), "Mistral's own route in pi-ai, its endpoint, and no reasoning level of DeepSeek's");
+  assert.doesNotMatch(run.dshPatch, /sk-mistral|deepseek-official/);
+  assert.match(run.dshPatch, /serverName: cora/);
+
+  // A person's own Mistral key runs it instead; a DeepSeek key does not open Mistral.
+  const own = await call("/api/credentials", { method: "POST", body: { provider: "mistral", secret: "sk-mistral-MINE", label: "La mia Mistral" } });
+  assert.equal(own.status, 201, JSON.stringify(own.data));
+  assert.equal((await call(`/api/agents/${dee.data.id}`, { method: "PUT", body: { credentialId: own.data.id } })).status, 200);
+  discord.say({ content: "@Dee, e adesso?" });
+  await waitFor(() => cli.calls().filter((item) => item.flavor === "dsh").length === 2, { what: "the second turn" });
+  run = cli.calls().filter((item) => item.flavor === "dsh").at(-1);
+  assert.equal(run.providerKeyLast4, "MINE", "dsh is handed the person's key");
+  const deepseekOnly = new Credentials({ store: app.store, key: "fixture-deepseek-routes" }).create({ provider: "deepseek", secret: "sk-deepseek-MINE", connectedBy: { id: "local-owner", name: "Owner" } });
+  assert.equal((await call(`/api/agents/${dee.data.id}`, { method: "PUT", body: { credentialId: deepseekOnly.id } })).status, 400, "a DeepSeek key does not open Mistral");
+
+  // Ollama Cloud runs on its own endpoint with the space's Ollama key; without a key, a place says which one is missing.
+  const cloud = await app.llm.dshRoute("deepseek/ollama/test-model-big");
+  assert.deepEqual([cloud.place, cloud.label, cloud.baseUrl, cloud.key, cloud.model], ["ollama", "Ollama Cloud", "https://ollama.com/v1", "test-ollama-key", "test-model-big"]);
+  await assert.rejects(app.llm.dshRoute("deepseek/martllm/deepseek/deepseek-v4.1-flash-1017"), /manca la chiave MartLLM dello space/);
+  await assert.rejects(app.llm.dshRoute("deepseek/orcarouter/deepseek/deepseek-v4.1-flash"), /manca la chiave OrcaRouter dello space/);
+  const noKey = await call("/api/agents", { method: "POST", body: { name: "Senza", model: "deepseek/martllm/deepseek/deepseek-v4.1-flash-1017", chattiness: 0, tools: false } });
+  assert.equal(noKey.status, 400, "no MartLLM key, neither the space's nor a person's");
+});
+
+test("dsh's overlay for a provider besides DeepSeek: a route of its own, the key only by name, the model's window, and no level", () => {
+  const route = { place: "ollama", label: "Ollama Cloud", baseUrl: "https://ollama.com/v1", model: "deepseek-v4.1-flash", vision: false, context: 0 };
+  const cloud = dshPatch({ model: "ollama/deepseek-v4.1-flash", effort: "high", workDir: "/tmp/w", route });
+  assert.ok(cloud.startsWith([
+    "- id: llm-pi-ai", "  config:", "    providers:", "      cora-ollama-cloud:", '        displayName: "Ollama Cloud"', "        apiKeyEnv: CORA_DSH_KEY",
+    "        api: openai-completions", '        baseURL: "https://ollama.com/v1"', "        compat:", "          supportsStore: false", "          maxTokensField: max_tokens",
+    "        models:", '          - id: "deepseek-v4.1-flash"', "            contextWindow: 131072", "            maxTokens: 32768", "            input: [text]",
+    "- id: agent-default-model", "  config:", "    provider: cora-ollama-cloud", '    model: "deepseek-v4.1-flash"', "- id: system-prompt",
+  ].join("\n")), cloud);
+  assert.doesNotMatch(cloud, /reasoningEffort/, "a provider's level is its own");
+  assert.equal(cloud.match(/disabled: true/g).length, DSH_OFF.length, "dsh's own tools stay off on any provider");
+  const router = dshPatch({ model: "orcarouter/deepseek/deepseek-v4.1-flash", workDir: "/tmp/w", route: { place: "orcarouter", label: "OrcaRouter", baseUrl: "https://api.orcarouter.ai/v1", model: "deepseek/deepseek-v4.1-flash", vision: true, context: 65536 } });
+  assert.match(router, /      cora-orcarouter:\n[^]*        baseURL: "https:\/\/api.orcarouter.ai\/v1"\n[^]*          - id: "deepseek\/deepseek-v4.1-flash"\n            contextWindow: 65536\n            maxTokens: 16384\n            input: \[text, image\]/);
+  assert.deepEqual(Object.keys(DSH_ROUTES), ["ollama", "martllm", "orcarouter", "mistral"]);
+
+  assert.deepEqual(["deepseek/deepseek-flash", "deepseek/ollama/deepseek-v4.1-flash", "deepseek/martllm/deepseek/deepseek-v4.1-flash-1017", "deepseek/mistral/deepseek-v4-1-flash-1017", "deepseek/orcarouter/deepseek/deepseek-v4.1-flash", "hermes/mistral/x"].map(dshPlace),
+    ["deepseek", "ollama", "martllm", "mistral", "orcarouter", ""]);
+  assert.deepEqual(["deepseek/deepseek-flash", "deepseek/ollama/deepseek-v4.1-flash", "deepseek/martllm/deepseek/deepseek-v4.1-flash-1017", "deepseek/mistral/deepseek-v4-1-flash-1017", "deepseek/orcarouter/deepseek/deepseek-v4.1-flash"].map(modelKeyBackend),
+    ["deepseek", "ollama", "martllm", "mistral", ""], "OrcaRouter runs on the space's router key, as for Hermes");
+});
+
+test("a cloud model the local Ollama proxies is Ollama Cloud's, and DeepSeek Harness reaches it by the name ollama.com serves; MartLLM turns away only what it does not offer", async (t) => {
+  const send = (res, status, data) => { res.writeHead(status, { "Content-Type": "application/json" }); res.end(JSON.stringify(data)); };
+  const ollama = http.createServer((req, res) => {
+    const path = new URL(req.url, "http://x").pathname;
+    if (path === "/api/version") return send(res, 200, { version: "0.40.19" });
+    // What Ollama 0.40 answers for the cloud models it proxies: a manifest of a few bytes and the cloud that runs it.
+    if (path === "/api/tags") return send(res, 200, { models: [
+      { name: "qwen3:0.6b", size: 522653767, capabilities: ["completion", "tools", "thinking"] },
+      { name: "gpt-oss:120b-cloud", size: 307, remote_model: "gpt-oss:120b", remote_host: "https://ollama.com", capabilities: ["completion", "tools", "thinking"] },
+      { name: "deepseek-v4.1-flash:cloud", size: 341, remote_model: "deepseek-v4.1-flash", remote_host: "https://ollama.com", capabilities: ["completion", "tools", "thinking"] },
+    ] });
+    if (path === "/api/me") return send(res, 200, { name: "fixture" });
+    if (path === "/api/ps") return send(res, 200, { models: [] });
+    return send(res, 404, { error: "not found" });
+  });
+  const martllm = http.createServer((req, res) => {
+    if (req.url === "/v1/balance") return send(res, req.headers.authorization === "Bearer ull_space-SPACE" ? 200 : 401, {});
+    if (req.url === "/v1/models") return send(res, 200, { object: "list", data: [
+      { id: "deepseek/deepseek-v4.1-flash", display_name: "DeepSeek V4.1 Flash", type: "chat", available: true, supports_tools: true, context_length: 1000000 },
+      { id: "qwen/qwen3-32b", display_name: "Qwen3 32B", type: "chat", available: true, supports_tools: true, context_length: 32000 },
+      { id: "vendor/sold-out", display_name: "Sold Out", type: "chat", available: false, supports_tools: true, context_length: 128000 },
+    ] });
+    return send(res, 404, {});
+  });
+  await Promise.all([ollama, martllm].map((server) => new Promise((resolve) => server.listen(0, "127.0.0.1", resolve))));
+  t.after(() => Promise.all([ollama, martllm].map((server) => new Promise((resolve) => server.close(resolve)))));
+  const martllmUrl = `http://127.0.0.1:${martllm.address().port}`;
+  const bins = mkdtempSync(join(tmpdir(), "cora-dsh-"));
+  writeFileSync(join(bins, "dsh"), "");
+  const llm = new LLM({ ollamaUrl: `http://127.0.0.1:${ollama.address().port}`, ollamaKey: "", deepseekBin: join(bins, "dsh"), deepseekKey: "", martllmKey: "ull_space-SPACE",
+    hermesEnds: { martllm: { baseUrl: `${martllmUrl}/v1`, modelsUrl: `${martllmUrl}/v1/models`, authUrl: `${martllmUrl}/v1/balance`, authMethod: "GET" } },
+    hermesBin: "/missing/hermes", claudeBin: "/missing/claude", codexBin: "/missing/codex", piBin: "/missing/pi", cliWorkDir: bins, bridge: null });
+  const models = await llm.listModels({ fresh: true });
+  const byId = new Map(models.map((model) => [model.id, model]));
+
+  assert.deepEqual(["ollama/qwen3:0.6b", "ollama/gpt-oss:120b-cloud", "ollama/deepseek-v4.1-flash:cloud"].map((id) => byId.get(id)?.local), [true, false, false],
+    "a -cloud tag runs at ollama.com, not on this machine");
+  assert.deepEqual(models.filter((model) => dshPlace(model.id) === "ollama").map((model) => model.id), ["deepseek/ollama/deepseek-v4.1-flash", "deepseek/ollama/gpt-oss:120b"],
+    "ollama.com's own names, the local proxy's tag would not be found there; DeepSeek's own first, so the place opens on it");
+  assert.equal(models.filter((model) => dshPlace(model.id) === "martllm")[0].id, "deepseek/martllm/deepseek/deepseek-v4.1-flash");
+
+  const short = byId.get("deepseek/martllm/qwen/qwen3-32b");
+  assert.ok(short && short.usable !== false && !short.reason, "Hermes's 64K floor is not dsh's");
+  assert.deepEqual([byId.get("deepseek/martllm/vendor/sold-out")?.usable, byId.get("deepseek/martllm/vendor/sold-out")?.reason], [false, "MartLLM non lo offre in questo momento"]);
 });

@@ -312,6 +312,9 @@ describe("subscription usage", () => {
     const shared = f.app.store.createAgent({ name: "Space MartLLM", model: martllmModel, brainOwnerId: owner, enabled: false, tools: false });
     const personal = f.app.llm.credentials.create({ provider: "martllm", secret: "synthetic-personal-key", label: "Personal", connectedBy: { id: owner } });
     f.app.store.createAgent({ name: "Personal MartLLM", model: martllmModel, credentialId: personal.id, brainOwnerId: owner, enabled: false, tools: false });
+    // DeepSeek Harness spends the key of the provider it runs on: MartLLM's balance, not DeepSeek's.
+    const dshMartllm = f.app.store.createAgent({ name: "Space MartLLM dsh", model: "deepseek/martllm/vendor/model", brainOwnerId: owner, enabled: false, tools: false });
+    const dshMistral = f.app.store.createAgent({ name: "Mistral dsh", model: "deepseek/mistral/mistral-small-latest", brainOwnerId: owner, enabled: false, tools: false });
     for (const provider of ["ollama", "deepseek", "martllm"]) {
       if (provider !== "martllm") f.app.store.createAgent({ name: provider, model: `${provider}/test`, brainOwnerId: owner, enabled: false, tools: false });
       assert.equal((await f.request(f.alice, `/api/providers/${provider}/usage`)).status, 404);
@@ -347,9 +350,12 @@ describe("subscription usage", () => {
       assert.equal(result.status, 200);
       return result.data;
     };
-    const native = (await snapshot(f.admin)).accounts.find((item) => item.provider === "martllm");
+    const accounts = (await snapshot(f.admin)).accounts;
+    const native = accounts.find((item) => item.provider === "martllm");
     assert.deepEqual(native.usage.balances, balance);
-    assert.deepEqual(native.agentIds, [shared.id]);
+    assert.deepEqual([...native.agentIds].sort(), [shared.id, dshMartllm.id].sort());
+    const deepseekAgents = accounts.find((item) => item.provider === "deepseek").agentIds;
+    assert.ok(deepseekAgents.includes(f.app.store.agents().find((agent) => agent.name === "deepseek").id) && !deepseekAgents.includes(dshMistral.id), "dsh on Mistral spends no DeepSeek balance");
     assert.ok(!(await snapshot(f.alice)).accounts.some((item) => item.provider === "martllm"));
     f.app.llm.martllmKey = "synthetic-martllm-replacement";
     assert.deepEqual((await f.request(f.admin, "/api/providers/martllm/usage")).data.balances, [], "a rotated MartLLM key cannot show the old balance");
