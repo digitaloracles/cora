@@ -42,7 +42,7 @@ test("nightly sweep deletes only old release backups and orphaned CLI run folder
     assert.deepEqual([done.backups.entries, done.runs.entries], [2, 2]);
     for (const gone of [w.files.oldRelease, w.oldDir, w.grok, w.files.oldRun]) assert.ok(!existsSync(gone), gone);
     for (const kept of [w.files.nightly, w.files.brain, w.files.freshRelease, w.busyDir, w.files.freshRun, w.files.other, w.liveGrok, join(w.outside, "keep")]) assert.ok(existsSync(kept), kept);
-    assert.deepEqual(sweepLeftovers({ backups: w.backups, cliWork: w.cliWork, now }).backups, { entries: 0, bytes: 0 });
+    assert.deepEqual(sweepLeftovers({ backups: w.backups, cliWork: w.cliWork, now }).backups, { entries: 0, bytes: 0, copies: 0 });
     assert.throws(() => sweepLeftovers({ backups: w.backups, cliWork: w.cliWork, backupDays: 0 }), /retention/);
     assert.deepEqual(sweepLeftovers({ backups: join(w.root, "none"), cliWork: join(w.root, "none"), now }).runs, { entries: 0, bytes: 0 });
   } finally { rmSync(w.root, { recursive: true, force: true }); }
@@ -55,7 +55,9 @@ test("the nightly job runs the sweep and every agent page reports it", async t =
   await storage.pending;
   const change = body => f.request(f.admin, "/api/storage", { method: "PUT", body });
   for (const body of [{ releaseDays: 0 }, { releaseDays: 91 }, { leftovers: "yes" }]) assert.equal((await change(body)).status, 400);
-  const settings = (await change({ time: "13:10", releaseDays: 3, backups: false, grok: false, monitor: false })).data.settings;
+  assert.equal((await change({ grok: false })).status, 400);
+  const settings = (await change({ time: "13:10", releaseDays: 3, backups: false, monitor: false })).data.settings;
+  assert.equal(settings.grok, true);
   assert.equal(settings.leftovers, true);
   const backups = join(store.home, "backups"), cliWork = join(store.home, "cli-work");
   mkdirSync(backups, { recursive: true }); mkdirSync(cliWork, { recursive: true });
@@ -89,4 +91,27 @@ test("the nightly job runs the sweep and every agent page reports it", async t =
   assert.equal((await change({ leftovers: false })).data.settings.leftovers, false);
   assert.equal((await f.request(f.alice, `/api/agents/${agent.id}/cleanup`)).data.spaceEnabled, false);
   assert.ok([403, 404].includes((await f.request(f.alice, "/api/agents/nobody/cleanup")).status));
+});
+
+test("only the newest release database copies stay, with their SQLite companions, whatever their age", () => {
+  const now = Date.now();
+  const root = mkdtempSync(join(tmpdir(), "cora-release-copies-"));
+  try {
+    const backups = join(root, "backups"), cliWork = join(root, "cli-work");
+    mkdirSync(backups);
+    const copy = (name, hours) => { const path = join(backups, name); writeFileSync(path, "d".repeat(8192)); age(path, hours / 24, now); return path; };
+    const oldest = copy("fab-pre-217-20261201T060657-cora.db", 30), oldestSrc = copy("fab-pre-217-20261201T060657-src.tgz", 30);
+    const older = copy("buzz-pre-not142-20261130T123725.db", 20), wal = copy("buzz-pre-not142-20261130T123725.db-wal", 20), shm = copy("buzz-pre-not142-20261130T123725.db-shm", 2);
+    const folder = join(backups, "radix-pre-not144-20261130T160743"); mkdirSync(folder); writeFileSync(join(folder, "cora.db"), "f"); age(join(folder, "cora.db"), 10 / 24, now); age(folder, 10 / 24, now);
+    const recent = [copy("nico-pre-223-20261201T202621.db", 5), copy("fab-pre-226-20261202T094936.db", 3), copy("fab-pre-060-20261202T134527.db", 1)];
+    const nightly = copy("cora-2026-12-02.db", 40);
+    const preview = sweepLeftovers({ backups, cliWork, backupDays: 3, backupCopies: 3, now, preview: true });
+    assert.deepEqual([preview.backups.entries, preview.backups.copies], [5, 3]);
+    assert.ok(existsSync(oldest));
+    const done = sweepLeftovers({ backups, cliWork, backupDays: 3, backupCopies: 3, now });
+    assert.deepEqual([done.backups.entries, done.backups.copies], [5, 3]);
+    for (const gone of [oldest, older, wal, shm, folder]) assert.ok(!existsSync(gone), gone);
+    for (const kept of [...recent, nightly, oldestSrc]) assert.ok(existsSync(kept), kept);
+    assert.throws(() => sweepLeftovers({ backups, cliWork, backupCopies: 0 }), /copies/);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });

@@ -1,7 +1,8 @@
 import { encryptedFolder, encryptionRequired, encryptedOnly } from "./encrypted-space.js";
 import { createHash, randomBytes, scryptSync, timingSafeEqual } from "node:crypto";
-import { closeSync, createReadStream, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, statfsSync, unlinkSync, writeSync } from "node:fs";
-import { join } from "node:path";
+import { closeSync, constants as fsConstants, copyFileSync, createReadStream, createWriteStream, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, statfsSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
+import { dirname, join, relative, resolve as resolvePath } from "node:path";
+import { pipeline } from "node:stream/promises";
 import { SECRET_SHAPES } from "./company-brain.js";
 
 /** A folder: lowercase words and dashes, up to six levels (clienti/acme/report-q3). */
@@ -120,9 +121,13 @@ const backupName = (backups, head) => {
 };
 
 export class Artifacts {
-  constructor({ store, home, boxes = null, companyBrain = null, push = null, log = () => {}, notice = null, instanceUrl = "", shareSuffix = "" }) {
+  constructor({ store, home, boxes = null, companyBrain = null, push = null, log = () => {}, notice = null, instanceUrl = "", shareSuffix = "", localShares = null }) {
     // "--<space>.<domain>": where shares answer, when this space is reached through the cloud.
     this.shareSuffix = shareSuffix;
+    // A space that runs on this computer alone: { names, port, dir }. Its links answer on this machine and its files sit in the Finder.
+    this.localShares = shareSuffix ? null : localShares;
+    this.localQueue = Promise.resolve();
+    this.localTimer = null;
     this.store = store;
     this.migratePublicationPolicies();
     this.boxes = boxes;
@@ -1083,6 +1088,7 @@ export class Artifacts {
     if (!this.store.moveArtifactHead(folder.id, head, next.id)) throw new ArtifactError("la cartella è cambiata nel frattempo: riprova", 409);
     Object.assign(next, { status: "published", publishedAt: Date.now(), conflicts: [], review: { by, at: Date.now(), note: String(note || "").slice(0, 500), decision: force ? "force" : "approve" } });
     this.store.writeArtifactCommit(next);
+    this.syncLocalShares();
     return { published: next.id };
   }
 
@@ -1214,13 +1220,26 @@ export class Artifacts {
 
   /* ---------- shares ---------- */
 
+  /** Whether links exist here: through usecora.space, or on this computer for a space that runs on it. */
+  get shareHosting() {
+    return Boolean(this.shareSuffix || this.localShares);
+  }
+
   shareUrl(label) {
-    return this.shareSuffix ? `https://${label}${this.shareSuffix}/` : "";
+    if (this.shareSuffix) return `https://${label}${this.shareSuffix}/`;
+    return this.localShares ? `http://${this.localShares.names.host(label)}:${this.localShares.port}/` : "";
+  }
+
+  /** Where a local link's files are in the Finder: a copy of what it serves. */
+  localShareDir(label) {
+    return this.localShares ? join(this.localShares.dir, label) : "";
   }
 
   /** A commit's own address, for reviewers: a site there works with its absolute paths. */
   previewUrl(commitId) {
-    return this.shareSuffix && /^ac_[a-f0-9]{12}$/.test(commitId) ? `https://p-${commitId.slice(3)}${this.shareSuffix}/` : "";
+    if (!/^ac_[a-f0-9]{12}$/.test(commitId)) return "";
+    if (this.shareSuffix) return `https://p-${commitId.slice(3)}${this.shareSuffix}/`;
+    return this.localShares ? `http://p-${commitId.slice(3)}.localhost:${this.localShares.port}/` : "";
   }
 
   /**
@@ -1268,15 +1287,15 @@ export class Artifacts {
     if (!SHARE_LABEL.test(value) || value.length < 3 || value.includes("--") || value.startsWith("xn") || /^[prv]-[a-f0-9]{12}$/.test(value)) {
       throw new ArtifactError("il nome del link è fatto di almeno tre lettere, cifre o trattini singoli");
     }
-    const space = this.shareSuffix.replace(/^--/, "").split(".")[0];
-    if (`${value}--${space}`.length > 63) throw new ArtifactError("il nome del link è troppo lungo per questo spazio");
+    const space = this.shareSuffix ? this.shareSuffix.replace(/^--/, "").split(".")[0] : "";
+    if ((space ? `${value}--${space}` : value).length > 63) throw new ArtifactError("il nome del link è troppo lungo per questo spazio");
     return value;
   }
 
   shareView(share) {
     const folder = this.shareFolder(share.folderId);
     const { password, ...access } = share.access || {};
-    return { ...share, access: { mode: "people", ...access }, url: this.shareUrl(share.label), folderPath: folder?.path || share.prefix || "", group: Boolean(share.prefix), expired: Boolean(share.expiresAt && share.expiresAt < Date.now()) };
+    return { ...share, access: { mode: "people", ...access }, url: this.shareUrl(share.label), ...(this.localShares ? { local: true, finder: this.localShareDir(share.label) } : {}), folderPath: folder?.path || share.prefix || "", group: Boolean(share.prefix), expired: Boolean(share.expiresAt && share.expiresAt < Date.now()) };
   }
 
   /* ---------- levels: a path that holds folders, browsed and shared like a directory ---------- */
@@ -1359,7 +1378,7 @@ export class Artifacts {
 
   createShare(folderId, { label, view, access, commit = "", expiresAt = 0, status = "active", createdBy, requestedBy = null, reason = "", root = "" }) {
     if (encryptedFolder(this.store, folderId)) throw Object.assign(new Error("Encrypted folder: use the encrypted-space controls."), { status: 409 });
-    if (!this.shareSuffix) throw new ArtifactError("i link di condivisione esistono solo per gli spazi su usecora.space", 409);
+    if (!this.shareHosting) throw new ArtifactError("i link di condivisione esistono solo per gli spazi su usecora.space o su questo computer", 409);
     const group = String(folderId || "").startsWith("ag:") ? this.cleanGroup(String(folderId).slice(3)) : "";
     const folder = group ? this.groupFolder(group) : this.store.artifactFolder(folderId);
     if (!folder) throw new ArtifactError("cartella non trovata", 404);
@@ -1383,6 +1402,7 @@ export class Artifacts {
     this.store.writeArtifactShare(share);
     this.log({ type: "artifact", text: status === "proposed" ? `${createdBy?.name || "un agente"} chiede un link per ${folder.path}: ${clean}` : createdBy?.kind === "agent" ? `${createdBy.name} ha aperto il link ${clean} per ${folder.path}` : `nuovo link ${clean} per ${folder.path}` });
     this.shareEvent(share, status === "proposed" ? "requested" : "created", createdBy);
+    this.syncLocalShares();
     return this.shareView(share);
   }
 
@@ -1416,7 +1436,79 @@ export class Artifacts {
     const action = next.status === "revoked" && share.status !== "revoked" ? "revoked" : next.status === "active" && share.status === "proposed" ? "activated"
       : changes.access !== undefined ? "access" : changes.expiresAt !== undefined ? "expiry" : changes.commit !== undefined ? "pinned" : "changed";
     this.shareEvent(next, action, user);
+    this.syncLocalShares();
     return this.shareView(next);
+  }
+
+  /* ---------- links of a space on this computer: a name here and a copy in the Finder ---------- */
+
+  /** After any change to links or to what they serve: soon, once, one pass at a time. */
+  syncLocalShares({ now = false } = {}) {
+    if (!this.localShares) return Promise.resolve();
+    if (!now) {
+      clearTimeout(this.localTimer);
+      this.localTimer = setTimeout(() => { this.localTimer = null; this.syncLocalShares({ now: true }); }, 250);
+      this.localTimer.unref?.();
+      return Promise.resolve();
+    }
+    this.localQueue = this.localQueue.then(() => this.syncLocalSharesNow()).catch((error) => this.log({ type: "warning", text: `link locali: ${error.message}` }));
+    return this.localQueue;
+  }
+
+  /**
+   * Registers a name for every link that opens, and keeps each one's files in the
+   * Finder as the version it serves: copied anew only when that version changes, and
+   * removed when the link closes. Only folders Cora made itself are ever removed.
+   */
+  async syncLocalSharesNow() {
+    const { dir, names } = this.localShares;
+    mkdirSync(dir, { recursive: true });
+    const stateFile = join(dir, ".cora-links.json");
+    let state = {};
+    try { state = JSON.parse(readFileSync(stateFile, "utf8")) || {}; } catch { state = {}; }
+    const live = new Map();
+    for (const share of this.store.artifactShares()) {
+      const target = this.resolveHost(share.label);
+      if (target?.kind === "share" && !share.sealedAgentId && !encryptedFolder(this.store, share.folderId)) live.set(share.label, target);
+    }
+    names.sync(live.keys());
+    const next = {};
+    for (const [label, target] of live) {
+      const tree = target.commit ? this.subtree(target.tree || this.readTree(target.commit.tree), target.root || "") : new Map();
+      const key = sha256(serializeTree(tree));
+      const dest = join(dir, label);
+      if (state[label] === key && existsSync(dest)) { next[label] = key; continue; }
+      if (existsSync(dest) && !state[label]) continue;
+      await this.writeLocalCopy(dest, tree);
+      next[label] = key;
+    }
+    for (const label of Object.keys(state)) {
+      if (!next[label] && !live.has(label)) rmSync(join(dir, label), { recursive: true, force: true });
+    }
+    writeFileSync(stateFile, JSON.stringify(next, null, 2));
+  }
+
+  /** A tree written out as plain files, swapped in at once: copy-on-write clones where the disk allows. */
+  async writeLocalCopy(dest, tree) {
+    const base = dirname(dest);
+    const fresh = join(base, `.${dest.slice(base.length + 1)}.${randomBytes(4).toString("hex")}`);
+    mkdirSync(fresh, { recursive: true });
+    try {
+      for (const [path, file] of tree) {
+        const out = resolvePath(fresh, path);
+        if (relative(fresh, out).startsWith("..")) continue;
+        mkdirSync(dirname(out), { recursive: true });
+        if (file.storage) await pipeline(this.stream(file.sha, null, file.storage), createWriteStream(out));
+        else copyFileSync(this.objectPath(file.sha), out, fsConstants.COPYFILE_FICLONE);
+      }
+      const old = existsSync(dest) ? `${fresh}.old` : "";
+      if (old) renameSync(dest, old);
+      renameSync(fresh, dest);
+      if (old) rmSync(old, { recursive: true, force: true });
+    } catch (error) {
+      rmSync(fresh, { recursive: true, force: true });
+      throw error;
+    }
   }
 
   /** What a host under this space's share suffix stands for: a share, a commit's preview, or nothing. */

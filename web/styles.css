@@ -917,6 +917,23 @@ input[type=color] { width: 64px; height: 44px; padding: 4px; background: var(--w
 .quota-window-label span { overflow-wrap: anywhere; }
 .quota-window-label strong { display: inline-flex; align-items: baseline; gap: 5px; font: 500 15px var(--mono); white-space: nowrap; }
 .quota-window-label strong small { font: 400 10px var(--mono); color: var(--muted); }
+.disk-gauge { display: grid; gap: 10px; padding: 4px 0 16px; }
+.disk-free { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; margin: 0; }
+.disk-free b { font: 600 32px/1 var(--display); letter-spacing: -0.035em; }
+.disk-free span { color: var(--muted); }
+.disk-meter { display: block; appearance: none; width: 100%; height: 8px; border: 0; border-radius: 4px; overflow: hidden; background: var(--panel-2); color: var(--green); }
+.disk-meter::-webkit-progress-bar { background: var(--panel-2); }
+.disk-meter::-webkit-progress-value { background: var(--green); }
+.disk-meter::-moz-progress-bar { background: var(--green); }
+.disk-gauge.low .disk-free b { color: var(--amber); }
+.disk-gauge.low .disk-meter { color: var(--amber); }
+.disk-gauge.low .disk-meter::-webkit-progress-value { background: var(--amber); }
+.disk-gauge.low .disk-meter::-moz-progress-bar { background: var(--amber); }
+.disk-gauge.critical .disk-free b { color: var(--red); }
+.disk-gauge.critical .disk-meter { color: var(--red); }
+.disk-gauge.critical .disk-meter::-webkit-progress-value { background: var(--red); }
+.disk-gauge.critical .disk-meter::-moz-progress-bar { background: var(--red); }
+.disk-gauge .notice { margin: 0; }
 .quota-meter { display: block; appearance: none; width: 100%; height: 3px; margin: 4px 0; border: 0; border-radius: 2px; overflow: hidden; background: var(--panel-2); color: var(--green); }
 .quota-meter::-webkit-progress-bar { background: var(--panel-2); }
 .quota-meter::-webkit-progress-value { background: var(--green); }

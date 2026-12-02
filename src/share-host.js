@@ -107,7 +107,9 @@ export function shareHosts({ config, store, artifacts, vault = null, cloud, firs
     attempts.set(key, recent);
     return recent.length >= 10;
   };
-  const secure = !config.insecureCookies;
+  // A space on this computer: its links answer here, on plain http, to whoever uses this machine.
+  const local = artifacts?.localShares || null;
+  const secure = !config.insecureCookies && !local;
   const COOKIE = secure ? "__Host-cora_share" : "cora_share";
   const RAW_COOKIE = secure ? "__Host-cora_raw" : "cora_raw";
   const suffix = artifacts?.shareSuffix || "";
@@ -120,6 +122,11 @@ export function shareHosts({ config, store, artifacts, vault = null, cloud, firs
    * in a pass the cloud signs, so nobody else can claim one.
    */
   function match(req) {
+    if (local) {
+      const host = String(req.headers.host || "").toLowerCase().replace(/:\d+$/, "");
+      const label = local.names.label(host);
+      return label ? { host, label, local: true } : null;
+    }
     if (!suffix || !cloud) return null;
     const routed = req.headers["x-cora-share"];
     const host = routed
@@ -400,6 +407,7 @@ export function shareHosts({ config, store, artifacts, vault = null, cloud, firs
       return redirect(res, next, { "Set-Cookie": admit(target, { email: "", via: "password" }) });
     }
     if (passwordForm) return redirect(res, safeNext(url.searchParams.get("next")));
+    if (url.pathname === "/_cora/auth" && local) return redirect(res, safeNext(url.searchParams.get("next")));
     if (url.pathname === "/_cora/auth") {
       const fields = verifyPass(cloud.key, url.searchParams.get("pass"), { audience: `share:${host}` });
       if (!fields?.email || !firstUse(fields)) return redirect(res, `${cloud.url}/share?${new URLSearchParams({ to: host, next: safeNext(url.searchParams.get("next")) })}`);
@@ -416,7 +424,8 @@ export function shareHosts({ config, store, artifacts, vault = null, cloud, firs
     }
     if (target.kind === "send") return sendHost(req, res, target, url, host, mode);
     if (mode === "password" && !viewer(req, target)) return redirect(res, `/_cora/password?${new URLSearchParams({ next: safeNext(url.pathname + url.search) })}`);
-    if (mode === "people" && !viewer(req, target)) return redirect(res, `${cloud.url}/share?${new URLSearchParams({ to: host, next: safeNext(url.pathname + url.search) })}`);
+    // Here nobody signs in through usecora.space: a link for people opens on this computer only, which is already who may use it.
+    if (mode === "people" && !local && !viewer(req, target)) return redirect(res, `${cloud.url}/share?${new URLSearchParams({ to: host, next: safeNext(url.pathname + url.search) })}`);
     if (!target.commit) return page(req, res, 404, words(req, "empty"));
     // A link for a subfolder serves only what is under it, as if it were the whole folder.
     const tree = artifacts.subtree(target.tree || artifacts.readTree(target.commit.tree), target.root || "");

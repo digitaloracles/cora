@@ -1,3 +1,4 @@
+import { pagesPrompt } from "./app-pages.js";
 import { assessProgress, progressWindows } from "./agent-progress.js";
 import { ACCESS_ERROR, blockQuery, declaresBlock, findProcedures, procedureLines, toolFailure } from "./brain-procedures.js";
 import { noteChildPid, recoverHarness } from "./thread-sessions.js";
@@ -485,6 +486,7 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
         L`Le tue routine (compiti a orari fissi) le gestisci tu con list_routines, set_routine e delete_routine: quando il proprietario te ne chiede una, creala o sistemala subito.`,
         L`Quando ti danno un compito, lavori finché non è finito e verificato, anche per ore: non ti fermi a metà, non chiedi se continuare e non annunci cosa farai, lo fai. Ti fermi solo quando è finito, quando serve una decisione del proprietario (ask_owner) o quando sei bloccato davvero: allora spieghi cosa ti blocca.`,
         L`Per navigare preferisci shell con curl quando basta il testo; usa open_url + screenshot + computer quando serve il browser vero.`,
+        L`Chiudi le tab appena hai finito di usarle: usa browser targets per trovare l’ID e browser close, anche per quelle aperte con mouse, tastiera o shell. A fine compito Cora chiude le tab temporanee di open_url. Usa keep_open o browser keep solo se la tab serve ancora o la stai lasciando al proprietario.`,
         L`Non inventare risultati: riporta solo quello che hai visto o fatto.`,
       ].join("\n"));
     }
@@ -1144,11 +1146,12 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
     const canManagePlan = mode === "chat" && !onlyEncrypted && requestAuthorized;
     const currentPlan = () => canManagePlan ? this.store.plans.open(channel.id, agent.id) : null;
     let followedPlan = resumed && resumed === currentPlan()?.id ? resumed : null;
-    const tools = caps.tools ? TOOL_DEFS.filter((tool) => (!onlyEncrypted || ENCRYPTED_CHAT_TOOLS.has(tool.name)) && (OWN_TOOLS.has(tool.name) || computer) && (!tool.name.startsWith("meet_") || canUseMeet) && (!THREAD_PLAN_TOOLS.has(tool.name) || canManagePlan) && (tool.name !== "read_attachment" || caps.vision) && (tool.name !== "skill_read" || Boolean(this.skills?.index(agent.id).length)) && (tool.name !== "skill_install" || Boolean(this.skills)) && (selectedBrain?.enabled || !tool.name.startsWith("brain_")) && (agent.brainSource !== "external" || !["remember", "forget", "update_core", "brain_note"].includes(tool.name)) && (this.artifacts || !tool.name.startsWith("artifact_")) && (this.vault?.enabled || !tool.name.startsWith("secret_")) && (this.email || !tool.name.startsWith("email_")) && (this.voiceCalls?.enabled || !tool.name.startsWith("voice_")) && (!this.previewTools || this.previewTools.has(tool.name)) && (tool.name !== "create_file" || Boolean(this.previewTools))).concat(onlyEncrypted || this.previewTools ? [] : this.connectors?.toolsFor(agent) || []) : [];
+    const tools = caps.tools ? TOOL_DEFS.filter((tool) => (!onlyEncrypted || ENCRYPTED_CHAT_TOOLS.has(tool.name)) && (OWN_TOOLS.has(tool.name) || computer) && (!tool.name.startsWith("meet_") || canUseMeet) && (!THREAD_PLAN_TOOLS.has(tool.name) || canManagePlan) && (tool.name !== "read_attachment" || caps.vision) && (tool.name !== "skill_read" || Boolean(this.skills?.index(agent.id).length)) && (tool.name !== "skill_install" || Boolean(this.skills)) && (selectedBrain?.enabled || !tool.name.startsWith("brain_")) && (agent.brainSource !== "external" || !["remember", "forget", "update_core", "brain_note"].includes(tool.name)) && (this.artifacts || !tool.name.startsWith("artifact_")) && (tool.name !== "app_browser" || (Boolean(this.appPages) && requester?.kind === "owner")) && (this.vault?.enabled || !tool.name.startsWith("secret_")) && (this.email || !tool.name.startsWith("email_")) && (this.voiceCalls?.enabled || !tool.name.startsWith("voice_")) && (!this.previewTools || this.previewTools.has(tool.name)) && (tool.name !== "create_file" || Boolean(this.previewTools))).concat(onlyEncrypted || this.previewTools ? [] : this.connectors?.toolsFor(agent) || []) : [];
     const place = this.localChannel(channel).place || "";
     const system = [
       this.systemPrompt(agent, { place, computer: computer && caps.tools, withoutComputer: Boolean(agent.tools && !computer && caps.tools), people: channel.people || [], colleagues: await this.conversationDirectory(agent, channel.id) }),
       canManagePlan && caps.tools ? tf(PLAN_INSTRUCTIONS) : "",
+      tools.some((tool) => tool.name === "app_browser") ? pagesPrompt({ appPages: this.appPages, store: this.store, requester, agent }) : "",
     ].filter(Boolean).join("\n\n");
     let { goal, usage: goalCost } = task && goalRequest ? await this.goalFor(goalRequest, "", goalContext) : { goal: "", usage: null };
     if (task && goal) this.channelGoals.set(channel.id, agent.id, goal);
@@ -1260,13 +1263,16 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
       for (const id of deliveredMessageIds) answeredMessageIds.add(id);
       return result;
     } : null;
+    const temporaryTabs = new Set();
+    const browserCalls = new Set();
     const ctx = {
+      temporaryTabs,
       canManagePlan,
       canEndConversation: mode === "chat" && ["owner", "human"].includes(replyTo?.kind),
       agentDirectory: () => this.conversationDirectory(agent, channel.id),
       agent, attachments, boxes: this.boxes, store: this.store, skills: this.skills, memory: this.memory, channelId: channel.id, postFile: postFile ? (file, caption) => postFile(file, caption, { replyTo, traceId: trace.id }) : null, answerLanguage: () => answerLanguage(), log: this.log, push: this.push, companyBrain: selectedBrain, knowledge: this.knowledge, gitAttribution: this.gitAttribution,
       // Who asked, when a person did: only then may an agent open a new artifact folder.
-      artifacts: this.artifacts, artifactUserId: transportOf(channel.id) === "web" ? replyTo?.authorId || requester?.id || "" : "", vault: this.vault, connectors: this.connectors, requester, mailAuthorized: Boolean(computer || requestAuthorized), email: this.email, emailInvocation: channel.emailInvocation || null, traceId: trace.id, messageOwner: this.knowledge?.ownerMemory ? (text) => this.messagePersonFor?.(agent, text) || Promise.resolve(false) : this.messageOwner,
+      appPages: this.appPages, artifacts: this.artifacts, artifactUserId: transportOf(channel.id) === "web" ? replyTo?.authorId || requester?.id || "" : "", vault: this.vault, connectors: this.connectors, requester, mailAuthorized: Boolean(computer || requestAuthorized), email: this.email, emailInvocation: channel.emailInvocation || null, traceId: trace.id, messageOwner: this.knowledge?.ownerMemory ? (text) => this.messagePersonFor?.(agent, text) || Promise.resolve(false) : this.messageOwner,
       openThread: this.openThread ? (options) => this.openThread(agent, channel.id, options) : null,
       // A voice call joins where the person asking is, unless a channel is named.
       meetJoin: canUseMeet ? ({ link, folder }) => this.meet.join(agent, { link, folder, by: requester, channelId: channel.id, memberUserId: isWebRoom(channel.id) ? requester.id : "" }) : null,
@@ -1508,9 +1514,15 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
       return before || steer || review || procedure ? { ...output, text: [output.text, procedure, before, steer, review].filter(Boolean).join("\n\n") } : output;
     };
     const runTool = (name, args) => {
+      if (closed) return Promise.resolve({ text: "error: this task has ended" });
       touched = true;
       activeToolCalls++;
-      return runToolBody(name, args).finally(() => { activeToolCalls--; });
+      const call = runToolBody(name, args).finally(() => {
+        activeToolCalls--;
+        browserCalls.delete(call);
+      });
+      if (name === "open_url" || name === "browser") browserCalls.add(call);
+      return call;
     };
     // New chat messages reach a working agent with its next tool result (or its next step on Ollama).
     const collectNews = () => {
@@ -1943,6 +1955,12 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
     } finally {
       closed = true;
       clearInterval(controlTimer);
+      await Promise.allSettled(browserCalls);
+      if (temporaryTabs.size) {
+        const result = await this.boxes.browser(agent.id, "cleanup", JSON.stringify([...temporaryTabs]), { timeoutMs: 12000 }).catch(() => null);
+        const remaining = result?.remaining ?? temporaryTabs.size;
+        if (remaining) this.log?.({ type: "warning", agentId: agent.id, channelId: channel.id, text: "Chromium: schede temporanee non chiuse (" + remaining + ")." });
+      }
       if (this.activeTurns.get(channel.id, agent.id) === control) this.activeTurns.delete(channel.id, agent.id);
       if (task) this.channelGoals.delete(channel.id, agent.id);
     }
