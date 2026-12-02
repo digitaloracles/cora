@@ -1,6 +1,6 @@
 # Releasing Cora
 
-How a Cora server release is made, published and rolled out to spaces. This is the single source for the procedure; [`AGENTS.md`](AGENTS.md) and the public [Versioning](https://usecora.space/docs/versioning) page point here. The native apps (macOS and iOS) follow [`RELEASING.md` in digitaloracles/cora-app](https://github.com/digitaloracles/cora-app/blob/main/RELEASING.md).
+How a Cora server release is made, published and rolled out to spaces. This is the single source for the procedure; [`AGENTS.md`](AGENTS.md) points here, and the public [Versioning](https://usecora.space/docs/versioning) page summarizes it for people who run Cora. The native apps (macOS and iOS) follow [`RELEASING.md` in digitaloracles/cora-app](https://github.com/digitaloracles/cora-app/blob/main/RELEASING.md).
 
 ## Version numbers
 
