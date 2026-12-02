@@ -322,6 +322,8 @@ Both deploy scripts take `--skip-box` (leave the desktop image alone), `--build-
 
 ## Releases and versioning
 
+Use feature threads only for work on their feature PRs. When the owner asks for a Cora release, coordinate it in the [Release versioni](https://discord.com/channels/1521874685690642564/1577682171324530688) Discord thread. Agree there on who handles the release, which PRs it includes, and any requested rollout.
+
 Every release follows [`RELEASING.md`](RELEASING.md): semantic version in `package.json`, a release pull request on `main`, the changelog entry in the cora-website repository, the tag and GitHub Release on that `main` commit, rollout to spaces only from the tag, and Done only after the served version is verified. Never move or delete a published tag. The public rules are the cora-website pages `cloud/docs/versioning.md` and `cloud/docs/changelog.md`; keep them consistent with `RELEASING.md`.
 
 ## Connector catalog
