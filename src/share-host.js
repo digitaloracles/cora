@@ -4,7 +4,7 @@ import { BRAND_CARD, BRAND_FONTS, BRAND_ICON, brandMark } from "./brand-page.js"
 import { verifyPass } from "./pass.js";
 import { readText, sendPage } from "./send-pages.js";
 import { encryptedFolder } from "./encrypted-space.js";
-import { routeMatches } from "./functions.js";
+import { FUNCTION_ROUTES, routeMatches } from "./functions.js";
 import { browse, viewer as viewPage, writeZip, ZIP_LIMIT } from "./share-drive.js";
 
 /**
@@ -178,16 +178,15 @@ export function shareHosts({ config, store, artifacts, vault = null, functions =
    * version only says the function is not there.
    */
   async function functionRoute(target, pathname) {
-    const routes = (parsed) => parsed.spec?.routes || ["/api/*"];
     if (target.kind === "preview") {
       const parsed = target.commit ? await functions.specFor(artifacts.readTree(target.commit.tree)) : null;
-      return parsed && routeMatches(routes(parsed), pathname) ? { blocked: "functions run only on the published version: publish this commit to try it", status: 409 } : null;
+      return parsed && routeMatches(FUNCTION_ROUTES, pathname) ? { blocked: "functions run only on the published version: publish this commit to try it", status: 409 } : null;
     }
     if (target.kind !== "share" || !target.commit) return null;
     if (!target.share.prefix) {
       if (target.root) return null;
       const parsed = await functions.specFor(artifacts.readTree(target.commit.tree));
-      if (!parsed || !routeMatches(routes(parsed), pathname)) return null;
+      if (!parsed || !routeMatches(FUNCTION_ROUTES, pathname)) return null;
       if (target.folder.sealedAgentId || encryptedFolder(store, target.folder.id)) return { blocked: "functions are not available in this folder", status: 403 };
       if (target.commit.id !== target.folder.head) return { blocked: "this link shows an older version: functions run only on the published one", status: 409 };
       return { folder: target.folder, commit: target.commit, parsed, path: pathname };
@@ -201,7 +200,7 @@ export function shareHosts({ config, store, artifacts, vault = null, functions =
       if (!commit) continue;
       const parsed = await functions.specFor(artifacts.readTree(commit.tree));
       const path = pathname.slice(base.length);
-      if (parsed && routeMatches(routes(parsed), path)) return { folder, commit, parsed, path };
+      if (parsed && routeMatches(FUNCTION_ROUTES, path)) return { folder, commit, parsed, path };
     }
     return null;
   }

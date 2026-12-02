@@ -10,23 +10,29 @@ import { runProcess, sealedFirewall } from "./box.js";
 /**
  * Functions: a site folder in Artifacts whose published version has a function.json runs
  * that program for its API routes, in a Docker container of its own on a sealed network.
- * The container starts on the first request and goes away when nobody calls it. See
- * docs/functions.md.
+ * function.json says only the image and the command, the first and the last line of the
+ * container; everything in between is Cora's. The container starts on the first request
+ * and goes away when nobody calls it. See docs/functions.md.
  */
 export const FUNCTION_FILE = "function.json";
 export const FUNCTION_PORT = 8080;
 export const FUNCTIONS_NETWORK = "cora-functions";
 export const FUNCTION_NETWORK_POLICY = "function-sealed-v1";
-export const FUNCTION_LIMITS = { memory: [64, 1024, 256], cpus: [0.1, 2, 0.5], timeout: [1, 300, 30] };
+export const FUNCTION_LIMITS = Object.freeze({ memory: 512, cpus: 1, timeout: 60, pids: 256 });
+export const FUNCTION_ROUTES = Object.freeze(["/api/*"]);
+// Cora's own image for what is not the agent's program: the network guard, the copy of the files, the copies of /data.
+export const HELPER_DOCKERFILE = "FROM alpine:3.22\nRUN apk add --no-cache iptables ip6tables tar\n";
+export const HELPER_IMAGE = `cora-fn-helper:${createHash("sha256").update(HELPER_DOCKERFILE).digest("hex").slice(0, 12)}`;
 export const BODY_LIMIT = 10 * 1024 * 1024;
+export const SPEC_BYTES = 64 * 1024;
+const SPEC_KEYS = new Set(["image", "command"]);
 const IDLE_MS = 10 * 60000;
 const START_MS = 30000;
-const BUILD_MS = 10 * 60000;
+const PULL_MS = 10 * 60000;
 const RETRY_MS = 10000;
 const REQUESTS_KEPT = 100;
 const OUTPUT_LINES = 300;
 const BACKUPS_KEPT = 10;
-const SPEC_BYTES = 64 * 1024;
 const ENV_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
 // Variables of the container itself, and those the docker command line reads for its own connection.
 const RESERVED = /^(PORT|HOME|PATH|HOSTNAME|(DOCKER|BUILDX|BUILDKIT|COMPOSE)_.*|(HTTPS?|NO|ALL|FTP)_PROXY)$/i;
@@ -46,48 +52,33 @@ export class FunctionError extends Error {
 
 export const validEnvName = (name) => ENV_NAME.test(String(name)) && !RESERVED.test(String(name));
 
-/** A function.json read and checked: `{ spec }` with every default filled in, or `{ error }` saying what is wrong. */
+/**
+ * A function.json read and checked: `{ spec }` with its image and its command, or `{ error }`
+ * saying what is wrong. Both are required and nothing else is accepted: Cora sets the rest.
+ */
 export function parseFunctionSpec(text) {
   let raw;
   try { raw = JSON.parse(String(text ?? "")); } catch (error) { return { error: `function.json is not valid JSON: ${error.message}` }; }
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { error: "function.json must be an object" };
-  const command = typeof raw.command === "string" ? raw.command.trim() : "";
-  if (!command) return { error: "function.json needs a command, for example \"node server.js\"" };
-  if (command.length > 2000 || command.includes("\0")) return { error: "command is too long" };
-  const build = raw.build === undefined || raw.build === null ? "" : typeof raw.build === "string" ? raw.build.trim() : null;
-  if (build === null || build.length > 2000 || build.includes("\0")) return { error: "build must be a command line" };
-  const image = raw.image === undefined || raw.image === null ? "" : typeof raw.image === "string" ? raw.image.trim() : null;
-  if (image === null || (image && (image.length > 255 || !IMAGE.test(image)))) return { error: "image must be a Docker image such as golang:1.23" };
-  const routes = raw.routes === undefined || raw.routes === null ? ["/api/*"] : raw.routes;
-  if (!Array.isArray(routes) || !routes.length || routes.length > 20 || routes.some((route) => typeof route !== "string" || !route.startsWith("/") || route.startsWith("/_cora") || route.length > 200 || route.slice(0, -1).includes("*") || /[\s?#]/.test(route))) {
-    return { error: "routes must be paths such as \"/api/*\", with a star only at the end and never under /_cora" };
-  }
-  const number = (name) => {
-    const [min, max, fallback] = FUNCTION_LIMITS[name];
-    if (raw[name] === undefined || raw[name] === null) return fallback;
-    const value = Number(raw[name]);
-    return typeof raw[name] === "number" && value >= min && value <= max ? value : NaN;
-  };
-  const memory = number("memory");
-  const cpus = number("cpus");
-  const timeout = number("timeout");
-  if (!Number.isInteger(memory)) return { error: `memory is in MB, from ${FUNCTION_LIMITS.memory[0]} to ${FUNCTION_LIMITS.memory[1]}` };
-  if (Number.isNaN(cpus)) return { error: `cpus goes from ${FUNCTION_LIMITS.cpus[0]} to ${FUNCTION_LIMITS.cpus[1]}` };
-  if (!Number.isInteger(timeout)) return { error: `timeout is in seconds, from ${FUNCTION_LIMITS.timeout[0]} to ${FUNCTION_LIMITS.timeout[1]}` };
-  const env = {};
-  if (raw.env !== undefined && raw.env !== null) {
-    if (typeof raw.env !== "object" || Array.isArray(raw.env)) return { error: "env must be an object of names and values" };
-    const entries = Object.entries(raw.env);
-    if (entries.length > 50) return { error: "at most 50 variables in env" };
-    for (const [name, value] of entries) {
-      if (!validEnvName(name)) return { error: `${name} cannot be set in env` };
-      if (!["string", "number", "boolean"].includes(typeof value)) return { error: `env ${name} must be text` };
-      const text = String(value);
-      if (text.length > 4096 || text.includes("\0")) return { error: `env ${name} is too long` };
-      env[name] = text;
-    }
-  }
-  return { spec: { command, build, image, routes: routes.map(String), memory, cpus: Math.round(cpus * 100) / 100, timeout, env } };
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { error: "function.json must be an object with image and command" };
+  const extra = Object.keys(raw).filter((key) => !SPEC_KEYS.has(key));
+  if (extra.length) return { error: `function.json takes only image and command, Cora sets everything else: remove ${extra.join(", ")}` };
+  const image = typeof raw.image === "string" ? raw.image.trim() : raw.image;
+  if (image === undefined || image === null || image === "") return { error: "function.json needs image, the Docker image the program runs in, for example \"node:22-alpine\"" };
+  if (typeof image !== "string" || image.length > 255 || !IMAGE.test(image)) return { error: "image must be a Docker image such as node:22-alpine or python:3.13-alpine" };
+  const needed = { error: "function.json needs command, what starts the program, for example [\"node\", \"server.js\"]" };
+  const wrong = { error: "command must be a command line, or a list of words such as [\"node\", \"server.js\"]" };
+  let command;
+  if (raw.command === undefined || raw.command === null) return needed;
+  if (typeof raw.command === "string") {
+    command = raw.command.trim();
+    if (!command) return needed;
+    if (command.length > 2000 || command.includes("\0")) return wrong;
+  } else if (Array.isArray(raw.command)) {
+    if (!raw.command.length) return needed;
+    if (raw.command.length > 64 || raw.command.some((word) => typeof word !== "string" || word.length > 2000 || word.includes("\0")) || !raw.command[0].trim()) return wrong;
+    command = [...raw.command];
+  } else return wrong;
+  return { spec: { image, command } };
 }
 
 /** Whether a path goes to the function: "/api/*" takes /api and everything under it, a route without a star only itself. */
@@ -233,8 +224,9 @@ function responseHeaders(incoming) {
 }
 
 export class Functions {
-  constructor({ docker, image, home, store, artifacts, vault = null, log = () => {}, host = "127.0.0.1", idleMs = IDLE_MS, startMs = START_MS, buildMs = BUILD_MS }) {
-    Object.assign(this, { docker, image, store, artifacts, vault, log, host, idleMs, startMs, buildMs });
+  constructor({ docker, helperImage = HELPER_IMAGE, home, store, artifacts, vault = null, log = () => {}, host = "127.0.0.1", idleMs = IDLE_MS, startMs = START_MS }) {
+    Object.assign(this, { docker, helperImage, store, artifacts, vault, log, host, idleMs, startMs });
+    this.helperReady = null;
     this.dir = join(home, "functions");
     this.live = new Map();
     this.locks = new Map();
@@ -246,7 +238,6 @@ export class Functions {
 
   name(id) { return `cora-fn-${id}`; }
   guard(id) { return `cora-fn-net-${id}`; }
-  builder(id) { return `cora-fn-build-${id}`; }
   dataVolume(id) { return `cora-fn-data-${id}`; }
   appVolume(id, key) { return `cora-fn-app-${id}-${key.slice(0, 12)}`; }
 
@@ -324,10 +315,9 @@ export class Functions {
   }
 
   keys(commit, spec, fingerprint) {
-    const image = spec.image || this.image;
-    const buildKey = hash("build", commit.tree, spec.build, image);
-    const runKey = hash("run", buildKey, spec.command, image, spec.memory, spec.cpus, JSON.stringify(spec.env), fingerprint);
-    return { buildKey, runKey, image };
+    const appKey = hash("app", commit.tree);
+    const runKey = hash("run", appKey, spec.image, JSON.stringify(spec.command), fingerprint);
+    return { appKey, runKey };
   }
 
   /* ---------- the container ---------- */
@@ -343,12 +333,12 @@ export class Functions {
       const again = this.live.get(id);
       if (again?.runKey === keys.runKey && again.port) return again;
       const failed = this.failures.get(id);
-      if (failed?.runKey === keys.runKey && (failed.build || Date.now() - failed.at < RETRY_MS)) throw new FunctionError(failed.message, failed.status);
+      if (failed?.runKey === keys.runKey && Date.now() - failed.at < RETRY_MS) throw new FunctionError(failed.message, failed.status);
       if (again) await this.remove(id);
       this.live.delete(id);
       try {
         const port = await this.start(folder, commit, spec, keys, secrets);
-        const entry = { runKey: keys.runKey, buildKey: keys.buildKey, commitId: commit.id, port, startedAt: Date.now(), lastUsed: Date.now(), inflight: 0, masks: secrets.masks };
+        const entry = { runKey: keys.runKey, appKey: keys.appKey, commitId: commit.id, port, startedAt: Date.now(), lastUsed: Date.now(), inflight: 0, masks: secrets.masks };
         this.live.set(id, entry);
         this.failures.delete(id);
         this.log({ type: "artifact", text: `funzione di ${folder.path} avviata (${commit.id.slice(3, 10)})` });
@@ -357,7 +347,7 @@ export class Functions {
       } catch (error) {
         const message = mask(error.message, secrets.masks);
         const status = error instanceof FunctionError ? error.status : 502;
-        this.failures.set(id, { runKey: keys.runKey, at: Date.now(), message, status, build: Boolean(error.build) });
+        this.failures.set(id, { runKey: keys.runKey, at: Date.now(), message, status });
         this.log({ type: "warning", text: `funzione di ${folder.path}: ${message.split("\n")[0].slice(0, 200)}` });
         await this.remove(id).catch(() => {});
         throw new FunctionError(message, status);
@@ -368,39 +358,71 @@ export class Functions {
   async start(folder, commit, spec, keys, secrets) {
     const id = folder.id;
     if (secrets.missing.length) throw new FunctionError(`the secrets ${secrets.missing.join(", ")} are bound to this function but are not in the vault`, 503);
-    if (!(await this.imageReady(this.image))) throw new FunctionError(`the desktop image ${this.image} is not built: functions need it`, 503);
-    if (spec.image && !(await this.imageReady(spec.image))) await this.must(["pull", spec.image], `could not pull ${spec.image}`, { timeoutMs: 10 * 60000 });
+    await this.helper();
+    await this.pull(spec.image);
     await this.ensureNetwork();
     await this.remove(id);
     await this.startGuard(id);
     const fresh = await this.ensureData(id);
     const state = this.state(id);
-    const volume = this.appVolume(id, keys.buildKey);
-    if (!state.ready?.[keys.buildKey] || !(await this.volumeExists(volume))) {
-      await this.prepareApp(id, commit, spec, keys.image, volume, secrets);
-      state.ready = { [keys.buildKey]: Date.now(), ...(state.served && state.ready?.[state.served] ? { [state.served]: state.ready[state.served] } : {}) };
+    const volume = this.appVolume(id, keys.appKey);
+    if (!state.ready?.[keys.appKey] || !(await this.volumeExists(volume))) {
+      await this.prepareApp(id, commit, volume);
+      state.ready = { [keys.appKey]: Date.now(), ...(state.served && state.ready?.[state.served] ? { [state.served]: state.ready[state.served] } : {}) };
       this.saveState(id, state);
     }
-    if (state.served && state.served !== keys.buildKey && !fresh) await this.backupData(id, commit);
-    const env = { ...spec.env, ...secrets.env };
+    if (state.served && state.served !== keys.appKey && !fresh) await this.backupData(id, commit);
+    // The first line is the agent's image, the last its command: every line in between is Cora's.
+    const [entrypoint, ...args] = typeof spec.command === "string" ? ["/bin/sh", "-c", spec.command] : spec.command;
     await this.must(["run", "-d", "--name", this.name(id), "--restart", "no", "--network", `container:${this.guard(id)}`,
       "--user", "1000:1000", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--read-only",
-      "--tmpfs", "/tmp:rw,nosuid,nodev,size=64m", "--memory", `${spec.memory}m`, "--memory-swap", `${spec.memory}m`,
-      "--cpus", String(spec.cpus), "--pids-limit", "128",
+      "--tmpfs", "/tmp:rw,nosuid,nodev,size=64m", "--memory", `${FUNCTION_LIMITS.memory}m`, "--memory-swap", `${FUNCTION_LIMITS.memory}m`,
+      "--cpus", String(FUNCTION_LIMITS.cpus), "--pids-limit", String(FUNCTION_LIMITS.pids),
       "-v", `${volume}:/app:ro`, "-v", `${this.dataVolume(id)}:/data`, "-w", "/app",
-      "-e", `PORT=${FUNCTION_PORT}`, "-e", "HOME=/tmp", ...Object.keys(env).flatMap((name) => ["-e", name]),
+      "-e", `PORT=${FUNCTION_PORT}`, "-e", "HOME=/tmp", ...Object.keys(secrets.env).flatMap((name) => ["-e", name]),
       "--label", `cora.function=${id}`, "--label", `cora.functionVersion=${keys.runKey}`,
-      "--entrypoint", "/bin/sh", keys.image, "-c", spec.command], "the function did not start", { env });
+      "--entrypoint", entrypoint, spec.image, ...args], "the function did not start", { env: secrets.env });
     const port = await this.port(id);
     await this.waitReady(id, port);
     const saved = this.state(id);
-    if (saved.served !== keys.buildKey) {
+    if (saved.served !== keys.appKey) {
       saved.previous = saved.served || "";
-      saved.served = keys.buildKey;
+      saved.served = keys.appKey;
       this.saveState(id, saved);
-      await this.pruneApps(id, [keys.buildKey, saved.previous]).catch(() => {});
+      await this.pruneApps(id, [keys.appKey, saved.previous]).catch(() => {});
     }
     return port;
+  }
+
+  /** Cora's helper image, built on this host the first time a function needs it: Alpine with iptables and tar. */
+  helper() {
+    this.helperReady ||= (async () => {
+      if (await this.imageReady(this.helperImage)) return;
+      const built = await this.run(["build", "--tag", this.helperImage, "--label", "cora.functions=1", "-"], { input: HELPER_DOCKERFILE, timeoutMs: PULL_MS });
+      if (built.code !== 0) throw new FunctionError(`could not build Cora's helper image for functions: ${lastLines(built.stderr, 3) || `exit ${built.code}`}`, 503);
+    })().catch((error) => {
+      this.helperReady = null;
+      throw error;
+    });
+    return this.helperReady;
+  }
+
+  /** The image function.json names, downloaded once. */
+  async pull(image) {
+    if (await this.imageReady(image)) return;
+    const pulled = await this.run(["pull", image], { timeoutMs: PULL_MS });
+    if (pulled.code !== 0) throw new FunctionError(`could not pull the image ${image}: ${lastLines(pulled.stderr, 3) || `exit ${pulled.code}`}`, 502);
+  }
+
+  /** A version just published: its image and Cora's helper are fetched now, so that its first request starts at once. */
+  async warm(folderId) {
+    const folder = this.store.artifactFolder(folderId);
+    const commit = folder?.head ? this.store.artifactCommit(folder.head) : null;
+    if (!commit || folder.sealedAgentId) return;
+    const parsed = await this.specFor(this.artifacts.readTree(commit.tree));
+    if (!parsed?.spec) return;
+    await this.helper();
+    await this.pull(parsed.spec.image);
   }
 
   async imageReady(image) {
@@ -427,7 +449,7 @@ export class Functions {
       "--dns", "1.1.1.1", "--dns", "9.9.9.9", "--cap-drop", "ALL", "--cap-add", "NET_ADMIN", "--security-opt", "no-new-privileges",
       "--read-only", "--tmpfs", "/run:rw,noexec,nosuid,size=1m", "--memory", "64m", "--cpus", "0.1",
       "-p", `127.0.0.1::${FUNCTION_PORT}`, "--label", `cora.function=${id}`, "--label", `cora.networkPolicy=${FUNCTION_NETWORK_POLICY}`,
-      "--entrypoint", "/bin/sh", this.image, "-c", sealedFirewall([FUNCTION_PORT])], "the function's network did not start");
+      "--entrypoint", "/bin/sh", this.helperImage, "-c", sealedFirewall([FUNCTION_PORT])], "the function's network did not start");
     const ready = await this.run(["exec", this.guard(id), "sh", "-c", "i=0; until test -f /run/cora-network-ready; do i=$((i+1)); test $i -lt 100 || exit 1; sleep 0.1; done"], { timeoutMs: 20000 });
     if (ready.code !== 0) throw new FunctionError("the function's firewall is unavailable: it was not started", 503);
   }
@@ -438,38 +460,20 @@ export class Functions {
     if (await this.volumeExists(volume)) return false;
     await this.must(["volume", "create", "--label", `cora.function=${id}`, "--label", "cora.functionData=1", volume], "could not create /data");
     await this.must(["run", "--rm", "--network", "none", "--user", "0:0", "--cap-drop", "ALL", "--cap-add", "CHOWN", "--security-opt", "no-new-privileges",
-      "-v", `${volume}:/data`, "--entrypoint", "/bin/sh", this.image, "-c", "chown 1000:1000 /data && chmod 700 /data"], "could not prepare /data");
+      "-v", `${volume}:/data`, "--entrypoint", "/bin/sh", this.helperImage, "-c", "chown 1000:1000 /data && chmod 700 /data"], "could not prepare /data");
     return true;
   }
 
-  /** The folder's files at this version in a volume of their own, built once when function.json asks for it. */
-  async prepareApp(id, commit, spec, image, volume, secrets) {
+  /** The folder's files at this version in a volume of their own, read-only for the program. */
+  async prepareApp(id, commit, volume) {
     await this.run(["volume", "rm", "-f", volume], { timeoutMs: 30000 });
     await this.must(["volume", "create", "--label", `cora.function=${id}`, volume], "could not create the function's volume");
     const tree = this.artifacts.readTree(commit.tree);
     const copied = await pipeDocker(this.docker, ["run", "-i", "--rm", "--network", "none", "--user", "0:0", "--cap-drop", "ALL",
       "--cap-add", "CHOWN", "--cap-add", "FOWNER", "--cap-add", "DAC_OVERRIDE", "--security-opt", "no-new-privileges",
-      "-v", `${volume}:/app`, "--entrypoint", "/bin/sh", this.image, "-c", "tar -x -f - -C /app --no-same-owner && chown -R 1000:1000 /app"],
+      "-v", `${volume}:/app`, "--entrypoint", "/bin/sh", this.helperImage, "-c", "tar -x -f - -C /app --no-same-owner && chown -R 1000:1000 /app"],
     { input: tarStream(tree, (file) => this.artifacts.stream(file.sha, null, file.storage)) });
     if (copied.code !== 0) throw new FunctionError(`could not copy the folder's files: ${lastLines(copied.stderr, 3)}`);
-    if (!spec.build) {
-      writeFileSync(join(this.folderDir(id), "build.log"), "", { mode: 0o600 });
-      return;
-    }
-    const env = { ...spec.env, ...secrets.env };
-    await this.run(["rm", "-f", this.builder(id)], { timeoutMs: 30000 });
-    const built = await this.run(["run", "--rm", "--name", this.builder(id), "--network", `container:${this.guard(id)}`,
-      "--user", "1000:1000", "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--read-only",
-      "--tmpfs", "/tmp:rw,nosuid,nodev,size=1g", "--memory", "1g", "--memory-swap", "1g", "--cpus", "1", "--pids-limit", "512",
-      "-v", `${volume}:/app`, "-w", "/app", "-e", `PORT=${FUNCTION_PORT}`, "-e", "HOME=/tmp", ...Object.keys(env).flatMap((name) => ["-e", name]),
-      "--label", `cora.function=${id}`, "--entrypoint", "/bin/sh", image, "-c", spec.build], { env, timeoutMs: this.buildMs, maxBytes: 512 * 1024 });
-    const output = mask(`${built.stdout.toString("utf8")}${built.stderr ? `\n${built.stderr}` : ""}`.trim(), secrets.masks);
-    writeFileSync(join(this.folderDir(id), "build.log"), `${output.split("\n").slice(-OUTPUT_LINES).join("\n")}\n`, { mode: 0o600 });
-    if (built.timedOut) {
-      await this.run(["rm", "-f", this.builder(id)], { timeoutMs: 30000 });
-      throw Object.assign(new FunctionError(`the build took more than ${Math.round(this.buildMs / 60000)} minutes`, 504), { build: true });
-    }
-    if (built.code !== 0) throw Object.assign(new FunctionError(`the build failed (exit ${built.code}):\n${lastLines(output)}`), { build: true });
   }
 
   /** A copy of /data before another version goes on air: the last ten are kept. */
@@ -479,7 +483,7 @@ export class Functions {
     const name = `${new Date().toISOString().replace(/[:.]/g, "-")}-${commit.id.slice(3, 10)}.tar.gz`;
     const file = createWriteStream(join(dir, name), { mode: 0o600 });
     const saved = await pipeDocker(this.docker, ["run", "--rm", "--network", "none", "--user", "1000:1000", "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
-      "-v", `${this.dataVolume(id)}:/data:ro`, "--entrypoint", "/bin/sh", this.image, "-c", "tar -c -f - -C /data ."], { output: { transform: createGzip(), file } });
+      "-v", `${this.dataVolume(id)}:/data:ro`, "--entrypoint", "/bin/sh", this.helperImage, "-c", "tar -c -f - -C /data ."], { output: { transform: createGzip(), file } });
     if (saved.code !== 0) {
       rmSync(join(dir, name), { force: true });
       throw new FunctionError(`could not save /data before the new version: ${lastLines(saved.stderr, 3)}`);
@@ -537,7 +541,7 @@ export class Functions {
       const lines = readFileSync(file, "utf8").split("\n");
       if (lines.length > OUTPUT_LINES * 3) writeFileSync(file, lines.slice(-OUTPUT_LINES * 2).join("\n"), { mode: 0o600 });
     }
-    await this.run(["rm", "-f", this.name(id), this.guard(id)], { timeoutMs: 60000 });
+    await this.run(["rm", "-f", "-v", this.name(id), this.guard(id)], { timeoutMs: 60000 });
   }
 
   async stop(id) {
@@ -550,8 +554,12 @@ export class Functions {
   /** A new version went on air: the next request starts it. */
   published(folderId) {
     this.failures.delete(folderId);
-    if (!this.live.has(folderId)) return Promise.resolve();
-    return this.stop(folderId).catch((error) => this.log({ type: "warning", text: `funzione ${folderId}: ${error.message}` }));
+    const warm = () => this.warm(folderId).catch((error) => this.log({ type: "warning", text: `funzione ${folderId}: ${error.message}` }));
+    if (!this.live.has(folderId)) {
+      warm();
+      return Promise.resolve();
+    }
+    return this.stop(folderId).catch((error) => this.log({ type: "warning", text: `funzione ${folderId}: ${error.message}` })).then(() => { warm(); });
   }
 
   /** A deleted folder leaves no container and no versions; its /data and its copies stay, as a backup. */
@@ -583,7 +591,7 @@ export class Functions {
   async cleanup() {
     const listed = await this.run(["ps", "-aq", "--filter", "label=cora.function"], { timeoutMs: 20000 });
     const ids = listed.code === 0 ? listed.stdout.toString("utf8").split("\n").map((line) => line.trim()).filter(Boolean) : [];
-    if (ids.length) await this.run(["rm", "-f", ...ids], { timeoutMs: 60000 });
+    if (ids.length) await this.run(["rm", "-f", "-v", ...ids], { timeoutMs: 60000 });
     return ids.length;
   }
 
@@ -652,7 +660,7 @@ export class Functions {
     };
     let timedOut = false;
     const upstream = request({ host: this.host, port: live.port, method: req.method, path: `${path}${search}`, headers: forwardHeaders(req.headers, { access: agent ? "agent" : access, email, host, proto, ip }) });
-    const timer = setTimeout(() => { timedOut = true; upstream.destroy(new Error("timeout")); }, spec.timeout * 1000);
+    const timer = setTimeout(() => { timedOut = true; upstream.destroy(new Error("timeout")); }, FUNCTION_LIMITS.timeout * 1000);
     upstream.on("response", (response) => {
       entry.status = response.statusCode || 502;
       res.writeHead(entry.status, responseHeaders(response.headers));
@@ -668,12 +676,12 @@ export class Functions {
     upstream.on("error", async (error) => {
       clearTimeout(timer);
       finish();
-      if (timedOut) return fail(504, `the function did not answer within ${spec.timeout} seconds`);
+      if (timedOut) return fail(504, `the function did not answer within ${FUNCTION_LIMITS.timeout} seconds`);
       // The container may be gone (out of memory, a crash): the next request starts it again.
       if (this.live.get(id) === live) this.live.delete(id);
       const state = await this.run(["inspect", "-f", "{{.State.Running}} {{.State.OOMKilled}}", this.name(id)], { timeoutMs: 10000 }).catch(() => null);
       const oom = state?.stdout?.toString("utf8").trim().endsWith("true");
-      fail(502, oom ? `the function ran out of memory (${spec.memory} MB)` : `the function did not answer: ${error.message}`);
+      fail(502, oom ? `the function ran out of memory (${FUNCTION_LIMITS.memory} MB)` : `the function did not answer: ${error.message}`);
     });
     let size = 0;
     req.on("data", (chunk) => {
@@ -717,7 +725,7 @@ export class Functions {
           response.on("end", () => resolve({ status: response.statusCode || 502, headers: response.headers, body: Buffer.concat(chunks).toString("utf8").slice(0, limit), truncated: size > limit }));
           response.on("error", reject);
         });
-        upstream.setTimeout(spec.timeout * 1000, () => upstream.destroy(new FunctionError(`the function did not answer within ${spec.timeout} seconds`, 504)));
+        upstream.setTimeout(FUNCTION_LIMITS.timeout * 1000, () => upstream.destroy(new FunctionError(`the function did not answer within ${FUNCTION_LIMITS.timeout} seconds`, 504)));
         upstream.on("error", (error) => reject(error instanceof FunctionError ? error : new FunctionError(`the function did not answer: ${error.message}`)));
         upstream.end(sent);
       });
@@ -761,8 +769,6 @@ export class Functions {
     const live = this.live.get(id);
     const failure = this.failures.get(id);
     const secrets = this.secretsFor(folder);
-    let build = "";
-    try { build = mask(readFileSync(join(this.folderDir(id), "build.log"), "utf8"), secrets.masks).trim(); } catch {}
     return {
       enabled: true,
       error: parsed.error || failure?.message || "",
@@ -770,11 +776,12 @@ export class Functions {
       version: live?.commitId || "",
       startedAt: live?.startedAt || 0,
       lastUsed: live?.lastUsed || 0,
-      spec: parsed.spec ? { ...parsed.spec, env: Object.keys(parsed.spec.env) } : null,
+      spec: parsed.spec ? { ...parsed.spec } : null,
+      limits: FUNCTION_LIMITS,
+      routes: FUNCTION_ROUTES,
       secrets: Array.isArray(folder.functionSecrets) ? folder.functionSecrets : [],
       missingSecrets: secrets.missing,
       requests: this.requestsOf(id).slice().reverse(),
-      build,
       output: output ? await this.output(folder) : "",
       backups: this.backups(id),
     };

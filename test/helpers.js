@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -1457,4 +1457,132 @@ export async function fakeSlack() {
       return new Promise((resolve) => server.close(resolve));
     },
   };
+}
+
+/**
+ * A docker that runs a function for real, as a process on this machine: its files in a
+ * directory per volume, its port where the guard published it, Cora's helper image built
+ * on the first start. Desktop commands go to the usual fake.
+ */
+export function fakeFunctionDocker() {
+  const shared = fakeDocker();
+  const dir = mkdtempSync(join(tmpdir(), "cora-fn-docker-"));
+  const path = join(dir, "docker");
+  writeFileSync(path, `#!${process.execPath}
+import { spawn, spawnSync } from "node:child_process";
+import { appendFileSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
+import { join } from "node:path";
+const DIR = ${JSON.stringify(dir)};
+const args = process.argv.slice(2);
+appendFileSync(join(DIR, "calls.log"), JSON.stringify(args) + "\\n");
+const ours = args.some((arg) => String(arg).includes("cora-fn")) || args.includes("label=cora.function") || args.includes("cora-functions");
+if (!ours) {
+  const result = spawnSync(${JSON.stringify(shared.path)}, args, { stdio: "inherit" });
+  process.exit(result.status ?? 1);
+}
+const volumes = join(DIR, "volumes");
+const state = join(DIR, "state");
+mkdirSync(volumes, { recursive: true });
+mkdirSync(state, { recursive: true });
+const flag = (name) => { const index = args.indexOf(name); return index >= 0 ? args[index + 1] : undefined; };
+const all = (name) => args.flatMap((arg, index) => (arg === name ? [args[index + 1]] : []));
+const mounts = Object.fromEntries(all("-v").map((spec) => { const [volume, target] = spec.split(":"); return [target, join(volumes, volume)]; }));
+const envOf = () => {
+  const env = { PATH: process.env.PATH };
+  for (const item of all("-e")) {
+    const eq = item.indexOf("=");
+    if (eq > 0) env[item.slice(0, eq)] = item.slice(eq + 1);
+    else if (process.env[item] !== undefined) env[item] = process.env[item];
+  }
+  return env;
+};
+const alive = (name) => {
+  const file = join(state, name + ".pid");
+  if (!existsSync(file)) return false;
+  try { process.kill(Number(readFileSync(file, "utf8")), 0); return true; } catch { return false; }
+};
+const [command, sub] = args;
+if (command === "image" && sub === "inspect") process.exit(existsSync(join(state, "helper.Dockerfile")) ? 0 : 1);
+if (command === "build") {
+  const chunks = [];
+  for await (const chunk of process.stdin) chunks.push(chunk);
+  writeFileSync(join(state, "helper.Dockerfile"), Buffer.concat(chunks));
+  process.exit(0);
+}
+if (command === "network") { if (sub === "inspect") console.log("false"); process.exit(0); }
+if (command === "volume") {
+  const name = args.at(-1);
+  if (sub === "inspect") process.exit(existsSync(join(volumes, args[2])) ? 0 : 1);
+  if (sub === "create") { mkdirSync(join(volumes, name), { recursive: true }); console.log(name); process.exit(0); }
+  if (sub === "rm") { rmSync(join(volumes, name), { recursive: true, force: true }); process.exit(0); }
+  if (sub === "ls") { const id = flag("--filter").split("=").at(-1); for (const volume of readdirSync(volumes)) if (volume.includes(id)) console.log(volume); process.exit(0); }
+}
+if (command === "ps") { for (const name of readdirSync(state).filter((file) => file.endsWith(".pid") || file.endsWith(".guard"))) console.log(name.replace(/\\.(pid|guard)$/, "")); process.exit(0); }
+if (command === "port") { console.log("127.0.0.1:" + readFileSync(join(state, sub + ".port"), "utf8")); process.exit(0); }
+if (command === "exec") process.exit(0);
+if (command === "inspect") {
+  const name = args.at(-1);
+  const exit = existsSync(join(state, name + ".exit")) ? readFileSync(join(state, name + ".exit"), "utf8").trim() : "1";
+  console.log(alive(name) ? "true 0 false" : "false " + exit + " false");
+  process.exit(0);
+}
+if (command === "logs") {
+  const file = join(state, args.at(-1) + ".out");
+  if (existsSync(file)) process.stdout.write(readFileSync(file, "utf8").split("\\n").filter(Boolean).map((line) => "2026-12-02T00:00:00.000000000Z " + line).join("\\n") + "\\n");
+  process.exit(0);
+}
+if (command === "rm") {
+  for (const name of args.slice(1).filter((arg) => !arg.startsWith("-"))) {
+    const file = join(state, name + ".pid");
+    if (existsSync(file)) { try { process.kill(-Number(readFileSync(file, "utf8")), "SIGKILL"); } catch {} }
+    for (const end of [".pid", ".guard", ".port", ".out", ".exit"]) rmSync(join(state, name + end), { force: true });
+  }
+  process.exit(0);
+}
+if (command === "run") {
+  const name = flag("--name") || "";
+  const script = args.at(-1);
+  if (name.startsWith("cora-fn-net-")) {
+    const port = await new Promise((resolve) => { const server = createServer().listen(0, "127.0.0.1", () => { const { port } = server.address(); server.close(() => resolve(port)); }); });
+    writeFileSync(join(state, name + ".port"), String(port));
+    writeFileSync(join(state, name + ".guard"), "1");
+    console.log("guard");
+    process.exit(0);
+  }
+  if (args.includes("-i") && mounts["/app"]) {
+    const result = spawnSync("tar", ["-x", "-f", "-", "-C", mounts["/app"]], { stdio: ["inherit", "inherit", "inherit"] });
+    process.exit(result.status ?? 1);
+  }
+  if (mounts["/data"] && script.includes("chown 1000:1000 /data")) { mkdirSync(mounts["/data"], { recursive: true }); process.exit(0); }
+  if (mounts["/data"] && script.startsWith("tar -c")) {
+    const result = spawnSync("tar", ["-c", "-f", "-", "-C", mounts["/data"], "."], { stdio: ["ignore", "inherit", "inherit"] });
+    process.exit(result.status ?? 1);
+  }
+  if (name.startsWith("cora-fn-")) {
+    const id = name.slice("cora-fn-".length);
+    const out = openSync(join(state, name + ".out"), "a");
+    // After --entrypoint come the image and the command's words: /bin/sh -c "line", or the words themselves.
+    const at = args.indexOf("--entrypoint");
+    const words = [args[at + 1], ...args.slice(at + 3)];
+    const line = words[0] === "/bin/sh" && words[1] === "-c" ? words[2] : words.map((word) => JSON.stringify(word)).join(" ");
+    writeFileSync(join(state, name + ".image"), args[at + 2]);
+    const env = { ...envOf(), PORT: readFileSync(join(state, "cora-fn-net-" + id + ".port"), "utf8"), CORA_TEST_DATA: mounts["/data"], CORA_FAKE_CMD: line, CORA_FAKE_EXIT: join(state, name + ".exit") };
+    const child = spawn("sh", ["-c", 'eval "$CORA_FAKE_CMD"; echo $? > "$CORA_FAKE_EXIT"'], { cwd: mounts["/app"], env, detached: true, stdio: ["ignore", out, out] });
+    writeFileSync(join(state, name + ".pid"), String(child.pid));
+    child.unref();
+    console.log("container");
+    process.exit(0);
+  }
+}
+process.exit(0);
+`);
+  chmodSync(path, 0o755);
+  const calls = () => readFileSync(join(dir, "calls.log"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+  const close = () => {
+    const state = join(dir, "state");
+    if (existsSync(state)) for (const file of readdirSync(state).filter((name) => name.endsWith(".pid"))) { try { process.kill(-Number(readFileSync(join(state, file), "utf8")), "SIGKILL"); } catch {} }
+    rmSync(dir, { recursive: true, force: true });
+  };
+  return { path, dir, shared, calls, close };
 }

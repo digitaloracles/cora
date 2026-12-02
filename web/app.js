@@ -10042,7 +10042,8 @@ async function renderArtifactFolder(id, tab, dir = "") {
   }
   const head = data.commits.find((commit) => commit.id === folder.head) || null;
   const pending = data.commits.filter((commit) => commit.status === "proposed" || commit.status === "conflict");
-  const TABS = [["file", "File", "file"], ["commit", "Commit", "commit"], ["condivisione", "Condivisione", "link"], ...(data.canReview ? [["registro", "Registro", "clock"]] : []), ["permessi", "Permessi", "shield"], ...(data.canEncrypt ? [["cifratura", "Cifratura", "lock"]] : []), ["impostazioni", "Impostazioni", "sliders"]];
+  const dynamic = data.canReview && data.tree.some((file) => file.path === "function.json");
+  const TABS = [["file", "File", "file"], ["commit", "Commit", "commit"], ["condivisione", "Condivisione", "link"], ...(dynamic ? [["funzione", "Funzione", "code"]] : []), ...(data.canReview ? [["registro", "Registro", "clock"]] : []), ["permessi", "Permessi", "shield"], ...(data.canEncrypt ? [["cifratura", "Cifratura", "lock"]] : []), ["impostazioni", "Impostazioni", "sliders"]];
   const content = h("div", { class: "stack" });
   // Inside a subfolder the page is that subfolder's: its name, its path, the way up one level.
   const parent = dir.includes("/") ? dir.slice(0, dir.lastIndexOf("/")) : "";
@@ -10070,7 +10071,7 @@ async function renderArtifactFolder(id, tab, dir = "") {
     content,
   ], { title: folder.title, back: dir ? artifactDirHref(folder.id, parent) : artifactLevelHref(folder.path.split("/").slice(0, -1).join("/")), mode: "artifacts" });
   document.querySelector(".tabs a.active")?.scrollIntoView({ block: "nearest", inline: "center" });
-  const shown = tab === "cifratura" ? artifactEncryption(data, () => renderArtifactFolder(id, tab, dir)) : tab === "commit" ? artifactTakes(data) : ["permessi", "impostazioni"].includes(tab) ? artifactPermissions(data, { settings: tab === "impostazioni" }) : tab === "condivisione" ? artifactShares(data, dir) : tab === "registro" && data.canReview ? artifactLog(data) : artifactFiles(data, head, dir);
+  const shown = tab === "cifratura" ? artifactEncryption(data, () => renderArtifactFolder(id, tab, dir)) : tab === "commit" ? artifactTakes(data) : ["permessi", "impostazioni"].includes(tab) ? artifactPermissions(data, { settings: tab === "impostazioni" }) : tab === "condivisione" ? artifactShares(data, dir) : tab === "funzione" && dynamic ? artifactFunction(data) : tab === "registro" && data.canReview ? artifactLog(data) : artifactFiles(data, head, dir);
   content.replaceChildren(...[shown].flat().filter(Boolean));
 }
 
@@ -10476,6 +10477,76 @@ function artifactLog(data) {
   load();
   return panel({ icon: "clock", title: "Registro", hint: "Chi ha aperto i link, cosa ha visto e scaricato, chi è entrato e chi no, e ogni modifica ai link e ai file. Chi entra con un indirizzo è indicato con quello; chi apre un link pubblico, con un codice che distingue il suo browser." },
     h("div", { class: "log-tools" }, chips, data.shares.length > 1 || state.link ? links : null), list, h("div", { class: "row" }, h("span", { class: "spacer" }), more));
+}
+
+/**
+ * A dynamic site's function: whether it runs, the image and the command its function.json names (the rest is Cora's),
+ * its secrets (bound by the owner alone), the latest requests and what the program printed. It reads the state again on Riavvia and Ricarica.
+ */
+function artifactFunction(data) {
+  const { folder } = data;
+  const slot = h("div", { class: "stack" }, panel({}, skeleton("rows", 3)));
+  const STATES = { running: ["In esecuzione", "on"], stopped: ["Ferma: parte alla prossima richiesta", "none"], stale: ["Gira su una versione precedente: riavviala", "warn"], error: ["Errore", "err"] };
+  const when = (at) => fmtTime(new Date(at).toISOString(), true);
+  const block = (label, text) => h("div", { class: "md fn-pre" }, h("div", { class: "md-pre" }, h("div", { class: "md-pre-head" }, h("span", {}, label)), h("pre", {}, h("code", {}, raw(text)))));
+  async function load() {
+    let status;
+    try { status = await api(`/api/artifacts/folders/${folder.id}/function`); }
+    catch (error) { slot.replaceChildren(empty("code", error.message, btn("Riprova", { onclick: load }))); return; }
+    draw(status);
+  }
+  function secretsEditor(status) {
+    const bound = new Set(status.secrets);
+    const list = h("div", { class: "email-folders" }, skeleton("rows", 1));
+    const save = btn("Salva i segreti", { icon: "check", cls: "primary sm", onclick: async () => {
+      const chosen = [...list.querySelectorAll("input:checked")].map((input) => input.value);
+      save.disabled = true;
+      try { draw(await api(`/api/artifacts/folders/${folder.id}/function/secrets`, { method: "PUT", body: { secrets: chosen } })); toast(tr("Segreti della funzione salvati")); }
+      catch (error) { toast(error.message, true); save.disabled = false; }
+    } });
+    api("/api/secrets").then(({ secrets = [] }) => {
+      const names = [...new Set([...secrets.map((secret) => secret.name), ...bound])].sort();
+      list.replaceChildren(...(names.length ? names.map((name) => h("label", { class: "email-folder" }, h("input", { type: "checkbox", value: name, checked: bound.has(name) }), h("code", {}, raw(name)))) : [h("small", {}, tr("La cassaforte è vuota: aggiungi un segreto in Segreti."))]));
+    }).catch((error) => list.replaceChildren(h("small", {}, raw(error.message))));
+    return h("div", { class: "stack fn-secrets-edit" }, list, h("div", { class: "row" }, h("span", { class: "spacer" }), save));
+  }
+  function draw(status) {
+    if (!status.enabled) { slot.replaceChildren(empty("code", "La versione in onda non ha un function.json: questa cartella è un sito statico.")); return; }
+    const [label, led] = STATES[status.state] || STATES.stopped;
+    const restart = btn("Riavvia", { icon: "refresh", cls: "sm", onclick: async () => {
+      restart.disabled = true;
+      try { draw(await api(`/api/artifacts/folders/${folder.id}/function/restart`, { method: "POST" })); toast(tr("Funzione fermata: riparte alla prossima richiesta")); }
+      catch (error) { toast(error.message, true); restart.disabled = false; }
+    } });
+    const refresh = btn("Ricarica", { icon: "refresh", cls: "ghost sm", onclick: load });
+    const spec = status.spec;
+    const limits = status.limits || {};
+    const facts = spec ? h("dl", { class: "fn-facts" }, [
+      ["Immagine Docker", spec.image], ["Comando", Array.isArray(spec.command) ? JSON.stringify(spec.command) : spec.command],
+      ["Limiti fissati da Cora", `${limits.memory} MB · ${limits.cpus} CPU · ${limits.timeout} s`],
+    ].map(([key, value]) => h("div", { class: "fn-fact" }, h("dt", {}, tr(key)), h("dd", {}, h("code", {}, raw(value)))))) : null;
+    const missing = status.missingSecrets?.length ? h("p", { class: "notice warn" }, icon("alert"), h("span", {}, raw(tr("Mancano nella cassaforte: {names}", { names: status.missingSecrets.join(", ") })))) : null;
+    const requests = status.requests.length ? h("ol", { class: "log-list" }, status.requests.map((entry) => h("li", { class: `log-row fn-request${entry.status >= 500 || !entry.status ? " bad" : entry.status >= 400 ? " warn" : ""}` },
+      h("span", { class: "fn-status" }, raw(String(entry.status || "—"))),
+      h("span", { class: "grow log-text" }, h("span", {}, h("b", { class: "fn-method" }, raw(entry.method)), " ", h("code", { class: "log-path" }, raw(entry.path))),
+        h("small", {}, raw([`${entry.ms} ms`, entry.who, entry.error].filter(Boolean).join(" · ")))),
+      h("time", { class: "log-time" }, raw(when(entry.at)))))) : empty("clock", "Ancora nessuna richiesta: le vedi qui appena qualcuno chiama la funzione.");
+    slot.replaceChildren(
+      panel({ icon: "code", title: "Funzione", hint: "Il programma di questa cartella risponde alle richieste sotto /api/ sui link della cartella, solo sulla versione in onda. Immagine e comando li sceglie function.json, il resto lo fissa Cora. Parte alla prima richiesta e si ferma dopo 10 minuti senza traffico.", actions: [refresh, restart] },
+        h("div", { class: "fn-state" }, h("i", { class: `led ${led}`, "aria-hidden": "true" }), h("b", {}, tr(label)),
+          status.version ? h("code", {}, raw(status.version.slice(3, 10))) : null,
+          status.startedAt ? h("small", {}, raw(tr("partita {time}", { time: when(status.startedAt) }))) : null),
+        status.error ? block(tr("Errore"), status.error) : null,
+        facts),
+      panel({ icon: "key", title: "Segreti", hint: "Arrivano al programma come variabili d'ambiente con lo stesso nome, e il loro valore non compare mai in quello che Cora mostra. Li collega solo il proprietario della cartella, mai un commit." },
+        missing,
+        data.canManage ? secretsEditor(status) : status.secrets.length ? h("div", { class: "row wrap" }, status.secrets.map((name) => tag(name))) : h("small", {}, tr("Nessun segreto collegato."))),
+      panel({ icon: "clock", title: "Richieste", hint: "Le ultime cento, dalla più recente: chi chiama è l'indirizzo di un link per persone, il tipo di link o l'agente." }, requests),
+      panel({ icon: "terminal", title: "Output", hint: tr("Quello che il programma ha scritto, anche nei giri precedenti. Le copie di /data prima di ogni versione nuova: {count}.", { count: status.backups.length }) },
+        block("output", status.output || tr("Niente per ora."))));
+  }
+  load();
+  return slot;
 }
 
 /** The folder's links, each a host of its own, and the form for a new one. */

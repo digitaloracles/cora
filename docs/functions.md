@@ -7,58 +7,63 @@ invo-like tool), not as a production platform, so it stays simple:
 
 - **No new object.** A folder whose published version has a `function.json` at its root is
   a dynamic site. Code, pages, review, versions and links are the folder's own.
-- **Any language.** The program answers HTTP on `$PORT`, as on Cloud Run.
-- **Docker**, which every space already runs for the agents' desktops: a host needs nothing more.
+- **Any language.** The agent names the Docker image; the program answers HTTP on `$PORT`,
+  as on Cloud Run.
+- **Docker**, which every space already runs for the agents' desktops: a host needs nothing
+  more. A function is not a desktop: it runs only its image and its command.
 - **The artifacts' permission layer**, unchanged: who may push, review before going live,
   restore, and links for people, with a password or public.
 
 ## `function.json`
 
+`function.json` says two things, the first and the last line of the container, and both are
+required:
+
 ```json
 {
-  "command": "node server.js",
-  "build": "npm ci --omit=dev",
-  "image": "",
-  "routes": ["/api/*"],
-  "memory": 256,
-  "cpus": 0.5,
-  "timeout": 30,
-  "env": { "NODE_ENV": "production" }
+  "image": "node:22-alpine",
+  "command": ["node", "server.js"]
 }
 ```
 
-| Field | Default | Meaning |
-| --- | --- | --- |
-| `command` | required | Started with `sh -c` in `/app`; must listen on `0.0.0.0:$PORT`. |
-| `build` | none | Run once per published version, in the same isolation, with `/app` writable. |
-| `image` | the desktop image | Any Docker image for other languages (`golang:1.23`, `php:8.3-cli`…). The desktop image has Node 22 and Python 3. |
-| `routes` | `["/api/*"]` | Paths that go to the program. `*` only at the end; `"/*"` sends everything. |
-| `memory` | 256 | MB, 64 to 1024. |
-| `cpus` | 0.5 | 0.1 to 2. |
-| `timeout` | 30 | Seconds per request, 1 to 300. |
-| `env` | `{}` | Plain variables. Secrets never go here. |
+| Field | Meaning |
+| --- | --- |
+| `image` | Any Docker image (`node:22-alpine`, `python:3.13-alpine`, `golang:1.23-alpine`…), pulled the first time it is needed. |
+| `command` | What starts the program, in `/app`: a list of words run as they are, or one line run with `/bin/sh -c` (the image must have a shell). It must listen on `0.0.0.0:$PORT`. |
 
-Every other path is served from the folder's files exactly as for a site. A `function.json`
-that does not parse, or a `command` that is missing, makes the function routes answer 502
-with the reason, and the panel shows it.
+Everything in between is Cora's, the same for every function, and `function.json` cannot
+change it: the user, the filesystem, the capabilities, the network, the limits, `/data` and
+the routes. Any other field is refused, so there is no build step and no variables: the
+program's dependencies live in the folder (for example `node_modules`) or in the image,
+and secrets are bound by the owner.
+
+A push (from an agent with `artifact_push`, or from the panel) that brings a `function.json`
+without its image or its command, with another field, or that does not parse, is refused
+with the reason: nothing is committed and no function is made. Every other path is served
+from the folder's files exactly as for a site.
 
 ## Runtime
 
 - One container per function, named `cora-fn-<folder id>`, on the published version only. It
   starts on the first request and is removed after 10 minutes without requests; the next
   request starts it again.
-- The container runs as uid 1000 with every capability dropped, `no-new-privileges`, a
-  read-only root filesystem, `/tmp` in memory (64 MB), and limits on memory, CPU and
-  processes (128).
-- `/app` holds the folder's files at the published version, read-only. When `build` is set,
-  Cora copies the files to a fresh volume, runs `build` there with `/app` writable and
-  10 minutes at most, then serves that volume read-only. A failed build keeps the version
-  off the air and shows its output.
+- The container runs the agent's image with its command as entrypoint, as uid 1000 with
+  every capability dropped, `no-new-privileges`, a read-only root filesystem, `/tmp` in
+  memory (64 MB), 512 MB of memory without swap, 1 CPU and 256 processes. The image's own
+  entrypoint, user and working directory do not apply; its anonymous volumes are removed
+  with the container.
+- `/app` holds the folder's files at the published version, read-only, copied once per
+  version into a volume of their own.
+- Cora's own parts run on a small helper image, `cora-fn-helper:<hash>` (Alpine with
+  iptables and tar), built on the host the first time a function starts: the network
+  guard, the copy of the files and the copies of `/data`. The desktop image is not used.
+- Publishing a version pulls its image and prepares the helper in the background, so its
+  first request does not wait for downloads.
 - `/data` is a volume of the folder's own that survives versions and restarts: put the
   SQLite database there. Before a new version goes on air, Cora saves a copy of `/data`
   (the last 10 are kept).
-- A request waits at most `timeout` seconds (504 after that); the program has 30 seconds
-  to start listening.
+- A request waits at most 60 seconds (504 after that); the program has 30 seconds to start
+  listening.
 
 ## Network
 
@@ -96,14 +101,15 @@ the function: output, errors and the request log.
 ## What people and agents see
 
 - **Panel**, folder page, **Function** tab (when the published version has a
-  `function.json`): state, version, the last 100 requests (time, method, path, status,
-  duration), the program's output (last 300 lines), **Restart**, and the secret bindings.
+  `function.json`): state, version, image, command and limits, the last 100 requests (time,
+  method, path, status, duration), the program's output (last 300 lines), **Restart**, and
+  the secret bindings.
 - **Agents**: they push with `artifact_push` as for any folder. `artifact_function_logs`
   returns the state, requests and output of a folder's function; `artifact_function_call`
   sends one request to the published function (it sees `X-Cora-Access: agent`). Both only
   for the agents who may push to that folder.
 - **API** (panel session, owner and reviewers of the folder):
-  `GET /api/artifacts/folders/:id/function` (state, requests, output, build log, backups),
+  `GET /api/artifacts/folders/:id/function` (state, spec, limits, requests, output, backups),
   `POST /api/artifacts/folders/:id/function/restart`, and for the owner alone
   `PUT /api/artifacts/folders/:id/function/secrets` with `{ "secrets": ["NAME"] }`.
 

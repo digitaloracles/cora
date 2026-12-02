@@ -349,7 +349,7 @@ export const TOOL_DEFS = [
   },
   {
     name: "artifact_function_logs",
-    description: "The function of a dynamic site (a folder whose published version has a function.json): its state, its latest requests with status and duration, its output and its build's, with secrets masked. Only for folders you may push to.",
+    description: "The function of a dynamic site (a folder whose published version has a function.json): its state, its latest requests with status and duration, and its output, with secrets masked. Only for folders you may push to.",
     parameters: { type: "object", properties: { folder: { type: "string", description: "the folder path, e.g. progetti/invo" }, lines: { type: "number", description: "output lines, default 100" } }, required: ["folder"] },
   },
   {

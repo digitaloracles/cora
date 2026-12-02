@@ -4,6 +4,7 @@ import { closeSync, constants as fsConstants, copyFileSync, createReadStream, cr
 import { dirname, join, relative, resolve as resolvePath } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { SECRET_SHAPES } from "./company-brain.js";
+import { FUNCTION_FILE, SPEC_BYTES, parseFunctionSpec } from "./functions.js";
 
 /** A folder: lowercase words and dashes, up to six levels (clienti/acme/report-q3). */
 export const FOLDER_PATH = /^[a-z0-9][a-z0-9-]*(\/[a-z0-9][a-z0-9-]*){0,5}$/;
@@ -829,6 +830,8 @@ export class Artifacts {
       }
       const secrets = this.scanSecrets(tree, paths, storage ? (file, path) => remote.get(path) : null);
       if (secrets.length) throw new ArtifactError(`nothing was published: ${secrets.slice(0, 5).map((hit) => `${hit.path} (line ${hit.line})`).join(", ")} contains what looks like a token or a private key. Remove it and push again.`, 422);
+      const invalid = storage ? "" : this.checkFunction(tree, paths);
+      if (invalid) throw new ArtifactError(`nothing was pushed and no function was made: ${invalid}`, 422);
       const now = Date.now();
       const treeSha = this.writeTree(tree);
       const commit = {
@@ -992,6 +995,8 @@ export class Artifacts {
       if (!delta.added.length && !delta.modified.length && !delta.deleted.length) throw new ArtifactError(unchanged, 409);
       const secrets = this.scanSecrets(tree, [...delta.added, ...delta.modified]);
       if (secrets.length) throw new ArtifactError(`${secrets.slice(0, 5).map((hit) => `${hit.path} (riga ${hit.line})`).join(", ")} contiene qualcosa che sembra un token o una chiave privata: i segreti vanno nella cassaforte, non in una cartella`, 422);
+      const invalid = this.checkFunction(tree, [...delta.added, ...delta.modified]);
+      if (invalid) throw new ArtifactError(`function.json non è valido, niente è stato caricato: ${invalid}`, 422);
       const now = Date.now();
       const treeSha = this.writeTree(tree);
       const commit = {
@@ -1039,6 +1044,19 @@ export class Artifacts {
   reviewerNames(folder) {
     const names = (folder.reviewers || []).map((id) => this.store.panelUser(id)?.name).filter(Boolean);
     return ["the owner", ...names].join(", ");
+  }
+
+  /**
+   * A function.json the commit brings to the top of the folder: what is wrong with it, or "".
+   * Without its image and its command the commit is refused, and no function is made.
+   */
+  checkFunction(tree, paths) {
+    if (!paths.includes(FUNCTION_FILE)) return "";
+    const file = tree.get(FUNCTION_FILE);
+    if (!file || file.storage) return "";
+    if (file.size > SPEC_BYTES) return "function.json is larger than 64 KB";
+    const data = this.readObject(file.sha, SPEC_BYTES);
+    return parseFunctionSpec(data ? data.toString("utf8") : "").error || "";
   }
 
   /** Token shapes and private keys in the text files a commit brings in: line numbers, never the values. */
