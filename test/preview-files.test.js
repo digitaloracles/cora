@@ -86,3 +86,11 @@ test("textLanguage tells Cora's four languages apart in a short line and stays s
   assert.equal(textLanguage("noto.html"), "");
   assert.equal(textLanguage(""), "");
 });
+
+test("textLanguage counts only words: the letters inside ids, hashes and links do not make a reply another language", () => {
+  assert.equal(textLanguage("Me lo segno. [saved [mem_a24cd96a9385]]"), "");
+  assert.equal(textLanguage("Fatto, è nella memoria mem_a24cd96a9385."), "it");
+  assert.equal(textLanguage("È su main con a1ba2a9 e a3f2a8c."), "it");
+  assert.equal(textLanguage("Il link è https://usecora.space/de/docs/de/"), "it");
+  assert.equal(textLanguage("The new version is on the site: https://usecora.space/it/docs"), "en");
+});
