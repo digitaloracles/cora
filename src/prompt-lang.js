@@ -23,7 +23,7 @@ export const promptLanguageOf = (value) => {
 // «a» and «in» are on no list: Italian uses them as much as English and German, so they tell nothing apart.
 const WORDS = {
   it: "il lo la le gli un una uno di del della dei delle e è con per su nel nella nei sul sulla che non ora più tutti tutte tutto aggiornato aggiornata aggiornati versione prezzo pagina sito link acquisto pulsanti pulsante ecco qui file nuovo nuova".split(" "),
-  en: "the an of and is are with for on to now all every updated update version price page site link buy button buttons here file new your this that you can we would should what which why how did does have has there they about but just please thanks if my".split(" "),
+  en: "the an of and is are with for on to now all every updated update version price page site link buy button buttons here file new your this that you can we would should what which why how did does have there they about but just please thanks if my".split(" "),
   es: "el la los las un una de del y es con para en ahora todo todos todas actualizado actualizada versión precio página sitio enlace compra botones botón aquí archivo nuevo nueva".split(" "),
   de: "der die das ein eine und ist mit für auf im jetzt alle aktualisiert aktualisierte version preis seite link kauf kaufen schaltfläche hier datei neu neue ich du wir nicht bitte danke auch noch schon habe kann kannst uns".split(" "),
 };
