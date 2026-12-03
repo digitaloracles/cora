@@ -365,6 +365,7 @@ export async function fakeDiscord() {
 
 /** A stand-in Ollama /api/chat whose answers come from `reply(body)`. */
 export async function fakeOllama(reply) {
+  fakeOllama.pulled ||= new Set();
   const calls = [];
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, "http://x");
@@ -372,6 +373,7 @@ export async function fakeOllama(reply) {
       res.writeHead(200, { "Content-Type": "application/json" });
       return res.end(JSON.stringify({ models: [
         { name: "test-model", size: 18_600_000_000, capabilities: ["completion", "tools"] },
+        ...[...fakeOllama.pulled].map((name) => ({ name, size: 22_000_000_000, capabilities: ["completion", "tools"] })),
         { name: "embed", capabilities: ["embedding"] },
         // A local Ollama also lists the cloud models it proxies.
         { name: "test-model-big:cloud", size: 0, capabilities: ["completion", "tools"] },
@@ -412,6 +414,7 @@ export async function fakeOllama(reply) {
       }
       res.write(`${JSON.stringify({ status: "pulling manifest" })}\n`);
       res.write(`${JSON.stringify({ status: "downloading", completed: 500, total: 1000 })}\n`);
+      fakeOllama.pulled.add(body.model);
       res.end(`${JSON.stringify({ status: "success" })}\n`);
       return;
     }

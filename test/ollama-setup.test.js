@@ -80,4 +80,11 @@ test("an install on Ollama Cloud still finds the Ollama of its own Mac", async (
   assert.equal(llm.machineCanRunModels.call({}, { platform: "darwin", arch: "arm64", binary: () => "" }), true, "an Apple M chip runs them on Metal");
   assert.equal(llm.machineCanRunModels.call({}, { platform: "linux", arch: "x64", binary: () => "" }), false);
   assert.equal(llm.machineCanRunModels.call({}, { platform: "linux", arch: "x64", binary: () => "/usr/local/bin/ollama" }), true);
+
+  // The server of this machine arrives twice: as the install's own Ollama and as a card's.
+  const local = new LLM({ ollamaUrl: "http://127.0.0.1:11434" });
+  assert.deepEqual(local.ollamaHostList([{ url: "http://127.0.0.1:11434/", label: "RTX A6000", gpu: "GPU-a6000" }]),
+    [{ url: "http://127.0.0.1:11434", label: "RTX A6000", gpu: "GPU-a6000", local: true }], "the card of the first server is kept");
+  assert.deepEqual(local.ollamaHostList([{ url: "http://127.0.0.1:11434", label: "RTX A6000", gpu: "GPU-a6000" }, { url: "http://127.0.0.1:11500", label: "RTX 3090", gpu: "GPU-3090" }])
+    .map(({ url, label, gpu }) => [url, label, gpu]), [["http://127.0.0.1:11434", "RTX A6000", "GPU-a6000"], ["http://127.0.0.1:11500", "RTX 3090", "GPU-3090"]]);
 });

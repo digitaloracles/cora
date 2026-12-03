@@ -8658,12 +8658,18 @@ describe("what runs the models", () => {
   });
 
   test("a model is installed on request, and a refusal is explained in words", async (t) => {
-    t.after(() => { fakeOllama.pullError = ""; });
+    t.after(() => { fakeOllama.pullError = ""; fakeOllama.pulled.clear(); app.llm.forgetModels(); });
+    fakeOllama.pulled.clear();
+    app.llm.forgetModels();
+    const before = (await call("/api/state")).data.models.map((model) => model.id);
+    assert.ok(!before.includes("ollama/test-model-2"), "the model is not listed before it is downloaded");
     const started = await call("/api/ollama/pull", { method: "POST", body: { model: "test-model-2" } });
     assert.equal(started.status, 202);
     assert.equal(started.data.started, true);
     await waitFor(async () => (await call("/api/activity")).data.some((entry) => /modello test-model-2 pronto/.test(entry.text || "")), { what: "the model to be ready" });
     assert.ok(ollama.calls.some((call) => call.pull === "test-model-2"), "the download was asked of Ollama");
+    const after = (await call("/api/state")).data.models.map((model) => model.id);
+    assert.ok(after.includes("ollama/test-model-2"), "the new model is in the list as soon as the download ends");
 
     fakeOllama.pullError = "the model you are attempting to pull requires a newer version of Ollama";
     await call("/api/ollama/pull", { method: "POST", body: { model: "test-model-3" } });
@@ -8671,6 +8677,20 @@ describe("what runs the models", () => {
     assert.match(refused.text, /richiede un Ollama più recente/, "the real sentence, not a number");
 
     assert.match((await call("/api/ollama/pull", { method: "POST", body: { model: "non un modello!" } })).data.error, /nome di un modello/);
+  });
+
+  test("the first Ollama of this machine keeps the card the settings gave it", async (t) => {
+    const second = await fakeOllama(() => ({ content: "" }));
+    app.store.updateSettings({ ollamaHosts: [
+      { url: ollama.url, label: "RTX A6000", gpu: "GPU-a6000" },
+      { url: second.url, label: "RTX 3090", gpu: "GPU-3090" },
+    ] });
+    t.after(async () => { app.store.updateSettings({ ollamaHosts: [] }); await second.close(); });
+    const hardware = (await call("/api/hardware")).data;
+    const first = hardware.hosts.find((host) => host.url === ollama.url);
+    assert.equal(first.label, "RTX A6000", "the install's own Ollama is the card's");
+    assert.equal(first.gpu, "GPU-a6000", "the URL that arrives twice keeps the card that says where it runs");
+    assert.equal(hardware.hosts.find((host) => host.url === second.url).gpu, "GPU-3090");
   });
 
   test("the cards are read from nvidia-smi when there is one", async () => {

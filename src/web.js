@@ -2048,6 +2048,13 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       pullModel(host.url, name, (event) => broadcast({ type: "ollama-pull", host: host.url, model: name, ...event }))
         .then((done) => {
           activity({ type: "settings", text: done.ok ? `modello ${name} pronto` : `modello ${name}: ${done.error}` });
+          if (done.ok) {
+            // The model is on this machine now: what Ollama holds and what this machine shows
+            // are both stale, and every open panel has to hear about it.
+            hardware.at = 0;
+            llm.forgetModels();
+            broadcast({ type: "models" });
+          }
           broadcast({ type: "ollama-pull", host: host.url, model: name, done: true, ok: done.ok, error: done.error || "" });
         })
         .finally(() => pulls.delete(`${host.url}|${name}`));
