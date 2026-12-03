@@ -381,6 +381,19 @@ export class Artifacts {
     return this.knowledge?.ownerMemory ? Boolean(user && this.folderOwner(folder) === user.id) : user?.role === "owner";
   }
 
+  /**
+   * The panel user an agent acts for when a person asks it to change a folder: the member talking
+   * to it in the panel, or the owner a chat belongs to. Null when the panel cannot tell who it is.
+   */
+  askingUser(requester, { memberUserId = "", channelId = "" } = {}) {
+    if (!requester) return null;
+    const member = this.store.panelUser(memberUserId || requester.id);
+    if (member) return member.blocked ? null : member;
+    if (requester.kind !== "owner" || !this.knowledge?.messageOwner) return null;
+    const person = this.store.panelUser(this.knowledge.messageOwner({ channelId, authorId: requester.id, kind: "owner" }) || "");
+    return person && !person.blocked ? person : null;
+  }
+
   canReview(folder, user) {
     return Boolean(folder && user && !user.blocked && !this.store.panelUser(user.id)?.blocked && (this.canManage(folder, user) || (folder.reviewers || []).includes(user.id)));
   }
@@ -499,7 +512,7 @@ export class Artifacts {
     return { default: value.default, users: Object.fromEntries(users) };
   }
 
-  createFolder({ path, title = "", description = "", kind = "files", policy = null, writers = ["*"], reviewers = [], memberAccess, createdBy, requestedBy = null }) {
+  createFolder({ path, title = "", description = "", kind = "files", policy = null, writers = ["*"], reviewers = [], memberAccess, createdBy, requestedBy = null, decidedBy = null }) {
     if (![null, "direct", "review"].includes(policy)) throw new ArtifactError("scegli pubblicazione immediata, revisione o eredita");
     const clean = String(path || "").trim().replace(/^\/+|\/+$/g, "").toLowerCase();
     if (!validFolderPath(clean)) throw new ArtifactError("il percorso di una cartella è fatto di parole minuscole e trattini separate da /, fino a sei livelli: clienti/acme/report-q3");
@@ -529,6 +542,11 @@ export class Artifacts {
       updatedAt: now,
       head: "",
     };
+    // An agent's folder publishes at once only on the word of whoever will own it, checked before it exists.
+    if (createdBy?.kind === "agent" && policy === "direct") {
+      if (!this.canManage(folder, decidedBy)) throw new ArtifactError(this.knowledge?.ownerMemory ? "only the owner of this folder decides whether it publishes without review: the person asking is not its owner, so create it without policy, and tell them it is in the panel" : "only the owner of the space decides whether a folder publishes without review: create it without policy, and tell them it is in the panel", 403);
+      Object.assign(folder, { policy: "direct", policyOverride: true });
+    }
     this.store.writeArtifactFolder(folder);
     this.log({ type: "artifact", agentId: createdBy?.kind === "agent" ? createdBy.id : undefined, text: `nuova cartella degli artefatti ${clean}${createdBy?.name ? ` (${createdBy.name})` : ""}` });
     this.syncBrain();
@@ -562,14 +580,16 @@ export class Artifacts {
    * A folder's settings changed by an agent for the person talking to it: who may push, its
    * title and what goes there; publishing without review only on the owner's own word.
    */
-  configureFolder(folderRef, { agent, requester, memberUserId = "", title, description, writers, policy }) {
+  configureFolder(folderRef, { agent, requester, memberUserId = "", channelId = "", title, description, writers, policy }) {
     const folder = this.findFolder(folderRef);
     if (!folder) throw new ArtifactError("no such folder: list them with artifact_folders", 404);
     if (!requester) throw new ArtifactError("a folder's settings change only while a person is asking you directly", 403);
     const member = this.store.panelUser(memberUserId || requester.id);
     if ((memberUserId || member) && !this.canReview(folder, member)) throw new ArtifactError("cambiano una cartella solo il proprietario e i suoi revisori", 403);
-    const owner = member ? member.role === "owner" : requester.kind === "owner";
-    if (policy !== undefined && policy !== null && !owner) throw new ArtifactError("only the owner of the space decides whether a folder publishes without review: they switch it in the panel, in the folder's Permessi", 403);
+    // Where every owner keeps their own, publishing at once is the folder owner's word, as in the panel's Permessi.
+    const by = this.knowledge?.ownerMemory ? this.askingUser(requester, { memberUserId, channelId }) : null;
+    const owner = this.knowledge?.ownerMemory ? this.canManage(folder, by) : member ? member.role === "owner" : requester.kind === "owner";
+    if (policy !== undefined && policy !== null && !owner) throw new ArtifactError(this.knowledge?.ownerMemory ? "only the owner of this folder decides whether it publishes without review: they switch it in the panel, in the folder's Permessi" : "only the owner of the space decides whether a folder publishes without review: they switch it in the panel, in the folder's Permessi", 403);
     const changes = {};
     if (title) changes.title = title;
     if (description) changes.description = description;
@@ -578,7 +598,7 @@ export class Artifacts {
     if (changes.writers && agent && this.knowledge?.isSealed(agent)) changes.writers = [...new Set([...changes.writers.filter((id) => id !== "*"), agent.id])];
     if (policy !== undefined && policy !== null) changes.policy = policy === "direct" ? "direct" : "review";
     if (!Object.keys(changes).length) throw new ArtifactError("nothing to change: give writers, title, description or policy");
-    const next = this.updateFolder(folder.id, changes, { role: owner ? "owner" : "member", name: requester.name });
+    const next = this.updateFolder(folder.id, changes, this.knowledge?.ownerMemory ? by : { role: owner ? "owner" : "member", name: requester.name });
     const said = [changes.writers ? `possono caricare ${next.writers.includes("*") ? "tutti gli agenti" : this.writersText(next)}` : "", changes.policy ? (next.policy === "direct" ? "si pubblica subito" : "ogni caricamento aspetta una revisione") : "", changes.title || changes.description ? "titolo e descrizione" : ""].filter(Boolean).join("; ");
     this.log({ type: "artifact", agentId: agent.id, text: `${agent.name} ha cambiato ${folder.path} per ${requester.name || "chi l'ha chiesto"}: ${said}` });
     return `${folder.path} updated. Who may push: ${this.writersText(next)}. Publishing: ${this.publishingPolicy(next) === "direct" ? "published at once" : "each push waits for a reviewer"}. Title: ${next.title}.`;
@@ -768,15 +788,16 @@ export class Artifacts {
     if (!folder) {
       if (!requester) throw new ArtifactError("a new folder can be created only while a person is asking you directly: ask them which folder to use, and push when they confirm", 403);
       if (!String(create.description || "").trim()) throw new ArtifactError("create needs a description of what goes in the folder, in the words of the person who confirmed it");
-      if (create.policy === "direct" && requester.kind !== "owner") throw new ArtifactError("only the owner of the space decides whether a folder publishes without review: create it without policy, and tell them it is in the panel", 403);
+      const direct = create.policy === "direct";
+      if (direct && !this.knowledge?.ownerMemory && requester.kind !== "owner") throw new ArtifactError("only the owner of the space decides whether a folder publishes without review: create it without policy, and tell them it is in the panel", 403);
       folder = this.createFolder({
         path: wanted, title: create.title, description: create.description, kind: create.kind,
         // Whoever makes the folder may always push its first files into it.
         writers: this.knowledge?.isSealed(agent) ? [agent.id] : create.writers === undefined ? ["*"] : [...new Set([...this.writersFrom(create.writers), agent.id])],
         createdBy: { kind: "agent", id: agent.id, name: agent.name }, requestedBy: requester,
+        // Publishing at once is the owner's word only: an agent's folder otherwise starts under review.
+        ...(direct ? { policy: "direct", decidedBy: this.knowledge?.ownerMemory ? this.askingUser(requester, { memberUserId, channelId }) : { role: "owner" } } : {}),
       });
-      // Publishing at once is the owner's word only: an agent's folder otherwise starts under review.
-      if (create.policy === "direct") folder = this.updateFolder(folder.id, { policy: "direct" }, { role: "owner" });
       created = true;
     }
     if (!this.canWrite(folder, agent)) throw new ArtifactError(`you may not push to ${folder.path}: ask the owner to add you in the folder's permissions`, 403);

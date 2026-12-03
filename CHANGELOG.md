@@ -2,6 +2,15 @@
 
 Release entries are copied into GitHub Releases. See the [public changelog](https://usecora.space/docs/changelog).
 
+## 0.9.3
+
+All changes since 0.9.2: [v0.9.2...v0.9.3](https://github.com/digitaloracles/cora/compare/v0.9.2...v0.9.3).
+
+### Fixed
+
+- **Routines held by an interrupted run.** When a restart cut a routine's run before its work began, or the routine was edited after the interruption, the run could never resume: it stayed open and the routine stopped running, with no error. Such a run is now closed as interrupted, with a note in the routine's history, and the routine runs again at its next time. A reminder in the same case keeps its interrupted attempt visible and waits for **Retry**, as before.
+- **Work picked up after a restart.** A turn that had started working with its tools in the 30 seconds before a restart was not resumed, because its saved trace did not list those tools yet. The trace is now saved as soon as the turn uses a tool for the first time, so a turn that has started working resumes after any restart, not only after an update from the panel.
+
 ## 0.9.2
 
 All changes since 0.9.1: [v0.9.1...v0.9.2](https://github.com/digitaloracles/cora/compare/v0.9.1...v0.9.2).

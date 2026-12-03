@@ -4,6 +4,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { knowledgeWorld } from "./knowledge-fixtures.js";
 import { fakeDocker } from "./helpers.js";
+import { executeTool } from "../src/tools.js";
 
 const level = (path, suffix = "") => `/api/artifacts/level${suffix}?${new URLSearchParams({ path })}`;
 
@@ -112,4 +113,38 @@ test("artifact folder creation honors explicit choices and preserves legacy dire
   await f.request(f.alice, `/api/artifacts/folders/${legacy.id}`, { method: "PUT", body: { policy: null } });
   f.app.artifacts.migratePublicationPolicies();
   assert.equal(f.app.store.artifactFolder(legacy.id).policyOverride, false, "rerunning startup never restores a deliberately cleared override");
+});
+
+test("where every owner keeps their own, an agent makes a folder publish at once only for the person who owns it", async (t) => {
+  const docker = fakeDocker();
+  const f = await knowledgeWorld({ docker: docker.path }); t.after(f.close);
+  const channelId = "1577720302320750733";
+  const agent = f.app.store.createAgent({ name: "Fab", model: "ollama/test-model", brainOwnerId: f.alice.user.id, ownerId: "discord:111", tools: true });
+  f.app.store.createAgent({ name: "Bob helper", model: "ollama/test-model", brainOwnerId: f.bob.user.id, ownerId: "discord:222", tools: true });
+  const alice = { kind: "owner", id: "111", name: "alice" }, bob = { kind: "owner", id: "222", name: "bob" };
+  const guest = { kind: "authorized", id: "333", name: "guest" }, stranger = { kind: "owner", id: "999", name: "stranger" };
+  const desktop = join(docker.desktop(agent.id), "work", "site"); mkdirSync(desktop, { recursive: true });
+  writeFileSync(join(desktop, "index.html"), "<h1>Synthetic site</h1>");
+  const push = (folder, requester, create) => f.app.artifacts.push({ agent, folder, path: "/home/agent/work/site", message: "site", requester, channelId, create });
+  const update = (folder, requester, args = { policy: "direct" }) => executeTool({ name: "artifact_folder_update", args: { folder, ...args } }, { agent, store: f.app.store, artifacts: f.app.artifacts, knowledge: f.app.knowledge, requester, channelId });
+  const policy = (folder) => f.app.store.artifactFolderByPath(folder)?.policy;
+
+  for (const someone of [bob, guest, stranger]) await assert.rejects(push("progetti/prova", someone, { description: "Prova", kind: "site", policy: "direct" }), /only the owner of this folder decides/, someone.name);
+  assert.equal(f.app.store.artifactFolderByPath("progetti/prova"), null, "a refused folder is not left behind half made");
+  const made = await push("progetti/prova", alice, { description: "Prova", kind: "site", policy: "direct" });
+  assert.equal(made.commit.status, "published", "its owner asked from her chat: the first push is live");
+  assert.equal(policy("progetti/prova"), "direct");
+  assert.match(f.app.artifacts.pushReceipt(made), /^PUBLISHED.*\nnew folder progetti\/prova: every agent may push to it; pushes are published at once\./);
+
+  const later = await push("progetti/altra", alice, { description: "Altra" });
+  assert.equal(later.commit.status, "proposed");
+  await f.request(f.alice, `/api/artifacts/folders/${later.folder.id}`, { method: "PUT", body: { reviewers: [f.bob.user.id] } });
+  for (const someone of [bob, guest, stranger, { kind: "owner", id: f.bob.user.id, name: "bob" }]) assert.match((await update("progetti/altra", someone)).text, /^error: only the owner of this folder decides/, `${someone.name} ${someone.id}`);
+  assert.equal(policy("progetti/altra"), "review", "another owner, a reviewer or a guest leave it under review");
+  assert.equal((await update("progetti/altra", bob, { title: "Altra di Alice" })).text, "progetti/altra updated. Who may push: all agents. Publishing: each push waits for a reviewer. Title: Altra di Alice.", "who may push and the title still change for whoever may ask");
+  assert.equal((await update("progetti/altra", alice)).text, "progetti/altra updated. Who may push: all agents. Publishing: published at once. Title: Altra di Alice.");
+  assert.equal(policy("progetti/altra"), "direct");
+  assert.match(f.app.store.recentActivity(20).map((item) => item.text).join("\n"), /Fab ha cambiato progetti\/altra per alice: si pubblica subito/);
+  assert.equal((await update("progetti/altra", { kind: "owner", id: f.alice.user.id, name: "alice" }, { policy: "review" })).text, "progetti/altra updated. Who may push: all agents. Publishing: each push waits for a reviewer. Title: Altra di Alice.", "from the panel chat, the owner is the member talking");
+  assert.equal(policy("progetti/altra"), "review");
 });
