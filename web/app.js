@@ -10558,7 +10558,7 @@ function artifactLog(data) {
 
 /**
  * A dynamic site's function: whether it runs, the image and the command its function.json names (the rest is Cora's),
- * its secrets (bound by the owner alone), the latest requests and what the program printed. It reads the state again on Riavvia and Ricarica.
+ * its secrets (bound here by the owner, or by an agent that may push to it), the latest requests and what the program printed. It reads the state again on Riavvia and Ricarica.
  */
 function artifactFunction(data) {
   const { folder } = data;
@@ -10630,7 +10630,7 @@ function artifactFunction(data) {
           status.lastUsed ? h("small", {}, raw(tr("ultima richiesta {time}", { time: when(status.lastUsed) }))) : null),
         status.error ? block(tr("Errore"), status.error) : null,
         facts),
-      panel({ icon: "key", title: "Segreti", hint: "Arrivano al programma come variabili d'ambiente con lo stesso nome, e il loro valore non compare mai in quello che Cora mostra. Li collega solo il proprietario della cartella, mai un commit." },
+      panel({ icon: "key", title: "Segreti", hint: "Arrivano al programma come variabili d'ambiente con lo stesso nome, e il loro valore non compare mai in quello che Cora mostra. Li collega il proprietario della cartella, oppure un agente che può caricarci quando una persona glielo chiede, solo con i segreti che può usare; mai un commit. Chi li ha collegati è nel registro dei Segreti." },
         missing,
         data.canManage ? secretsEditor(status) : status.secrets.length ? h("div", { class: "row wrap" }, status.secrets.map((name) => tag(name))) : h("small", {}, tr("Nessun segreto collegato."))),
       panel({ icon: "folder", title: "Artefatti", hint: tr("Le cartelle che il programma legge e scrive con $CORA_API, senza token. Le sceglie function.json: una cartella, un livello con /* o tutte con *. La funzione ha i permessi di {name}, che ha caricato il codice, e scrive solo dove la cartella si pubblica subito: ogni scrittura è una versione pubblicata, firmata dalla funzione.", { name: status.author || tr("chi l'ha caricata") }) }, reach),
@@ -11245,7 +11245,9 @@ const VAULT_LOG_GROUP = {
   "request-page": "requests", "request-filled": "requests", "request-created": "requests", "request-cancelled": "requests",
   "secret-imported": "agents", "send-proposed": "agents",
 };
-const VAULT_LOG_ICON = { "send-page": "link", "send-opened": "eye", "send-enter": "check", "send-refused": "alert", "request-page": "link", "request-filled": "key", "secret-imported": "terminal", "send-proposed": "send" };
+// A secret bound to or unbound from a function: an agent's doing, or a change the owner made.
+const vaultGroup = (event) => ["secret-bound", "secret-unbound"].includes(event.kind) ? (event.by?.kind === "agent" ? "agents" : "changes") : VAULT_LOG_GROUP[event.kind] || "changes";
+const VAULT_LOG_ICON = { "send-page": "link", "send-opened": "eye", "send-enter": "check", "send-refused": "alert", "request-page": "link", "request-filled": "key", "secret-imported": "terminal", "send-proposed": "send", "secret-bound": "code", "secret-unbound": "code" };
 
 /** One line of the vault's log as a sentence: who did what with which secret. */
 function vaultLine(event) {
@@ -11261,6 +11263,8 @@ function vaultLine(event) {
     case "secret-changed": return [by, " ", tr("ha modificato"), " ", name];
     case "secret-deleted": return [by, " ", tr("ha eliminato"), " ", name];
     case "secret-imported": return [by, " ", tr("ha messo"), " ", name, " ", tr("nel suo hush")];
+    case "secret-bound": return [by, " ", tr("ha collegato"), " ", name, " ", tr("alla funzione di"), " ", h("code", { class: "log-path" }, raw(event.folder || ""))];
+    case "secret-unbound": return [by, " ", tr("ha scollegato"), " ", name, " ", tr("dalla funzione di"), " ", h("code", { class: "log-path" }, raw(event.folder || ""))];
     case "request-created": return [by, " ", tr("ha chiesto"), " ", name, " ", tr("con un link")];
     case "request-page": return [who, " ", tr("ha aperto la richiesta di"), " ", name];
     case "request-filled": return [who, " ", tr("ha consegnato"), " ", name];
@@ -11292,7 +11296,7 @@ function vaultLog(data) {
   const names = h("select", { "aria-label": tr("Segreto"), onchange: () => { state.name = names.value; state.events = []; state.done = false; load(); } },
     h("option", { value: "" }, "Tutti i segreti"), data.secrets.map((secret) => h("option", { value: secret.name }, raw(secret.name))));
   function draw() {
-    const rows = state.events.filter((event) => state.filter === "all" || (VAULT_LOG_GROUP[event.kind] || "changes") === state.filter);
+    const rows = state.events.filter((event) => state.filter === "all" || vaultGroup(event) === state.filter);
     list.replaceChildren(...(rows.length ? rows.map((event) => h("li", { class: `log-row log-${event.kind === "send-opened" ? "view" : event.kind === "send-refused" ? "refused" : event.kind === "secret-imported" ? "download" : "other"}` },
       h("span", { class: "log-ico" }, icon(VAULT_LOG_ICON[event.kind] || "key")),
       h("span", { class: "grow log-text" }, h("span", {}, ...vaultLine(event).flat().filter(Boolean)), event.who?.device ? h("small", {}, raw([event.who.device, event.note].filter(Boolean).join(" · "))) : event.note ? h("small", {}, raw(`«${event.note}»`)) : null),

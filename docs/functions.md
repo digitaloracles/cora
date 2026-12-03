@@ -37,7 +37,7 @@ Everything else is Cora's, the same for every function, and `function.json` cann
 it: the user, the filesystem, the capabilities, the network, the limits, `/data` and the
 routes. Any other field is refused, so there is no build step and no variables: the
 program's dependencies live in the folder (for example `node_modules`) or in the image,
-and secrets are bound by the owner.
+and secrets are bound outside the code (see [Secrets](#secrets)).
 
 A push (from an agent with `artifact_push`, or from the panel) that brings a `function.json`
 without its image or its command, with another field, or that does not parse, is refused
@@ -169,11 +169,21 @@ answer only when that commit is the published one.
 
 ## Secrets
 
-Secrets come from the vault by name. The folder's owner binds them in the panel (folder →
-Function → Secrets): a commit cannot. They reach the program as environment variables
+Secrets come from the vault by name. They reach the program as environment variables
 with the same names (not `PORT`, `HOME`, `PATH`, `HOSTNAME`, `CORA_API` or the Docker and
 proxy variables), and their values are replaced by `[NAME]` in everything Cora shows of the
-function: output, errors and the request log.
+function: output, errors and the request log. A commit cannot bind them; these can:
+
+- **The folder's owner**, in the panel (folder → Function → Secrets), with any secret of
+  theirs.
+- **An agent that may push to the folder**, with `artifact_function_secrets`, while a person
+  (the owner or someone authorized) is asking it: only secrets the agent may use itself
+  (the vault's per-agent permission, as for `secret_import`) and, in a space with more
+  owners, only secrets of the folder's owner. It can unbind any bound secret. Without a
+  person asking (a routine, another bot) it can only list them. It never sees a value.
+
+The function restarts with the new set. Each secret bound or unbound is in the activity
+log and in the vault's log (Secrets → Log; an agent's under *Agents*), with who did it.
 
 ## What people and agents see
 
@@ -186,8 +196,10 @@ function: output, errors and the request log.
   program's output (last 300 lines, also of the containers before); and **Restart**.
 - **Agents**: they push with `artifact_push` as for any folder. `artifact_function_logs`
   returns the state, requests and output of a folder's function; `artifact_function_call`
-  sends one request to the published function (it sees `X-Cora-Access: agent`). Both only
-  for the agents who may push to that folder.
+  sends one request to the published function (it sees `X-Cora-Access: agent`);
+  `artifact_function_secrets` lists the bound secrets and those the agent could bind, and
+  binds or unbinds them (see [Secrets](#secrets)). All three only for the agents who may
+  push to that folder.
 - **API** (panel session, owner and reviewers of the folder):
   `GET /api/artifacts/folders/:id/function` (state, spec, limits, artifacts, requests,
   output, backups), `POST /api/artifacts/folders/:id/function/restart`, and for the owner

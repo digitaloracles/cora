@@ -7,6 +7,7 @@ import { SHARED } from "./store.js";
 import { coauthorTrailer } from "./git-attribution.js";
 import { summarizeTool, toolFor } from "./connectors/index.js";
 import { L, promptLanguageOf, textLanguage } from "./prompt-lang.js";
+import { FUNCTION_SECRETS_MAX, validEnvName } from "./functions.js";
 
 const XDOTOOL_BUTTON = { click: "1", double_click: "1", right_click: "3", middle_click: "2" };
 
@@ -36,7 +37,7 @@ export const MEMORY_TOOLS = new Set(["say", "list_channels", "channel_read", "li
  * changing, pausing or deleting one touches nothing else — so they are not
  * locked behind the computer, which only opens when the owner is the one asking.
  */
-export const OWN_TOOLS = new Set(["app_browser", "encrypted_request", ...MEMORY_TOOLS, ...THREAD_PLAN_TOOLS, "read_attachment", "skill_read", "skill_install", "thread_open", "voice_join", "voice_leave", "list_routines", "set_routine", "set_reminder", "delete_routine", "routine_history", "artifact_folders", "artifact_log", "artifact_function_logs", "artifact_function_call", "secret_list", "secret_request", "email_inbox", "email_read", "email_draft", "email_send", "email_cancel", "email_settings", "create_file"]);
+export const OWN_TOOLS = new Set(["app_browser", "encrypted_request", ...MEMORY_TOOLS, ...THREAD_PLAN_TOOLS, "read_attachment", "skill_read", "skill_install", "thread_open", "voice_join", "voice_leave", "list_routines", "set_routine", "set_reminder", "delete_routine", "routine_history", "artifact_folders", "artifact_log", "artifact_function_logs", "artifact_function_call", "artifact_function_secrets", "secret_list", "secret_request", "email_inbox", "email_read", "email_draft", "email_send", "email_cancel", "email_settings", "create_file"]);
 
 export const TOOL_DEFS = [
   ...PLAN_TOOLS,
@@ -368,6 +369,19 @@ export const TOOL_DEFS = [
     },
   },
   {
+    name: "artifact_function_secrets",
+    description: "The vault secrets bound to the function of a folder you may push to: its program reads them as environment variables with the same names, and their values never show in its output or logs. Without add or remove it lists them, with the vault secrets you could bind. With add or remove, only when a person asks you, it binds or unbinds them by name (only secrets you may use yourself, see secret_list) and restarts the function with them. You never see a value.",
+    parameters: {
+      type: "object",
+      properties: {
+        folder: { type: "string", description: "the folder path, e.g. progetti/invo" },
+        add: { type: "array", items: { type: "string" }, description: "names of vault secrets to bind, e.g. [\"ACME_API_KEY\"]" },
+        remove: { type: "array", items: { type: "string" }, description: "names of bound secrets to unbind" },
+      },
+      required: ["folder"],
+    },
+  },
+  {
     name: "artifact_push",
     description: "Upload a file or a folder from /home/agent/work to an artifact folder on the Cora server as a commit, like git: only files the server does not have yet travel. In most folders the commit is PROPOSED and is served only after the owner or a reviewer approves it: never say it is published unless the receipt says PUBLISHED. If the folder does not exist yet, do not choose one yourself: ask the person who asked you which folder to use, proposing a path (e.g. clienti/acme/sito) and what goes in it, and push with create only after they confirm. Files that look like secrets (.env, keys, tokens) are refused.",
     parameters: {
@@ -531,6 +545,7 @@ export function summarizeArgs(name, args) {
   if (name === "artifact_pull" || name === "artifact_log") return String(args.folder || "");
   if (name === "artifact_function_logs") return String(args.folder || "");
   if (name === "artifact_function_call") return `${String(args.method || "GET")} ${String(args.folder || "")}${String(args.path || "")}`.slice(0, 200);
+  if (name === "artifact_function_secrets") return [String(args.folder || ""), ...[].concat(args.add || []).map((item) => `+${item}`), ...[].concat(args.remove || []).map((item) => `-${item}`)].join(" ").slice(0, 200);
   if (name === "artifact_folders") return String(args.query || "");
   if (name === "artifact_folder_update") return String(args.folder || "");
   if (name === "artifact_share") return `${[args.folder, args.subfolder].filter(Boolean).map(String).join("/")} → ${String(args.label || "")} (${String(args.access || "people")})`;
@@ -1048,6 +1063,49 @@ export async function executeTool(call, ctx) {
         } catch (error) {
           return { text: `error: ${error.message}` };
         }
+      }
+      case "artifact_function_secrets": {
+        if (!ctx.artifacts || !ctx.functions) return { text: "error: functions are not available here" };
+        if (!ctx.vault?.enabled) return { text: "error: this Cora has no vault" };
+        const folder = ctx.artifacts.findFolder(args.folder);
+        if (!folder) return { text: "error: folder not found" };
+        if (!ctx.artifacts.canWrite(folder, agent)) return { text: "error: a folder's function is used only by the agents who may push to it" };
+        const names = (list) => [...new Set([].concat(list ?? []).map((name) => String(name || "").trim().toUpperCase().replace(/[\s-]+/g, "_")).filter(Boolean))];
+        const add = names(args.add);
+        const remove = names(args.remove);
+        const bound = Array.isArray(folder.functionSecrets) ? folder.functionSecrets : [];
+        // In a space with more owners a function gets only the secrets of its folder's owner.
+        const sameOwner = (secret) => !ctx.knowledge?.ownerMemory || ctx.vault.recordOwner(secret) === ctx.artifacts.folderOwner(folder);
+        const state = (status) => status.enabled ? status.state : "none yet: it gets them when a version with a function.json is published";
+        if (!add.length && !remove.length) {
+          const status = await ctx.functions.status(folder);
+          const spare = ctx.vault.list(null, agent).map((item) => store.vaultSecret(item.name))
+            .filter((secret) => secret && !bound.includes(secret.name) && ctx.vault.canUse(secret, agent) && sameOwner(secret) && validEnvName(secret.name)).map((secret) => secret.name);
+          return { text: JSON.stringify({ folder: folder.path, function: state(status), secrets: bound, missing_from_vault: status.missingSecrets || bound.filter((name) => !store.vaultSecret(name)), you_may_bind: spare }) };
+        }
+        // Binding gives a public program a key: only for a person asking now, never on a routine's or another bot's word.
+        if (!ctx.requester) return { text: "error: a function's secrets change only while a person is asking you directly: without add or remove you can still list them" };
+        if (artifactUserId && !ctx.artifacts.canReview(folder, store.panelUser(artifactUserId))) return { text: L`error: cambiano una cartella o i suoi link solo il proprietario e i revisori` };
+        const both = add.filter((name) => remove.includes(name));
+        if (both.length) return { text: `error: ${both.join(", ")} is both in add and in remove` };
+        const unbound = remove.filter((name) => !bound.includes(name));
+        if (unbound.length) return { text: `error: ${unbound.join(", ")} is not bound to the function of ${folder.path}: it has ${bound.join(", ") || "no secrets"}` };
+        for (const name of add.filter((item) => !bound.includes(item))) {
+          const secret = store.vaultSecret(name);
+          if (!secret) return { text: `error: there is no secret ${name}: secret_list shows the names; to get a new one, send the person a link with secret_request` };
+          if (!ctx.vault.canUse(secret, agent)) return { text: `error: you may not use ${name}, so you may not bind it: the owner allows agents per secret in the panel` };
+          if (!sameOwner(secret)) return { text: `error: ${name} is not a secret of the owner of ${folder.path}` };
+          if (!validEnvName(name)) return { text: `error: ${name} cannot be a variable of the function: PORT, HOME, PATH, HOSTNAME, CORA_API and the Docker and proxy variables are Cora's` };
+        }
+        const next = [...bound.filter((name) => !remove.includes(name)), ...add.filter((name) => !bound.includes(name))];
+        if (next.length > FUNCTION_SECRETS_MAX) return { text: `error: at most ${FUNCTION_SECRETS_MAX} secrets per function` };
+        const done = await ctx.functions.bindSecrets(folder, next, { kind: "agent", id: agent.id, name: agent.name, for: ctx.requester.name || "" });
+        const fresh = store.artifactFolder(folder.id);
+        const status = await ctx.functions.status(fresh);
+        return { text: JSON.stringify({
+          folder: folder.path, bound: done.added, unbound: done.removed, secrets: fresh.functionSecrets || [], function: state(status), ...(status.error ? { error: status.error } : {}),
+          note: done.added.length || done.removed.length ? "the function restarted with these secrets as environment variables of the same names; the owner sees who bound them in the panel" : "nothing changed",
+        }) };
       }
       case "artifact_push": {
         if (!ctx.artifacts) return { text: "error: artifacts are not available here" };

@@ -79,6 +79,7 @@ export class FunctionError extends Error {
 }
 
 export const validEnvName = (name) => ENV_NAME.test(String(name)) && !RESERVED.test(String(name));
+export const FUNCTION_SECRETS_MAX = 30;
 
 /**
  * A function.json read and checked: `{ spec }` with its image and its command, or `{ error }`
@@ -1055,6 +1056,27 @@ export class Functions {
     this.failures.delete(id);
     await this.stop(id);
     return this.goLive(id);
+  }
+
+  /**
+   * The vault secrets a folder's function gets, by name, in place of the ones it had: it restarts with them.
+   * Who may bind which secret is the caller's rule (the owner in the panel, an agent with
+   * artifact_function_secrets); each one bound or unbound goes in the activity and in the vault's log, with who did it.
+   */
+  async bindSecrets(folder, names, by) {
+    const before = Array.isArray(folder.functionSecrets) ? folder.functionSecrets : [];
+    const next = [...new Set(names)];
+    const added = next.filter((name) => !before.includes(name));
+    const removed = before.filter((name) => !next.includes(name));
+    if (!added.length && !removed.length) return { added, removed };
+    this.store.writeArtifactFolder({ ...this.store.artifactFolder(folder.id), functionSecrets: next });
+    const who = [by?.name, by?.for ? `per ${by.for}` : ""].filter(Boolean).join(" ");
+    this.log({ type: "secret", ...(by?.kind === "agent" ? { agentId: by.id } : {}), text: `segreti della funzione di ${folder.path}: ${next.join(", ") || "nessuno"}${who ? ` (${who})` : ""}` });
+    const author = by ? { kind: by.kind || "user", ...(by.kind === "agent" ? { id: by.id } : {}), name: by.name || "" } : null;
+    for (const name of added) this.vault?.event("secret-bound", { name, folder: folder.path, by: author });
+    for (const name of removed) this.vault?.event("secret-unbound", { name, folder: folder.path, by: author });
+    await this.published(folder.id);
+    return { added, removed };
   }
 
   /** A new version went on air: it starts now, beside the one before, which answers until the new one does. */
