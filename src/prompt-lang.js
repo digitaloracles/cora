@@ -20,11 +20,12 @@ export const promptLanguageOf = (value) => {
   return PROMPT_LANGUAGES.includes(code) ? code : "";
 };
 
+// «a» and «in» are on no list: Italian uses them as much as English and German, so they tell nothing apart.
 const WORDS = {
   it: "il lo la le gli un una uno di del della dei delle e è con per su nel nella nei sul sulla che non ora più tutti tutte tutto aggiornato aggiornata aggiornati versione prezzo pagina sito link acquisto pulsanti pulsante ecco qui file nuovo nuova".split(" "),
-  en: "the a an of and is are with for on in to now all every updated update version price page site link buy button buttons here file new your this that".split(" "),
+  en: "the an of and is are with for on to now all every updated update version price page site link buy button buttons here file new your this that you can we would should what which why how did does have there they about but just please thanks if my".split(" "),
   es: "el la los las un una de del y es con para en ahora todo todos todas actualizado actualizada versión precio página sitio enlace compra botones botón aquí archivo nuevo nueva".split(" "),
-  de: "der die das ein eine und ist mit für auf im in jetzt alle aktualisiert aktualisierte version preis seite link kauf kaufen schaltfläche hier datei neu neue".split(" "),
+  de: "der die das ein eine und ist mit für auf im jetzt alle aktualisiert aktualisierte version preis seite link kauf kaufen schaltfläche hier datei neu neue ich du wir nicht bitte danke auch noch schon habe kann kannst uns".split(" "),
 };
 
 /** The language a short text is written in, among Cora's four, or "" when its words do not say it clearly. Links, ids, hashes and versions (mem_a24cd96a9385, 7e70e16, v0.9.0) are not words. */

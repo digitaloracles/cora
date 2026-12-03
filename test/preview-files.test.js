@@ -94,3 +94,14 @@ test("textLanguage counts only words: the letters inside ids, hashes and links d
   assert.equal(textLanguage("Il link è https://usecora.space/de/docs/de/"), "it");
   assert.equal(textLanguage("The new version is on the site: https://usecora.space/it/docs"), "en");
 });
+
+test("textLanguage does not take «a» and «in» for English: they are Italian, Spanish and German words too", () => {
+  assert.equal(textLanguage("metti in Done a mano"), "");
+  assert.equal(textLanguage("Ho messo in Done NOT-192 a mano."), "");
+  assert.equal(textLanguage("Fatto in 7e70e16 e v0.9.1: a posto."), "");
+  assert.equal(textLanguage("I put it in a new file."), "en");
+  assert.equal(textLanguage("Can you talk to me in English?"), "en");
+  assert.equal(textLanguage("Kannst du mir die Datei schicken?"), "de");
+  assert.equal(textLanguage("Voy a la página del precio."), "es");
+  assert.equal(textLanguage("Der Link ist jetzt in der Datei."), "de");
+});
