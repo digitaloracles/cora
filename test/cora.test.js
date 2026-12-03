@@ -4214,6 +4214,33 @@ describe("agents in Discord", () => {
     assert.equal(app.bots.client(created.data.id), null);
   });
 
+  test("a routine due while the agent's own bot is still connecting waits for it instead of being lost", async (t) => {
+    const agent = app.store.createAgent({ name: "Attesa", model: "ollama/test-model", tools: false, chattiness: 0 });
+    const token = "connecting-agent-fixture-token";
+    // Created and not started: no user yet, like an agent's bot in the first seconds after Cora starts.
+    const own = new Discord({ token, apiBase: discord.url });
+    app.bots.clients.set(agent.id, { client: own, token, messageContent: false });
+    const env = app.bots.envName(agent);
+    botTokens[env] = token;
+    let calls = 0;
+    replies.set(agent.name, () => { calls += 1; return { content: "PASS" }; });
+    const timeout = app.bots.readyTimeoutMs;
+    t.after(() => { app.bots.readyTimeoutMs = timeout; app.bots.clients.delete(agent.id); delete botTokens[env]; replies.delete(agent.name); app.store.deleteAgent(agent.id); });
+    const routine = app.store.createRoutine(agent.id, { name: "Dopo il riavvio", schedule: "15 7 * * *", channelId: CHANNEL, prompt: "Controlla e riferisci." });
+    setTimeout(() => { own.user = { id: "600000000000000095", username: agent.name }; }, 300);
+    const result = await app.orchestrator.runRoutine(routine);
+    assert.notEqual(result.status, "blocked");
+    assert.equal(calls, 1, "the routine ran once the bot was online");
+    assert.equal(app.store.routineHistory({ routineId: routine.id }).total, 1);
+    // A bot that never comes online: the wait ends and the routine stops on the same error as before.
+    own.user = null;
+    app.bots.readyTimeoutMs = 200;
+    const startedAt = Date.now();
+    await assert.rejects(app.orchestrator.runRoutine(app.store.routine(routine.id)), /agent Discord bot is not connected/);
+    assert.ok(Date.now() - startedAt >= 200);
+    assert.equal(calls, 1);
+  });
+
   test("agent calls become real Discord mentions without tagging code, email addresses or inaccessible colleagues", async (t) => {
     const login = await call("/api/login", { method: "POST", body: { password: PASSWORD }, auth: false });
     cookie = login.headers.get("set-cookie").split(";")[0];

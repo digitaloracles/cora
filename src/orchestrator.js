@@ -3471,6 +3471,8 @@ export class Orchestrator {
       this.store.recordRoutineRun(routine.id, "error", "channel is in a server cora does not use", { runId: pendingRun?.id });
       return { status: "error" };
     }
+    // Due in the first seconds after a start, it waits for the agent's own bot to finish connecting instead of failing.
+    if (this.bots && transportOf(routine.channelId) === "discord") await this.bots.ready(agent);
     if (!isWebRoom(routine.channelId) && !isTelegramChannel(routine.channelId) && !this.dmAgentId(routine.channelId) && this.bots && !await this.bots.canRead(agent, routine.channelId)) {
       this.store.recordRoutineRun(routine.id, "blocked", "Il bot dell'agente non ha accesso a questo canale.", { runId: pendingRun?.id });
       return { status: "blocked" };
