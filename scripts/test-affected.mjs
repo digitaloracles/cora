@@ -39,6 +39,7 @@ const AREAS = [
   { name: "Google Meet", paths: [/^src\/(meet\.js|desktop-meet\.mjs)$/], files: ["meet", "reminders"], cora: ["Meet setup stops"] },
   { name: "storage maintenance", paths: [/^src\/storage-(maintenance|backups|backup-worker|grok|measure|leftovers|leftovers-worker)\.(js|py)$/, /^src\/desktop-cache\.(js|py)$/], files: ["storage-maintenance", "storage-leftovers", "desktop-cache", "artifacts", "brain", "panel-mcp-tools"], cora: [] },
   { name: "panel MCP tools", paths: [/^src\/panel-mcp-tools\.js$/], files: ["panel-mcp-tools"], cora: [] },
+  { name: "local models", paths: [/^src\/ollama-(library|setup)\.js$/, /^test\/(ollama-library|ollama-setup|local-inference)\.test\.js$/], files: ["ollama-library", "ollama-setup", "local-inference"], cora: ["what runs the models"] },
   { name: "Firecrawl connector", paths: [/^src\/connectors\/firecrawl\//, /^src\/connectors\/remote-mcp\.js$/, /^test\/firecrawl-fixtures\.js$/, /^test\/connector-firecrawl\.test\.js$/], files: ["connector-firecrawl", "connector-lovable", "key-connectors"], cora: ["Firecrawl connector"] },
   { name: "tool budget", paths: [/^src\/tool-budget\.js$/, /^test\/tool-budget\.test\.js$/], files: ["tool-budget"], cora: ["a Gemini subscription"] },
   { name: "appearance", paths: [/^src\/appearance\.js$/, /^test\/appearance\.test\.js$/], files: ["appearance"], cora: [] },

@@ -264,3 +264,110 @@ test("a pick list draws an option's verdicts after its label", async () => {
   assert.deepEqual(rows.map((row) => row.querySelectorAll(".badge").map(text)), [["consigliato", "stretta: libera la scheda"], []]);
   assert.match(rows[0].querySelectorAll(".badge")[1].className, /warn/);
 });
+
+// NOT-189: the list to download is the Ollama library's, read from ollama.com; the filter on the card is the same.
+const LIBRARY = [
+  { name: "llama3.1:8b", size: 4.9 * GB, context: 131072, tools: true, about: "Meta, generalista", curated: true },
+  { name: "deepseek-r1:70b", size: 43 * GB, context: 131072, tools: true, thinking: true },
+  { name: "qwen3.5:27b", size: 20 * GB, sizeMin: 17 * GB, context: 262144, tools: true, vision: true, thinking: true, about: "Qwen, il più forte sotto i 20 GB", curated: true },
+  { name: "tiny:1b", size: 1 * GB, context: 32768, tools: true },
+  { name: "gemma4:12b", size: 8 * GB, sizeMin: 7.7 * GB, context: 262144, tools: true, vision: true, thinking: true, recommended: true, vram: 11e9 },
+  { name: "qwen3.8:27b", size: 18 * GB, context: 262144, tools: true, vision: true, thinking: true, recommended: true, vram: 28e9 },
+  { name: "qwen3.5:4b", size: 4 * GB, sizeMin: 3.3 * GB, context: 262144, tools: true, vision: true, thinking: true, about: "Qwen, piccolo con ragionamento", curated: true, recommended: true, vram: 6e9 },
+];
+const RTX_4090 = { index: 0, uuid: "GPU-4090", name: "NVIDIA GeForce RTX 4090", memoryTotal: 24564, memoryUsed: 8900, load: 12 };
+/** The event stream as the panel hears it, through its own handler. */
+const stream = (panel, entry) => panel.run(`if (!S.events?.onmessage) { S.events = null; connectEvents(); } S.events.onmessage({ data: ${JSON.stringify(JSON.stringify(entry))} })`);
+
+test("the list to download is the Ollama library's, only what fits the card: Ollama's own pick first, then its other picks and those picked by hand", async () => {
+  const machine = { ...hardware({ gpus: [RTX_4090], machine: { cpu: "AMD Ryzen 9 7950X", cores: 32, ram: 131072 } }), catalog: LIBRARY };
+  const { options, body } = brain({ machine, agent: { id: "ag_1", model: "ollama/qwen3.5:9b" } });
+  await settle();
+  const offered = options("Da scaricare per questa macchina");
+  assert.deepEqual(offered.map((option) => option.value), ["gemma4:12b", "qwen3.5:4b", "llama3.1:8b", "qwen3.5:27b", "tiny:1b"]);
+  assert.deepEqual(badges(offered[0]), [["consigliato", "on"], ["entra", "on"]], "the biggest of Ollama's picks that fits with room");
+  assert.deepEqual(badges(offered[3]), [["stretta: libera la scheda", "warn"]], "one that fits once the card is freed is still offered");
+  assert.match(text(body()), /2 modelli più grandi non entrano nella memoria di NVIDIA GeForce RTX 4090\./,
+    "qwen3.8:27b takes 28 GB by Ollama's own count: on a 24 GB card it is not offered, nor is a 43 GB download");
+  assert.equal(offered[0].textContent, "gemma4:12b · 7.7–8 GB · vede · ragiona", "a model nobody described is named by Ollama's name and size");
+  assert.equal(offered[3].textContent, "qwen3.5:27b · 17–20 GB · Qwen, il più forte sotto i 20 GB · vede · ragiona", "a tag built two ways says both sizes");
+});
+
+test("a model bigger than the card is never offered, even when the model loaded now is counted as given back", async () => {
+  // The card says little is in use while Ollama holds 17 GB on it: the two never add up to more than the card.
+  const a6000 = { index: 0, uuid: "GPU-a6000", name: "NVIDIA RTX A6000", memoryTotal: 49140, memoryUsed: 620, load: 0 };
+  const machine = { ...hardware({ gpus: [a6000], hosts: [host({ label: "RTX A6000", gpu: "GPU-a6000", loaded: [{ name: "qwen3.5:9b", size: 17.1 * GB, vram: 17.1 * GB }] })] }),
+    catalog: [...LIBRARY, { name: "llama3.1:70b", size: 43 * GB, context: 131072, tools: true }] };
+  const { options, body } = brain({ machine, agent: { id: "ag_1", model: "ollama/qwen3.5:9b" } });
+  await settle();
+  const offered = options("Da scaricare per questa macchina").map((option) => option.value);
+  assert.ok(!offered.includes("llama3.1:70b"), "43 GB of weights and room for the conversation do not fit 48 GB");
+  assert.ok(!offered.includes("deepseek-r1:70b"));
+  assert.equal(offered[0], "qwen3.8:27b", "on 48 GB Ollama's biggest pick fits");
+  assert.match(text(body()), /2 modelli più grandi non entrano nella memoria di NVIDIA RTX A6000\./);
+});
+
+test("with no card a model runs in the machine's own memory: only what fits it is offered, and every verdict is on it", async () => {
+  // A server with no card: before, nothing was measured, and the whole library was offered, 400 GB models too.
+  const machine = { ...hardware({ machine: { platform: "linux", arch: "x64", cpu: "Intel Xeon E5-2680 v4", cores: 28, ram: 24576, free: 12288 },
+    hosts: [host({ loaded: [{ name: "qwen3.5:9b", size: 7.4 * GB, vram: 0 }] })] }), catalog: LIBRARY };
+  const { options, body } = brain({ machine, agent: { id: "ag_1", model: "ollama/qwen3.5:9b" } });
+  await settle();
+  assert.match(text(body().querySelector(".card-strip")), /Intel Xeon E5-2680 v4\s*28 core · RAM 24 GB · 12 GB liberi · 7\.4 GB al modello acceso, che si libera cambiando/);
+  const offered = options("Da scaricare per questa macchina");
+  assert.deepEqual(offered.map((option) => option.value), ["gemma4:12b", "qwen3.5:4b", "llama3.1:8b", "qwen3.5:27b", "tiny:1b"]);
+  assert.deepEqual(badges(offered[0]), [["entra", "on"]], "on the processor alone nothing is suggested, as before");
+  assert.deepEqual(badges(offered[3]), [["stretta: chiudi qualche app per liberare memoria", "warn"]], "fits once the memory is freed");
+  assert.match(text(body()), /2 modelli più grandi non entrano nella memoria di questa macchina\./, "deepseek-r1:70b and qwen3.8:27b are only counted");
+  const installed = options("Modello principale");
+  assert.deepEqual(badges(installed.find((option) => option.value === "ollama/qwen3.5:9b")), [["acceso, sul processore", "on"]]);
+  assert.deepEqual(badges(installed.find((option) => option.value === "ollama/llama3.3:70b")), [["non entra nella memoria di questa macchina", "err"]]);
+});
+
+test("one Ollama with two cards spreads a model too big for one over both: what fits is measured on the two together", async () => {
+  const a6000 = { index: 0, uuid: "GPU-a6000", name: "NVIDIA RTX A6000", memoryTotal: 49140, memoryUsed: 620, load: 0 };
+  const rtx3090 = { index: 1, uuid: "GPU-3090", name: "NVIDIA GeForce RTX 3090", memoryTotal: 24576, memoryUsed: 300, load: 0 };
+  const machine = { ...hardware({ gpus: [a6000, rtx3090], hosts: [host({ loaded: [] })], machine: { cpu: "AMD Ryzen 9 7950X", cores: 32, ram: 131072 } }),
+    catalog: [...LIBRARY, { name: "gpt-oss:120b", size: 65 * GB, context: 131072, tools: true }, { name: "qwen3.5:122b", size: 81 * GB, context: 262144, tools: true }] };
+  const { options, body } = brain({ machine, agent: { id: "ag_1", model: "ollama/qwen3.5:9b" } });
+  await settle();
+  const offered = options("Da scaricare per questa macchina");
+  assert.deepEqual(offered.map((option) => option.value), ["qwen3.8:27b", "gemma4:12b", "qwen3.5:4b", "llama3.1:8b", "qwen3.5:27b", "deepseek-r1:70b", "tiny:1b"],
+    "43 GB fit 72 GB of two cards; 65 and 81 GB do not");
+  assert.deepEqual(badges(offered[0]), [["consigliato", "on"], ["entra", "on"]]);
+  assert.match(text(body()), /2 modelli più grandi non entrano nella memoria di NVIDIA RTX A6000 \+ NVIDIA GeForce RTX 3090\./);
+  assert.deepEqual(badges(options("Modello principale").find((option) => option.value === "ollama/llama3.3:70b")), [["entra", "on"]]);
+});
+
+test("a new read of the library reaches the chain that is open, and a finished download's line does not stay forever", async () => {
+  let catalog = CATALOG;
+  const { panel, options, button, hear, body } = brain({ machine: () => ({ ...MAC, catalog }), agent: { id: "ag_1", model: "ollama/qwen3.5:9b" } });
+  await settle();
+  assert.ok(!options("Da scaricare per questo Mac").some((option) => option.value === "qwen3.8:27b"));
+  catalog = LIBRARY;
+  stream(panel, { type: "ollama-library" });
+  await settle();
+  assert.deepEqual(options("Da scaricare per questo Mac").slice(0, 3).map((option) => option.value), ["qwen3.8:27b", "gemma4:12b", "qwen3.5:4b"],
+    "the list read from ollama.com replaces the one shown, without opening the link again: on this Mac Ollama's biggest pick fits");
+
+  button("Scarica").click();
+  await settle();
+  hear({ type: "ollama-pull", host: URL_A, model: "qwen3.8:27b", done: true, ok: true });
+  await settle();
+  assert.match(text(body().querySelector(".chain-downloads")), /qwen3\.8:27b è pronto\./);
+  const now = panel.run("Date.now()");
+  panel.run(`Date.now = () => ${now + 180_000}`);
+  stream(panel, { type: "ollama-library" });
+  await settle();
+  assert.doesNotMatch(text(body().querySelector(".chain-downloads")), /è pronto/, "minutes later the line is gone");
+});
+
+test("a chosen model the list does not show is named as the list names the others", async () => {
+  const { options } = brain({ agent: { id: "ag_1", model: "ollama/qwen3.5:122b" } });
+  await settle();
+  const chosen = options("Modello principale").find((option) => option.value === "ollama/qwen3.5:122b");
+  assert.equal(chosen.textContent, "qwen3.5:122b (non disponibile ora)");
+  const pi = brain({ agent: { id: "ag_1", model: "pi/local/qwen3.5:122b" } });
+  await settle();
+  assert.equal(pi.options("Modello principale").find((option) => option.value === "pi/local/qwen3.5:122b").textContent, "qwen3.5:122b (non disponibile ora)");
+});

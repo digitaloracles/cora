@@ -2027,7 +2027,8 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
     }
     if (path === "/api/hardware" && method === "GET") {
       // Asking the cards costs a process: a few seconds of memory is plenty for a panel.
-      const key = JSON.stringify(store.settings.ollamaHosts);
+      // A new read of the Ollama library changes the list to download: it is not a few seconds stale.
+      const key = `${JSON.stringify(store.settings.ollamaHosts)}|${llm.library?.version || 0}`;
       if (!hardware.at || hardware.key !== key || Date.now() - hardware.at > 10000) {
         hardware.at = Date.now();
         hardware.key = key;

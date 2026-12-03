@@ -2,7 +2,7 @@ import { recoverHarness } from "./thread-sessions.js";
 import { execFile, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { freemem, homedir } from "node:os";
 import { join } from "node:path";
 import { runClaude, runCodex, runDeepSeek, runGemini, runGrok, runHermes, runKimi, runMistral, runMuse, runPi, runQwen } from "./cli.js";
 import { isSubscriptionProvider, subscriptionProviderOf } from "./harnesses.js";
@@ -138,6 +138,18 @@ export function availableFromVmStat(text) {
   const pages = (label) => Number(new RegExp(`^Pages ${label}:\\s+(\\d+)`, "m").exec(text)?.[1]) || 0;
   if (!/Pages free:/.test(text)) return null;
   return (pages("free") + pages("inactive") + pages("speculative")) * pageSize;
+}
+
+/**
+ * How much of the machine's own memory a model could take now, in MiB: what a machine with no card runs
+ * its models in. On a Mac vm_stat counts the pages the system hands back at once, which free memory leaves out.
+ */
+export async function machineAvailable({ platform = process.platform, run = readCommand, free = freemem } = {}) {
+  if (platform === "darwin") {
+    const available = availableFromVmStat(await run("/usr/bin/vm_stat", []));
+    if (available !== null) return Math.round(available / MiB);
+  }
+  return Math.round(free() / MiB);
 }
 
 /**
@@ -370,7 +382,7 @@ export function onPath(bin) {
 }
 
 export class LLM {
-  constructor({ ollamaUrl, ollamaKey, orcaUrl = "https://api.orcarouter.ai/v1", orcaKey = "", claudeBin = "claude", codexBin = "codex", grokBin = "grok", museBin = "muse", geminiBin = "agy", kimiBin = "kimi", qwenBin = "qwen", mistralBin = "vibe", piBin = "pi", grokHome = "", hermesBin = "hermes", hermesHome = "", hermesBaseUrl = "http://127.0.0.1:11434/v1", hermesEnds = null, deepseekBin = "dsh", deepseekKey = "", deepseekHome = "", martllmKey = "", mistralKey = "", cliWorkDir, bridge, codexModelsFile, subscriptions }) {
+  constructor({ ollamaUrl, ollamaKey, orcaUrl = "https://api.orcarouter.ai/v1", orcaKey = "", claudeBin = "claude", codexBin = "codex", grokBin = "grok", museBin = "muse", geminiBin = "agy", kimiBin = "kimi", qwenBin = "qwen", mistralBin = "vibe", piBin = "pi", grokHome = "", hermesBin = "hermes", hermesHome = "", hermesBaseUrl = "http://127.0.0.1:11434/v1", hermesEnds = null, deepseekBin = "dsh", deepseekKey = "", deepseekHome = "", martllmKey = "", mistralKey = "", cliWorkDir, bridge, codexModelsFile, subscriptions, library = null }) {
     this.hermes = { bin: hermesBin, home: hermesHome || join(homedir(), ".cora", "hermes-home"), baseUrl: String(hermesBaseUrl).replace(/\/$/, "") };
     const ollamaEnd = { ...HERMES_ENDS.ollama, ...(hermesEnds?.ollama || {}) };
     // A test (or a private endpoint) that only moves the catalog must check the key there too.
@@ -409,6 +421,8 @@ export class LLM {
     this.cliWorkDir = cliWorkDir;
     this.bridge = bridge;
     this.subscriptions = subscriptions;
+    // The Ollama library, for the list of models to download on this machine.
+    this.library = library;
     this.codexModelsFile = codexModelsFile || join(homedir(), ".codex", "models_cache.json");
     this.cache = { at: 0, models: [] };
   }
@@ -568,11 +582,13 @@ export class LLM {
     out.ollama = { url: first.url, local: Boolean(first.local), reachable: first.reachable, version: first.version };
     // Before Ollama answers the panel still shows the machine, and offers to install or start it.
     out.machine = machineInfo();
+    // With no card a local model runs in the machine's memory: what is free of it says what fits.
+    if (!out.gpus.length) out.machine.free = Math.min(out.machine.ram, await machineAvailable());
     out.ollama.setup = setupState({ url: first.url, reachable: first.reachable });
     out.loaded = first.loaded || [];
     out.cloud = first.cloud || { signedIn: false, signinUrl: "" };
-    // Models to pick from instead of typing a name: the panel keeps those this machine can hold.
-    out.catalog = first.local ? LOCAL_CATALOG : [];
+    // Models to pick from instead of typing a name, from the Ollama library: the panel keeps those this machine can hold.
+    out.catalog = first.local ? (this.library?.catalog() || LOCAL_CATALOG) : [];
     return out;
   }
 
