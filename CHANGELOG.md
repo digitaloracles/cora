@@ -2,6 +2,15 @@
 
 Release entries are copied into GitHub Releases. See the [public changelog](https://usecora.space/docs/changelog).
 
+## 0.9.2
+
+All changes since 0.9.1: [v0.9.1...v0.9.2](https://github.com/digitaloracles/cora/compare/v0.9.1...v0.9.2).
+
+### Fixed
+
+- **Routines across a restart.** A routine that already started in a minute no longer starts again in that minute when Cora restarts. A routine due in the first seconds after a start waits for the agent's own Discord bot to connect, instead of being lost on the error «agent Discord bot is not connected».
+- **Reply language.** «a» and «in» no longer count as English words: Italian uses them just as much. A short Italian message such as «metti in Done a mano» was taken for English, and the agent's Italian answer was sent back to be written again in English. The check knows more words that only English or German use, so short English messages are recognized more often.
+
 ## 0.9.1
 
 All changes since 0.9.0: [v0.9.0...v0.9.1](https://github.com/digitaloracles/cora/compare/v0.9.0...v0.9.1).
