@@ -1065,7 +1065,7 @@ export async function executeTool(call, ctx) {
       }
       case "artifact_folder_update": {
         if (!ctx.artifacts) return { text: "error: artifacts are not available here" };
-        return { text: ctx.artifacts.configureFolder(args.folder, { agent, requester: ctx.requester || null, memberUserId: artifactUserId, title: args.title, description: args.description, writers: args.writers, policy: args.policy }) };
+        return { text: ctx.artifacts.configureFolder(args.folder, { agent, requester: ctx.requester || null, memberUserId: artifactUserId, channelId, title: args.title, description: args.description, writers: args.writers, policy: args.policy }) };
       }
       case "artifact_share": {
         if (!ctx.artifacts) return { text: "error: artifacts are not available here" };
