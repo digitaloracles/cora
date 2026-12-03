@@ -2417,9 +2417,9 @@ a.share-url:hover { color: var(--amber); }
 .vault-row > .panel-ico { width: 34px; height: 34px; flex: none; }
 .vault-text { display: grid; gap: 6px; min-width: 0; }
 .vault-text, .share-text { grid-template-columns: minmax(0, 1fr); }
-.vault-text small, .share-text small, .vault-workspace .art-review > .grow > small { overflow-wrap: anywhere; }
-.vault-workspace .art-review { flex-wrap: wrap; }
-.vault-workspace .art-review > .grow { flex: 1 1 200px; min-width: 0; }
+.vault-text small, .share-text small, .vault-workspace .art-review > .grow > small, .fn-asked .art-review > .grow > small { overflow-wrap: anywhere; }
+.vault-workspace .art-review, .fn-asked .art-review { flex-wrap: wrap; }
+.vault-workspace .art-review > .grow, .fn-asked .art-review > .grow { flex: 1 1 200px; min-width: 0; }
 .vault-row > .vault-text { flex: 1 1 340px; }
 .vault-row { flex-wrap: wrap; }
 .vault-actions { margin-left: auto; }

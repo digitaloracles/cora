@@ -20,7 +20,7 @@ import { McpGrants } from "./panel-mcp-grant.js";
 import { drawnAvatar } from "./avatar.js";
 import { passLedger, verifyPass } from "./pass.js";
 import { shareHosts } from "./share-host.js";
-import { validEnvName } from "./functions.js";
+import { FUNCTION_SECRETS_MAX, proposalsOf, validEnvName } from "./functions.js";
 import { SEND_MARK, SEND_STYLE, sendPages } from "./send-pages.js";
 import { pngSize } from "./png.js";
 import { TRANSPORT_LABELS, slackIds, telegramChatId } from "./channels.js";
@@ -2770,7 +2770,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       });
       return send(res, 201, artifacts.folderView(folder));
     }
-    let match = /^\/api\/artifacts\/folders\/(af_[a-f0-9]{12})(?:\/(restore|shares|blobs|upload|remove|events|function|function\/restart|function\/secrets))?$/.exec(path);
+    let match = /^\/api\/artifacts\/folders\/(af_[a-f0-9]{12})(?:\/(restore|shares|blobs|upload|remove|events|function|function\/restart|function\/secrets|function\/proposals\/[A-Z][A-Z0-9_]{1,63}(?:\/approve)?))?$/.exec(path);
     if (match) {
       const folder = store.artifactFolder(match[1]);
       if (!folder) throw new HttpError(404, "cartella non trovata");
@@ -2799,7 +2799,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
         const body = await readJson(req, 4096);
         return send(res, 200, await artifacts.restore(folder.id, String(body.commit || ""), user));
       }
-      // A dynamic site's function: its state, requests and output for who reviews the folder; its secrets bound by the owner alone.
+      // A dynamic site's function: its state, requests and output for who reviews the folder; in the panel its secrets are bound, and agents' requests approved, by the owner alone.
       if (match[2]?.startsWith("function")) {
         if (!functions) throw new HttpError(404, "not found");
         if (!artifacts.canReview(folder, user)) throw new HttpError(403, "la funzione la vedono il proprietario e i revisori della cartella");
@@ -2812,16 +2812,39 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
           if (!artifacts.canManage(folder, user)) throw new HttpError(403, "collega i segreti a una funzione solo il proprietario della cartella");
           const body = await readJson(req, 8192);
           const names = [...new Set((Array.isArray(body.secrets) ? body.secrets : []).map((name) => String(name || "").trim()))];
-          if (names.length > 30) throw new HttpError(400, "al massimo 30 segreti per funzione");
+          if (names.length > FUNCTION_SECRETS_MAX) throw new HttpError(400, `al massimo ${FUNCTION_SECRETS_MAX} segreti per funzione`);
           for (const name of names) {
             const secret = store.vaultSecret(name);
             if (!secret) throw new HttpError(400, `${name} non è nella cassaforte`);
             if (!validEnvName(name)) throw new HttpError(400, `${name} non può diventare una variabile della funzione`);
             if (vault?.knowledge?.ownerMemory && !vault.canManage(secret, user)) throw new HttpError(403, `${name} non è un tuo segreto`);
           }
-          store.writeArtifactFolder({ ...store.artifactFolder(folder.id), functionSecrets: names });
-          activity({ type: "secret", text: `segreti della funzione di ${folder.path}: ${names.join(", ") || "nessuno"}` });
-          await functions.published(folder.id);
+          await functions.bindSecrets(folder, names, by);
+          return send(res, 200, await functions.status(store.artifactFolder(folder.id)));
+        }
+        // A secret an agent asked to bind for someone who is not the owner: the owner approves it (the function restarts with it) or rejects it.
+        const proposal = /^function\/proposals\/([A-Z][A-Z0-9_]{1,63})(\/approve)?$/.exec(match[2]);
+        if (proposal && ((proposal[2] && method === "POST") || (!proposal[2] && method === "DELETE"))) {
+          if (!artifacts.canManage(folder, user)) throw new HttpError(403, "collega i segreti a una funzione solo il proprietario della cartella");
+          const name = proposal[1];
+          const asked = proposalsOf(folder).find((item) => item.name === name);
+          if (!asked) throw new HttpError(404, `nessuna richiesta per ${name}`);
+          if (!proposal[2]) {
+            functions.rejectSecret(folder, name, by);
+            return send(res, 200, await functions.status(store.artifactFolder(folder.id)));
+          }
+          const secret = store.vaultSecret(name);
+          if (!secret) throw new HttpError(400, `${name} non è nella cassaforte`);
+          if (!validEnvName(name)) throw new HttpError(400, `${name} non può diventare una variabile della funzione`);
+          if (vault?.knowledge?.ownerMemory && !vault.canManage(secret, user)) throw new HttpError(403, `${name} non è un tuo segreto`);
+          // What the agent asked for is still within its own rights, as when it asked: the folder and the secret.
+          const asker = store.agent(asked.by?.id || "");
+          const who = asked.by?.name || "l'agente";
+          if (!asker || !artifacts.canWrite(folder, asker)) throw new HttpError(409, `${who} non può più caricare in ${folder.path}: rifiuta la richiesta, oppure collega il segreto tu`);
+          if (!vault?.canUse(secret, asker)) throw new HttpError(409, `${who} non può più usare ${name}: rifiuta la richiesta, oppure collega il segreto tu`);
+          const bound = Array.isArray(folder.functionSecrets) ? folder.functionSecrets : [];
+          if (bound.length + 1 > FUNCTION_SECRETS_MAX) throw new HttpError(400, `al massimo ${FUNCTION_SECRETS_MAX} segreti per funzione`);
+          await functions.bindSecrets(folder, [...bound, name], by, { approved: asked });
           return send(res, 200, await functions.status(store.artifactFolder(folder.id)));
         }
         throw new HttpError(405, "metodo non ammesso");

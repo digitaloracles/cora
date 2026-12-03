@@ -79,6 +79,9 @@ export class FunctionError extends Error {
 }
 
 export const validEnvName = (name) => ENV_NAME.test(String(name)) && !RESERVED.test(String(name));
+export const FUNCTION_SECRETS_MAX = 30;
+/** The secrets agents asked to bind to a folder's function that wait for its owner. */
+export const proposalsOf = (folder) => Array.isArray(folder?.functionSecretProposals) ? folder.functionSecretProposals : [];
 
 /**
  * A function.json read and checked: `{ spec }` with its image and its command, or `{ error }`
@@ -1057,6 +1060,69 @@ export class Functions {
     return this.goLive(id);
   }
 
+  /**
+   * The vault secrets a folder's function gets, by name, in place of the ones it had: it restarts with them.
+   * Who may bind which secret is the caller's rule (the owner in the panel, an agent with
+   * artifact_function_secrets); each one bound or unbound goes in the activity and in the vault's log, with who did it.
+   * A secret an agent asked for stops waiting once bound; `approved` is the request the owner approved, whose chat hears it.
+   */
+  async bindSecrets(folder, names, by, { approved = null } = {}) {
+    const current = this.store.artifactFolder(folder.id) || folder;
+    const before = Array.isArray(current.functionSecrets) ? current.functionSecrets : [];
+    const next = [...new Set(names)];
+    const added = next.filter((name) => !before.includes(name));
+    const removed = before.filter((name) => !next.includes(name));
+    const asked = proposalsOf(current);
+    const waiting = asked.filter((item) => !next.includes(item.name));
+    if (!added.length && !removed.length) {
+      if (waiting.length !== asked.length) this.store.writeArtifactFolder({ ...current, functionSecretProposals: waiting });
+      return { added, removed };
+    }
+    this.store.writeArtifactFolder({ ...current, functionSecrets: next, functionSecretProposals: waiting });
+    const who = [by?.name, by?.for ? `per ${by.for}` : ""].filter(Boolean).join(" ");
+    this.log({ type: "secret", ...(by?.kind === "agent" ? { agentId: by.id } : {}), text: `segreti della funzione di ${current.path}: ${next.join(", ") || "nessuno"}${who ? ` (${who})` : ""}` });
+    const author = by ? { kind: by.kind || "user", ...(by.kind === "agent" ? { id: by.id } : {}), name: by.name || "" } : null;
+    for (const name of added) {
+      if (approved?.name !== name) { this.vault?.event("secret-bound", { name, folder: current.path, by: author }); continue; }
+      this.vault?.event("secret-bind-approved", { name, folder: current.path, by: author, agent: approved.by?.name || "", for: approved.for || "" });
+      if (approved.channelId && this.vault?.notice) Promise.resolve(this.vault.notice(approved.channelId, `🔐 Il proprietario ha approvato **${name}** per la funzione di ${current.path}: è ripartita con il segreto.`)).catch(() => {});
+    }
+    for (const name of removed) this.vault?.event("secret-unbound", { name, folder: current.path, by: author });
+    await this.published(current.id);
+    return { added, removed };
+  }
+
+  /**
+   * Secrets an agent asked to bind for a person who is not the folder's owner: like an agent's send, they wait for
+   * the owner, who approves or rejects each one in the panel. The function does not get them until then.
+   */
+  proposeSecrets(folder, names, by) {
+    const current = this.store.artifactFolder(folder.id) || folder;
+    const agent = { kind: "agent", id: by.id, name: by.name || "" };
+    const at = Date.now();
+    const asked = proposalsOf(current).filter((item) => !names.includes(item.name));
+    this.store.writeArtifactFolder({ ...current, functionSecretProposals: [...asked, ...names.map((name) => ({ name, by: agent, for: by.for || "", channelId: by.channelId || "", at }))] });
+    for (const name of names) {
+      this.log({ type: "secret", agentId: by.id, text: `${agent.name || "un agente"} chiede di collegare ${name} alla funzione di ${current.path}${by.for ? ` per ${by.for}` : ""}: aspetta il proprietario` });
+      this.vault?.event("secret-bind-proposed", { name, folder: current.path, by: agent, for: by.for || "" });
+    }
+    const owner = this.artifacts?.knowledge?.ownerMemory ? this.artifacts.folderOwner(current) || "unavailable" : "";
+    this.artifacts?.webPush?.notify({ userId: owner, title: `Funzione · ${current.path}`, body: `${agent.name || "Un agente"} chiede di collegare ${names.join(", ")}`, url: `/#/artefatti/${current.id}/funzione`, tag: `fn-secrets-${current.id}` })?.catch?.(() => {});
+    return names;
+  }
+
+  /** The folder's owner turns down a secret an agent asked to bind: it stays unbound and the request is gone. */
+  rejectSecret(folder, name, by) {
+    const current = this.store.artifactFolder(folder.id) || folder;
+    const asked = proposalsOf(current);
+    const proposal = asked.find((item) => item.name === name);
+    if (!proposal) return false;
+    this.store.writeArtifactFolder({ ...current, functionSecretProposals: asked.filter((item) => item !== proposal) });
+    this.log({ type: "secret", text: `${by?.name || "il proprietario"} non collega ${name} alla funzione di ${current.path}, chiesto da ${proposal.by?.name || "un agente"}` });
+    this.vault?.event("secret-bind-rejected", { name, folder: current.path, by: by ? { kind: by.kind || "user", name: by.name || "" } : null, agent: proposal.by?.name || "", for: proposal.for || "" });
+    return true;
+  }
+
   /** A new version went on air: it starts now, beside the one before, which answers until the new one does. */
   published(folderId, commitId = "") {
     // A version the function wrote into its own folder: it keeps running the code it has.
@@ -1376,6 +1442,7 @@ export class Functions {
       artifacts: parsed.spec ? this.artifactFolders(folder, parsed.spec, author) : [],
       author: author?.name || "",
       secrets: Array.isArray(folder.functionSecrets) ? folder.functionSecrets : [],
+      proposals: proposalsOf(folder).map((item) => ({ name: item.name, by: item.by?.name || "", for: item.for || "", at: item.at || 0 })),
       missingSecrets: secrets.missing,
       requests: this.requestsOf(id).slice().reverse(),
       output: output ? await this.output(folder) : "",
