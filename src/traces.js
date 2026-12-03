@@ -64,6 +64,7 @@ class Trace {
     // The goal this turn worked toward, when it had one.
     this.goal = "";
     this.savedAt = Date.now();
+    this.toolNames = new Set();
     Object.assign(this, fields);
   }
 
@@ -95,7 +96,10 @@ class Trace {
     }
     this.owner.emit({ type: "trace", event: "step", traceId: this.id, agentId: this.agentId, channelId: this.channelId, step: entry });
     // Saved along the way, so a restart in the middle of a long task knows where it was.
-    if (Date.now() - this.savedAt > SAVE_EVERY_MS) {
+    // A tool used for the first time is saved at once: after a restart, a turn that has started working is resumed.
+    const firstUse = entry.type === "tool" && !this.toolNames.has(entry.name);
+    if (firstUse) this.toolNames.add(entry.name);
+    if (firstUse || Date.now() - this.savedAt > SAVE_EVERY_MS) {
       this.savedAt = Date.now();
       try { this.owner.store.saveTrace(this); } catch {}
     }
