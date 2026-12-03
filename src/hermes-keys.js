@@ -77,15 +77,26 @@ export function hermesRemoteModel(model) {
   return String(model || "").split("/").slice(2).join("/");
 }
 
+/** Where DeepSeek Harness runs a model besides DeepSeek's own API, as Hermes does: `deepseek/<place>/<model>`. */
+export const DSH_PLACES = ["ollama", "martllm", "mistral", "orcarouter"];
+
+/** The place a DeepSeek Harness id runs on: DeepSeek's API (`deepseek/<model>`) or one of {@link DSH_PLACES}. */
+export function dshPlace(model) {
+  const parts = String(model || "").split("/");
+  if (parts[0] !== "deepseek") return "";
+  return parts.length > 2 && DSH_PLACES.includes(parts[1]) ? parts[1] : "deepseek";
+}
+
 /**
  * The key a model id needs: a keyed Hermes end (`hermes/ollama/...`,
- * `hermes/deepseek/...`, `hermes/martllm/...`, `hermes/mistral/...`) or DeepSeek Harness itself
- * (`deepseek/...`), which runs on dsh with the person's DeepSeek key or the space one.
- * Empty means the model runs on the machine, on a subscription, or on the
- * space's own router key.
+ * `hermes/deepseek/...`, `hermes/martllm/...`, `hermes/mistral/...`) or DeepSeek Harness
+ * (`deepseek/...`), which runs on dsh with the person's key or the space one for its place:
+ * DeepSeek, Ollama Cloud, MartLLM or Mistral. Empty means the model runs on the machine, on a
+ * subscription, or on the space's own router key (OrcaRouter, for Hermes and dsh alike).
  */
 export function modelKeyBackend(model) {
   const backend = hermesKeyBackend(model);
   if (backend) return backend;
-  return String(model || "").split("/")[0] === "deepseek" ? "deepseek" : "";
+  const place = dshPlace(model);
+  return place === "orcarouter" ? "" : place;
 }

@@ -35,7 +35,7 @@ import { PreviewWindow } from "./preview.js";
 import { nextRuns } from "./scheduler.js";
 import { SHARED } from "./store.js";
 import { otelIds, otelStatus, otlpRequest } from "./otel.js";
-import { HERMES_KEY_PROVIDERS, modelKeyBackend } from "./hermes-keys.js";
+import { HERMES_KEY_PROVIDERS, dshPlace, modelKeyBackend } from "./hermes-keys.js";
 import { BRAIN_KINDS } from "./company-brain.js";
 import { VOICE_LANGUAGES } from "./voice.js";
 import { FISH_CATALOG } from "./voice-calls.js";
@@ -581,6 +581,9 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
   const usesQuotaAccount = (agent, record) => {
     const model = agent.model || store.settings.defaultModel;
     if (record.server && record.provider === "martllm") return modelKeyBackend(model) === "martllm" && !agent.credentialId;
+    // DeepSeek Harness on another provider spends that provider's space key, never DeepSeek's.
+    const place = dshPlace(model);
+    if (place && place !== "deepseek") return Boolean(record.server) && record.provider === place && !agent.credentialId;
     return runsOnAccount(model, record.provider)
       && (record.server || agent.subscriptionId === record.id || (record.resident && store.settings.useResidentSubscriptions && !agent.subscriptionId));
   };

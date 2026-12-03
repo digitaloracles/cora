@@ -917,18 +917,52 @@ export const DSH_OFF = [
 // DeepSeek's own levels, as dsh's catalog names them: "" leaves dsh's default.
 const DSH_EFFORTS = new Set(["off", "low", "high", "max"]);
 
+/** The route dsh knows each provider besides DeepSeek by: Mistral is one pi-ai ships, the others are declared here. */
+export const DSH_ROUTES = { ollama: "cora-ollama-cloud", martllm: "cora-martllm", orcarouter: "cora-orcarouter", mistral: "mistral" };
+
+/**
+ * A provider besides DeepSeek as a route of dsh's pi-ai adapter: its endpoint, the key read from
+ * the environment (never written in the file), and the model with the context it holds. Mistral
+ * keeps pi-ai's own protocol for it; the others speak OpenAI's Chat Completions.
+ */
+export function dshRouteLines({ place, label, baseUrl, model, vision = false, context = 0 }) {
+  const window = context > 0 ? context : 131072;
+  return [
+    "- id: llm-pi-ai",
+    "  config:",
+    "    providers:",
+    `      ${DSH_ROUTES[place]}:`,
+    `        displayName: ${JSON.stringify(label)}`,
+    "        apiKeyEnv: CORA_DSH_KEY",
+    ...(place === "mistral" ? [`        baseURL: ${JSON.stringify(String(baseUrl).replace(/\/v1\/?$/, ""))}`] : [
+      "        api: openai-completions",
+      `        baseURL: ${JSON.stringify(baseUrl)}`,
+      "        compat:",
+      "          supportsStore: false",
+      "          maxTokensField: max_tokens",
+    ]),
+    "        models:",
+    `          - id: ${JSON.stringify(model)}`,
+    `            contextWindow: ${window}`,
+    `            maxTokens: ${Math.min(32768, Math.floor(window / 4))}`,
+    `            input: [${vision ? "text, image" : "text"}]`,
+  ];
+}
+
 /**
  * The overlay one dsh run boots with, on top of its headless profile. The system
  * prompt travels with the task instead: dsh reads {{…}} in its own prompt as
- * variables, and the owner's instructions may hold any text.
+ * variables, and the owner's instructions may hold any text. With a `route` the
+ * model runs on that provider instead of DeepSeek's API, at the level the provider decides.
  */
-export function dshPatch({ model, effort = "", mcp = false, workDir }) {
+export function dshPatch({ model, effort = "", mcp = false, workDir, route = null }) {
   const lines = [
+    ...(route ? dshRouteLines(route) : []),
     "- id: agent-default-model",
     "  config:",
-    "    provider: deepseek-official",
-    `    model: ${JSON.stringify(model)}`,
-    ...(DSH_EFFORTS.has(effort) ? [`    reasoningEffort: ${effort}`] : []),
+    `    provider: ${route ? DSH_ROUTES[route.place] : "deepseek-official"}`,
+    `    model: ${JSON.stringify(route ? route.model : model)}`,
+    ...(!route && DSH_EFFORTS.has(effort) ? [`    reasoningEffort: ${effort}`] : []),
     "- id: system-prompt",
     "  config:",
     "    personaPrefix: You are an agent of Cora, running on the {{model}} model through DeepSeek Harness.",
@@ -966,20 +1000,21 @@ function dshScript(bin) {
 }
 
 /**
- * One agent turn on DeepSeek Harness (dsh), headless, with the instance's DeepSeek
- * key: Cora's tools arrive over MCP and dsh's own are off. `home` is Cora's own
- * DSH_HOME, never the owner's, and nothing is sent to DeepSeek's telemetry.
+ * One agent turn on DeepSeek Harness (dsh), headless, with a DeepSeek key, or with a
+ * `route` to another provider and that provider's key: Cora's tools arrive over MCP and
+ * dsh's own are off. `home` is Cora's own DSH_HOME, never the owner's, and nothing is
+ * sent to DeepSeek's telemetry. The key reaches only this child, through its environment.
  */
-export async function runDeepSeek({ bin, model, system, prompt, mcp, toolNames, workDir, timeoutMs, onStep, onUsage, effort = "", home, apiKey, signal }) {
-  if (!apiKey) throw new Error("deepseek: la chiave DeepSeek non è collegata");
+export async function runDeepSeek({ bin, model, system, prompt, mcp, toolNames, workDir, timeoutMs, onStep, onUsage, effort = "", home, apiKey, route = null, signal }) {
+  if (!apiKey) throw new Error(`deepseek: la chiave ${route?.label || "DeepSeek"} non è collegata`);
   const script = dshScript(bin);
   mkdirSync(workDir, { recursive: true, mode: 0o700 });
   mkdirSync(home, { recursive: true, mode: 0o700 });
   const tools = Boolean(mcp && toolNames.length);
   const patchFile = join(workDir, `dsh-${randomBytes(6).toString("hex")}.yml`);
-  writeFileSync(patchFile, dshPatch({ model, effort, mcp: tools, workDir }), { mode: 0o600 });
+  writeFileSync(patchFile, dshPatch({ model, effort, mcp: tools, workDir, route }), { mode: 0o600 });
   const env = {
-    DSH_HOME: home, DEEPSEEK_API_KEY: apiKey, DSH_TELEMETRY_MODE: "DISABLED", DSH_PERMISSION_MODE: "read-only",
+    DSH_HOME: home, ...(route ? { CORA_DSH_KEY: apiKey } : { DEEPSEEK_API_KEY: apiKey }), DSH_TELEMETRY_MODE: "DISABLED", DSH_PERMISSION_MODE: "read-only",
     ...(tools ? { CORA_BRIDGE_URL: mcp.url, CORA_BRIDGE_TOKEN: mcp.token } : {}),
   };
   const input = `<istruzioni_di_sistema>\n${system}\n</istruzioni_di_sistema>\n\n${prompt}`;
