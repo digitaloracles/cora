@@ -380,7 +380,7 @@ export const TOOL_DEFS = [
         mirror: { type: "boolean", description: "also delete the files under `to` that are not in what you push (default false: add and overwrite only)" },
         create: {
           type: "object",
-          description: "only when the person confirmed a new folder: its title, what goes in it, kind (files or site); writers: who may push (default all agents, or the agents the person named); policy direct only when the owner of the space asked that pushes go on air without review",
+          description: "only when the person confirmed a new folder: its title, what goes in it, kind (files or site); writers: who may push (default all agents, or the agents the person named); policy direct only when the folder's owner asked that pushes go on air without review: the owner of the space, or, in a space where each owner has their own Brain, the owner of your Brain",
           properties: {
             title: { type: "string" }, description: { type: "string" }, kind: { type: "string", enum: ["files", "site"] },
             writers: { type: "array", items: { type: "string" }, description: "[\"all\"] or agent names" },
@@ -403,7 +403,7 @@ export const TOOL_DEFS = [
   },
   {
     name: "artifact_folder_update",
-    description: "Change an artifact folder's settings when the person talking to you asks: which agents may push to it (all agents, or some by name), its title and what goes in it, and whether pushes are published at once instead of waiting for a review (only when the owner of the space asks). Reviewers stay in the panel.",
+    description: "Change an artifact folder's settings when the person talking to you asks: which agents may push to it (all agents, or some by name), its title and what goes in it, and whether pushes are published at once instead of waiting for a review (only when the folder's owner asks: the owner of the space, or, in a space where each owner has their own Brain, the person who owns that folder). Reviewers stay in the panel.",
     parameters: {
       type: "object",
       properties: {
@@ -411,7 +411,7 @@ export const TOOL_DEFS = [
         writers: { type: "array", items: { type: "string" }, description: "[\"all\"] for every agent, or agent names" },
         title: { type: "string" },
         description: { type: "string", description: "what goes in the folder" },
-        policy: { type: "string", enum: ["review", "direct"], description: "direct: published at once; only on the owner's word" },
+        policy: { type: "string", enum: ["review", "direct"], description: "direct: published at once; only on the folder owner's word" },
       },
       required: ["folder"],
     },
@@ -1065,7 +1065,7 @@ export async function executeTool(call, ctx) {
       }
       case "artifact_folder_update": {
         if (!ctx.artifacts) return { text: "error: artifacts are not available here" };
-        return { text: ctx.artifacts.configureFolder(args.folder, { agent, requester: ctx.requester || null, memberUserId: artifactUserId, title: args.title, description: args.description, writers: args.writers, policy: args.policy }) };
+        return { text: ctx.artifacts.configureFolder(args.folder, { agent, requester: ctx.requester || null, memberUserId: artifactUserId, channelId, title: args.title, description: args.description, writers: args.writers, policy: args.policy }) };
       }
       case "artifact_share": {
         if (!ctx.artifacts) return { text: "error: artifacts are not available here" };
