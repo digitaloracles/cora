@@ -2,6 +2,18 @@
 
 Release entries are copied into GitHub Releases. See the [public changelog](https://usecora.space/docs/changelog).
 
+## 0.10.0
+
+All changes since 0.9.3: [v0.9.3...v0.10.0](https://github.com/digitaloracles/cora/compare/v0.9.3...v0.10.0).
+
+### New
+
+- **Agents bind a function's secrets.** An agent that may push to a folder binds the vault secrets its function needs with `artifact_function_secrets`, and unbinds them, while a person asks it: only secrets the agent may use itself and, in a space with more owners, only the folder owner's. The function restarts with them as environment variables, and the agent never sees a value. When the person asking is not the folder's owner, the secret waits for the owner, who approves or rejects it in the folder's **Function** tab, as with an agent's send. The vault's **Log** shows who bound, unbound, asked for or approved each one. See [Functions](https://usecora.space/docs/functions#secrets).
+
+### Fixed
+
+- **Publishing at once in a space with several owners.** There an agent could not make a folder publish at once, not even when the folder's owner asked: the change was refused, and a folder asked for that way at creation stayed behind, empty and under review. The agent now acts for the person asking and makes the folder publish at once when that person owns it, as they could in the folder's **Permissions**; it tells anyone else it is the owner's choice. A refused request no longer leaves a folder behind. See [Artifacts](https://usecora.space/docs/artifacts#folders).
+
 ## 0.9.3
 
 All changes since 0.9.2: [v0.9.2...v0.9.3](https://github.com/digitaloracles/cora/compare/v0.9.2...v0.9.3).
