@@ -7,7 +7,7 @@ import { SHARED } from "./store.js";
 import { coauthorTrailer } from "./git-attribution.js";
 import { summarizeTool, toolFor } from "./connectors/index.js";
 import { L, promptLanguageOf, textLanguage } from "./prompt-lang.js";
-import { FUNCTION_SECRETS_MAX, validEnvName } from "./functions.js";
+import { FUNCTION_SECRETS_MAX, proposalsOf, validEnvName } from "./functions.js";
 
 const XDOTOOL_BUTTON = { click: "1", double_click: "1", right_click: "3", middle_click: "2" };
 
@@ -370,7 +370,7 @@ export const TOOL_DEFS = [
   },
   {
     name: "artifact_function_secrets",
-    description: "The vault secrets bound to the function of a folder you may push to: its program reads them as environment variables with the same names, and their values never show in its output or logs. Without add or remove it lists them, with the vault secrets you could bind. With add or remove, only when a person asks you, it binds or unbinds them by name (only secrets you may use yourself, see secret_list) and restarts the function with them. You never see a value.",
+    description: "The vault secrets bound to the function of a folder you may push to: its program reads them as environment variables with the same names, and their values never show in its output or logs. Without add or remove it lists them, with the vault secrets you could bind. With add or remove, only when a person asks you, it binds or unbinds them by name (only secrets you may use yourself, see secret_list) and restarts the function with them; when the person asking is not the owner, a secret to bind waits for the owner to approve it in the panel, as with secret_send. You never see a value.",
     parameters: {
       type: "object",
       properties: {
@@ -1081,7 +1081,8 @@ export async function executeTool(call, ctx) {
           const status = await ctx.functions.status(folder);
           const spare = ctx.vault.list(null, agent).map((item) => store.vaultSecret(item.name))
             .filter((secret) => secret && !bound.includes(secret.name) && ctx.vault.canUse(secret, agent) && sameOwner(secret) && validEnvName(secret.name)).map((secret) => secret.name);
-          return { text: JSON.stringify({ folder: folder.path, function: state(status), secrets: bound, missing_from_vault: status.missingSecrets || bound.filter((name) => !store.vaultSecret(name)), you_may_bind: spare }) };
+          const waiting = proposalsOf(folder).map((item) => item.name);
+          return { text: JSON.stringify({ folder: folder.path, function: state(status), secrets: bound, ...(waiting.length ? { waiting_for_owner: waiting } : {}), missing_from_vault: status.missingSecrets || bound.filter((name) => !store.vaultSecret(name)), you_may_bind: spare }) };
         }
         // Binding gives a public program a key: only for a person asking now, never on a routine's or another bot's word.
         if (!ctx.requester) return { text: "error: a function's secrets change only while a person is asking you directly: without add or remove you can still list them" };
@@ -1091,20 +1092,28 @@ export async function executeTool(call, ctx) {
         const unbound = remove.filter((name) => !bound.includes(name));
         if (unbound.length) return { text: `error: ${unbound.join(", ")} is not bound to the function of ${folder.path}: it has ${bound.join(", ") || "no secrets"}` };
         for (const name of add.filter((item) => !bound.includes(item))) {
+          if (!validEnvName(name)) return { text: `error: ${name} cannot be a variable of the function: PORT, HOME, PATH, HOSTNAME, CORA_API and the Docker and proxy variables are Cora's` };
           const secret = store.vaultSecret(name);
           if (!secret) return { text: `error: there is no secret ${name}: secret_list shows the names; to get a new one, send the person a link with secret_request` };
           if (!ctx.vault.canUse(secret, agent)) return { text: `error: you may not use ${name}, so you may not bind it: the owner allows agents per secret in the panel` };
           if (!sameOwner(secret)) return { text: `error: ${name} is not a secret of the owner of ${folder.path}` };
-          if (!validEnvName(name)) return { text: `error: ${name} cannot be a variable of the function: PORT, HOME, PATH, HOSTNAME, CORA_API and the Docker and proxy variables are Cora's` };
         }
-        const next = [...bound.filter((name) => !remove.includes(name)), ...add.filter((name) => !bound.includes(name))];
-        if (next.length > FUNCTION_SECRETS_MAX) return { text: `error: at most ${FUNCTION_SECRETS_MAX} secrets per function` };
-        const done = await ctx.functions.bindSecrets(folder, next, { kind: "agent", id: agent.id, name: agent.name, for: ctx.requester.name || "" });
+        // Like an agent's send: a person who is not the folder's owner gets a binding only once the owner approves it in the panel.
+        // Unbinding only takes a key away, so it happens at once for anyone who may ask.
+        const asker = artifactUserId ? store.panelUser(artifactUserId) : null;
+        const ownerAsks = ctx.requester.kind === "owner" && (!asker || ctx.artifacts.canManage(folder, asker));
+        const adding = add.filter((name) => !bound.includes(name));
+        const next = [...bound.filter((name) => !remove.includes(name)), ...(ownerAsks ? adding : [])];
+        if (next.length + (ownerAsks ? 0 : adding.length) > FUNCTION_SECRETS_MAX) return { text: `error: at most ${FUNCTION_SECRETS_MAX} secrets per function` };
+        const by = { kind: "agent", id: agent.id, name: agent.name, for: ctx.requester.name || "" };
+        const done = await ctx.functions.bindSecrets(folder, next, by);
+        const waiting = ownerAsks || !adding.length ? [] : ctx.functions.proposeSecrets(folder, adding, { ...by, channelId: channelId || "" });
         const fresh = store.artifactFolder(folder.id);
         const status = await ctx.functions.status(fresh);
         return { text: JSON.stringify({
-          folder: folder.path, bound: done.added, unbound: done.removed, secrets: fresh.functionSecrets || [], function: state(status), ...(status.error ? { error: status.error } : {}),
-          note: done.added.length || done.removed.length ? "the function restarted with these secrets as environment variables of the same names; the owner sees who bound them in the panel" : "nothing changed",
+          folder: folder.path, bound: done.added, unbound: done.removed, ...(waiting.length ? { waiting_for_owner: waiting } : {}), secrets: fresh.functionSecrets || [], function: state(status), ...(status.error ? { error: status.error } : {}),
+          note: waiting.length ? `REQUESTED, NOT BOUND: the person asking is not the owner, so ${waiting.join(", ")} ${waiting.length === 1 ? "waits for the owner, who approves it" : "wait for the owner, who approves them"} in the panel (the folder's Function tab). The function does not get ${waiting.length === 1 ? "it" : "them"} until then. Say so; you never see a value.${done.removed.length ? " What you unbound is already gone." : ""}`
+            : done.added.length || done.removed.length ? "the function restarted with these secrets as environment variables of the same names; the owner sees who bound them in the panel" : "nothing changed",
         }) };
       }
       case "artifact_push": {

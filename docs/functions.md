@@ -182,15 +182,25 @@ function: output, errors and the request log. A commit cannot bind them; these c
   owners, only secrets of the folder's owner. It can unbind any bound secret. Without a
   person asking (a routine, another bot) it can only list them. It never sees a value.
 
+When the person asking the agent is not the folder's owner, a secret to bind is not bound
+yet: as with an agent's `secret_send`, it waits for the owner, who gets a notification and
+approves or rejects it in the panel (folder → Function → Secrets, *To approve*). On
+approval Cora checks again that the agent may still push to the folder and use the
+secret. The function gets it only once approved, and the chat where it was asked hears of
+the approval. The owner's own requests are bound at once. Unbinding happens at once for
+anyone who may ask: it only takes a key away.
+
 The function restarts with the new set. Each secret bound or unbound is in the activity
-log and in the vault's log (Secrets → Log; an agent's under *Agents*), with who did it.
+log and in the vault's log (Secrets → Log; an agent's under *Agents*), with who did it;
+so are the requests that wait for the owner, and the owner's approvals and rejections.
 
 ## What people and agents see
 
 - **Panel**, folder page, **Function** tab (when the published version has a
   `function.json`): the state (running, paused, starting, a new version starting beside the
   one answering, a new version that did not start, stopped, error), version, start and last
-  request, image, command, limits and routes; the secret bindings; the **Artifacts** the
+  request, image, command, limits and routes; the secret bindings and the agents' requests
+  waiting for the owner (*Approve* · *Reject*); the **Artifacts** the
   function reaches, each with what it may do there (reads and writes, reads, nothing) and
   why; the last 100 requests (time, method, path, status, duration, who called); the
   program's output (last 300 lines, also of the containers before); and **Restart**.
@@ -202,8 +212,10 @@ log and in the vault's log (Secrets → Log; an agent's under *Agents*), with wh
   push to that folder.
 - **API** (panel session, owner and reviewers of the folder):
   `GET /api/artifacts/folders/:id/function` (state, spec, limits, artifacts, requests,
-  output, backups), `POST /api/artifacts/folders/:id/function/restart`, and for the owner
-  alone `PUT /api/artifacts/folders/:id/function/secrets` with `{ "secrets": ["NAME"] }`.
+  output, backups, `proposals`), `POST /api/artifacts/folders/:id/function/restart`, and
+  for the owner alone `PUT /api/artifacts/folders/:id/function/secrets` with
+  `{ "secrets": ["NAME"] }`, `POST /api/artifacts/folders/:id/function/proposals/:name/approve`
+  and `DELETE /api/artifacts/folders/:id/function/proposals/:name` (reject).
 
 ## Not in this version
 
