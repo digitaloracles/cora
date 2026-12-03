@@ -5,7 +5,8 @@ import { Orchestrator } from "../src/orchestrator.js";
 import { Store } from "../src/store.js";
 import { hostname } from "node:os";
 import { ThreadSessions, machineBoot, pidAlive, sessionFailure } from "../src/thread-sessions.js";
-import { fakeDocker, fakeOllama, tempHome } from "./helpers.js";
+import { fakeDocker, fakeOllama, tempHome, waitFor } from "./helpers.js";
+import { Traces } from "../src/traces.js";
 import { startCora } from "../src/main.js";
 import { Discord } from "../src/discord.js";
 import { knowledgeWorld } from "./knowledge-fixtures.js";
@@ -86,6 +87,29 @@ test("a pid saved before a reboot or on another machine is never killed and neve
     try { process.kill(child.pid, "SIGKILL"); } catch { /* already stopped */ }
     store.close();
   }
+});
+
+test("a turn that used a tool seconds before a restart is resumed: its saved trace already lists the tool", async (t) => {
+  const home = tempHome(), seed = new Store(home);
+  const agent = seed.createAgent({ name: "Lavoro", tools: true, model: "ollama/test-model" });
+  const channelId = `web-${agent.id}`;
+  const trace = new Traces({ store: seed }).start({ agentId: agent.id, kind: "chat", channelId, prompt: "Ricarica i dati e verifica." });
+  trace.add({ type: "tool", name: "say", args: { text: "Ci guardo." }, result: "ok", ok: true });
+  trace.add({ type: "tool", name: "artifact_function_call", args: { path: "/api/reload" }, result: "{\"ok\":true}", ok: true });
+  // Cora goes down here, seconds into the turn: nothing finishes the trace or saves it again.
+  assert.deepEqual(seed.trace(trace.id).tools, ["say", "artifact_function_call"]);
+  seed.close();
+  const ollama = await fakeOllama(() => ({ content: "Dati ricaricati e verificati." }));
+  const app = startCora({
+    home, host: "127.0.0.1", port: 0, adminPassword: "fixture-password", sessionKey: "fixture-session", insecureCookies: true,
+    useResidentSubscriptions: false, cloudUrl: "", cloudKey: "", cloudSpace: "", discordToken: "", telegramToken: "", botTokenFor: () => "",
+    ollamaUrl: ollama.url, ollamaKey: "fixture-key", orcaKey: "", claudeBin: "/missing/claude", codexBin: "/missing/codex", hermesBin: "/missing/hermes",
+    ownerInstructions: "/missing/AGENTS.md", sshAuthorizedKeys: "/missing/keys", docker: fakeDocker().path, startBoxes: false, schedulerTickMs: 3600000,
+  });
+  t.after(async () => { await app.stop(); await ollama.close(); });
+  await app.ready;
+  assert.deepEqual(app.orchestrator.resumeInterrupted(), [trace.id]);
+  await waitFor(() => app.store.recentMessages(channelId, 10).some((item) => item.content === "Dati ricaricati e verificati."), { what: "the resumed turn's answer" });
 });
 
 test("an instance error opens one replacement and a stop does not", async () => {
