@@ -27,9 +27,10 @@ const WORDS = {
   de: "der die das ein eine und ist mit für auf im in jetzt alle aktualisiert aktualisierte version preis seite link kauf kaufen schaltfläche hier datei neu neue".split(" "),
 };
 
-/** The language a short text is written in, among Cora's four, or "" when its words do not say it clearly. */
+/** The language a short text is written in, among Cora's four, or "" when its words do not say it clearly. Links, ids, hashes and versions (mem_a24cd96a9385, 7e70e16, v0.9.0) are not words. */
 export const textLanguage = (text) => {
-  const words = String(text || "").toLowerCase().match(/\p{L}+/gu) || [];
+  const tokens = String(text || "").toLowerCase().replace(/\bhttps?:\/\/\S+/g, " ").match(/[\p{L}\p{N}_]+/gu) || [];
+  const words = tokens.filter((token) => !/[\p{N}_]/u.test(token));
   const score = Object.fromEntries(PROMPT_LANGUAGES.map((lang) => [lang, words.filter((word) => WORDS[lang].includes(word)).length]));
   const [first, second] = Object.entries(score).sort((a, b) => b[1] - a[1]);
   return first[1] >= 2 && first[1] >= 2 * second[1] ? first[0] : "";

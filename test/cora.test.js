@@ -7396,6 +7396,19 @@ describe("talking with the agents", () => {
     assert.equal(nudges.length, 0);
   });
 
+  test("Cora harness: the letters inside an id or a hash do not make a reply another language", async () => {
+    const nudges = [];
+    replies.set("Olga", (body) => {
+      const last = body.messages[body.messages.length - 1];
+      if (last.role === "user" && String(last.content).startsWith("[Cora] Hai risposto in una lingua diversa")) nudges.push(last.content);
+      return { content: "Me lo segno. [saved [mem_a24cd96a9385]]" };
+    });
+    discord.say({ content: "@Olga, ricordati che bevo il tè verde" });
+    await waitFor(() => posts("Olga").some((text) => text.startsWith("Me lo segno.")), { what: "Olga answering with a memory id" });
+    await quiet();
+    assert.equal(nudges.length, 0, "not sent back to be written again");
+  });
+
   test("Cora harness: an agent that answers with say and then only notes the message went out posts the answer once", async () => {
     let receipt = "", step = 0;
     replies.set("Olga", (body) => {
