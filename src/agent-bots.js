@@ -48,6 +48,7 @@ export class AgentBots {
     this.added = new Map();
     this.active = true;
     this.onChange = null;
+    this.readyTimeoutMs = 30000;
   }
 
   /**
@@ -249,6 +250,15 @@ export class AgentBots {
   client(agentId) {
     const entry = this.clients.get(agentId);
     return entry?.client.user ? entry.client : null;
+  }
+
+  /** The agent's own client, waiting for it while it is still connecting (the first seconds after a start), at most readyTimeoutMs. */
+  async ready(agent) {
+    const deadline = Date.now() + this.readyTimeoutMs;
+    while (!this.client(agent.id) && this.clients.has(agent.id) && this.token(agent) && Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    return this.client(agent.id);
   }
 
   async canRead(agent, channelId, { requireOwn = false } = {}) {

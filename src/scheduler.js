@@ -92,6 +92,8 @@ export function nextRuns(expression, timezone, count = 3, from = new Date()) {
   return out;
 }
 
+const FIRED = "schedulerFired";
+
 export class Scheduler {
   constructor({ store, orchestrator, brain, librarian = null, companyBrain = null, artifacts = null, backups = "", storage = null, timezone, tickMs, log }) {
     this.librarian = librarian;
@@ -105,8 +107,16 @@ export class Scheduler {
     this.timezone = timezone;
     this.tickMs = tickMs;
     this.log = log;
-    this.fired = new Map();
+    // What already started in this minute (a routine) or on this day (the nightly jobs) is kept in the database,
+    // so a restart within the same minute does not start it again. Routines that are gone are dropped.
+    const saved = Object.entries(store.value(FIRED, {}) || {});
+    this.fired = new Map(saved.filter(([name]) => name === "librarian" || name === "digest" || name.startsWith("sleep:") || store.routine(name)));
     this.timer = null;
+  }
+
+  mark(name, key) {
+    this.fired.set(name, key);
+    this.store.setValue(FIRED, Object.fromEntries(this.fired));
   }
 
   start() {
@@ -162,12 +172,12 @@ export class Scheduler {
       const day = `${parts.year}-${parts.month}-${parts.day}`;
       // Before the librarian touches anything, last night's state is kept: Cora's database and the brain.
       if (parts.hour === this.store.settings.librarianHour && this.fired.get("librarian") !== day) {
-        this.fired.set("librarian", day);
+        this.mark("librarian", day);
         const stamp = `${parts.year}-${String(parts.month).padStart(2, "0")}-${String(parts.day).padStart(2, "0")}`;
         this.nightly(stamp).catch((error) => this.log({ type: "error", text: `notte: ${error.message}` }));
       }
       if (this.librarian && parts.hour === this.store.settings.reviewHour && this.fired.get("digest") !== day) {
-        this.fired.set("digest", day);
+        this.mark("digest", day);
         this.librarian.digest().catch((error) => this.log({ type: "error", text: `brain: riepilogo: ${error.message}` }));
       }
     }
@@ -175,7 +185,7 @@ export class Scheduler {
       const day = `${parts.year}-${parts.month}-${parts.day}`;
       for (const agent of this.store.agents()) {
         if (!agent.enabled || this.fired.get(`sleep:${agent.id}`) === day) continue;
-        this.fired.set(`sleep:${agent.id}`, day);
+        this.mark(`sleep:${agent.id}`, day);
         this.brain.sleep(agent).catch((error) => this.log({ type: "error", agentId: agent.id, text: `sonno: ${error.message}` }));
       }
     }
@@ -194,14 +204,14 @@ export class Scheduler {
       }
       if (routine.kind === "reminder") {
         if (Date.parse(routine.runAt) > now.getTime() || (routine.lastRunAt && routine.lastStatus !== "skipped") || this.fired.get(routine.id) === key) continue;
-        this.fired.set(routine.id, key);
+        this.mark(routine.id, key);
         this.orchestrator.runRoutine(routine).catch((error) => this.log({ type: "error", text: `reminder ${routine.name}: ${error.message}` }));
         continue;
       }
       let cron;
       try { cron = parseCron(routine.schedule); } catch { continue; }
       if (!cronMatches(cron, parts) || this.fired.get(routine.id) === key) continue;
-      this.fired.set(routine.id, key);
+      this.mark(routine.id, key);
       this.orchestrator.runRoutine(routine).catch((error) => this.log({ type: "error", text: `routine ${routine.name}: ${error.message}` }));
     }
   }

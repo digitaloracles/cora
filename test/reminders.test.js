@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { startCora } from "../src/main.js";
+import { Scheduler } from "../src/scheduler.js";
 import { Store } from "../src/store.js";
 import { Traces } from "../src/traces.js";
 import { executeTool } from "../src/tools.js";
@@ -304,4 +305,22 @@ test("legacy Meet setup reminders cannot operate the shared Google account", asy
   assert.ok(offered[0].length > 0 && !offered[0].includes("meet_setup"), "another reminder does not get meet_setup");
   assert.ok(!offered[1].includes("meet_setup"), "legacy reminders cannot start an individual Google login");
   assert.ok(!offered[1].includes("meet_join") && !offered[1].includes("meet_leave"), "joining a call stays a chat request");
+});
+
+test("a routine that already started in a minute does not start again in it after a restart", async (t) => {
+  const f = await fixture(t);
+  const routine = f.app.store.createRoutine(f.agent.id, { name: "Al quarto d'ora", schedule: "15 * 4 3 *", channelId: `web-${f.agent.id}`, prompt: "Riferisci." });
+  const minute = new Date("2050-03-04T06:15:00Z");
+  f.app.scheduler.tick(minute);
+  await waitFor(() => f.app.store.routineHistory({ routineId: routine.id }).items[0]?.endedAt);
+  // A restart: a new scheduler on the same database, with nothing in memory.
+  const started = [];
+  const restarted = new Scheduler({ store: f.app.store, orchestrator: { runRoutine: async (item) => { started.push(item.id); return { status: "completed" }; } }, timezone: f.app.scheduler.timezone, tickMs: 3600000, log: () => {} });
+  restarted.tick(minute);
+  restarted.tick(new Date("2050-03-04T06:15:40Z"));
+  assert.deepEqual(started, [], "the run of that minute is not started again");
+  restarted.tick(new Date("2050-03-04T06:16:00Z"));
+  restarted.tick(new Date("2050-03-04T07:15:00Z"));
+  assert.deepEqual(started, [routine.id], "the next run starts as usual");
+  assert.equal(f.app.store.routineHistory({ routineId: routine.id }).total, 1);
 });
