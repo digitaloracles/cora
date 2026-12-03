@@ -2,6 +2,31 @@
 
 Release entries are copied into GitHub Releases. See the [public changelog](https://usecora.space/docs/changelog).
 
+## 0.9.0
+
+All changes since 0.8.0: [v0.8.0...v0.9.0](https://github.com/digitaloracles/cora/compare/v0.8.0...v0.9.0).
+
+### New
+
+- **Functions.** A site folder in Artifacts can run a program: add a `function.json` with the Docker image and the command, and the folder's links send `/api/*` to the program and serve the rest as files. It is on air from its publication, switches versions without a gap, pauses after five minutes without requests and wakes at the next one, keeps `/data`, and reads and writes other artifacts on `$CORA_API` without a token. The folder page has a **Function** tab with its state, limits, last requests and output. See [Functions](https://usecora.space/docs/functions).
+- **DeepSeek Harness on other providers.** DeepSeek Harness has a **Where it runs** step: DeepSeek, Ollama Cloud, MartLLM, Mistral, and OrcaRouter when the space has its key. Each place lists its provider's models with DeepSeek's own first, a key opens only its own provider, and in Quotas and balances the agent counts under the account whose key it spends. See [DeepSeek Harness on other providers](https://usecora.space/docs/models#deepseek-harness-on-other-providers).
+- **Pi on this machine.** Pi runs on the models of this machine's Ollama, with no key and with the context window each model really has.
+
+### Improved
+
+- **Local models back in the model chain.** Wherever a link runs **On this machine** (Cora's harness, Hermes and Pi), the chain shows the machine (each NVIDIA card with its free memory, Apple silicon, or the processor and its RAM), whether each model fits, **Install Ollama** or **Start Ollama** for the owner, and one Ollama per card. They were missing from the Brain since 0.6.0. See [Local models](https://usecora.space/docs/local-models).
+- **Models to download from the Ollama library.** The list to download from is read from the Ollama library at most once a day: every model that calls tools, one per size. Only the models that fit are offered, on the chosen card, on all the cards of one Ollama together, or in the RAM when there is no card; the bigger ones are only counted, and the biggest model Ollama recommends that fits comes first. A finished download appears among the models at once. See [Downloading a model](https://usecora.space/docs/local-models#downloading-a-model).
+
+### Fixed
+
+- When an account hits its limit after the agent asked the owner something, the turn passes to the next link of the chain instead of stopping, and the question is not asked again.
+- A cloud model proxied by a local Ollama (a name ending in `-cloud`) counts as Ollama Cloud's, no longer as a model on this machine.
+
+### Upgrade notes
+
+- Spaces on 0.6.0 to 0.7.0 have an updater that waits for idle turns: they take this update when no agent is working, or the tagged bundle is installed from the host. From 0.8.0, **Update now** no longer waits.
+- The download list is kept in `ollama-library.json` in the space's home; `CORA_OLLAMA_LIBRARY_URL` (default `https://ollama.com`) reads the library from another address.
+
 ## 0.8.0
 
 All changes since 0.7.0: [v0.7.0...v0.8.0](https://github.com/digitaloracles/cora/compare/v0.7.0...v0.8.0).
