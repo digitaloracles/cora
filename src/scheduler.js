@@ -197,10 +197,16 @@ export class Scheduler {
       const interrupted = pending.find((run) => run.routineId === routine.id && run.status === "interrupted");
       if (interrupted) {
         const trace = interrupted.traceId && this.store.trace(interrupted.traceId);
-        if (trace && routine.updatedAt === interrupted.routineUpdatedAt && !this.orchestrator.threadWork.has(routine.channelId, routine.agentId) && !this.orchestrator.sessions?.blocking(routine.agentId, routine.channelId)) {
-          this.orchestrator.runRoutine(routine, { resumeTrace: trace, resumeRunId: interrupted.id }).catch((error) => this.log({ type: "error", text: `ripresa ${routine.name}: ${error.message}` }));
+        if (trace && routine.updatedAt === interrupted.routineUpdatedAt) {
+          if (!this.orchestrator.threadWork.has(routine.channelId, routine.agentId) && !this.orchestrator.sessions?.blocking(routine.agentId, routine.channelId)) {
+            this.orchestrator.runRoutine(routine, { resumeTrace: trace, resumeRunId: interrupted.id }).catch((error) => this.log({ type: "error", text: `ripresa ${routine.name}: ${error.message}` }));
+          }
+          continue;
         }
-        continue;
+        // Nothing to resume: the turn never began, or the routine changed since. Left open, the run would hold the routine forever.
+        const cause = trace ? "Esecuzione interrotta, e la routine è cambiata da allora" : "Esecuzione interrotta prima di registrare una traccia";
+        this.store.recordRoutineRun(routine.id, "interrupted", `${cause}; ${routine.kind === "reminder" ? "serve una nuova prova manuale" : "riparte al prossimo orario"}.`, { runId: interrupted.id });
+        if (routine.kind === "reminder") continue;
       }
       if (routine.kind === "reminder") {
         if (Date.parse(routine.runAt) > now.getTime() || (routine.lastRunAt && routine.lastStatus !== "skipped") || this.fired.get(routine.id) === key) continue;

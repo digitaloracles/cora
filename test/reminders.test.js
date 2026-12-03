@@ -324,3 +324,33 @@ test("a routine that already started in a minute does not start again in it afte
   assert.deepEqual(started, [routine.id], "the next run starts as usual");
   assert.equal(f.app.store.routineHistory({ routineId: routine.id }).total, 1);
 });
+
+test("an interrupted routine run that cannot resume is closed, and the routine starts again at its next time", async (t) => {
+  const home = tempHome(), seed = new Store(home);
+  const agent = seed.createAgent({ name: "Ripresa", tools: false, model: "ollama/test-model" });
+  // Cut before its turn began: the run never got a trace.
+  const untraced = seed.createRoutine(agent.id, { name: "Senza traccia", schedule: "10 * 4 3 *", channelId: `web-${agent.id}`, prompt: "Riferisci." });
+  const lost = seed.beginRoutineRun(untraced);
+  // Cut with a trace, but the routine was changed afterwards.
+  const other = seed.createAgent({ name: "Seconda", tools: false, model: "ollama/test-model" });
+  const edited = seed.createRoutine(other.id, { name: "Cambiata", schedule: "10 * 4 3 *", channelId: `web-${other.id}`, prompt: "Riferisci anche tu." });
+  const stale = seed.beginRoutineRun(edited);
+  const trace = new Traces({ store: seed }).start({ agentId: other.id, kind: "routine", channelId: edited.channelId, prompt: `[Attività programmata: ${edited.id}]` });
+  seed.attachRoutineTrace(stale.id, trace.id);
+  seed.writeRoutineRun({ ...seed.routineRun(stale.id), routineUpdatedAt: "2020-01-01T00:00:00.000Z" });
+  seed.close();
+  const f = await fixture(t, { home, reply: () => ({ content: "Fatto." }) });
+  f.app.scheduler.tick(new Date("2050-03-04T06:10:00Z"));
+  for (const routine of [untraced, edited]) {
+    await waitFor(() => f.app.store.routineHistory({ routineId: routine.id }).items.find((run) => run.status === "posted"), { what: `${routine.name} running at its time` });
+  }
+  for (const [routine, run] of [[untraced, lost], [edited, stale]]) {
+    const runs = f.app.store.routineHistory({ routineId: routine.id }).items;
+    assert.equal(runs.length, 2);
+    const closed = runs.find((item) => item.id === run.id);
+    assert.equal(closed.status, "interrupted");
+    assert.ok(closed.endedAt, "the interrupted run is closed");
+    assert.match(closed.output, /prossimo orario/);
+  }
+  assert.equal(f.app.store.pendingRoutineRuns().length, 0);
+});
