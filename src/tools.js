@@ -1100,8 +1100,8 @@ export async function executeTool(call, ctx) {
         }
         // Like an agent's send: a person who is not the folder's owner gets a binding only once the owner approves it in the panel.
         // Unbinding only takes a key away, so it happens at once for anyone who may ask.
-        const asker = artifactUserId ? store.panelUser(artifactUserId) : null;
-        const ownerAsks = ctx.requester.kind === "owner" && (!asker || ctx.artifacts.canManage(folder, asker));
+        const asker = ctx.knowledge?.ownerMemory ? ctx.artifacts.askingUser(ctx.requester, { memberUserId: artifactUserId, channelId }) : artifactUserId ? store.panelUser(artifactUserId) : null;
+        const ownerAsks = ctx.knowledge?.ownerMemory ? ctx.artifacts.canManage(folder, asker) : ctx.requester.kind === "owner" && (!asker || ctx.artifacts.canManage(folder, asker));
         const adding = add.filter((name) => !bound.includes(name));
         const next = [...bound.filter((name) => !remove.includes(name)), ...(ownerAsks ? adding : [])];
         if (next.length + (ownerAsks ? 0 : adding.length) > FUNCTION_SECRETS_MAX) return { text: `error: at most ${FUNCTION_SECRETS_MAX} secrets per function` };

@@ -639,6 +639,31 @@ test("in a space with more owners an agent binds to a function only the secrets 
   assert.deepEqual(app.store.artifactFolder(folder.id).functionSecretProposals, [], "the owner's own request answers the one that waited");
 });
 
+test("in a space with more owners a chat binds a secret at once only for the folder's owner, as the panel does", async (t) => {
+  const f = await knowledgeWorld();
+  t.after(f.close);
+  const { app, alice, bob } = f;
+  const vega = app.store.createAgent({ name: "Vega", model: "ollama/test-model", tools: true, brainOwnerId: bob.user.id, ownerId: "discord:777000111" });
+  const folder = app.artifacts.createFolder({ path: "clienti/bob/api", kind: "site", writers: [vega.id], createdBy: { kind: "user", id: bob.user.id, name: "bob" } });
+  app.vault.put({ name: "BOB_KEY", value: "bob-value-222222", agents: [vega.id], by: { kind: "user", id: bob.user.id, name: "bob" } });
+  const ctx = { agent: vega, store: app.store, artifacts: app.artifacts, functions: app.functions, vault: app.vault, knowledge: app.knowledge, channelId: "1234567890" };
+  const tool = async (requester) => JSON.parse((await executeTool({ name: "artifact_function_secrets", args: { folder: "clienti/bob/api", add: ["BOB_KEY"] } }, { ...ctx, requester })).text);
+  const bound = () => app.store.artifactFolder(folder.id).functionSecrets || [];
+
+  const other = await tool({ kind: "owner", id: "555000111", name: "alice" });
+  assert.deepEqual(other.waiting_for_owner, ["BOB_KEY"], "another owner of the space asking from a chat waits for the folder's owner");
+  assert.deepEqual(bound(), []);
+  await tool({ kind: "owner", id: "777000111", name: "bob" });
+  assert.deepEqual(bound(), ["BOB_KEY"], "the folder's owner binds at once from their own chat");
+
+  app.store.writeArtifactFolder({ ...app.store.artifactFolder(folder.id), functionSecrets: [], reviewers: [alice.user.id] });
+  const panel = await tool({ kind: "owner", id: alice.user.id, name: "alice" });
+  assert.deepEqual(panel.waiting_for_owner, ["BOB_KEY"], "the same request from the panel waits too");
+  assert.deepEqual(bound(), []);
+  await tool({ kind: "owner", id: bob.user.id, name: "bob" });
+  assert.deepEqual(bound(), ["BOB_KEY"]);
+});
+
 test("a level's link runs each folder's function under that folder's path", async (t) => {
   const { port, call, put, publish } = await fixture(t);
   put("site/index.html", "<h1>Demo</h1>");
