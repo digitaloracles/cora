@@ -20,6 +20,7 @@ import { McpGrants } from "./panel-mcp-grant.js";
 import { drawnAvatar } from "./avatar.js";
 import { passLedger, verifyPass } from "./pass.js";
 import { shareHosts } from "./share-host.js";
+import { validEnvName } from "./functions.js";
 import { SEND_MARK, SEND_STYLE, sendPages } from "./send-pages.js";
 import { pngSize } from "./png.js";
 import { TRANSPORT_LABELS, slackIds, telegramChatId } from "./channels.js";
@@ -249,7 +250,7 @@ async function readJson(req, limit = 256 * 1024) {
   }
 }
 
-export function createWeb({ storage, config, store, subscriptions, discord, telegram, slack = null, channels, boxes, llm, orchestrator, brain, bots, tgBots, skBots = null, activity, storeSecret, traces, push = null, voice = null, companyBrain = null, librarian = null, slackApps = null, syncMainSlackApp = null, artifacts = null, vault = null, credentials = null, github = null, mailDomains = null, email = null, googleConnector = null, keyConnectors = null, knowledge = null, agentTransfer = null, voiceCalls = null, harnessUpdates = null, serverUpdates = null, skills = null, meet = null, appPages = null }) {
+export function createWeb({ storage, config, store, subscriptions, discord, telegram, slack = null, channels, boxes, llm, orchestrator, brain, bots, tgBots, skBots = null, activity, storeSecret, traces, push = null, voice = null, companyBrain = null, librarian = null, slackApps = null, syncMainSlackApp = null, artifacts = null, vault = null, functions = null, credentials = null, github = null, mailDomains = null, email = null, googleConnector = null, keyConnectors = null, knowledge = null, agentTransfer = null, voiceCalls = null, harnessUpdates = null, serverUpdates = null, skills = null, meet = null, appPages = null }) {
   // Tries of a doc rule across the brains in use: they take a while, so the panel follows them.
   const ruleTests = new Map();
   const encrypted = encryptedSpaceFor(store, { llm, knowledge, artifacts, publicOrigin: config.publicHost ? `https://${config.publicHost}` : "" });
@@ -269,7 +270,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
   const firstUse = passLedger();
   const previewWindow = new PreviewWindow({ store, minutes: config.previewMinutes });
   // A share's own address: answered before anything of the panel, which never runs there.
-  const shares = shareHosts({ config, store, artifacts, vault, cloud, firstUse, sessionKey, activity });
+  const shares = shareHosts({ config, store, artifacts, vault, functions, cloud, firstUse, sessionKey, activity });
   // The panel frames a PDF from the space's own preview host, never from its own origin.
   const shareDomain = artifacts?.shareSuffix ? artifacts.shareSuffix.split(".").slice(1).join(".") : "";
   const localShares = artifacts?.localShares || null;
@@ -2769,7 +2770,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       });
       return send(res, 201, artifacts.folderView(folder));
     }
-    let match = /^\/api\/artifacts\/folders\/(af_[a-f0-9]{12})(?:\/(restore|shares|blobs|upload|remove|events))?$/.exec(path);
+    let match = /^\/api\/artifacts\/folders\/(af_[a-f0-9]{12})(?:\/(restore|shares|blobs|upload|remove|events|function|function\/restart|function\/secrets))?$/.exec(path);
     if (match) {
       const folder = store.artifactFolder(match[1]);
       if (!folder) throw new HttpError(404, "cartella non trovata");
@@ -2797,6 +2798,33 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       if (match[2] === "restore" && method === "POST") {
         const body = await readJson(req, 4096);
         return send(res, 200, await artifacts.restore(folder.id, String(body.commit || ""), user));
+      }
+      // A dynamic site's function: its state, requests and output for who reviews the folder; its secrets bound by the owner alone.
+      if (match[2]?.startsWith("function")) {
+        if (!functions) throw new HttpError(404, "not found");
+        if (!artifacts.canReview(folder, user)) throw new HttpError(403, "la funzione la vedono il proprietario e i revisori della cartella");
+        if (match[2] === "function" && method === "GET") return send(res, 200, await functions.status(folder));
+        if (match[2] === "function/restart" && method === "POST") {
+          await functions.restart(folder.id).catch(() => {});
+          return send(res, 200, await functions.status(folder));
+        }
+        if (match[2] === "function/secrets" && method === "PUT") {
+          if (!artifacts.canManage(folder, user)) throw new HttpError(403, "collega i segreti a una funzione solo il proprietario della cartella");
+          const body = await readJson(req, 8192);
+          const names = [...new Set((Array.isArray(body.secrets) ? body.secrets : []).map((name) => String(name || "").trim()))];
+          if (names.length > 30) throw new HttpError(400, "al massimo 30 segreti per funzione");
+          for (const name of names) {
+            const secret = store.vaultSecret(name);
+            if (!secret) throw new HttpError(400, `${name} non è nella cassaforte`);
+            if (!validEnvName(name)) throw new HttpError(400, `${name} non può diventare una variabile della funzione`);
+            if (vault?.knowledge?.ownerMemory && !vault.canManage(secret, user)) throw new HttpError(403, `${name} non è un tuo segreto`);
+          }
+          store.writeArtifactFolder({ ...store.artifactFolder(folder.id), functionSecrets: names });
+          activity({ type: "secret", text: `segreti della funzione di ${folder.path}: ${names.join(", ") || "nessuno"}` });
+          await functions.published(folder.id);
+          return send(res, 200, await functions.status(store.artifactFolder(folder.id)));
+        }
+        throw new HttpError(405, "metodo non ammesso");
       }
       if (match[2] === "shares" && method === "POST") {
         if (!artifacts.canReview(folder, user)) throw new HttpError(403, "condividono una cartella solo il proprietario e i suoi revisori");

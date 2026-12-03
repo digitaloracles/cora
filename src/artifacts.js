@@ -4,6 +4,7 @@ import { closeSync, constants as fsConstants, copyFileSync, createReadStream, cr
 import { dirname, join, relative, resolve as resolvePath } from "node:path";
 import { pipeline } from "node:stream/promises";
 import { SECRET_SHAPES } from "./company-brain.js";
+import { FUNCTION_FILE, SPEC_BYTES, parseFunctionSpec } from "./functions.js";
 
 /** A folder: lowercase words and dashes, up to six levels (clienti/acme/report-q3). */
 export const FOLDER_PATH = /^[a-z0-9][a-z0-9-]*(\/[a-z0-9][a-z0-9-]*){0,5}$/;
@@ -124,6 +125,8 @@ export class Artifacts {
   constructor({ store, home, boxes = null, companyBrain = null, push = null, log = () => {}, notice = null, instanceUrl = "", shareSuffix = "", localShares = null }) {
     // "--<space>.<domain>": where shares answer, when this space is reached through the cloud.
     this.shareSuffix = shareSuffix;
+    // Passwords already checked, by a digest of the link, its stored hash and the password: a script sends one on every request.
+    this.opened = new Map();
     // A space that runs on this computer alone: { names, port, dir }. Its links answer on this machine and its files sit in the Finder.
     this.localShares = shareSuffix ? null : localShares;
     this.localQueue = Promise.resolve();
@@ -338,6 +341,35 @@ export class Artifacts {
     if (this.knowledge?.isSealed(agent)) return Boolean(agent.enabled !== false && (folder.writers || []).includes(agent.id));
     if (this.knowledge?.ownerMemory && folder.writers?.includes("*") && this.folderOwner(folder) !== this.knowledge.ownerId(agent)) return false;
     return Boolean(agent?.enabled !== false && (folder.writers || ["*"]).some((id) => id === "*" || id === agent.id));
+  }
+
+  /**
+   * What a folder's function may do with a folder: it acts as the one who uploaded the code it runs.
+   * It reads the published version where that agent or person may read, and writes, published at
+   * once, where they may write and the folder publishes without review.
+   */
+  functionAccess(folder, author) {
+    if (!folder) return { read: false, write: false, why: "there is no such folder", reason: "missing" };
+    if (folder.sealedAgentId || encryptedFolder(this.store, folder.id)) return { read: false, write: false, why: "this folder is not available to functions", reason: "closed" };
+    let read = false;
+    let write = false;
+    if (author?.kind === "agent") {
+      const agent = this.store.agent(author.id);
+      if (agent && agent.enabled !== false) {
+        write = this.canWrite(folder, agent);
+        const sealed = Boolean(this.knowledge?.isSealed(agent));
+        read = write || (!sealed && (!this.knowledge?.ownerMemory || this.canReadMember(folder, this.store.panelUser(this.knowledge.ownerId(agent)))));
+      }
+    } else if (author?.kind === "user") {
+      const user = this.store.panelUser(author.id);
+      read = this.canReadMember(folder, user);
+      write = this.canUpload(folder, user);
+    }
+    const who = author?.name || "who uploaded the function";
+    if (!read) return { read: false, write: false, why: `${who} may not read this folder, so neither may the function`, reason: "author" };
+    if (!write) return { read: true, write: false, why: `${who} may not write here: the function only reads it`, reason: "author-write" };
+    if (this.publishingPolicy(folder) !== "direct") return { read: true, write: false, why: "the folder does not publish at once: the function only reads it", reason: "review" };
+    return { read: true, write: true, why: "", reason: "" };
   }
 
   folderOwner(folder) {
@@ -589,6 +621,7 @@ export class Artifacts {
     const folder = this.store.artifactFolder(id);
     if (!folder) throw new ArtifactError("cartella non trovata", 404);
     this.store.deleteArtifactFolder(id);
+    this.onDeleted?.(id);
     this.syncBrain();
     return folder;
   }
@@ -828,6 +861,8 @@ export class Artifacts {
       }
       const secrets = this.scanSecrets(tree, paths, storage ? (file, path) => remote.get(path) : null);
       if (secrets.length) throw new ArtifactError(`nothing was published: ${secrets.slice(0, 5).map((hit) => `${hit.path} (line ${hit.line})`).join(", ")} contains what looks like a token or a private key. Remove it and push again.`, 422);
+      const invalid = storage ? "" : this.checkFunction(tree, paths);
+      if (invalid) throw new ArtifactError(`nothing was pushed and no function was made: ${invalid}`, 422);
       const now = Date.now();
       const treeSha = this.writeTree(tree);
       const commit = {
@@ -991,6 +1026,8 @@ export class Artifacts {
       if (!delta.added.length && !delta.modified.length && !delta.deleted.length) throw new ArtifactError(unchanged, 409);
       const secrets = this.scanSecrets(tree, [...delta.added, ...delta.modified]);
       if (secrets.length) throw new ArtifactError(`${secrets.slice(0, 5).map((hit) => `${hit.path} (riga ${hit.line})`).join(", ")} contiene qualcosa che sembra un token o una chiave privata: i segreti vanno nella cassaforte, non in una cartella`, 422);
+      const invalid = this.checkFunction(tree, [...delta.added, ...delta.modified]);
+      if (invalid) throw new ArtifactError(`function.json non è valido, niente è stato caricato: ${invalid}`, 422);
       const now = Date.now();
       const treeSha = this.writeTree(tree);
       const commit = {
@@ -1038,6 +1075,67 @@ export class Artifacts {
   reviewerNames(folder) {
     const names = (folder.reviewers || []).map((id) => this.store.panelUser(id)?.name).filter(Boolean);
     return ["the owner", ...names].join(", ");
+  }
+
+  /**
+   * A file a folder's function writes or deletes: a commit published at once, as an agent's push
+   * into a folder that publishes without review. Only such folders take it.
+   */
+  async functionWrite(folderId, { by, path, data = null }) {
+    const folder = this.store.artifactFolder(folderId);
+    if (!folder) throw new ArtifactError("folder not found", 404);
+    this.assertPlaintextAllowed(folder.id);
+    const refused = (current) => new ArtifactError(`${current.path} does not publish at once: a function writes only into folders that publish without review`, 403);
+    if (this.publishingPolicy(folder) !== "direct") throw refused(folder);
+    const target = cleanTreePath(path);
+    if (by.id === folder.id && target === FUNCTION_FILE) throw new ArtifactError("a function cannot change its own function.json", 403);
+    let file = null;
+    if (data) {
+      if (data.length > LIMITS.fileBytes) throw new ArtifactError(`${target} is larger than ${LIMITS.fileBytes / 1024 / 1024} MB`, 413);
+      this.roomFor(data.length);
+      file = { sha: this.putBytes(data), size: data.length };
+    }
+    return this.withLock(folder.id, async () => {
+      const current = this.store.artifactFolder(folder.id);
+      if (!current) throw new ArtifactError("folder not found", 404);
+      if (this.publishingPolicy(current) !== "direct") throw refused(current);
+      const base = current.head || "";
+      const start = this.treeOf(base);
+      const tree = new Map(start);
+      if (file) tree.set(target, file);
+      else if (!tree.delete(target)) throw new ArtifactError(`${target} is not in ${current.path}`, 404);
+      const delta = treeDelta(start, tree);
+      if (!delta.added.length && !delta.modified.length && !delta.deleted.length) return { unchanged: true, folder: current.path, path: target, version: base };
+      const paths = [...delta.added, ...delta.modified];
+      if (this.scanSecrets(tree, paths).length) throw new ArtifactError(`${target} contains what looks like a token or a private key: secrets go in the vault, not in a folder`, 422);
+      const invalid = this.checkFunction(tree, paths);
+      if (invalid) throw new ArtifactError(`function.json is not valid: ${invalid}`, 422);
+      const now = Date.now();
+      const treeSha = this.writeTree(tree);
+      const commit = {
+        id: `ac_${sha256(`${current.id}\0${treeSha}\0${base}\0${now}\0${randomBytes(8).toString("hex")}`).slice(0, 12)}`,
+        folderId: current.id, parent: base, base, tree: treeSha, to: "", mirror: false,
+        message: `${file ? "Scritto" : "Eliminato"} ${target}`.slice(0, 300), author: by, requestedBy: null, channelId: "", traceId: "",
+        status: "proposed", changes: { added: brief(delta.added), modified: brief(delta.modified), deleted: brief(delta.deleted) },
+        files: tree.size, bytes: [...tree.values()].reduce((sum, entry) => sum + entry.size, 0), sent: file?.size || 0, skipped: 0, createdAt: now,
+      };
+      this.store.writeArtifactCommit(commit);
+      this.publishLocked(current, commit, { by });
+      return { published: true, folder: current.path, path: target, version: commit.id };
+    });
+  }
+
+  /**
+   * A function.json the commit brings to the top of the folder: what is wrong with it, or "".
+   * Without its image and its command the commit is refused, and no function is made.
+   */
+  checkFunction(tree, paths) {
+    if (!paths.includes(FUNCTION_FILE)) return "";
+    const file = tree.get(FUNCTION_FILE);
+    if (!file || file.storage) return "";
+    if (file.size > SPEC_BYTES) return "function.json is larger than 64 KB";
+    const data = this.readObject(file.sha, SPEC_BYTES);
+    return parseFunctionSpec(data ? data.toString("utf8") : "").error || "";
   }
 
   /** Token shapes and private keys in the text files a commit brings in: line numbers, never the values. */
@@ -1089,6 +1187,8 @@ export class Artifacts {
     Object.assign(next, { status: "published", publishedAt: Date.now(), conflicts: [], review: { by, at: Date.now(), note: String(note || "").slice(0, 500), decision: force ? "force" : "approve" } });
     this.store.writeArtifactCommit(next);
     this.syncLocalShares();
+    // A dynamic site's function runs the version on air: the next request starts this one.
+    this.onPublished?.(folder.id, next.id);
     return { published: next.id };
   }
 
@@ -1273,13 +1373,29 @@ export class Artifacts {
     return { mode, emails, domains, members };
   }
 
-  /** Whether a password opens a password share. */
+  /**
+   * Whether a password opens a password share. A password that opened it opens it again without
+   * scrypt, which would hold every request of Cora for tens of milliseconds, as long as it comes back
+   * within ten minutes of its last use; a wrong one always goes through scrypt, and a new password
+   * on the link forgets the old one.
+   */
   passwordOpens(share, password) {
     const stored = share?.access?.mode === "password" ? share.access.password : null;
     if (!stored) return false;
+    const key = createHash("sha256").update(`${share.id}\0${stored.salt}\0${stored.hash}\0${password}`).digest("hex");
+    const now = Date.now();
+    if (now - (this.opened.get(key) || 0) < 10 * 60000) {
+      this.opened.set(key, now);
+      return true;
+    }
     const given = Buffer.from(hashPassword(password, stored.salt).hash, "hex");
     const expected = Buffer.from(stored.hash, "hex");
-    return given.length === expected.length && timingSafeEqual(given, expected);
+    const opens = given.length === expected.length && timingSafeEqual(given, expected);
+    if (opens) {
+      if (this.opened.size >= 1000) this.opened.clear();
+      this.opened.set(key, now);
+    }
+    return opens;
   }
 
   validLabel(label) {

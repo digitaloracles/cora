@@ -3648,3 +3648,30 @@ img.ico.brand-logo { object-fit: contain; stroke: none; -webkit-user-drag: none;
 .search-select-pop { min-width: max(100%, 240px); }
 .set-row .search-select { min-width: 200px; }
 .set-row .search-select-pop { left: auto; right: 0; }
+
+/* Functions: the Funzione tab of a dynamic site (NOT-186) */
+.fn-state { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 10px; font-size: 14px; }
+.fn-state .led { width: 8px; height: 8px; flex: none; border-radius: 50%; background: var(--led-off); }
+.fn-state .led.on { background: var(--green); box-shadow: 0 0 8px color-mix(in srgb, var(--green) 55%, transparent); }
+.fn-state .led.err { background: var(--red); box-shadow: 0 0 8px color-mix(in srgb, var(--red) 50%, transparent); }
+.fn-state .led.warn { background: var(--amber); }
+.fn-state code { color: var(--muted); font: 400 12.5px/1.4 var(--mono); }
+.fn-state small { color: var(--faint); font: 400 11.5px/1.3 var(--mono); }
+.fn-facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 12px 20px; margin: 16px 0 0; }
+.fn-fact { display: grid; gap: 3px; min-width: 0; }
+.fn-fact dt { color: var(--faint); font: 600 11px/1.4 var(--body); }
+.fn-fact dd { min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.fn-fact code { color: var(--text-soft); font: 400 12.5px/1.5 var(--mono); }
+.fn-pre { margin-top: 12px; }
+.fn-pre pre { max-height: 360px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.fn-reach { align-items: center; }
+.fn-reach > .ico { flex: none; width: 16px; height: 16px; color: var(--muted); }
+.fn-reach-name { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.fn-reach > .tag { flex: none; }
+.fn-request .fn-status { display: grid; place-items: center; min-width: 42px; height: 26px; flex: none; padding: 0 6px; border-radius: var(--r-sm); background: var(--panel-2); color: var(--ok-text); font: 600 12px/1 var(--mono); }
+.fn-request.warn .fn-status { background: var(--amber-wash); color: var(--accent-strong); }
+.fn-request.bad .fn-status { background: var(--err-soft); color: var(--err-text); }
+.fn-method { color: var(--muted); font: 600 12px/1.4 var(--mono); }
+@media (max-width: 600px) {
+  .fn-panel > .panel-head .panel-actions { flex-basis: 100%; justify-content: flex-start; padding-left: 40px; }
+}

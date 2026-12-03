@@ -51,6 +51,7 @@ import { MailDomains } from "./mail-domains.js";
 import { KnowledgeSources } from "./knowledge.js";
 import { Meet } from "./meet.js";
 import { createWeb } from "./web.js";
+import { Functions } from "./functions.js";
 import { HarnessUpdates } from "./harness-updates.js";
 import { Skills } from "./skills.js";
 import { ServerUpdates } from "./server-updates.js";
@@ -280,6 +281,13 @@ export function startCora(overrides = {}) {
     notice: (channelId, text) => orchestrator.notice(channelId, text),
   });
   vault.knowledge = knowledge;
+  // Functions: a site folder with a function.json runs its program in a sealed container of its own, on its links.
+  const functions = new Functions({ docker: cfg.docker, home: cfg.home, store, artifacts, vault, log: activity });
+  artifacts.onPublished = (folderId, commitId) => functions.published(folderId, commitId);
+  artifacts.onDeleted = (folderId) => functions.deleted(folderId);
+  // Functions Docker kept running while Cora was away are taken back; the other published ones start.
+  functions.boot().catch((error) => activity({ type: "warning", text: `funzioni: ${error.message}` }));
+  brain.functions = functions;
   googleConnector.knowledge = knowledge;
   googleConnector.log = activity;
   // Connectors that take a key or an app: the value is checked with the service and kept in the vault.
@@ -350,7 +358,7 @@ export function startCora(overrides = {}) {
   // Cora's own app on Slack keeps its name and wears Cora's mark, served by this instance.
   const syncMainSlackApp = (options) => slackApps.sync({ key: "main", botToken: slack.botToken, name: "Cora", iconUrl: instanceUrl ? `${instanceUrl}/assets/icon-512.png` : "" }, options);
   const agentTransfer = new AgentTransfer({ store, knowledge, companyBrain, vault, keyConnectors, activity, timezone: cfg.timezone, allowLocal: cfg.agentImportAllowLocal === true });
-  web = createWeb({ storage, config: { ...cfg, filesDir }, store, subscriptions, discord, telegram, slack, channels, boxes, llm, orchestrator, brain, bots, tgBots, skBots, activity, storeSecret, traces, push, voice, companyBrain, librarian, slackApps, syncMainSlackApp, artifacts, vault, credentials, github, mailDomains, email, googleConnector, keyConnectors, knowledge, agentTransfer, voiceCalls, harnessUpdates, serverUpdates, skills, meet, appPages });
+  web = createWeb({ storage, config: { ...cfg, filesDir }, store, subscriptions, discord, telegram, slack, channels, boxes, llm, orchestrator, brain, bots, tgBots, skBots, activity, storeSecret, traces, push, voice, companyBrain, librarian, slackApps, syncMainSlackApp, artifacts, vault, functions, credentials, github, mailDomains, email, googleConnector, keyConnectors, knowledge, agentTransfer, voiceCalls, harnessUpdates, serverUpdates, skills, meet, appPages });
 
   discord.on("message", (message) => {
     // An agent already receives guild messages on its own gateway.
@@ -505,6 +513,7 @@ export function startCora(overrides = {}) {
     stopping = true;
     localShares?.names.close();
     clearInterval(localSharesTimer);
+    functions.close();
     clearTimeout(catchUpTimer);
     clearTimeout(activationTimer);
     clearInterval(updateActivityTimer);
@@ -539,7 +548,7 @@ export function startCora(overrides = {}) {
     await companyBrain.close();
     store.close();
   };
-  return { ready, stop, store, appPages, agentTransfer, subscriptions, discord, telegram, slack, channels, orchestrator, scheduler, brain, boxes, llm, bridge, bots, tgBots, skBots, traces, push, voice, companyBrain, librarian, artifacts, vault, github, mailDomains, email, googleConnector, keyConnectors, knowledge, harnessUpdates, skills, meet, server: web.server };
+  return { ready, stop, store, appPages, agentTransfer, subscriptions, discord, telegram, slack, channels, orchestrator, scheduler, brain, boxes, llm, bridge, bots, tgBots, skBots, traces, push, voice, companyBrain, librarian, artifacts, vault, functions, github, mailDomains, email, googleConnector, keyConnectors, knowledge, harnessUpdates, skills, meet, server: web.server };
 }
 
 const isMain = (() => {
