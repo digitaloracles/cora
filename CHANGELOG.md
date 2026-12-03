@@ -2,6 +2,14 @@
 
 Release entries are copied into GitHub Releases. See the [public changelog](https://usecora.space/docs/changelog).
 
+## 0.9.1
+
+All changes since 0.9.0: [v0.9.0...v0.9.1](https://github.com/digitaloracles/cora/compare/v0.9.0...v0.9.1).
+
+### Fixed
+
+- **Reply language.** Ids, hashes, versions and links no longer count as words when Cora checks the language of a reply. A short reply carrying one (for example `mem_a24cd96a9385` or `7e70e16`) could be taken for another language and sent back to the model to be written again, with one more call in the same turn. The check runs on every harness reply and on `send_file` captions since 0.6.0. A message made only of ids or links is now answered in the agent's language.
+
 ## 0.9.0
 
 All changes since 0.8.0: [v0.8.0...v0.9.0](https://github.com/digitaloracles/cora/compare/v0.8.0...v0.9.0).
