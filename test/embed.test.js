@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { startCora } from "../src/main.js";
-import { EMBED_DAILY, EMBED_LIMITS, canUseSealedEmbedMemories, embedDomain, embedFieldProblem, embedFont, embedFontHref, embedFontStack, frameAncestors } from "../src/embed.js";
+import { EMBED_DAILY, EMBED_LIMITS, EMBED_STATUSES, canUseSealedEmbedMemories, embedConversationsCsv, embedDomain, embedFieldProblem, embedFont, embedFontHref, embedFontStack, embedSourceUrl, frameAncestors, normalizeTags, summarizeUserAgent } from "../src/embed.js";
 import { encodePng } from "../src/png.js";
 import { passKeys, signPass } from "../src/pass.js";
 import { fakeDocker, fakeOllama, tempHome, waitFor } from "./helpers.js";
@@ -253,6 +253,224 @@ test("an agent's public chat: one conversation per visitor, no private context, 
   assert.equal((await call(owner, `/api/agents/${agent.id}`, { method: "DELETE" })).status, 200);
   assert.equal(app.store.db.prepare("SELECT COUNT(*) AS n FROM embed_messages WHERE agent_id = ?").get(agent.id).n, 0, "deleting the agent deletes its visitors' conversations");
   assert.equal(app.store.db.prepare("SELECT COUNT(*) AS n FROM embed_visitors WHERE agent_id = ?").get(agent.id).n, 0, "and their details");
+});
+
+test("CRM helpers normalize source URLs, user agents, tags and formula-safe CSV", () => {
+  assert.equal(embedSourceUrl("https://glitchsociety.dev/talk?ref=ig#hero"), "https://glitchsociety.dev/talk?ref=ig");
+  assert.equal(embedSourceUrl("javascript:alert(1)"), "");
+  assert.equal(embedSourceUrl("https://user:pass@example.com/"), "");
+  assert.equal(summarizeUserAgent("Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36"), "Chrome · macOS");
+  assert.equal(summarizeUserAgent("Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 Version/18.0 Mobile/15E148 Safari/604.1"), "Safari · iPhone");
+  assert.deepEqual(normalizeTags(["VIP", "vip", "  GL!TCH  ", "", "follow-up"]), ["VIP", "GL!TCH", "follow-up"]);
+  const csv = embedConversationsCsv([{
+    visitor: "a".repeat(32), status: "qualified", name: "=CMD()", email: "a@example.com", phone: "+39 333 1234567",
+    tags: ["VIP", "GL!TCH"], notes: "Line 1\nLine 2, \"quoted\"", sourceUrl: "https://glitchsociety.dev/", sourceMode: "floating",
+    language: "it-IT", userAgent: "Chrome · macOS", consentAt: 1700000000000, consentUrl: "https://glitchsociety.dev/privacy",
+    first: 1700000000000, last: 1700000060000, count: 2, visitorMessages: 1, agentMessages: 1, errorCount: 0,
+    tokensIn: 120, tokensOut: 45, opener: "Ciao",
+  }]);
+  assert.ok(csv.startsWith("\uFEFFvisitor_id,status,name,email,phone,tags,notes,"), "UTF-8 BOM and CRM columns");
+  assert.ok(csv.includes("'=CMD()"), "leading formula character neutralized");
+  assert.ok(csv.includes("'+39 333 1234567"), "leading plus neutralized for spreadsheet safety");
+  assert.ok(csv.includes('"Line 1\nLine 2, ""quoted"""'), "multiline and quoted notes RFC 4180 escaped");
+});
+
+test("external conversations record full reasoning traces and support the CRM workflow (NOT-215)", async (t) => {
+  let failNext = false;
+  const ollama = await fakeOllama(async (body) => {
+    const last = body.messages.at(-1).content;
+    if (failNext) throw new Error("provider refused request");
+    return {
+      thinking: `Valuto la domanda del visitatore: ${last}`,
+      content: `Ecco i dettagli per: ${last}`,
+    };
+  });
+  const docker = fakeDocker();
+  const app = startCora({
+    home: tempHome(), host: "127.0.0.1", port: 0, insecureCookies: true, adminPassword: "fixture-password", useResidentSubscriptions: false,
+    cloudUrl: "https://usecora.test", cloudKey: keys.publicKey, cloudSpace: "embed-crm", sessionKey: "fixture-embed-crm", telegramToken: "",
+    ollamaKey: "test-ollama-key", ollamaUrl: ollama.url, orcaKey: "",
+    claudeBin: "/missing/claude", codexBin: "/missing/codex", hermesBin: "/missing/hermes", grokBin: "/missing/grok", museBin: "/missing/muse",
+    botTokenFor: () => "", docker: docker.path, startBoxes: false, schedulerTickMs: 3600000, ownerInstructions: "/missing/instructions", sshAuthorizedKeys: "/missing/keys", discordToken: "",
+    embedMailDomain: async (domain) => !domain.endsWith(".invalid"),
+  });
+  await app.ready;
+  t.after(async () => { await app.stop(); await ollama.close(); });
+  const base = `http://127.0.0.1:${app.server.address().port}`;
+  const login = async (who) => (await fetch(`${base}/auth/cloud?${new URLSearchParams({ pass: signPass(keys.privateKey, { aud: "embed-crm.usecora.test", emailVerified: true, ...who }) })}`, { redirect: "manual" })).headers.get("set-cookie")?.split(";")[0] || "";
+  const call = async (cookie, reqPath, { method = "GET", body } = {}) => {
+    const response = await fetch(`${base}${reqPath}`, { method, headers: { Cookie: cookie, "X-Cora": "1", "Content-Type": "application/json" }, body: body === undefined ? undefined : JSON.stringify(body) });
+    return { status: response.status, headers: response.headers, text: await response.text() };
+  };
+  const jsonCall = async (cookie, reqPath, opts) => {
+    const res = await call(cookie, reqPath, opts);
+    return { status: res.status, data: res.text ? JSON.parse(res.text) : null };
+  };
+  const visit = async (reqPath, key, { method = "GET", body, headers = {} } = {}) => {
+    const response = await fetch(`${base}${reqPath}`, {
+      method,
+      headers: {
+        "x-cora": "1",
+        "x-cora-visitor": key,
+        "content-type": "application/json",
+        "user-agent": "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/131.0.0.0 Safari/537.36",
+        ...headers,
+      },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    return { status: response.status, data: await response.json().catch(() => null) };
+  };
+
+  const owner = await login({ sub: "u_owner", email: "owner@example.com", name: "Owner", role: "owner" });
+  await jsonCall(owner, "/api/access", { method: "PUT", body: { domains: ["example.com"] } });
+  const member = await login({ sub: "u_member", email: "member@example.com", name: "Member", role: "member" });
+  const agent = (await jsonCall(owner, "/api/agents", { method: "POST", body: { name: "Sarah", model: "ollama/llama3" } })).data;
+  const embed = (await jsonCall(owner, `/api/agents/${agent.id}/embed`, {
+    method: "PUT",
+    body: {
+      enabled: true,
+      brief: "Evento GL!TCH Society il 12 dicembre a Ragusa.",
+      ask: { name: "optional", email: "optional", phone: "optional" },
+      privacyUrl: "https://glitchsociety.dev/privacy",
+    },
+  })).data;
+
+  // 1. Visitor A submits details + asks a question -> trace recorded with thinking, prompt, system, tokens, and source metadata.
+  const metaA = { "x-cora-embed-page": "https://glitchsociety.dev/talk", "x-cora-embed-mode": "floating", "x-cora-embed-lang": "it-IT" };
+  assert.equal((await visit(`${embed.path}/visitor`, VISITOR_A, {
+    method: "POST",
+    headers: metaA,
+    body: { name: "Marco Rossi", email: "marco@example.com", phone: "+39 333 1112233", consent: true },
+  })).status, 200);
+  assert.equal((await visit(`${embed.path}/messages`, VISITOR_A, { method: "POST", headers: metaA, body: { text: "A che ora inizia il talk?" } })).status, 201);
+  await waitFor(async () => (await visit(`${embed.path}/messages`, VISITOR_A)).data.running === false);
+
+  // 2. Visitor A triggers an error reply -> recorded in trace (status error) and hidden from public messages endpoint.
+  failNext = true;
+  assert.equal((await visit(`${embed.path}/messages`, VISITOR_A, { method: "POST", headers: metaA, body: { text: "Serve prenotazione?" } })).status, 201);
+  await waitFor(async () => (await visit(`${embed.path}/messages`, VISITOR_A)).data.running === false);
+  failNext = false;
+
+  const publicA = (await visit(`${embed.path}/messages`, VISITOR_A)).data.messages;
+  assert.equal(publicA.length, 4);
+  assert.equal(publicA[1].traceId, undefined, "public messages never expose traceId");
+  assert.equal(publicA[3].role, "error");
+  assert.equal(publicA[3].content, "", "public messages never expose internal error text");
+
+  // 3. Visitor B submits contact details only (no chat messages yet) -> still appears in CRM!
+  assert.equal((await visit(`${embed.path}/visitor`, VISITOR_B, {
+    method: "POST",
+    headers: { "x-cora-embed-page": "https://glitchsociety.dev/contatti", "x-cora-embed-mode": "inline", "x-cora-embed-lang": "en-US" },
+    body: { name: "Elena Verdi", email: "elena@example.com", consent: true },
+  })).status, 200);
+
+  // 4. Visitor C skips optional form and chats anonymously.
+  assert.equal((await visit(`${embed.path}/visitor`, VISITOR_C, { method: "POST", body: {} })).status, 200);
+  assert.equal((await visit(`${embed.path}/messages`, VISITOR_C, { method: "POST", headers: { "x-cora-embed-mode": "direct" }, body: { text: "Parole chiave segrete Ragusa" } })).status, 201);
+  await waitFor(async () => (await visit(`${embed.path}/messages`, VISITOR_C)).data.running === false);
+
+  // Check Ragionamento endpoints: traces recorded with kind=embed, thinking steps, tokens, visitorLabel, OTLP & usage!
+  const agentTraces = (await jsonCall(owner, `/api/agents/${agent.id}/traces`)).data;
+  assert.equal(agentTraces.length, 3, "2 turns for Marco (done + error) + 1 turn for anonymous visitor");
+  assert.ok(agentTraces.every((tr) => tr.kind === "embed"));
+  const marcoDone = agentTraces.find((tr) => tr.visitorLabel === "Marco Rossi" && tr.status === "done");
+  const marcoErr = agentTraces.find((tr) => tr.visitorLabel === "Marco Rossi" && tr.status === "error");
+  const anonTrace = agentTraces.find((tr) => !tr.visitorLabel && tr.status === "done");
+  assert.ok(marcoDone && marcoErr && anonTrace);
+  assert.ok(marcoDone.visitor && marcoDone.channelId === `embed:${marcoDone.visitor}`);
+  assert.match(marcoErr.error, /provider refused request/);
+
+  const fullTrace = (await jsonCall(owner, `/api/traces/${marcoDone.id}`)).data;
+  assert.equal(fullTrace.kind, "embed");
+  assert.equal(fullTrace.visitorLabel, "Marco Rossi");
+  assert.equal(fullTrace.requestOrigin?.sourceUrl, "https://glitchsociety.dev/talk");
+  assert.match(fullTrace.system, /Evento GL!TCH Society/);
+  assert.match(fullTrace.prompt, /A che ora inizia il talk/);
+  assert.ok(fullTrace.steps.some((step) => step.type === "thinking" && step.text.includes("A che ora inizia il talk")), "thinking steps captured in trace");
+  assert.ok(fullTrace.tokensIn > 0 && fullTrace.tokensOut > 0, "tokens captured in trace");
+
+  const otlp = (await jsonCall(owner, `/api/traces/${marcoDone.id}/otlp`)).data;
+  const rootSpan = otlp.resourceSpans[0].scopeSpans[0].spans[0];
+  assert.ok(rootSpan.attributes.some((a) => a.key === "cora.trace.kind" && a.value.stringValue === "embed"));
+
+  const recentTraces = (await jsonCall(owner, "/api/traces")).data;
+  assert.ok(recentTraces.some((tr) => tr.id === marcoDone.id && tr.visitorLabel === "Marco Rossi"));
+
+  const usage = (await jsonCall(owner, "/api/usage")).data.usage;
+  assert.ok(usage.some((row) => row.agentId === agent.id && (row.tokensIn + row.tokensOut) > 0), "embed token usage counted in /api/usage");
+
+  // Check CRM list & KPI stats
+  const crmAll = (await jsonCall(owner, `/api/agents/${agent.id}/embed/conversations`)).data;
+  assert.equal(crmAll.totalVisitors, 3, "includes form-only visitor Elena");
+  assert.equal(crmAll.totalContacts, 2, "Marco + Elena have contact info");
+  assert.equal(crmAll.totalErrors, 1);
+  assert.equal(crmAll.byStatus.new, 3);
+  assert.equal(crmAll.traceCount, 3);
+  const elenaRow = crmAll.conversations.find((item) => item.email === "elena@example.com");
+  const marcoRow = crmAll.conversations.find((item) => item.email === "marco@example.com");
+  const anonRow = crmAll.conversations.find((item) => !item.email);
+  assert.ok(elenaRow && elenaRow.count === 0 && elenaRow.sourceUrl === "https://glitchsociety.dev/contatti" && elenaRow.sourceMode === "inline");
+  assert.ok(marcoRow && marcoRow.errorCount === 1 && marcoRow.sourceUrl === "https://glitchsociety.dev/talk" && marcoRow.sourceMode === "floating" && marcoRow.language === "it-IT" && marcoRow.userAgent === "Chrome · macOS");
+  assert.ok(anonRow && anonRow.sourceMode === "direct");
+
+  // Check full CRM dossier
+  const dossier = (await jsonCall(owner, `/api/agents/${agent.id}/embed/conversations/${marcoRow.visitor}`)).data;
+  assert.equal(dossier.messages.length, 4);
+  assert.equal(dossier.messages[1].traceId, marcoDone.id);
+  assert.equal(dossier.messages[3].traceId, marcoErr.id);
+  assert.match(dossier.messages[3].content, /provider refused request/, "owner sees the real error detail");
+  assert.equal(dossier.traces.length, 2);
+  assert.ok(dossier.traces[0].steps.some((step) => step.type === "thinking"));
+  assert.equal(dossier.profile.consentUrl, "https://glitchsociety.dev/privacy");
+
+  // Check CRM PATCH: stage, notes, tags, and promoting anonymous visitor to named contact
+  assert.equal((await jsonCall(member, `/api/agents/${agent.id}/embed/conversations/${marcoRow.visitor}`, { method: "PATCH", body: { status: "qualified" } })).status, 403);
+  assert.equal((await jsonCall(owner, `/api/agents/${agent.id}/embed/conversations/${marcoRow.visitor}`, { method: "PATCH", body: { status: "bogus" } })).status, 400);
+  assert.equal((await jsonCall(owner, `/api/agents/${agent.id}/embed/conversations/${marcoRow.visitor}`, { method: "PATCH", body: { email: "bad-email" } })).status, 400);
+
+  const patchedMarco = (await jsonCall(owner, `/api/agents/${agent.id}/embed/conversations/${marcoRow.visitor}`, {
+    method: "PATCH",
+    body: { status: "qualified", notes: "Interessato al talk, mandare locandina", tags: ["GL!TCH", "VIP", "vip"] },
+  })).data;
+  assert.equal(patchedMarco.profile.status, "qualified");
+  assert.equal(patchedMarco.profile.notes, "Interessato al talk, mandare locandina");
+  assert.deepEqual(patchedMarco.profile.tags, ["GL!TCH", "VIP"]);
+
+  const promotedAnon = (await jsonCall(owner, `/api/agents/${agent.id}/embed/conversations/${anonRow.visitor}`, {
+    method: "PATCH",
+    body: { name: "Luca Bianchi", status: "contacted", notes: "Identificato via chat" },
+  })).data;
+  assert.equal(promotedAnon.profile.name, "Luca Bianchi");
+  assert.equal(promotedAnon.profile.status, "contacted");
+
+  // Updated CRM name reflects immediately in Ragionamento trace visitorLabel!
+  const refreshedAnonTrace = (await jsonCall(owner, `/api/traces/${anonTrace.id}`)).data;
+  assert.equal(refreshedAnonTrace.visitorLabel, "Luca Bianchi");
+
+  // Check CRM filters (status, hasContact, tag, full-text message body search)
+  assert.equal((await jsonCall(owner, `/api/agents/${agent.id}/embed/conversations?status=qualified`)).data.conversations.length, 1);
+  assert.equal((await jsonCall(owner, `/api/agents/${agent.id}/embed/conversations?tag=vip`)).data.conversations.length, 1);
+  assert.equal((await jsonCall(owner, `/api/agents/${agent.id}/embed/conversations?hasContact=1`)).data.conversations.length, 3);
+  const byMessageBody = (await jsonCall(owner, `/api/agents/${agent.id}/embed/conversations?q=segrete`)).data.conversations;
+  assert.equal(byMessageBody.length, 1);
+  assert.equal(byMessageBody[0].name, "Luca Bianchi");
+
+  // Check CSV export
+  const csvRes = await call(owner, `/api/agents/${agent.id}/embed/conversations/export.csv?status=qualified`);
+  assert.equal(csvRes.status, 200);
+  assert.match(csvRes.headers.get("content-type"), /^text\/csv/);
+  assert.match(csvRes.text, /Marco Rossi/);
+  assert.doesNotMatch(csvRes.text, /Elena Verdi/);
+
+  // Check DELETE cleans messages, profile, and traces for that visitor only
+  assert.equal((await jsonCall(member, `/api/agents/${agent.id}/embed/conversations/${marcoRow.visitor}`, { method: "DELETE" })).status, 403);
+  assert.equal((await jsonCall(owner, `/api/agents/${agent.id}/embed/conversations/${marcoRow.visitor}`, { method: "DELETE" })).status, 200);
+  assert.equal((await jsonCall(owner, `/api/agents/${agent.id}/embed/conversations/${marcoRow.visitor}`)).status, 404);
+  assert.equal((await jsonCall(owner, `/api/traces/${marcoDone.id}`)).status, 404, "deleted conversation removes its embed traces too");
+  const remainingTraces = (await jsonCall(owner, `/api/agents/${agent.id}/traces`)).data;
+  assert.equal(remainingTraces.length, 1, "other visitors' traces remain untouched");
+  assert.equal(remainingTraces[0].id, anonTrace.id);
+  assert.deepEqual(EMBED_STATUSES, ["new", "contacted", "qualified", "closed", "archived"]);
 });
 
 test("embed font validation, Google Fonts URLs and CSS stacks", () => {

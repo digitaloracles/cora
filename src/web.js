@@ -1,5 +1,5 @@
 import { keyHint } from "./key-hint.js";
-import { EmbedChats, EMBED_LIMITS, canUseSealedEmbedMemories, embedFontHref, frameAncestors } from "./embed.js";
+import { EmbedChats, EMBED_LIMITS, canUseSealedEmbedMemories, embedConversationsCsv, embedFontHref, frameAncestors } from "./embed.js";
 import { panelAssets } from "./panel-assets.js";
 import { VERSION } from "./version.js";
 import { encryptedSpaceFor, encryptedFolder, encryptedOnly, encryptionRequired } from "./encrypted-space.js";
@@ -277,7 +277,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
   const framedCsp = shareDomain ? CSP.replace("frame-src 'self'", `frame-src 'self' https://*.${shareDomain}`)
     : localShares ? CSP.replace("frame-src 'self'", `frame-src 'self' http://*.${localShares.names.domain}:${localShares.port} http://*.localhost:${localShares.port}`) : CSP;
   const assets = panelAssets(WEB_DIR, STATIC);
-  const embeds = new EmbedChats({ store, llm, log: activity, ...(config.embedMailDomain ? { mailDomain: config.embedMailDomain } : {}) });
+  const embeds = new EmbedChats({ store, llm, traces, log: activity, ...(config.embedMailDomain ? { mailDomain: config.embedMailDomain } : {}) });
   // The manifest of an agent's GitHub App is posted to GitHub straight from the panel.
   const panelCsp = github ? framedCsp.replace("form-action 'self'", `form-action 'self' ${new URL(github.webBase).origin}`) : framedCsp;
   // The vault's pages for people outside the panel: a request to fill, a send to open.
@@ -520,15 +520,22 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
     }
     const visitor = embeds.visitor(agent.id, req.headers["x-cora-visitor"]);
     if (!visitor) throw new HttpError(400, "visitor");
-    const details = () => ({ needed: embeds.detailsNeeded(agent.id, visitor), given: Boolean(embeds.profile(agent.id, visitor)) });
-    if (part === "messages" && req.method === "GET") return send(res, 200, { messages: embeds.messages(agent.id, visitor), running: embeds.running(agent.id, visitor), details: details() }, json);
+    const details = () => ({ needed: embeds.detailsNeeded(agent.id, visitor), given: Boolean(embeds.profile(agent.id, visitor)?.at) });
+    if (part === "messages" && req.method === "GET") return send(res, 200, { messages: embeds.messages(agent.id, visitor, 100, { publicView: true }), running: embeds.running(agent.id, visitor), details: details() }, json);
     if (req.method !== "POST") throw new HttpError(405, "method not allowed");
     if (req.headers["x-cora"] !== "1" || (req.headers.origin && originHost(req.headers.origin) !== req.headers.host)) throw new HttpError(403, "cross-origin request");
+    const acceptLang = String(req.headers["accept-language"] || "").split(",")[0]?.split(";")[0]?.trim() || "";
+    const meta = {
+      sourceUrl: String(req.headers["x-cora-embed-page"] || req.headers.referer || ""),
+      sourceMode: String(req.headers["x-cora-embed-mode"] || ""),
+      language: String(req.headers["x-cora-embed-lang"] || acceptLang),
+      userAgent: String(req.headers["user-agent"] || ""),
+    };
     const body = await readJson(req, 16384);
     try {
-      if (part === "visitor") { await embeds.saveProfile(agent.id, visitor, body); return send(res, 200, { details: details() }, json); }
+      if (part === "visitor") { await embeds.saveProfile(agent.id, visitor, body, meta); return send(res, 200, { details: details() }, json); }
       if (part !== "messages") throw new HttpError(404, "not found");
-      return send(res, 201, { message: embeds.post(agent, visitor, body.text) }, json);
+      return send(res, 201, { message: embeds.post(agent, visitor, body.text, meta) }, json);
     }
     catch (error) { if (error.status) return send(res, error.status, { error: error.message }, json); throw error; }
   };
@@ -2436,7 +2443,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       }
     }
 
-    match = /^\/api\/agents\/([\w-]+)\/embed(?:\/(token|conversations)(?:\/([0-9a-f]{32}))?)?$/.exec(path);
+    match = /^\/api\/agents\/([\w-]+)\/embed(?:\/(token|conversations)(?:\/(export\.csv|[0-9a-f]{32}))?)?$/.exec(path);
     if (match) {
       const agent = store.agent(match[1]);
       if (!agent) throw new HttpError(404, "agente non trovato");
@@ -2457,6 +2464,13 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
           sealedCorePresent: sealedMemoriesAvailable ? Boolean(String(current.core || "").trim()) : false,
         };
       };
+      const filters = () => ({
+        q: url.searchParams.get("q") || "",
+        status: url.searchParams.get("status") || "",
+        hasContact: url.searchParams.get("hasContact") === "1" || url.searchParams.get("hasContact") === "true",
+        tag: url.searchParams.get("tag") || "",
+        limit: Number(url.searchParams.get("limit")) || 200,
+      });
       if (!match[2] && method === "GET") {
         if (!embeds.config(agent.id).token) embeds.save(agent.id, {});
         return send(res, 200, view());
@@ -2468,7 +2482,36 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
         return send(res, 200, view());
       }
       if (match[2] === "token" && method === "POST") { embeds.save(agent.id, { rotate: true }); return send(res, 200, view()); }
-      if (match[2] === "conversations" && match[3] && method === "GET") return send(res, 200, { visitor: match[3], profile: embeds.profile(agent.id, match[3]), messages: embeds.messages(agent.id, match[3], 200) });
+      if (match[2] === "conversations" && !match[3] && method === "GET") {
+        return send(res, 200, { ...embeds.stats(agent.id), conversations: embeds.conversations(agent.id, filters()) });
+      }
+      if (match[2] === "conversations" && match[3] === "export.csv" && method === "GET") {
+        const csv = embedConversationsCsv(embeds.conversations(agent.id, { ...filters(), limit: 1000 }));
+        const slug = String(agent.name || agent.id).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || agent.id;
+        res.writeHead(200, {
+          "Content-Type": "text/csv; charset=utf-8",
+          "Content-Disposition": `attachment; filename="crm-${slug}.csv"`,
+          "Cache-Control": "no-store",
+          "X-Content-Type-Options": "nosniff",
+        });
+        return res.end(csv);
+      }
+      if (match[2] === "conversations" && match[3]) {
+        if (method === "GET") {
+          const detail = embeds.conversation(agent.id, match[3]);
+          if (!detail) throw new HttpError(404, "conversazione non trovata");
+          return send(res, 200, detail);
+        }
+        if (method === "PATCH") {
+          const body = await readJson(req, 16384);
+          try { return send(res, 200, embeds.updateContact(agent.id, match[3], body)); }
+          catch (error) { throw new HttpError(error.status || 400, error.message); }
+        }
+        if (method === "DELETE") {
+          try { return send(res, 200, embeds.deleteConversation(agent.id, match[3])); }
+          catch (error) { throw new HttpError(error.status || 400, error.message); }
+        }
+      }
       throw new HttpError(405, "method not allowed");
     }
 
@@ -2506,6 +2549,17 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       }
     }
 
+    const decorateTraces = (list) => {
+      const labels = new Map();
+      return list.map((trace) => {
+        if (!trace || trace.kind !== "embed" || !String(trace.channelId || "").startsWith("embed:")) return trace;
+        const visitor = String(trace.channelId).slice(6);
+        const key = `${trace.agentId}:${visitor}`;
+        if (!labels.has(key)) labels.set(key, embeds.visitorLabel(trace.agentId, visitor));
+        return { ...trace, visitor, visitorLabel: labels.get(key) || trace.requestOrigin?.visitorName || trace.requestOrigin?.visitorEmail || "" };
+      });
+    };
+
     match = /^\/api\/agents\/([\w-]+)\/traces$/.exec(path);
     if (match && method === "GET") {
       if (!store.agent(match[1])) throw new HttpError(404, "agente non trovato");
@@ -2514,7 +2568,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       const goal = url.searchParams.has("goal") ? String(url.searchParams.get("goal")) : null;
       const live = [...(traces?.live.values() || [])].filter((trace) => trace.agentId === match[1] && (goal === null || trace.goal === goal)).map((trace) => trace.summary());
       const limit = Math.min(200, Math.max(1, Number(url.searchParams.get("limit")) || 60));
-      return send(res, 200, [...live, ...store.traces(match[1], limit, { goal }).filter((trace) => !live.some((item) => item.id === trace.id))]);
+      return send(res, 200, decorateTraces([...live, ...store.traces(match[1], limit, { goal }).filter((trace) => !live.some((item) => item.id === trace.id))]));
     }
 
     match = /^\/api\/agents\/([\w-]+)\/goals$/.exec(path);
@@ -2531,7 +2585,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
     if (path === "/api/traces" && method === "GET") {
       const limit = Math.min(50, Math.max(1, Number(url.searchParams.get("limit")) || 12));
       const live = [...(traces?.live.values() || [])].map((trace) => trace.summary());
-      return send(res, 200, [...live, ...store.recentTraces(limit).filter((trace) => !live.some((item) => item.id === trace.id))].filter((trace) => ownsEntry(trace, user)).slice(0, limit));
+      return send(res, 200, decorateTraces([...live, ...store.recentTraces(limit).filter((trace) => !live.some((item) => item.id === trace.id))].filter((trace) => ownsEntry(trace, user)).slice(0, limit)));
     }
 
     if (path === "/api/otel" && method === "GET") return send(res, 200, otelStatus(traces?.exporter || null));
@@ -2550,7 +2604,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       const trace = traces ? traces.get(match[1]) : store.trace(match[1]);
       if (!trace) throw new HttpError(404, "ragionamento non trovato");
       if (!ownsEntry(trace, user)) throw new HttpError(403, "Questo ragionamento appartiene a un altro proprietario.");
-      return send(res, 200, { ...trace, otelTraceId: otelIds(trace.id).traceId });
+      return send(res, 200, decorateTraces([{ ...trace, otelTraceId: otelIds(trace.id).traceId }])[0]);
     }
 
     if (path.startsWith("/api/artifacts") && artifacts) return artifactsApi(req, res, url, user);
