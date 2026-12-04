@@ -77,6 +77,12 @@ test("the librarian's backups keep the brain and the agents' sleep going when th
   const slept = await app.brain.sleep(sleeper, { force: true });
   assert.equal(slept.status, "done");
   assert.equal(slept.diary, true);
-  assert.deepEqual(asked.filter(([, kind]) => kind === "sleep").map(([model]) => model), ["broken-model", "test-model"]);
+  assert.deepEqual(asked.filter(([, kind]) => kind === "sleep").map(([model]) => model), ["test-model"], "sleep skips the backup already cooled by the librarian");
   await waitFor(() => app.store.diary(agent.id).length === 1, { what: "the diary page" });
+  // Once cooldown ends, the backup chain is tried in configured order again.
+  asked.length = 0;
+  app.modelHealth.reset();
+  const sleptAgain = await app.brain.sleep(sleeper, { force: true });
+  assert.equal(sleptAgain.status, "done");
+  assert.deepEqual(asked.filter(([, kind]) => kind === "sleep").map(([model]) => model), ["broken-model", "test-model"]);
 });

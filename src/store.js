@@ -685,7 +685,8 @@ CREATE INDEX IF NOT EXISTS thread_sessions_channel ON thread_sessions(channel_id
     } catch {}
     // Turns cut short by the restart: the long tasks among them are picked up again (Orchestrator.resumeInterrupted).
     this.interruptedAtStart = this.db.prepare("SELECT id FROM traces WHERE status = 'running'").all().map((row) => row.id);
-    this.db.exec("UPDATE traces SET status = 'interrupted' WHERE status = 'running'");
+    this.db.prepare("UPDATE traces SET status = 'interrupted', ended_at = COALESCE(ended_at, ?) WHERE status = 'running'").run(new Date().toISOString());
+    this.db.exec("DELETE FROM settings WHERE key LIKE 'value:%' AND value = 'null'");
     this.q = {};
     const settingsRow = this.db.prepare("SELECT value FROM settings WHERE key = 'settings'").get();
     const savedSettings = settingsRow ? JSON.parse(settingsRow.value) : {};
@@ -772,6 +773,10 @@ CREATE INDEX IF NOT EXISTS thread_sessions_channel ON thread_sessions(channel_id
   }
 
   setValue(key, value) {
+    if (value === null || value === undefined) {
+      this.stmt("DELETE FROM settings WHERE key = ?").run(`value:${key}`);
+      return;
+    }
     this.stmt("INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(`value:${key}`, JSON.stringify(value));
   }
 

@@ -614,6 +614,13 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
     boxes.ensure(agent).catch((error) => activity({ type: "error", agentId: agent.id, text: `desktop: ${error.message}` }));
   };
 
+  const stopBoxSoon = (agent) => {
+    if (!boxes?.inspect || !boxes?.stop) return;
+    boxes.inspect(agent.id)
+      .then((state) => (state?.running ? boxes.stop(agent.id) : null))
+      .catch((error) => activity({ type: "error", agentId: agent.id, text: `desktop: ${error.message}` }));
+  };
+
   // Slack and Telegram apps belong to the agent, like a bot created on its own account.
   // The space owner can connect either one for anybody. Private brains stay with their proprietors.
   const ownerTransport = (person, pathname) => person?.role === "owner" && /^\/api\/agents\/[\w-]+\/(?:slack-bot|telegram-bot|slack-app)$/.test(pathname);
@@ -2247,7 +2254,8 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
         tgBots?.sync();
         // A new name, description or image reaches the agent's Slack app on its own.
         skBots?.sync();
-        ensureBoxSoon(updated);
+        if (updated.enabled && updated.tools) ensureBoxSoon(updated);
+        else if (agent.enabled || agent.tools) stopBoxSoon(updated);
         return send(res, 200, await publicAgent(updated));
       }
       if (method === "DELETE") {

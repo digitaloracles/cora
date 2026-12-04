@@ -24,6 +24,7 @@ import { Push } from "./push.js";
 import { Apns } from "./apns.js";
 import { QuotaAlerts } from "./quota-alerts.js";
 import { Brain } from "./brain.js";
+import { ModelHealth } from "./model-health.js";
 import { ToolBridge } from "./bridge.js";
 import { Boxes, plainKeys } from "./box.js";
 import { config, resolveDiscordToken } from "./config.js";
@@ -191,10 +192,12 @@ export function startCora(overrides = {}) {
     const desktop = await boxes.inspect(agent.id);
     if (desktop.exists || agent.tools) await boxes.upgrade(agent);
   };
+  const modelHealth = new ModelHealth();
   const brain = new Brain({ store, llm, boxes, channels, timezone: cfg.timezone, log: activity, ownerInstructionsPath: cfg.ownerInstructions, traces, push, doc, companyBrain,
     knowledge,
     gitAttribution: { enabled: cfg.gitAttribution, email: cfg.gitCoauthorEmail },
     mailboxFor,
+    modelHealth,
   });
   const skills = new Skills({ store, boxes, home: cfg.home, githubApi: cfg.githubApi, githubRaw: cfg.githubRaw, skillsApi: cfg.skillsApi, auditApi: cfg.skillsAuditApi, githubToken: cfg.skillsGithubToken, log: activity });
   brain.skills = skills;
@@ -346,7 +349,7 @@ export function startCora(overrides = {}) {
   });
   brain.github = github;
   const librarian = new Librarian({
-    brain: companyBrain, store, llm, log: activity, traces, timezone: cfg.timezone, knowledge,
+    brain: companyBrain, store, llm, log: activity, traces, timezone: cfg.timezone, knowledge, modelHealth,
     channelLabel: (id) => brain.channelLabel(id),
     notify: (notice) => (push.enabled ? push.notify(notice) : Promise.resolve()),
     messageOwner: (text, ownerId) => ownerId ? orchestrator.messagePerson(text, knowledge.contactFor(ownerId)) : orchestrator.messageOwner(text),
@@ -502,6 +505,7 @@ export function startCora(overrides = {}) {
     if (cfg.startBoxes !== false) {
       for (const agent of store.agents()) {
         if (agent.enabled && agent.tools) boxes.ensure(agent, { upgrade: true }).catch((error) => activity({ type: "error", agentId: agent.id, text: `desktop: ${error.message}` }));
+        else boxes.inspect(agent.id).then((state) => (state?.running ? boxes.stop(agent.id) : null)).catch((error) => activity({ type: "error", agentId: agent.id, text: `desktop: ${error.message}` }));
       }
     }
   };
@@ -548,7 +552,7 @@ export function startCora(overrides = {}) {
     await companyBrain.close();
     store.close();
   };
-  return { ready, stop, store, appPages, agentTransfer, subscriptions, discord, telegram, slack, channels, orchestrator, scheduler, brain, boxes, llm, bridge, bots, tgBots, skBots, traces, push, voice, companyBrain, librarian, artifacts, vault, functions, github, mailDomains, email, googleConnector, keyConnectors, knowledge, harnessUpdates, skills, meet, server: web.server };
+  return { ready, stop, store, modelHealth, appPages, agentTransfer, subscriptions, discord, telegram, slack, channels, orchestrator, scheduler, brain, boxes, llm, bridge, bots, tgBots, skBots, traces, push, voice, companyBrain, librarian, artifacts, vault, functions, github, mailDomains, email, googleConnector, keyConnectors, knowledge, harnessUpdates, skills, meet, server: web.server };
 }
 
 const isMain = (() => {
