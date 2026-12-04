@@ -26,6 +26,7 @@ that is not authorised for a connector does not even see its tool.
 | `firecrawl/index.js` | Firecrawl: the official remote MCP server, with API key or dynamically registered OAuth; exact tools and schemas discovered on connection, scoped to the selected team. |
 | `earendil.js` | Eärendil studio: the studio's own MCP server (`earendil.studio/api/mcp`, stateless Streamable HTTP) with an agent key `earendil_…`; its tools discovered on connection and offered as `earendil_<name>`, audio and pictures saved on the agent's computer. |
 | `higgsfield.js` | Higgsfield: the official remote MCP server (`mcp.higgsfield.ai/mcp`) with the owner's account, through OAuth on Higgsfield's Clerk with a dynamically registered public client, PKCE and refresh tokens; its catalog (over 200 tools) read on connection; the main tools are offered whole as `higgsfield_<name>`, the others through `higgsfield_tool_info` and `higgsfield_call`; pictures saved on the agent's computer. The MCP server takes no API key. |
+| `monid.js` | Monid: the official remote MCP server (`mcp.monid.ai/v1`, stateless Streamable HTTP) with a workspace API key or the owner's account (OAuth on Monid's Clerk with a dynamically registered public client, PKCE and refresh tokens); its tools (`monid_discover`, `monid_inspect`, `monid_run`, `monid_get_run`, …) read on connection and offered whole; long run outputs saved on the agent's computer. |
 | `remote-mcp.js` | Shared JSON/SSE transport, sessions, recovery and image files for Lovable and Firecrawl. |
 | `lovable.js` | Lovable: the official MCP server (`mcp.lovable.dev`), reached by Cora as an MCP client with the owner's OAuth token; 31 `lovable_` actions (projects, the project agent's messages, diffs and files, knowledge, skills, database, deploy, analytics, uploads) and `lovable_mcp`. The account's workspaces are kept on the record; the owner picks a default one in the card, which tools use when the agent names none (`settle`, `dress`, `prepare` hooks). |
 | `ubercal.js` | Ubercal: the person's own ubercal (ubercal.fluxkit.dev) as an MCP server, with a dynamically registered public client and PKCE; its tools (`get_overview`, `list_events`, `find_free_time`, `list_bookings`, `list_google_calendars`, `create_event`, `sync_now`) become `ubercal_<name>`. The calendars are the ones already merged in Ubercal: no Google account is connected to Cora. |
@@ -309,3 +310,25 @@ tool whose Cora name would shadow the gateway is skipped. Disconnecting revokes 
 refresh token on Clerk's revocation endpoint, with the client's own `client_id` (Clerk
 refuses an anonymous revocation); the access token already issued stays valid until it
 expires, as Clerk issues it.
+
+## Monid
+
+`monid.js` reaches Monid's MCP server at `https://mcp.monid.ai/v1`, a tool gateway over
+thousands of paid data endpoints with one prepaid balance. The server takes both a workspace
+API key (`monid_live_…`, created at app.monid.ai → API keys) and an OAuth access token as
+`Bearer`, so the card has both modes. `checkKey` reads `tools/list` with the key (a wrong,
+revoked or expired key answers 401 and nothing reaches the vault); the account sign-in goes
+to Monid's Clerk (`clerk.app.monid.ai`) with a public client registered at
+`mcp.monid.ai/oauth/register`, PKCE S256, scopes `openid profile email offline_access
+user:org:read` and the MCP resource; the card shows the e-mail of the `id_token`. Both read
+the workspace's slug with `monid_list_workspaces` (free) for the card. Monid already names
+its tools `monid_<name>`, so they are offered whole under the same names, with the server's
+`initialize` instructions on `monid_discover`. Cora adds who pays to each description:
+`monid_run` spends the balance (inspect first, `maxCost`, ask the owner before expensive or
+repeated runs), `monid_topup` answers a payment link for the owner, destructive tools only
+on an explicit request. `monid_run` and `monid_get_run` wait up to 300 s; an answer longer
+than 36,000 characters goes whole to `/home/agent/work/monid/` and the agent gets the short
+fields plus `full_answer`. A 402 (balance) or 429 is reported once and never replayed.
+Disconnecting revokes the refresh token on Clerk with the client's own `client_id`; a key is
+only removed from Cora. The agents' guide to the workflow is the skill `skills/monid` in
+this repository, installed from the agent's Skill tab with `digitaloracles/cora@monid`.

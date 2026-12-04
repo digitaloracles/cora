@@ -438,6 +438,18 @@ and the `Firecrawl connector` integration group cover discovery, key checks, OAu
 rotation/revocation, credit/rate refusals and the panel.
 
 
+## Monid connector
+
+`src/connectors/monid.js` connects Monid's MCP server (`https://mcp.monid.ai/v1`) with a
+workspace API key or the owner's account (dynamic public-client OAuth on Monid's Clerk,
+PKCE, MCP resource). The card is rendered from `/api/connectors`, agents get Monid's own
+`monid_*` tools only when authorised, and the backend holds the credential. Descriptions
+say what spends the balance; long run outputs go to `/home/agent/work/monid/`. The agents'
+workflow guide is the Agent Skill `skills/monid/SKILL.md` (install source
+`digitaloracles/cora@monid`). Tests: `test/connector-monid.test.js` with
+`test/monid-fixtures.js` (key check, OAuth, authorisation, refusals, refresh, revocation)
+and the connector lists in `test/key-connectors.test.js`.
+
 ## Progress-judge fallbacks and Hermes images
 
 `src/model-health.js` shares auxiliary-model cooldown state across `assessProgress()`, `brain.disengagement()`, `brain.harnessRecovery()`, `librarian.think()`, and `brain.sleep()` (one `ModelHealth` instance per Cora server in `src/main.js`). Timeouts, authentication errors, and rate-limit/quota errors cool the failing model (and the provider account on subscription-wide exhaustion/auth errors), honoring future `resetsAt` / `retry-after` windows up to 7 days and clearing cooldown on success. `assessProgress()` grants each configured judge an independent 20-second deadline. `progress-review` activity events contain model/status/duration only; provider output is excluded. Failed, malformed and unsupported loop verdicts remain distinct from a confirmed loop. A pause after exhausted decisions is explicitly attributed to Cora and retains safe attempt metadata. Owner cancellation prevents fallback calls.
