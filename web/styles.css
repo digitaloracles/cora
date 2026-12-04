@@ -926,6 +926,10 @@ input[type=color] { width: 64px; height: 44px; padding: 4px; background: var(--w
 .disk-gauge.critical .disk-meter::-webkit-progress-value { background: var(--red); }
 .disk-gauge.critical .disk-meter::-moz-progress-bar { background: var(--red); }
 .disk-gauge .notice { margin: 0; }
+.disk-copies ul { list-style: none; margin: 6px 0 0; padding: 0; display: grid; gap: 4px; }
+.disk-copies li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 8px; min-width: 0; }
+.disk-copies code { overflow-wrap: anywhere; }
+.disk-copies small { color: var(--muted); }
 .quota-meter { display: block; appearance: none; width: 100%; height: 3px; margin: 4px 0; border: 0; border-radius: 2px; overflow: hidden; background: var(--panel-2); color: var(--green); }
 .quota-meter::-webkit-progress-bar { background: var(--panel-2); }
 .quota-meter::-webkit-progress-value { background: var(--green); }

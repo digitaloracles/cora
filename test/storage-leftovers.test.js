@@ -42,7 +42,7 @@ test("nightly sweep deletes only old release backups and orphaned CLI run folder
     assert.deepEqual([done.backups.entries, done.runs.entries], [2, 2]);
     for (const gone of [w.files.oldRelease, w.oldDir, w.grok, w.files.oldRun]) assert.ok(!existsSync(gone), gone);
     for (const kept of [w.files.nightly, w.files.brain, w.files.freshRelease, w.busyDir, w.files.freshRun, w.files.other, w.liveGrok, join(w.outside, "keep")]) assert.ok(existsSync(kept), kept);
-    assert.deepEqual(sweepLeftovers({ backups: w.backups, cliWork: w.cliWork, now }).backups, { entries: 0, bytes: 0, copies: 0 });
+    assert.deepEqual(sweepLeftovers({ backups: w.backups, cliWork: w.cliWork, now }).backups, { entries: 0, bytes: 0, copies: 0, databases: [] });
     assert.throws(() => sweepLeftovers({ backups: w.backups, cliWork: w.cliWork, backupDays: 0 }), /retention/);
     assert.deepEqual(sweepLeftovers({ backups: join(w.root, "none"), cliWork: join(w.root, "none"), now }).runs, { entries: 0, bytes: 0 });
   } finally { rmSync(w.root, { recursive: true, force: true }); }
@@ -114,4 +114,39 @@ test("only the newest release database copies stay, with their SQLite companions
     for (const kept of [...recent, nightly, oldestSrc]) assert.ok(existsSync(kept), kept);
     assert.throws(() => sweepLeftovers({ backups, cliWork, backupCopies: 0 }), /copies/);
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("database copies left in the data root are release copies; the live database and everything else there stay", () => {
+  const now = Date.now();
+  const home = mkdtempSync(join(tmpdir(), "cora-root-copies-"));
+  try {
+    const backups = join(home, "backups"), cliWork = join(home, "cli-work");
+    mkdirSync(backups);
+    const file = (name, days, size = 4096) => { const path = join(home, name); writeFileSync(path, "d".repeat(size)); age(path, days, now); return path; };
+    const live = ["cora.db", "cora.db-wal", "cora.db-shm", "cora.db-journal"].map(name => file(name, 30));
+    const old = [file("cora.db.bak-not51-20261117-1004", 17), file("cora.db.before-context-documents-20261026T175114Z", 39)];
+    const fresh = file("cora.db.bak-not205-20261204-0900", 0, 8192), freshWal = file("cora.db.bak-not205-20261204-0900-wal", 0);
+    const others = [file("env.bak-not58-20261117", 17), file("cora.log", 40), file("cora.db.backup-note", 40)];
+    const folder = join(home, "cora.db.bak-folder"); mkdirSync(folder); writeFileSync(join(folder, "cora.db"), "f"); age(join(folder, "cora.db"), 20, now); age(folder, 20, now);
+    const link = join(home, "cora.db.bak-link"); symlinkSync(live[0], link);
+    const release = join(backups, "fab-pre-0.10.0-20261203T140936.db"); writeFileSync(release, "r"); age(release, 1, now);
+    // Without the data root the sweep works as before.
+    assert.deepEqual(sweepLeftovers({ backups, cliWork, now, preview: true }).backups.databases, []);
+    const preview = sweepLeftovers({ backups, cliWork, home, backupDays: 3, backupCopies: 3, now, preview: true });
+    assert.deepEqual(preview.backups.databases.map(({ name }) => name).sort(), ["cora.db.bak-not51-20261117-1004", "cora.db.before-context-documents-20261026T175114Z"]);
+    assert.ok(preview.backups.databases.every(({ bytes }) => bytes >= 4096));
+    assert.equal(preview.backups.entries, 2);
+    for (const path of [...live, ...old]) assert.ok(existsSync(path), path);
+    const done = sweepLeftovers({ backups, cliWork, home, backupDays: 3, backupCopies: 3, now });
+    assert.equal(done.backups.entries, 2);
+    for (const gone of old) assert.ok(!existsSync(gone), gone);
+    for (const kept of [...live, fresh, freshWal, ...others, folder, link, release]) assert.ok(existsSync(kept), kept);
+    // Beyond the newest copies a fresh copy goes too, with its companion; the newer release copy stays.
+    age(fresh, 2, now); age(freshWal, 2, now);
+    const capped = sweepLeftovers({ backups, cliWork, home, backupDays: 3, backupCopies: 1, now });
+    assert.deepEqual([capped.backups.entries, capped.backups.copies], [2, 1]);
+    assert.deepEqual(capped.backups.databases, [{ name: "cora.db.bak-not205-20261204-0900", bytes: capped.backups.bytes }]);
+    for (const gone of [fresh, freshWal]) assert.ok(!existsSync(gone), gone);
+    for (const kept of [...live, ...others, folder, link, release]) assert.ok(existsSync(kept), kept);
+  } finally { rmSync(home, { recursive: true, force: true }); }
 });

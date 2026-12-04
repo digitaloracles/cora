@@ -4,6 +4,52 @@ import { assertAcyclic, assertDistinctTasks, dependencyState, openPlan, updateDe
 const MAX_STEPS = 24;
 const MAX_NAME = 120;
 const MAX_STEP = 300;
+// A plan step's reasoning keeps a short preview of each turn step; the turn keeps the whole of it.
+const PREVIEW = 280;
+const ARG_PREVIEW = 200;
+const TIDY_BATCH = 200;
+const TIDY_ROWS = 500;
+
+function preview(value, max) {
+  const text = String(value ?? "");
+  return text.length > max ? `${text.slice(0, max)}… [+${text.length - max} caratteri]` : text;
+}
+
+function previewArgs(args) {
+  if (!args || typeof args !== "object" || Array.isArray(args)) {
+    const json = JSON.stringify(args ?? {});
+    return json.length > ARG_PREVIEW ? { _troncato: preview(json, ARG_PREVIEW) } : args;
+  }
+  return Object.fromEntries(Object.entries(args).map(([key, value]) => {
+    if (typeof value === "string") return [key, preview(value, ARG_PREVIEW)];
+    if (value === null || typeof value !== "object") return [key, value];
+    const json = JSON.stringify(value);
+    return [key, json.length > ARG_PREVIEW ? preview(json, ARG_PREVIEW) : value];
+  }));
+}
+
+/**
+ * What a plan step's reasoning row keeps of one step of a turn: its kind, tool, timing and a
+ * short preview of its text, arguments and result. The turn holds the whole step, and the
+ * reasoning is read from it; the preview is only shown if the turn no longer has that step.
+ */
+export function compactStep({ planTask, ...step }) {
+  if (step.text !== undefined) step.text = preview(step.text, PREVIEW);
+  if (step.result !== undefined) step.result = preview(step.result, PREVIEW);
+  if (step.args !== undefined) step.args = previewArgs(step.args);
+  return step;
+}
+
+const stepKey = (step) => `${step.at}|${step.type}|${step.name || ""}`;
+const samePayload = (a, b) => a.text === b.text && a.result === b.result && JSON.stringify(a.args) === JSON.stringify(b.args);
+
+// The step of a turn at an absolute position, when it is still the one the row was written for.
+function stepAt(turn, index, saved) {
+  const step = turn?.steps[index - turn.first];
+  return step && step.at === saved.at && step.type === saved.type && (step.name || "") === (saved.name || "") ? step : null;
+}
+
+const pause = () => new Promise((resolve) => setImmediate(resolve));
 
 function planText(value, limit, field) {
   const clean = typeof value === "string" ? value.trim() : "";
@@ -70,6 +116,13 @@ export class ThreadPlans {
     if (!db.prepare("PRAGMA table_info(thread_plans)").all().some(({ name }) => name === "dependencies")) {
       db.exec("ALTER TABLE thread_plans ADD COLUMN dependencies TEXT NOT NULL DEFAULT '[]'");
     }
+    // Where the step sits in its turn: rows written before it (NULL) carry the whole step,
+    // -1 marks a whole step the turn no longer holds. Only old rows are NULL: the partial index
+    // lets the cleanup find them without reading the table, and is empty once they are done.
+    if (!db.prepare("PRAGMA table_info(thread_plan_reasoning)").all().some(({ name }) => name === "step_index")) {
+      db.exec("ALTER TABLE thread_plan_reasoning ADD COLUMN step_index INTEGER");
+    }
+    db.exec("CREATE INDEX IF NOT EXISTS thread_plan_whole_reasoning ON thread_plan_reasoning(seq) WHERE step_index IS NULL");
   }
 
   raw(channelId, id) {
@@ -239,9 +292,100 @@ export class ThreadPlans {
     return plan;
   }
 
-  record(traceId, task, step) {
-    this.db.prepare("INSERT INTO thread_plan_reasoning (plan_id, task_id, task_text, trace_id, step) VALUES (?, ?, ?, ?, ?)")
-      .run(task.planId, task.taskId, task.text, traceId, JSON.stringify(step));
+  /** A step of a turn linked to a plan step: its place in the turn and a short preview, not a second copy. */
+  record(traceId, task, step, index) {
+    this.db.prepare("INSERT INTO thread_plan_reasoning (plan_id, task_id, task_text, trace_id, step, step_index) VALUES (?, ?, ?, ?, ?, ?)")
+      .run(task.planId, task.taskId, task.text, traceId, JSON.stringify(compactStep(step)), index);
+  }
+
+  /** A step the turn lets go (it keeps its latest steps only) stays whole here: this row becomes its only copy. */
+  keep(traceId, index, { planTask, ...step }) {
+    this.db.prepare("UPDATE thread_plan_reasoning SET step = ?, step_index = -1 WHERE trace_id = ? AND step_index = ?")
+      .run(JSON.stringify(step), traceId, index);
+  }
+
+  /** The reasoning of turns that are being deleted goes with them. */
+  forgetTraces(traceIds) {
+    for (let i = 0; i < traceIds.length; i += TIDY_BATCH) {
+      this.db.prepare("DELETE FROM thread_plan_reasoning WHERE trace_id IN (SELECT value FROM json_each(?))")
+        .run(JSON.stringify(traceIds.slice(i, i + TIDY_BATCH)));
+    }
+  }
+
+  /** The steps of a turn and the position of its first kept step: from the running turn when there is one. */
+  turnSteps(traceId, live = null) {
+    const running = live?.get(traceId);
+    if (running) return { steps: running.steps, first: running.dropped || 0 };
+    const row = this.db.prepare("SELECT steps, step_count FROM traces WHERE id = ?").get(traceId);
+    if (!row) return null;
+    try {
+      const steps = JSON.parse(row.steps);
+      return { steps, first: Math.max(0, row.step_count - steps.length) };
+    } catch { return null; }
+  }
+
+  /**
+   * Database cleanup (Banco › Spazio sul disco, and every night with the automatic cleanup):
+   * reasoning rows whose turn no longer exists go, and rows written before compact rows that
+   * repeat a step their turn still holds identical become compact. A row whose step the turn
+   * does not hold (or holds twice) stays whole. A few hundred rows at a time, yielding in between.
+   */
+  async tidy({ preview: dry = false } = {}) {
+    const report = { orphans: { rows: 0, bytes: 0 }, compacted: { rows: 0, bytes: 0 }, whole: 0, preview: dry };
+    const orphans = this.db.prepare(`SELECT d.id FROM (SELECT DISTINCT trace_id AS id FROM thread_plan_reasoning) d
+      WHERE NOT EXISTS (SELECT 1 FROM traces t WHERE t.id = d.id)`).all().map(({ id }) => id);
+    for (let i = 0; i < orphans.length; i += TIDY_BATCH) {
+      const ids = JSON.stringify(orphans.slice(i, i + TIDY_BATCH));
+      const { rows, bytes } = this.db.prepare(`SELECT COUNT(*) AS rows, SUM(length(CAST(step AS BLOB))) AS bytes FROM thread_plan_reasoning
+        WHERE trace_id IN (SELECT value FROM json_each(?))`).get(ids);
+      report.orphans.rows += rows;
+      report.orphans.bytes += bytes || 0;
+      if (!dry) {
+        this.db.prepare(`DELETE FROM thread_plan_reasoning WHERE trace_id IN (SELECT value FROM json_each(?))
+          AND NOT EXISTS (SELECT 1 FROM traces t WHERE t.id = thread_plan_reasoning.trace_id)`).run(ids);
+      }
+      await pause();
+    }
+    const page = this.db.prepare(`SELECT seq, trace_id AS traceId, step FROM thread_plan_reasoning
+      WHERE step_index IS NULL AND seq > ? ORDER BY seq LIMIT ?`);
+    const update = this.db.prepare("UPDATE thread_plan_reasoning SET step = ?, step_index = ? WHERE seq = ? AND step_index IS NULL");
+    for (let after = 0, rows; (rows = page.all(after, TIDY_ROWS)).length; after = rows.at(-1).seq) {
+      const changes = [];
+      for (const [traceId, group] of Map.groupBy(rows, (row) => row.traceId)) {
+        const turn = this.turnSteps(traceId);
+        if (!turn) continue;
+        const positions = new Map();
+        turn.steps.forEach((step, position) => {
+          const key = stepKey(step);
+          positions.set(key, positions.has(key) ? -1 : position);
+        });
+        for (const row of group) {
+          const saved = JSON.parse(row.step);
+          const position = positions.get(stepKey(saved));
+          if (!(position >= 0) || !samePayload(turn.steps[position], saved)) {
+            report.whole += 1;
+            changes.push([row.step, -1, row.seq]);
+            continue;
+          }
+          const compact = JSON.stringify(compactStep(saved));
+          report.compacted.rows += 1;
+          report.compacted.bytes += Buffer.byteLength(row.step) - Buffer.byteLength(compact);
+          changes.push([compact, turn.first + position, row.seq]);
+        }
+      }
+      if (!dry && changes.length) {
+        this.db.exec("BEGIN IMMEDIATE");
+        try {
+          for (const change of changes) update.run(...change);
+          this.db.exec("COMMIT");
+        } catch (error) {
+          this.db.exec("ROLLBACK");
+          throw error;
+        }
+      }
+      await pause();
+    }
+    return report;
   }
 
   tasks(planIds) {
@@ -256,10 +400,20 @@ export class ThreadPlans {
       GROUP BY trace_id, plan_id, task_id, task_text ORDER BY MIN(seq)`).all(JSON.stringify(traceIds));
   }
 
-  reasoning(planId, taskId, before = Number.MAX_SAFE_INTEGER) {
-    return this.db.prepare(`SELECT r.seq, r.trace_id AS traceId, r.step, t.started_at AS startedAt
+  /** A plan step's reasoning, newest first: each step read whole from its turn (`live`: the running turns), else as saved here. */
+  reasoning(planId, taskId, before = Number.MAX_SAFE_INTEGER, live = null) {
+    const rows = this.db.prepare(`SELECT r.seq, r.trace_id AS traceId, r.step, r.step_index AS stepIndex, r.task_text AS text, t.started_at AS startedAt
       FROM thread_plan_reasoning r LEFT JOIN traces t ON t.id = r.trace_id
-      WHERE r.plan_id = ? AND r.task_id = ? AND r.seq < ? ORDER BY r.seq DESC LIMIT 100`)
-      .all(planId, taskId, before).map((row) => ({ ...row, step: JSON.parse(row.step) }));
+      WHERE r.plan_id = ? AND r.task_id = ? AND r.seq < ? ORDER BY r.seq DESC LIMIT 100`).all(planId, taskId, before);
+    const turns = new Map();
+    const turn = (traceId) => {
+      if (!turns.has(traceId)) turns.set(traceId, this.turnSteps(traceId, live));
+      return turns.get(traceId);
+    };
+    return rows.map(({ seq, traceId, step, stepIndex, text, startedAt }) => {
+      const saved = JSON.parse(step);
+      const whole = Number.isInteger(stepIndex) && stepIndex >= 0 && startedAt ? stepAt(turn(traceId), stepIndex, saved) : null;
+      return { seq, traceId, startedAt, step: whole || { ...saved, planTask: saved.planTask || { planId, taskId, text } } };
+    });
   }
 }

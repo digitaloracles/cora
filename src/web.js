@@ -1502,7 +1502,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
         if (!task) throw new HttpError(404, "Passo non trovato.");
         const before = url.searchParams.has("before") ? Number(url.searchParams.get("before")) : Number.MAX_SAFE_INTEGER;
         if (!Number.isSafeInteger(before) || before <= 0) throw new HttpError(400, "Cursore non valido.");
-        const events = store.plans.reasoning(plan.id, taskId, before);
+        const events = store.plans.reasoning(plan.id, taskId, before, traces?.live);
         return send(res, 200, { plan: { id: plan.id, name: plan.name, agentId: plan.agentId, agentName: plan.agentName }, task, events,
           next: events.length === 100 ? events.at(-1).seq : null });
       }

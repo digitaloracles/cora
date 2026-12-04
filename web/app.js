@@ -12757,18 +12757,18 @@ function storagePane(view = "settings") {
       settings.desktopCache && setRow("Cache ferme da", "Giorni, da 1 a 365. Le voci di ~/.cache che nessuno cambia da tanto si scaricano di nuovo quando servono. Restano i profili dei browser, con i loro accessi, e l'ultima versione di ogni browser di Playwright.", number("cacheDays", "Giorni delle cache", 1, 365)),
       settings.desktopCache && setRow("Svuota le cartelle di lavoro ferme", "Toglie da ~/work ogni cartella e file in cui non cambia niente da tanto. Restano le cartelle citate da routine e promemoria dell'agente, quelle in uso, quelle con un file .cora-keep e ogni repository con modifiche o commit non ancora su GitHub.", h("label", { class: "switch" }, workOn, h("span", { class: "rocker" }))),
       settings.desktopCache && settings.workDays !== 0 && setRow("Cartelle di lavoro ferme da", "Giorni, da 7 a 365.", number("workDays", "Giorni delle cartelle di lavoro", 7, 365)),
-      toggle("automatic", "Pulizia automatica", "Esegui le operazioni selezionate a orari programmati. Ogni notte Cora condivide anche i blocchi identici degli eseguibili Grok."),
+      toggle("automatic", "Pulizia automatica", "Esegui le operazioni selezionate a orari programmati. Ogni notte Cora condivide anche i blocchi identici degli eseguibili Grok e alleggerisce il ragionamento dei piani nel database."),
       setRow("Ora della pulizia", timezone, time),
       toggle("backups", "Ruota i backup", "Conserva le copie notturne verificate. Le copie di rilascio sono escluse."),
       setRow("Copie per tipo", "Da 1 a 90 per database e Brain. Se la verifica fallisce, Cora conserva tutto.", number("keep", "Copie per tipo", 1, 90)),
-      toggle("leftovers", "Backup di rilascio e cartelle temporanee", "Elimina ogni notte i backup fatti prima dei rilasci oltre i limiti qui sotto e le cartelle lasciate dai turni dei CLI interrotti. Le copie notturne restano."),
+      toggle("leftovers", "Backup di rilascio e cartelle temporanee", "Elimina ogni notte i backup fatti prima dei rilasci oltre i limiti qui sotto, comprese le copie del database lasciate nella cartella di Cora (cora.db.bak-*, cora.db.before-*), e le cartelle lasciate dai turni dei CLI interrotti. Le copie notturne e il database in uso restano."),
       setRow("Copie di rilascio da tenere", "Da 1 a 90. Le copie del database fatte prima dei rilasci oltre le più recenti vanno via, qualunque età abbiano.", number("releaseKeep", "Copie di rilascio da tenere", 1, 90)),
       setRow("Giorni dei backup di rilascio", "Da 1 a 90. Vale per tutto quello che resta di un rilascio, archivi del codice compresi.", number("releaseDays", "Giorni dei backup di rilascio", 1, 90)),
       toggle("monitor", "Misura lo spazio ogni ora", "Usa il minuto scelto sopra per misurare host e desktop degli agenti."),
       setRow("Giorni di storico", "Conserva una misura dello spazio per ora.", number("sampleDays", "Giorni di storico", 1, 90))));
   }
 
-  function task({ last, running, hours }, action, label) {
+  function task({ last, running, hours }, action, label, hint = "") {
     const report = last[action], r = report?.result;
     const run = preview => {
       if (action === "backups" && !preview && !window.confirm(tr("Eliminare le copie notturne oltre la conservazione scelta, dopo la verifica?"))) return;
@@ -12783,7 +12783,13 @@ function storagePane(view = "settings") {
       info.push(h("small", { class: "muted" }, raw(new Date(report.at).toLocaleString()), " · ", report.preview ? "Anteprima" : "Esecuzione"));
       if (report.error) info.push(h("p", { class: "notice warn" }, raw(report.error)));
       else if (action === "backups") info.push(tr("{count} copie verificate · {expired} oltre il limite · {size}", { count: r.validated, expired: r.expired, size: fmtBytes(r.bytes) }));
-      else if (action === "leftovers") info.push(tr("{backups} backup di rilascio · {runs} cartelle temporanee · {size}", { backups: r.backups.entries, runs: r.runs.entries, size: fmtBytes(r.backups.bytes + r.runs.bytes) }));
+      else if (action === "leftovers") {
+        info.push(tr("{backups} backup di rilascio · {runs} cartelle temporanee · {size}", { backups: r.backups.entries, runs: r.runs.entries, size: fmtBytes(r.backups.bytes + r.runs.bytes) }));
+        const copies = r.backups.databases || [];
+        if (copies.length) info.push(h("details", { class: "disk-copies" }, h("summary", {}, tr(report.preview ? "{count} copie del database da eliminare" : "{count} copie del database eliminate", { count: copies.length })),
+          h("ul", {}, copies.map(copy => h("li", {}, h("code", {}, raw(copy.name)), h("small", {}, raw(fmtBytes(copy.bytes))))))));
+      }
+      else if (action === "database") info.push(tr("{orphans} passi di turni cancellati · {compacted} passi alleggeriti · {size} liberati nel database", { orphans: r.orphans.rows, compacted: r.compacted.rows, size: fmtBytes(r.orphans.bytes + r.compacted.bytes) }));
       else if (action === "grok") info.push(r.supported ? tr("{count} copie identiche", { count: r.copies }) : tr("Deduplicazione disponibile sui volumi Btrfs con eseguibili Grok."));
       else {
         info.push(tr("{size} disponibili · {count} desktop misurati", { size: fmtBytes(r.available), count: Object.keys(r.scopes).length - 1 }));
@@ -12808,7 +12814,7 @@ function storagePane(view = "settings") {
         info.push(h("details", {}, h("summary", {}, "Dettaglio per host e desktop"), hours.length > 1 && history, breakdown));
       }
     }
-    return setRow(label, "", h("div", { class: "stack-sm" }, actions, ...info), { stack: true });
+    return setRow(label, hint, h("div", { class: "stack-sm" }, actions, ...info), { stack: true });
   }
 
   // The Banco shows what is left on the disk first; when it runs low it says so and points at the cleanup right below.
@@ -12827,7 +12833,9 @@ function storagePane(view = "settings") {
       h("small", { class: "muted" }, raw(schedule), " ", h("a", { href: "#/settings/pulizia" }, "Cambia le regole")));
     return panel({ title: "Spazio sul disco", icon: "layers", hint: "Quanto resta sulla macchina di Cora e cosa si può liberare adesso.", cls: "disk-panel" },
       gauge,
-      setRows(task(status, "leftovers", "Backup di rilascio e cartelle temporanee"), task(status, "backups", "Backup notturni"), task(status, "grok", "Eseguibili Grok"), task(status, "monitor", "Spazio disco")));
+      setRows(task(status, "leftovers", "Backup di rilascio e cartelle temporanee"), task(status, "backups", "Backup notturni"), task(status, "grok", "Eseguibili Grok"),
+        task(status, "database", "Ragionamento dei piani", "Toglie il ragionamento dei turni già cancellati e i passi salvati due volte. Lo spazio liberato resta al database, che lo riusa; le copie notturne diventano più piccole."),
+        task(status, "monitor", "Spazio disco")));
   }
 
   function draw(status) {

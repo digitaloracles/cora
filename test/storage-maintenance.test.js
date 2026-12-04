@@ -119,3 +119,37 @@ test("turn retention follows the storage policy and 0 keeps every turn", async t
   assert.equal(count(), 50);
   assert.equal(store.stmt("SELECT MIN(started_at) AS at FROM traces WHERE agent_id = ?").get(agentId).at, new Date(Date.UTC(2026, 10, 1) + 70000).toISOString());
 });
+
+test("the plan reasoning cleanup runs from the Banco and with the nightly jobs, never as a setting", async t => {
+  const f = await knowledgeWorld({ timezone: "UTC" }); t.after(f.close);
+  const { store, scheduler } = f.app;
+  const storage = scheduler.storage;
+  await storage.pending;
+  const change = body => f.request(f.admin, "/api/storage", { method: "PUT", body });
+  assert.equal((await change({ database: false })).status, 400);
+  assert.equal((await f.request(f.admin, "/api/storage")).data.settings.database, true);
+  const agent = store.createAgent({ name: "Nico", brainOwnerId: f.alice.user.id, tools: false, enabled: true });
+  const plan = store.plans.create("800000000000000093", agent.id, { name: "Old work", items: ["Step"] });
+  const orphan = () => store.db.prepare("INSERT INTO thread_plan_reasoning (plan_id, task_id, task_text, trace_id, step) VALUES (?, ?, ?, ?, ?)")
+    .run(plan.id, plan.items[0].id, "Step", "tr_deleted", JSON.stringify({ at: 1, type: "thinking", text: "x".repeat(5000) }));
+  const count = () => store.db.prepare("SELECT COUNT(*) AS n FROM thread_plan_reasoning").get().n;
+  orphan();
+  const run = (user, preview) => f.request(user, "/api/storage/run", { method: "POST", body: { action: "database", preview } });
+  assert.equal((await run(f.alice, true)).status, 403);
+  assert.equal((await run(f.admin, true)).status, 202);
+  await storage.pending;
+  let last = storage.status().last.database;
+  assert.deepEqual([last.preview, last.result.orphans.rows, count()], [true, 1, 1]);
+  assert.ok(last.result.orphans.bytes > 5000);
+  assert.equal((await run(f.admin, false)).status, 202);
+  await storage.pending;
+  assert.deepEqual([storage.status().last.database.result.orphans.rows, count()], [1, 0]);
+  orphan();
+  await change({ time: "13:10", automatic: true, backups: false, leftovers: false, monitor: false });
+  scheduler.tick(new Date("2026-11-30T13:10Z"));
+  assert.equal(storage.running.action, "grok");
+  await storage.pending;
+  last = storage.status().last.database;
+  assert.deepEqual([last.preview, last.at, last.result.orphans.rows, count()], [false, "2026-11-30T13:10:00.000Z", 1, 0]);
+  assert.equal(store.value("storageSlots").daily, "2026-11-30");
+});
