@@ -34,6 +34,7 @@ test("function.json: only the image and the command, both required; anything els
   assert.equal(imageRepository("ghcr.io/acme/api"), "ghcr.io/acme/api");
   // Who creates the function decides what it reaches: a folder, a level or every folder.
   assert.deepEqual(parseFunctionSpec(JSON.stringify({ image: "node:22-alpine", command: "x", artifacts: ["Progetti/Report/", "/archivio/*", "*", "archivio/*"] })).spec.artifacts, ["progetti/report", "archivio/*", "*"]);
+  assert.deepEqual(parseFunctionSpec(JSON.stringify({ image: "node:22-alpine", command: "x", embeds: [" e2jyuVd9GHKM4fxwi6fBXQ5F ", "e2jyuVd9GHKM4fxwi6fBXQ5F"] })).spec.embeds, ["e2jyuVd9GHKM4fxwi6fBXQ5F"]);
   assert.equal(artifactListed(["progetti/report"], "progetti/report"), true);
   assert.equal(validEnvName("API_KEY"), true);
   assert.equal(validEnvName("CORA_API"), false, "a secret cannot take the place of the door to the artifacts");
@@ -66,7 +67,11 @@ test("function.json: only the image and the command, both required; anything els
     [{ image: "169.254.169.254/latest/meta-data", command: "x" }, /does not pull from 169\.254\.169\.254$/],
     [{ image: "registry.internal.acme.test/team/app:2", command: "x" }, /does not pull from registry\.internal\.acme\.test$/],
     [{ image: "localhost:5000/app", command: "x" }, /Docker image/],
-    [{ image: "node:22-alpine", command: "x", build: "npm ci" }, /takes only image, command and artifacts.*remove build$/],
+    [{ image: "node:22-alpine", command: "x", build: "npm ci" }, /takes only image, command, artifacts and embeds.*remove build$/],
+    [{ image: "node:22-alpine", command: "x", embeds: "e2jyuVd9GHKM4fxwi6fBXQ5F" }, /embeds is a list/],
+    [{ image: "node:22-alpine", command: "x", embeds: ["short"] }, /embeds is a list/],
+    [{ image: "node:22-alpine", command: "x", embeds: [3] }, /embeds is a list/],
+    [{ image: "node:22-alpine", command: "x", embeds: Array.from({ length: 11 }, (_, i) => `token${String(i).padStart(19, "a")}`) }, /embeds is a list/],
     [{ image: "node:22-alpine", command: "x", artifacts: "progetti/report" }, /artifacts is a list/],
     [{ image: "node:22-alpine", command: "x", artifacts: ["../etc"] }, /artifacts is a list/],
     [{ image: "node:22-alpine", command: "x", artifacts: [3] }, /artifacts is a list/],
@@ -924,4 +929,184 @@ test("a request that wakes a function while Cora lists the containers leaves it 
   await functions.reap();
   assert.equal(live.paused, true, "Cora took it for frozen while Docker runs it: the next check freezes it");
   assert.deepEqual(actions, ["unpause", "pause", "pause"]);
+});
+
+test("a function reads declared Embed public chat messages read-only over $CORA_API without visitor PII (NOT-222)", async (t) => {
+  const { app, call, put, publish, agent, owner, docker } = await fixture(t);
+  // Assign Nico and a sealed agent Sarah to the same owner (the exact /sarah-live pattern).
+  app.store.updateAgent(agent.id, { brainOwnerId: owner.id });
+  const sarah = app.store.createAgent({ name: "Sarah", model: "ollama/test-model", tools: false, sealed: true, brainOwnerId: owner.id });
+  const offAgent = app.store.createAgent({ name: "Spento", model: "ollama/test-model", tools: false, brainOwnerId: owner.id });
+  const unlistedAgent = app.store.createAgent({ name: "Altro", model: "ollama/test-model", tools: false, brainOwnerId: owner.id });
+
+  const sarahCfg = (await call(`/api/agents/${sarah.id}/embed`)).data;
+  await call(`/api/agents/${sarah.id}/embed`, { method: "PUT", body: { enabled: true } });
+  const offCfg = (await call(`/api/agents/${offAgent.id}/embed`)).data;
+  const unlistedCfg = (await call(`/api/agents/${unlistedAgent.id}/embed`)).data;
+  await call(`/api/agents/${unlistedAgent.id}/embed`, { method: "PUT", body: { enabled: true } });
+  const missingToken = "MissingEmbedToken0000001";
+
+  // Seed visitor profile with PII + CRM fields and chronological messages including an internal error row.
+  const visitorHash = "a1b2c3d4e5f60718293a4b5c6d7e8f90";
+  app.store.db.prepare(
+    `INSERT INTO embed_visitors (agent_id, visitor, at, first_seen_at, name, email, phone, consent_at, consent_url, status, notes, tags, source_url, source_mode, language, user_agent)
+     VALUES (?, ?, 1000, 1000, 'Marco Rossi', 'marco.secret@example.test', '+393331234567', 1000, 'https://example.test/privacy', 'qualified', 'private CRM note', '["vip"]', 'https://example.test/sarah', 'inline', 'it', 'Chrome')`
+  ).run(sarah.id, visitorHash);
+  const insertMsg = app.store.db.prepare("INSERT INTO embed_messages (id, agent_id, visitor, at, role, content, trace_id) VALUES (?, ?, ?, ?, ?, ?, ?)");
+  insertMsg.run("em_1", sarah.id, visitorHash, 1000, "visitor", "Ciao Sarah, Skynet esiste?", "tr_secret_1");
+  insertMsg.run("em_2", sarah.id, visitorHash, 2000, "agent", "Non esiste ancora, ma ci siamo vicini.", "tr_secret_2");
+  insertMsg.run("em_err", sarah.id, visitorHash, 2500, "error", "internal upstream stack trace", "tr_secret_err");
+  insertMsg.run("em_3", sarah.id, "f0e1d2c3b4a5968778695a4b3c2d1e0f", 3000, "visitor", "Domanda anonima dal pubblico", "");
+
+  put("site/index.html", "<h1>Sarah Live</h1>");
+  put("site/server.js", SERVER);
+  put("site/function.json", JSON.stringify({
+    image: "node:22-alpine",
+    command: ["node", "server.js"],
+    embeds: [sarahCfg.token, offCfg.token, missingToken],
+  }));
+  const { folder } = await publish("sarah-live", { title: "Sarah Live", description: "Live", kind: "site" });
+  await waitFor(() => app.functions.live.has(folder.id), "function on air");
+
+  // GET /embeds lists every declared token with its access state and matches panel status().embeds.
+  const listed = await door(app, folder.id, "GET", "/embeds");
+  assert.equal(listed.status, 200, listed.body);
+  assert.deepEqual(
+    listed.json.embeds.map((item) => [item.token, item.read, item.reason, item.agentName]),
+    [
+      [sarahCfg.token, true, "", "Sarah"],
+      [offCfg.token, false, "disabled", "Spento"],
+      [missingToken, false, "missing", ""],
+    ],
+  );
+  const panelStatus = await call(`/api/artifacts/folders/${folder.id}/function`);
+  assert.equal(panelStatus.status, 200);
+  assert.deepEqual(panelStatus.data.embeds, listed.json.embeds, "panel Function status exposes declared embeds");
+
+  // GET /embed/messages returns chronological visitor+agent messages, excludes error rows and strips all PII/CRM/trace fields.
+  const feed = await door(app, folder.id, "GET", `/embed/messages?embed=${sarahCfg.token}`);
+  assert.equal(feed.status, 200, feed.body);
+  assert.equal(feed.json.embed, sarahCfg.token);
+  assert.deepEqual(feed.json.agent, { id: sarah.id, name: "Sarah" });
+  assert.deepEqual(feed.json.messages, [
+    { id: "em_1", visitor: visitorHash, name: "Marco Rossi", at: 1000, role: "visitor", content: "Ciao Sarah, Skynet esiste?" },
+    { id: "em_2", visitor: visitorHash, name: "Marco Rossi", at: 2000, role: "agent", content: "Non esiste ancora, ma ci siamo vicini." },
+    { id: "em_3", visitor: "f0e1d2c3b4a5968778695a4b3c2d1e0f", name: "", at: 3000, role: "visitor", content: "Domanda anonima dal pubblico" },
+  ]);
+  for (const leaked of ["marco.secret@example.test", "+393331234567", "private CRM note", "tr_secret", "internal upstream", "privacy", "Chrome", "vip"]) {
+    assert.ok(!feed.body.includes(leaked), `must never expose ${leaked}`);
+  }
+
+  // Filters: role, since, limit, and bad query parameters.
+  const visitorsOnly = await door(app, folder.id, "GET", `/embed/messages?embed=${sarahCfg.token}&role=visitor`);
+  assert.deepEqual(visitorsOnly.json.messages.map((m) => m.id), ["em_1", "em_3"]);
+  const afterOne = await door(app, folder.id, "GET", `/embed/messages?embed=${sarahCfg.token}&since=1000`);
+  assert.deepEqual(afterOne.json.messages.map((m) => m.id), ["em_2", "em_3"]);
+  const latestTwo = await door(app, folder.id, "GET", `/embed/messages?embed=${sarahCfg.token}&limit=2`);
+  assert.deepEqual(latestTwo.json.messages.map((m) => m.id), ["em_2", "em_3"], "limit takes the latest N in chronological order");
+  assert.equal((await door(app, folder.id, "GET", "/embed/messages")).status, 400, "omitting embed with multiple declared tokens is 400");
+  assert.equal((await door(app, folder.id, "GET", `/embed/messages?embed=${sarahCfg.token}&role=error`)).status, 400);
+  assert.equal((await door(app, folder.id, "GET", `/embed/messages?embed=${sarahCfg.token}&since=-1`)).status, 400);
+  assert.equal((await door(app, folder.id, "GET", `/embed/messages?embed=${sarahCfg.token}&limit=0`)).status, 400);
+
+  // Strictly read-only: write methods are refused with 405.
+  for (const method of ["POST", "PUT", "DELETE"]) {
+    assert.equal((await door(app, folder.id, method, "/embeds")).status, 405, `${method} /embeds`);
+    assert.equal((await door(app, folder.id, method, `/embed/messages?embed=${sarahCfg.token}`)).status, 405, `${method} /embed/messages`);
+  }
+
+  // Unlisted, disabled, missing, and rotated tokens are refused.
+  assert.equal((await door(app, folder.id, "GET", `/embed/messages?embed=${unlistedCfg.token}`)).status, 403);
+  assert.equal((await door(app, folder.id, "GET", `/embed/messages?embed=${offCfg.token}`)).status, 403);
+  assert.equal((await door(app, folder.id, "GET", `/embed/messages?embed=${missingToken}`)).status, 404);
+
+  // Rotating the embed token immediately revokes access for the old token.
+  const rotated = await call(`/api/agents/${sarah.id}/embed/token`, { method: "POST" });
+  assert.notEqual(rotated.data.token, sarahCfg.token);
+  assert.equal((await door(app, folder.id, "GET", `/embed/messages?embed=${sarahCfg.token}`)).status, 404);
+  assert.equal((await door(app, folder.id, "GET", `/embed/messages?embed=${rotated.data.token}`)).status, 403);
+
+  // With a single declared embed, omitting ?embed= defaults to it; space encryption required refuses it.
+  put("site/function.json", JSON.stringify({ image: "node:22-alpine", command: ["node", "server.js"], embeds: [rotated.data.token] }));
+  await publish("single embed");
+  await settled(app, folder.id);
+  const implicit = await door(app, folder.id, "GET", "/embed/messages?role=visitor");
+  assert.equal(implicit.status, 200, implicit.body);
+  assert.equal(implicit.json.embed, rotated.data.token);
+  assert.deepEqual(implicit.json.messages.map((m) => m.id), ["em_1", "em_3"]);
+
+  app.store.setValue("encryptedSpaceEnabled", true);
+  assert.equal((await door(app, folder.id, "GET", "/embed/messages")).status, 403);
+  assert.equal((await door(app, folder.id, "GET", "/embeds")).json.embeds[0].reason, "closed");
+  app.store.setValue("encryptedSpaceEnabled", false);
+
+  // Sealing the author agent (or switching it to an external brain) immediately revokes access to another agent's embed,
+  // while keeping access to its own embed, and an owner uploading a page does not elevate codeAuthor.
+  const ownCfg = (await call(`/api/agents/${agent.id}/embed`)).data;
+  await call(`/api/agents/${agent.id}/embed`, { method: "PUT", body: { enabled: true } });
+  put("site/function.json", JSON.stringify({ image: "node:22-alpine", command: ["node", "server.js"], embeds: [rotated.data.token, ownCfg.token] }));
+  await publish("two embeds");
+  await settled(app, folder.id);
+  assert.equal((await door(app, folder.id, "GET", `/embed/messages?embed=${rotated.data.token}`)).status, 200);
+  assert.equal((await door(app, folder.id, "GET", `/embed/messages?embed=${ownCfg.token}`)).status, 200);
+
+  app.store.updateAgent(agent.id, { sealed: true });
+  assert.equal((await door(app, folder.id, "GET", `/embed/messages?embed=${rotated.data.token}`)).status, 403, "sealed agent cannot read another agent's embed");
+  assert.equal((await door(app, folder.id, "GET", `/embed/messages?embed=${ownCfg.token}`)).status, 200, "sealed agent can still read its own embed");
+
+  // Owner uploading an HTML file does not overwrite codeAuthor of function.json.
+  const html = "<h1>Owner page</h1>";
+  const htmlBlob = await app.artifacts.receive(folder.id, owner, Readable.from([Buffer.from(html)]), Buffer.byteLength(html));
+  await app.artifacts.commitUpload(folder.id, { user: owner, files: [{ path: "index.html", sha: htmlBlob.sha }], message: "owner html" });
+  assert.equal((await door(app, folder.id, "GET", `/embed/messages?embed=${rotated.data.token}`)).status, 403, "codeAuthor stays the author of function.json");
+
+  // External-brain agent also cannot read another agent's embed.
+  app.store.updateAgent(agent.id, { sealed: false, brainSource: "external" });
+  assert.equal((await door(app, folder.id, "GET", `/embed/messages?embed=${rotated.data.token}`)).status, 403, "external-brain agent cannot read another agent's embed");
+  assert.equal((await door(app, folder.id, "GET", `/embed/messages?embed=${ownCfg.token}`)).status, 200, "external-brain agent can still read its own embed");
+});
+
+test("multi-owner isolation: a function uploaded by Owner A's agent cannot read Owner B's Embed (NOT-222)", async (t) => {
+  const docker = fakeFunctionDocker();
+  t.after(docker.close);
+  const f = await knowledgeWorld({ docker: docker.path });
+  t.after(f.close);
+  const { app, alice, bob, request } = f;
+  const luna = app.store.createAgent({ name: "Luna", model: "ollama/test-model", tools: true, brainOwnerId: alice.user.id });
+  const vega = app.store.createAgent({ name: "Vega", model: "ollama/test-model", tools: true, brainOwnerId: bob.user.id });
+  const vegaEmbed = await request(bob, `/api/agents/${vega.id}/embed`);
+  await request(bob, `/api/agents/${vega.id}/embed`, { method: "PUT", body: { enabled: true } });
+  const lunaEmbed = await request(alice, `/api/agents/${luna.id}/embed`);
+  await request(alice, `/api/agents/${luna.id}/embed`, { method: "PUT", body: { enabled: true } });
+
+  const siteDir = join(docker.shared.desktop(luna.id), "work", "site");
+  mkdirSync(siteDir, { recursive: true });
+  writeFileSync(join(siteDir, "index.html"), "<h1>Alice</h1>");
+  writeFileSync(join(siteDir, "server.js"), SERVER);
+  writeFileSync(join(siteDir, "function.json"), JSON.stringify({
+    image: "node:22-alpine",
+    command: ["node", "server.js"],
+    embeds: [lunaEmbed.data.token, vegaEmbed.data.token],
+  }));
+  const pushed = await app.artifacts.push({
+    agent: luna, folder: "progetti/alice-fn", path: "/home/agent/work/site", message: "alice fn",
+    requester: { kind: "owner", id: alice.user.id, name: "alice" },
+    create: { title: "Alice Fn", description: "test", kind: "site" },
+  });
+  await app.artifacts.review(pushed.commit.id, { decision: "approve", user: alice.user });
+  const folder = app.store.artifactFolderByPath("progetti/alice-fn");
+  await waitFor(() => app.functions.live.has(folder.id), "alice function on air");
+
+  const own = await door(app, folder.id, "GET", `/embed/messages?embed=${lunaEmbed.data.token}`);
+  assert.equal(own.status, 200, own.body);
+  const cross = await door(app, folder.id, "GET", `/embed/messages?embed=${vegaEmbed.data.token}`);
+  assert.equal(cross.status, 403, "Alice's agent cannot read Bob's agent's embed");
+  assert.match(cross.json.error, /may not read this public chat/);
+
+  // A panel member who cannot manage Bob's agent is also refused when uploading function.json.
+  const fnText = JSON.stringify({ image: "node:22-alpine", command: ["node", "server.js"], embeds: [vegaEmbed.data.token] });
+  const fnBlob = await app.artifacts.receive(folder.id, alice.user, Readable.from([Buffer.from(fnText)]), Buffer.byteLength(fnText));
+  await app.artifacts.commitUpload(folder.id, { user: alice.user, files: [{ path: "function.json", sha: fnBlob.sha }], message: "alice panel fn" });
+  const crossPanel = await door(app, folder.id, "GET", `/embed/messages?embed=${vegaEmbed.data.token}`);
+  assert.equal(crossPanel.status, 403, "Alice cannot read Bob's agent's embed from her panel function");
 });
