@@ -3006,8 +3006,14 @@ input.thread-search { height: 38px; }
   .thread-index-workspace.phone-switch .rail-item { gap: 4px; padding-inline: 4px; }
   .phone-switch .rail-mark { width: 26px; height: 26px; border-radius: 7px; }
   .phone-switch .rail-mark .ico { width: 14px; height: 14px; }
+  /* An artifact level: Cartelle, Permessi, Condivisione (and Impostazioni) in one row above the folders. */
+  .art-level-workspace.phone-switch > .email-workspace-nav { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); }
   /* The app bar already carries the way back to the list. */
   .thread-back { display: none; }
+}
+/* On a phone two per row, so every name stays whole. */
+@media (max-width: 599px) {
+  .art-level-workspace.phone-switch > .email-workspace-nav { grid-template-columns: repeat(2, minmax(0, 1fr)); grid-auto-flow: row; }
 }
 @media (max-width: 760px) {
   .thread-gauge { gap: 5px; padding: 10px 12px 9px; }

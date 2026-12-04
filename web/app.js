@@ -9732,12 +9732,15 @@ function renderArtifacts() {
     const [form, links] = Array.isArray(sharesView) ? sharesView : [null, sharesView];
     levelShares.replaceChildren(...[info.canShare && info.shareHosting ? btn("Nuovo link", { icon: "plus", cls: "primary", onclick: () => { sharing = !sharing; loadLevelShares(); } }) : null, sharing ? form : null, links].filter(Boolean));
     if (!workspace) {
-      workspace = sectionWorkspace({ title: "Artefatti", base: `#/artefatti/livello/${encodeURIComponent(level)}`, current: levelSection, entries: [
-        ["cartelle", "Cartelle", "folder", "Le cartelle di questo livello", foldersPane],
-        ["permessi", "Permessi", "shield", "Accesso dei membri del team", levelAccess],
-        ["condivisione", "Condivisione", "link", "Link per questo livello", levelShares],
-        ...(info.canManage ? [["impostazioni", "Impostazioni", "sliders", "Pubblicazione degli agenti", levelSettings]] : []),
-      ] });
+      // On a phone the level opens on its folders at once, the other entries side by side above them; the app bar goes up one level.
+      workspace = sectionWorkspace({ title: "Artefatti", base: `#/artefatti/livello/${encodeURIComponent(level)}`, current: levelSection, phoneSwitch: true,
+        onSelect: () => app.querySelector(".appbar a.icon-btn")?.setAttribute("href", artifactLevelHref(level.split("/").slice(0, -1).join("/"))), entries: [
+          ["cartelle", "Cartelle", "folder", "Le cartelle di questo livello", foldersPane],
+          ["permessi", "Permessi", "shield", "Accesso dei membri del team", levelAccess],
+          ["condivisione", "Condivisione", "link", "Link per questo livello", levelShares],
+          ...(info.canManage ? [["impostazioni", "Impostazioni", "sliders", "Pubblicazione degli agenti", levelSettings]] : []),
+        ] });
+      workspace.classList.add("art-level-workspace");
       body.replaceChildren(workspace);
     }
   }

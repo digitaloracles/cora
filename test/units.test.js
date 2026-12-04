@@ -545,6 +545,10 @@ test("Artefatti: the count of reviews waits beside its entry, proposals come fir
   assert.equal(rows[0].querySelector(".led").className, "led err");
   assert.equal(rows[1].querySelector(".led").className, "led busy");
   assert.match(panel.app.querySelector(".art-level-shares").textContent, /Ancora nessun link per questo livello|^$/);
+  const workspace = panel.app.querySelector(".art-level-workspace");
+  assert.ok(workspace.classList.contains("phone-switch"), "on a phone a level opens on its folders, with its other entries above them instead of a list first");
+  assert.deepEqual(workspace.querySelectorAll(".email-section").map((pane) => [pane.id, Boolean(pane.hidden)]),
+    [["section-pane-cartelle", false], ["section-pane-permessi", true], ["section-pane-condivisione", true]], "the folders are the pane open at once");
 });
 
 test("Segreti: names and who may use them, never a value; what agents asked to send waits for the owner on top", async () => {
