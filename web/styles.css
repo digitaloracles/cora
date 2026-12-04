@@ -3542,8 +3542,8 @@ a.skill-source:hover { color: var(--amber); }
 .crm-row .chev { width: 16px; height: 16px; color: var(--faint); }
 .crm-dossier-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .crm-saved-host { display: inline-flex; align-items: center; gap: 8px; }
-.crm-stage-picker { flex-wrap: wrap; margin-bottom: 14px; }
-.crm-stage-picker button { display: inline-flex; align-items: center; gap: 6px; }
+.crm-stage-picker { flex-wrap: wrap; align-self: flex-start; margin-bottom: 14px; }
+.crm-stage-picker button { display: inline-flex; align-items: center; justify-content: center; gap: 6px; flex: 0 1 auto; white-space: nowrap; }
 .crm-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
 .crm-field { display: flex; flex-direction: column; gap: 5px; min-width: 0; }
 .crm-field-label { display: flex; align-items: center; justify-content: space-between; gap: 6px; font: 600 12.5px/1.2 var(--body); color: var(--muted); }
@@ -3610,6 +3610,10 @@ a.skill-source:hover { color: var(--amber); }
   .crm-row-meta { grid-column: 1 / 2; flex-direction: row; align-items: center; justify-content: flex-start; gap: 10px; }
   .crm-stat { border-right: 0; border-bottom: 1px solid var(--line); flex: 1 1 45%; }
   .crm-stat:last-child { border-bottom: 0; }
+}
+@media (max-width: 600px) {
+  .crm-root > .panel > .panel-head .panel-actions { flex-basis: 100%; justify-content: flex-start; padding-left: 40px; }
+  .crm-stage-picker button { padding-inline: 10px; }
 }
 
 /* A little smaller everywhere on a computer: the panel reads at 14px. */
