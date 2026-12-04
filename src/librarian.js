@@ -2,6 +2,7 @@ import { BRAIN_SLUG as ARTIFACTS_SLUG } from "./artifacts.js";
 import { BODY_LIMIT, BRAIN_KINDS, slugify } from "./company-brain.js";
 import { parseJsonObject } from "./memory.js";
 import { SHARED, brainChain } from "./store.js";
+import { defaultModelHealth } from "./model-health.js";
 
 // The first night looks back this far; later nights start where the last one stopped.
 const BACKFILL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -31,7 +32,7 @@ const SYSTEM = "Sei il bibliotecario del brain aziendale. Rispondi solo con JSON
  * which never holds anything up. In the morning it tells the owner what changed.
  */
 export class Librarian {
-  constructor({ brain, store, llm, log = () => {}, traces = null, timezone = "Europe/Rome", channelLabel = (id) => id, notify = async () => {}, messageOwner = async () => false, reviewUrl = () => "", knowledge = null, ownerId = "" }) {
+  constructor({ brain, store, llm, log = () => {}, traces = null, timezone = "Europe/Rome", channelLabel = (id) => id, notify = async () => {}, messageOwner = async () => false, reviewUrl = () => "", knowledge = null, ownerId = "", modelHealth = defaultModelHealth }) {
     this.brain = brain;
     this.timezone = timezone;
     this.store = store;
@@ -44,6 +45,7 @@ export class Librarian {
     this.reviewUrl = reviewUrl;
     this.knowledge = knowledge;
     this.ownerId = ownerId;
+    this.modelHealth = modelHealth;
     this.workers = new Map();
     this.running = false;
     this.pending = false;
@@ -84,7 +86,7 @@ export class Librarian {
   forOwner(ownerId) {
     if (!this.knowledge?.ownerMemory) return this;
     if (!this.workers.has(ownerId)) this.workers.set(ownerId, new Librarian({ brain: this.knowledge.ownerBrain(ownerId), store: this.store, llm: this.llm, log: (entry) => this.log({ ...entry, ownerId }), traces: this.traces, timezone: this.timezone,
-      channelLabel: this.channelLabel, notify: (notice) => this.notify({ ...notice, userId: ownerId }), messageOwner: (text) => this.messageOwner(text, ownerId), reviewUrl: this.reviewUrl, knowledge: this.knowledge, ownerId }));
+      channelLabel: this.channelLabel, notify: (notice) => this.notify({ ...notice, userId: ownerId }), messageOwner: (text) => this.messageOwner(text, ownerId), reviewUrl: this.reviewUrl, knowledge: this.knowledge, ownerId, modelHealth: this.modelHealth }));
     return this.workers.get(ownerId);
   }
 
@@ -115,24 +117,34 @@ export class Librarian {
    */
   async think(prompt) {
     const chain = brainChain(this.store.settings);
+    const primary = chain[0] || null;
+    const health = this.modelHealth || defaultModelHealth;
+    const ordered = health.order(chain);
     const failures = [];
-    for (const [index, { model, subscriptionId, credentialId }] of chain.entries()) {
+    for (const [index, entry] of ordered.entries()) {
+      const { model, subscriptionId, credentialId } = entry;
       const trace = this.traces?.start({ agentId: this.ownerId ? `librarian:${this.ownerId}` : "librarian", kind: "librarian", model, system: SYSTEM, prompt });
       if (this.progress) Object.assign(this.progress, { model, traceId: trace?.id || null });
-      this.step(index ? "model" : "ask", index ? `Passa alla riserva ${model}` : `Chiede a ${model}`, { model, traceId: trace?.id || null });
+      const isBackup = Boolean(primary && entry !== primary);
+      this.step(index || isBackup ? "model" : "ask", index || isBackup ? `Passa alla riserva ${model}` : `Chiede a ${model}`, { model, traceId: trace?.id || null });
       try {
         const result = this.llm.isAgentic(model)
           ? await this.llm.runAgent({ model, subscriptionId: subscriptionId || undefined, credentialId: credentialId || "", system: SYSTEM, prompt, tools: [], execute: null, timeoutMs: 10 * 60 * 1000, onStep: (step) => trace?.add(step) })
-          : await this.llm.chat({ model, messages: [{ role: "system", content: SYSTEM }, { role: "user", content: prompt }], tools: [] });
+          : await this.llm.chat({ model, subscriptionId: subscriptionId || undefined, credentialId: credentialId || "", messages: [{ role: "system", content: SYSTEM }, { role: "user", content: prompt }], tools: [] });
         if (result.thinking) trace?.add({ type: "thinking", text: result.thinking });
         trace?.spent(result.usage);
         trace?.finish({ status: "done", output: result.text });
+        health.noteSuccess(entry);
         this.usedModel = model;
-        if (index) await this.warn("backup", `Il bibliotecario ha usato il modello di riserva ${model}: ${failures.join(" · ")}`);
+        if (index || isBackup) {
+          const reason = failures.length ? failures.join(" · ") : `${primary.model} in pausa per quota o errore precedente`;
+          await this.warn("backup", `Il bibliotecario ha usato il modello di riserva ${model}: ${reason}`);
+        }
         return { text: result.text, traceId: trace?.id || null };
       } catch (error) {
         trace?.finish({ status: "error", error: error.message });
         if (this.stopped) throw error;
+        health.noteFailure(entry, error);
         failures.push(`${model} non ha risposto (${String(error.message).replace(/\s+/g, " ").slice(0, 160)})`);
         this.step("error", `${model} non ha risposto: ${String(error.message).replace(/\s+/g, " ").slice(0, 160)}`, { model });
         this.log({ type: "error", text: `bibliotecario: ${model}: ${error.message}` });
