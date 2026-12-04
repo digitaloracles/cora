@@ -87,11 +87,13 @@ class Trace {
     if (entry.args !== undefined) entry.args = clipArgs(entry.args);
     if (this.planTask) {
       entry.planTask = this.planTask;
-      this.owner.store.plans.record(this.id, this.planTask, entry);
+      // The plan step keeps where this step sits in the turn, and reads it from here.
+      this.owner.store.plans.record(this.id, this.planTask, entry, this.steps.length + this.dropped);
     }
     this.steps.push(entry);
     if (this.steps.length > MAX_STEPS) {
-      this.steps.shift();
+      const gone = this.steps.shift();
+      if (gone.planTask) this.owner.store.plans.keep(this.id, this.dropped, gone);
       this.dropped += 1;
     }
     this.owner.emit({ type: "trace", event: "step", traceId: this.id, agentId: this.agentId, channelId: this.channelId, step: entry });

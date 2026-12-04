@@ -12,8 +12,8 @@ import { TRACES_KEPT_PER_AGENT } from "./store.js";
 const exec = promisify(execFile);
 const script = name => fileURLToPath(new URL(name, import.meta.url));
 const defaults = { automatic: true, desktopCache: true, cacheDays: 7, workDays: 14, time: "05:20", backups: true, keep: 7, leftovers: true, releaseDays: 3, releaseKeep: 3, monitor: false, sampleDays: 31, turns: TRACES_KEPT_PER_AGENT };
-const actions = ["backups", "leftovers", "grok", "monitor"];
-const daily = ["backups", "leftovers", "grok"];
+const actions = ["backups", "leftovers", "grok", "database", "monitor"];
+const daily = ["backups", "leftovers", "grok", "database"];
 
 function invalid(message, status = 400) { return Object.assign(new Error(message), { status }); }
 
@@ -44,8 +44,8 @@ export class StorageMaintenance {
 
   settings() {
     const hour = String(this.store.settings.librarianHour).padStart(2, "0");
-    // Grok deduplication is not a choice: it always runs with the nightly jobs.
-    return { ...defaults, time: `${hour}:20`, ...this.store.value("storagePolicy", {}), grok: true };
+    // Grok deduplication and the database cleanup are not choices: they always run with the nightly jobs.
+    return { ...defaults, time: `${hour}:20`, ...this.store.value("storagePolicy", {}), grok: true, database: true };
   }
   disk() {
     try {
@@ -106,7 +106,7 @@ export class StorageMaintenance {
         if (!Number.isInteger(value) || (value !== 0 && (value < 7 || value > 365))) throw invalid("Never (0) or between 7 and 365 days for idle work folders");
       } else if (typeof value !== "boolean") throw invalid("Expected a switch");
     }
-    const { grok, ...saved } = { ...this.settings(), ...patch };
+    const { grok, database, ...saved } = { ...this.settings(), ...patch };
     this.store.setValue("storagePolicy", saved);
     if (["desktopCache", "cacheDays", "workDays"].some(key => Object.hasOwn(patch, key))) this.desktopCache.writePolicy();
     return this.status();
@@ -165,8 +165,11 @@ export class StorageMaintenance {
           })]);
         } else if (action === "leftovers") {
           report.result = await jsonCommand(process.execPath, ["--disable-warning=ExperimentalWarning", script("./storage-leftovers-worker.js"), JSON.stringify({
-            backups: join(this.home, "backups"), cliWork: join(this.home, "cli-work"), backupDays: settings.releaseDays, backupCopies: settings.releaseKeep, now: now.getTime(), preview
+            backups: join(this.home, "backups"), cliWork: join(this.home, "cli-work"), home: this.home, backupDays: settings.releaseDays, backupCopies: settings.releaseKeep, now: now.getTime(), preview
           })]);
+        } else if (action === "database") {
+          // Inside Cora's own connection, a few hundred rows at a time: a second writer on the database could make Cora's writes fail.
+          report.result = await this.store.plans.tidy({ preview });
         } else if (action === "grok") {
           report.result = await jsonCommand("python3", ["-I", script("./storage-grok.py"), join(this.home, "cli-work"), preview ? "preview" : "apply", join(this.home, "storage-grok.json")]);
         } else {

@@ -73,7 +73,7 @@ const AREAS = [
   { name: "telegram", paths: [/^src\/(telegram|telegram-bots|telegram-setup)\.js$/], files: ["permissions"], cora: ["agents in Telegram", "Telegram "] },
   { name: "slack", paths: [/^src\/(slack|slack-bots|slack-apps)\.js$/], files: ["units"], cora: ["agents in Slack", "a fresh memory boundary", "the space owner connects Slack"] },
   { name: "process usage", paths: [/^src\/process-usage\.js$/], files: ["process-usage"] },
-  { name: "thread plans", paths: [/^src\/thread-plans\.js$/, /^test\/thread-plans\.test\.js$/], files: ["thread-plans"], cora: ["thread plans", "thread privacy"] },
+  { name: "thread plans", paths: [/^src\/thread-plans\.js$/, /^src\/traces\.js$/, /^test\/thread-plans\.test\.js$/], files: ["thread-plans", "storage-maintenance"], cora: ["thread plans", "thread privacy"] },
   { name: "thread sessions", paths: [/^src\/thread-sessions\.js$/, /^test\/orchestrator-reliability\.test\.js$/], files: ["thread-sessions", "orchestrator-reliability", "reminders"], cora: ["thread goal lifecycle", "harness recovery", "thread privacy"] },
   { name: "scheduler", paths: [/^src\/(scheduler|traces)\.js$/, /^test\/agent-lifecycle-sleep\.test\.js$/], files: ["agent-lifecycle-sleep", "reminders", "units"], cora: ["routine workspaces"] },
   { name: "OpenTelemetry", paths: [/^src\/(otel|otel-migrate|traces)\.js$/, /^scripts\/otel-migrate\.mjs$/, /^test\/otel(-migrate)?\.test\.js$/], files: ["otel", "otel-migrate", "panel-mcp-tools"], cora: [] },

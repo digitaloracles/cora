@@ -1188,6 +1188,7 @@ CREATE INDEX IF NOT EXISTS thread_sessions_channel ON thread_sessions(channel_id
       this.stmt("DELETE FROM memories WHERE owner = ?").run(id);
       this.stmt("DELETE FROM diary WHERE agent_id = ?").run(id);
       this.stmt("DELETE FROM core_history WHERE agent_id = ?").run(id);
+      this.plans.forgetTraces(this.stmt("SELECT id FROM traces WHERE agent_id = ?").all(id).map((row) => row.id));
       this.stmt("DELETE FROM traces WHERE agent_id = ?").run(id);
       this.stmt("DELETE FROM trace_systems WHERE hash NOT IN (SELECT system_hash FROM traces WHERE system_hash IS NOT NULL)").run();
     });
@@ -1660,7 +1661,13 @@ CREATE INDEX IF NOT EXISTS thread_sessions_channel ON thread_sessions(channel_id
   pruneTraces(agentId) {
     const kept = this.tracesKept();
     if (kept === 0) return;
-    this.stmt("DELETE FROM traces WHERE agent_id = ? AND id NOT IN (SELECT id FROM traces WHERE agent_id = ? ORDER BY started_at DESC LIMIT ?)").run(agentId, agentId, kept);
+    const gone = this.stmt("SELECT id FROM traces WHERE agent_id = ? ORDER BY started_at DESC LIMIT -1 OFFSET ?").all(agentId, kept).map(({ id }) => id);
+    if (!gone.length) return;
+    // A deleted turn takes the plan-step reasoning that pointed at it.
+    this.plans.forgetTraces(gone);
+    for (let i = 0; i < gone.length; i += 500) {
+      this.stmt("DELETE FROM traces WHERE id IN (SELECT value FROM json_each(?))").run(JSON.stringify(gone.slice(i, i + 500)));
+    }
     this.stmt("DELETE FROM trace_systems WHERE hash NOT IN (SELECT system_hash FROM traces WHERE system_hash IS NOT NULL)").run();
   }
 
