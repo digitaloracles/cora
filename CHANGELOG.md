@@ -2,6 +2,14 @@
 
 Release entries are copied into GitHub Releases. See the [public changelog](https://usecora.space/docs/changelog).
 
+## 0.12.0
+
+All changes since 0.11.0: [v0.11.0...v0.12.0](https://github.com/digitaloracles/cora/compare/v0.11.0...v0.12.0).
+
+### New
+
+- **Monid connector.** Connect a Monid workspace in **Settings → Connectors**, by signing in to Monid or with a workspace API key: Cora checks it on Monid's MCP server before anything reaches the vault, and the card shows the workspace. Agents the owner authorizes get Monid's `monid_*` tools to discover, inspect and run thousands of paid data endpoints (search and scraping, enrichment, maps and reviews, finance and more) on the workspace's prepaid balance, without ever seeing the key. The tools that spend the balance say so, `monid_topup` only gives the owner a payment link, and disconnecting revokes the sign-in on Monid. The **Monid** skill, installed from the agent's **Skill** tab as `digitaloracles/cora@monid`, gives agents the workflow and the cost rules. See [Monid](https://usecora.space/docs/connector-monid).
+
 ## 0.11.0
 
 All changes since 0.10.0: [v0.10.0...v0.11.0](https://github.com/digitaloracles/cora/compare/v0.10.0...v0.11.0).
