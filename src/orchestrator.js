@@ -4,7 +4,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ThreadState } from "./thread-state.js";
 import { OpenChoices } from "./open-choices.js";
-import { ThreadSessions, killPid, noteChildPid, pidAlive, recoverHarness, sessionFailure } from "./thread-sessions.js";
+import { ThreadSessions, killPid, noteChildPid, noteSessionTrace, pidAlive, recoverHarness, sessionFailure } from "./thread-sessions.js";
 import { ProcessUsage } from "./process-usage.js";
 import { escapeSlack, isDirectChannel } from "./slack.js";
 import { TRANSPORT_LABELS, discordLink, isSlackChannel, slackLink, isTelegramChannel, slackChannel, slackIds, telegramBotAgent, telegramChannel, telegramChatId, transportOf } from "./channels.js";
@@ -265,7 +265,14 @@ export class Orchestrator {
       this.store.setValue("threadBackfill", 1);
       if (added) this.log?.({ type: "info", text: `storico thread: ${added} turni passati recuperati` });
     }
-    this.engagements = this.store.value("conversationEngagements", {});
+    this.engagements = {};
+    const savedEngagements = this.store.value("conversationEngagements", {});
+    let prunedEngagements = false;
+    for (const [channelId, focus] of Object.entries(savedEngagements && typeof savedEngagements === "object" ? savedEngagements : {})) {
+      if (focus?.ids?.length) this.engagements[channelId] = focus;
+      else prunedEngagements = true;
+    }
+    if (prunedEngagements) this.store.setValue("conversationEngagements", this.engagements);
     this.reminding = new Set();
     // The names people go by, by server (or "slack"): who wrote or was tagged since the start, on top of the archive.
     this.knownPeople = new Map();
@@ -274,6 +281,12 @@ export class Orchestrator {
     // When an agent called by name could not hear: one offer per agent and channel every half hour.
     this.offered = new Map();
     this.instanceUrl = "";
+  }
+
+  saveEngagement(channelId, focus) {
+    if (focus?.ids?.length) this.engagements[channelId] = focus;
+    else delete this.engagements[channelId];
+    this.store.setValue("conversationEngagements", this.engagements);
   }
 
   state(channelId) {
@@ -844,8 +857,7 @@ export class Orchestrator {
     const turn = (named.length ? named : partners).filter((id) => ids.includes(id));
     if (kept.length && !ids.length) state.focus = { ...state.focus, ids: kept, turn: kept };
     else state.focus = ids.length ? { ids: [...ids, ...kept], turn, at: now, remindedAt: 0, owner: item.kind === "owner" || Boolean(state.focus?.owner) } : null;
-    this.engagements[state.id] = state.focus;
-    this.store.setValue("conversationEngagements", this.engagements);
+    this.saveEngagement(state.id, state.focus);
     item.addressed = recipients.filter((id) => available.some((agent) => agent.id === id));
     // Called by name where they do not listen, or while switched off: they cannot answer, so Cora says why.
     item.deaf = direct || isAppThread(state.id) ? [] : this.store.agents().filter((agent) => !available.some((candidate) => candidate.id === agent.id) && calls(agent)).map((agent) => agent.id);
@@ -1394,8 +1406,7 @@ export class Orchestrator {
     const focus = state.focus;
     if (!focus?.ids?.includes(agentId)) return;
     focus.at = at;
-    this.engagements[state.id] = focus;
-    this.store.setValue("conversationEngagements", this.engagements);
+    this.saveEngagement(state.id, focus);
   }
 
   async runRound(state) {
@@ -1472,8 +1483,7 @@ export class Orchestrator {
       state.working.add(agent.id);
       if (last.kind === "agent" && state.focus?.ids.includes(last.agentId) && !state.focus.ids.includes(agent.id)) {
         state.focus = { ...state.focus, ids: [...state.focus.ids, agent.id] };
-        this.engagements[state.id] = state.focus;
-        this.store.setValue("conversationEngagements", this.engagements);
+        this.saveEngagement(state.id, state.focus);
       }
       try {
         return await work(agent, isForced);
@@ -1538,8 +1548,13 @@ export class Orchestrator {
         if (result.stopped) this.cancelColleagueReturns(state.id, agent.id);
       } catch (error) {
         this.log({ type: "error", agentId: agent.id, channelId: state.id, text: error.message });
-        if (isForced) result = { text: error.userMessage || `(non riesco a rispondere: ${error.message.slice(0, 180)})` };
-        else return;
+        if (error.answeredMessageIds?.length) this.acknowledge(state, agent.id, error.answeredMessageIds);
+        const handled = [...new Set([queued?.id, ...(error.handledMessageIds || [])].filter(Boolean))];
+        if (isForced) result = { text: error.userMessage || `(non riesco a rispondere: ${error.message.slice(0, 180)})`, traceId: error.traceId, handledMessageIds: handled };
+        else {
+          if (error.handledMessageIds?.length) this.acknowledge(state, agent.id, error.handledMessageIds);
+          return;
+        }
       } finally {
         working.stop();
         if (computer) this.threadWork.delete(state.id, agent.id);
@@ -1556,10 +1571,11 @@ export class Orchestrator {
         if (posted > 0) await sleep(700 + Math.random() * 1500);
         try {
           await this.postAs(agent, state, result.text, undefined, result.traceId, { ...this.replyDelivery(result.replyTo || queued), delegationAuthorized, returnToAgentId: !result.stopped && !result.asked ? this.colleagueRequester(queued, state) : "" });
-          this.acknowledge(state, agent.id, result.handledMessageIds || []);
           posted += 1;
         } catch (error) {
           this.log({ type: "error", agentId: agent.id, channelId: state.id, text: `post: ${error.message}` });
+        } finally {
+          this.acknowledge(state, agent.id, result.handledMessageIds || []);
         }
       });
       await queue;
@@ -1982,8 +1998,7 @@ export class Orchestrator {
       item.addressed = [...new Set([...(item.addressed || []), agent.id])];
       item.handledBy = (item.handledBy || []).filter((id) => id !== agent.id);
       state.focus = { ids: [...new Set([...(state.focus?.ids || []), agent.id])], turn: [...new Set([...(state.focus?.turn || state.focus?.ids || []), agent.id])], at: Date.now(), remindedAt: 0, owner: true };
-      this.engagements[state.id] = state.focus;
-      this.store.setValue("conversationEngagements", this.engagements);
+      this.saveEngagement(state.id, state.focus);
       state.humanQueue.set(item.id, item);
       state.ownerOrigin = item.kind === "owner";
       state.generation += 1;
@@ -2124,7 +2139,8 @@ export class Orchestrator {
       else this.returnSpokenResult(state, agent, replyTo, result, Date.parse(trace.startedAt));
       this.acknowledge(state, agent.id, result.handledMessageIds || []);
     } catch (error) {
-      if (error.userMessage) await this.postAs(agent, state, error.userMessage, undefined, undefined, this.replyDelivery(replyTo)).catch(() => {});
+      if (error.handledMessageIds?.length) this.acknowledge(state, agent.id, error.handledMessageIds);
+      if (error.userMessage) await this.postAs(agent, state, error.userMessage, undefined, error.traceId, this.replyDelivery(replyTo)).catch(() => {});
       throw error;
     } finally {
       working.stop();
@@ -2203,8 +2219,7 @@ export class Orchestrator {
     const focus = state.focus || this.engagements[state.id];
     const ids = (focus?.ids || []).filter((id) => id !== agentId);
     state.focus = ids.length ? { ...focus, ids, turn: (focus.turn || []).filter((id) => id !== agentId) } : null;
-    this.engagements[state.id] = state.focus;
-    this.store.setValue("conversationEngagements", this.engagements);
+    this.saveEngagement(state.id, state.focus);
     this.acknowledge(state, agentId, [...state.humanQueue.keys()]);
   }
 
@@ -3066,12 +3081,13 @@ export class Orchestrator {
       this.log({ type: "warning", agentId: agent.id, channelId, text: `recupero harness: nuova istanza autorizzata: ${decision.reason}` });
       return true;
     };
-    const once = () => recoverHarness.run(replace, () => noteChildPid.run((pid) => this.sessions.notePid(holder.session.id, pid), fn));
     const remember = (value) => {
-      if (!value?.traceId) return;
-      const brief = this.store.traceBrief(value.traceId);
-      this.store.noteThreadSessionTrace(holder.session.id, value.traceId, brief?.tokensIn || 0, brief?.tokensOut || 0);
+      const traceId = typeof value === "string" ? value : value?.traceId;
+      if (!traceId || !holder.session?.id) return;
+      const brief = this.store.traceBrief(traceId);
+      this.store.noteThreadSessionTrace(holder.session.id, traceId, brief?.tokensIn || 0, brief?.tokensOut || 0);
     };
+    const once = () => recoverHarness.run(replace, () => noteSessionTrace.run(remember, () => noteChildPid.run((pid) => this.sessions.notePid(holder.session.id, pid), fn)));
     try {
       try {
         const value = await once();
