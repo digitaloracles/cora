@@ -8,6 +8,7 @@ export function identityCli() {
   const control = join(root, "control.json");
   const calls = join(root, "calls.jsonl");
   const appServerCalls = join(root, "app-server.jsonl");
+  const usageCalls = join(root, "usage.jsonl");
   writeFileSync(control, JSON.stringify({ complete: false }));
   const source = `#!${process.execPath}
 const fs = require("node:fs");
@@ -23,9 +24,12 @@ const state = () => JSON.parse(fs.readFileSync(${JSON.stringify(control)}, "utf8
 const saved = () => { try { return JSON.parse(fs.readFileSync(marker, "utf8")); } catch { return null; } };
 const save = () => { const account = { email: state().email || path.basename(directory) + "@example.test", planType: "pro", type: "chatgpt" }; fs.writeFileSync(marker, JSON.stringify(account)); return account; };
 const line = (value) => process.stdout.write(JSON.stringify(value) + "\\n");
-if (provider === "gemini" && argv.includes("/usage")) {
+if (provider === "gemini" && (argv.includes("/usage") || argv[0] === "usage")) {
+  fs.appendFileSync(${JSON.stringify(usageCalls)}, JSON.stringify({ directory, argv, fileTokens: process.env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE || "", remote: process.env.SSH_CONNECTION || "" }) + "\\n");
   const account = saved();
   if (account && state().geminiUsage) { line(state().geminiUsage); process.exit(0); }
+  // Antigravity 1.5.22's \`agy usage\` without a sign-in says so on stderr only.
+  if (!account && argv[0] === "usage") { process.stderr.write("Error: Please sign in to view account usage. Launch the CLI without arguments to sign in.\\n"); process.exit(1); }
   line({ status: account ? "SUCCESS" : "ERROR", response: account ? "Account: " + account.email : "", error: account ? "" : "authentication required" });
   process.exit(account ? 0 : 1);
 } else if (provider === "gemini" && argv[0] === "models") {
@@ -117,5 +121,6 @@ if (provider === "gemini" && argv.includes("/usage")) {
     set: (value) => writeFileSync(control, JSON.stringify(value)),
     calls: () => { try { return readFileSync(calls, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line)); } catch { return []; } },
     appServerCalls: () => { try { return readFileSync(appServerCalls, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line)); } catch { return []; } },
+    usageCalls: () => { try { return readFileSync(usageCalls, "utf8").trim().split("\n").filter(Boolean).map((line) => JSON.parse(line)); } catch { return []; } },
   };
 }
