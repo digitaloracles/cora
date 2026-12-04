@@ -2,6 +2,18 @@
 
 Release entries are copied into GitHub Releases. See the [public changelog](https://usecora.space/docs/changelog).
 
+## 0.12.1
+
+All changes since 0.12.0: [v0.12.0...v0.12.1](https://github.com/digitaloracles/cora/compare/v0.12.0...v0.12.1).
+
+### Fixed
+
+- **Antigravity sign-in in a space on your Mac.** In a space run by the macOS app, adding a Gemini / Antigravity account, in **Settings** or from an agent's **Brain** tab, opened a new Google sign-in page in the browser about every 18 seconds, and the sign-in could not be saved, so the account never connected. Cora now checks the sign-in and reads the quotas with `agy usage`, which answers at once when nobody is signed in instead of starting a sign-in of its own. On macOS agy now keeps the account's sign-in in a file in the account's folder, because the Keychain cannot be reached from there. On Linux nothing changes: sign-ins stay in the system keyring. Antigravity CLI older than 1.5.22, which has no `agy usage`, is checked as before. See [Gemini through Antigravity](https://usecora.space/docs/subscriptions#gemini-through-antigravity).
+
+### Upgrade notes
+
+- Spaces created by the macOS app run the server bundled in the app, so they get this fix with the app's next release, 0.3.8. See [A space on this Mac](https://usecora.space/docs/macos-app#a-space-on-this-mac).
+
 ## 0.12.0
 
 All changes since 0.11.0: [v0.11.0...v0.12.0](https://github.com/digitaloracles/cora/compare/v0.11.0...v0.12.0).
