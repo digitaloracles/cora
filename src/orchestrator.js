@@ -4,7 +4,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { ThreadState } from "./thread-state.js";
 import { OpenChoices } from "./open-choices.js";
-import { ThreadSessions, killPid, noteChildPid, pidAlive, recoverHarness, sessionFailure } from "./thread-sessions.js";
+import { ThreadSessions, killPid, noteChildPid, noteSessionTrace, pidAlive, recoverHarness, sessionFailure } from "./thread-sessions.js";
 import { ProcessUsage } from "./process-usage.js";
 import { escapeSlack, isDirectChannel } from "./slack.js";
 import { TRANSPORT_LABELS, discordLink, isSlackChannel, slackLink, isTelegramChannel, slackChannel, slackIds, telegramBotAgent, telegramChannel, telegramChatId, transportOf } from "./channels.js";
@@ -265,8 +265,16 @@ export class Orchestrator {
       this.store.setValue("threadBackfill", 1);
       if (added) this.log?.({ type: "info", text: `storico thread: ${added} turni passati recuperati` });
     }
-    this.engagements = this.store.value("conversationEngagements", {});
+    this.engagements = {};
+    const savedEngagements = this.store.value("conversationEngagements", {});
+    let prunedEngagements = false;
+    for (const [channelId, focus] of Object.entries(savedEngagements && typeof savedEngagements === "object" ? savedEngagements : {})) {
+      if (focus?.ids?.length) this.engagements[channelId] = focus;
+      else prunedEngagements = true;
+    }
+    if (prunedEngagements) this.store.setValue("conversationEngagements", this.engagements);
     this.reminding = new Set();
+    store.plans.onReady = (plan, source, requestId) => this.queueReadyPlan(plan, source, requestId);
     // The names people go by, by server (or "slack"): who wrote or was tagged since the start, on top of the archive.
     this.knownPeople = new Map();
     // A task can take hours: after this long the channel is free again for the others while the agent keeps working.
@@ -274,6 +282,12 @@ export class Orchestrator {
     // When an agent called by name could not hear: one offer per agent and channel every half hour.
     this.offered = new Map();
     this.instanceUrl = "";
+  }
+
+  saveEngagement(channelId, focus) {
+    if (focus?.ids?.length) this.engagements[channelId] = focus;
+    else delete this.engagements[channelId];
+    this.store.setValue("conversationEngagements", this.engagements);
   }
 
   state(channelId) {
@@ -844,8 +858,7 @@ export class Orchestrator {
     const turn = (named.length ? named : partners).filter((id) => ids.includes(id));
     if (kept.length && !ids.length) state.focus = { ...state.focus, ids: kept, turn: kept };
     else state.focus = ids.length ? { ids: [...ids, ...kept], turn, at: now, remindedAt: 0, owner: item.kind === "owner" || Boolean(state.focus?.owner) } : null;
-    this.engagements[state.id] = state.focus;
-    this.store.setValue("conversationEngagements", this.engagements);
+    this.saveEngagement(state.id, state.focus);
     item.addressed = recipients.filter((id) => available.some((agent) => agent.id === id));
     // Called by name where they do not listen, or while switched off: they cannot answer, so Cora says why.
     item.deaf = direct || isAppThread(state.id) ? [] : this.store.agents().filter((agent) => !available.some((candidate) => candidate.id === agent.id) && calls(agent)).map((agent) => agent.id);
@@ -915,6 +928,8 @@ export class Orchestrator {
       if (!focus?.ids?.length || now - focus.at < hours * 3600000 || this.reminding.has(channelId)) continue;
       const state = this.states.get(channelId);
       if (state?.running || state?.pending || focus.ids.some((id) => state?.working?.has(id) || this.threadWork.has(channelId, id))) continue;
+      const reason = withPromptLanguage(this.store.settings.language, () => L`Piano archiviato dopo lo sgancio per inattività.`);
+      this.store.plans.archiveIdle(channelId, focus.ids, reason, now);
       delete this.engagements[channelId];
       if (state) state.focus = null;
       released.push(channelId);
@@ -1394,8 +1409,7 @@ export class Orchestrator {
     const focus = state.focus;
     if (!focus?.ids?.includes(agentId)) return;
     focus.at = at;
-    this.engagements[state.id] = focus;
-    this.store.setValue("conversationEngagements", this.engagements);
+    this.saveEngagement(state.id, focus);
   }
 
   async runRound(state) {
@@ -1441,6 +1455,10 @@ export class Orchestrator {
     // A message that calls nobody is for nobody, except in a room or a DM of one agent.
     const direct = Boolean(roomAgentId(state.id) || this.dmAgentId(state.id));
     for (const [id, item] of state.humanQueue) {
+      if (item.planReady && !this.readyPlanCurrent(state, item, item.addressed[0])) {
+        state.humanQueue.delete(id);
+        continue;
+      }
       for (const recipient of item.addressed || []) {
         if (!eligible.some((agent) => agent.id === recipient)) this.acknowledge(state, recipient, [id]);
       }
@@ -1450,7 +1468,8 @@ export class Orchestrator {
     const agents = eligible.filter((agent) => !state.working.has(agent.id));
     if (!agents.length) return;
     const pending = [...state.humanQueue.values()];
-    const queued = pending.find((item) => agents.some((agent) => (!item.addressed?.length || item.addressed.includes(agent.id)) && !item.handledBy?.includes(agent.id)));
+    const available = (item) => agents.some((agent) => (!item.addressed?.length || item.addressed.includes(agent.id)) && !item.handledBy?.includes(agent.id));
+    const queued = pending.find((item) => !item.planReady && available(item)) || pending.find(available);
     if (pending.length && !queued) return;
     const last = queued || state.history[state.history.length - 1];
     if (!last || last.passive) return;
@@ -1472,8 +1491,7 @@ export class Orchestrator {
       state.working.add(agent.id);
       if (last.kind === "agent" && state.focus?.ids.includes(last.agentId) && !state.focus.ids.includes(agent.id)) {
         state.focus = { ...state.focus, ids: [...state.focus.ids, agent.id] };
-        this.engagements[state.id] = state.focus;
-        this.store.setValue("conversationEngagements", this.engagements);
+        this.saveEngagement(state.id, state.focus);
       }
       try {
         return await work(agent, isForced);
@@ -1485,7 +1503,6 @@ export class Orchestrator {
       // An agent already working here receives steering, while a colleague gets its own worker.
       // Someone the owner authorized gets the computer the owner would: no "can I?" in between.
       const authorized = this.authorized(queued, agent, state);
-      const mayUseComputer = queued ? queued.kind === "owner" || authorized || queued.delegated : state.ownerOrigin;
       if (this.threadWork.has(state.id, agent.id) || this.sessions.blocking(agent.id, state.id)) return;
       if (!["owner", "human"].includes(last.kind)) {
         const cancellation = () => this.store.value("cancelledColleagueReturns", {})[state.id]?.[agent.id] || 0;
@@ -1505,12 +1522,18 @@ export class Orchestrator {
           return;
         }
       } else this.brain.clearProgressPause(agent.id, state.id);
+      if (queued?.planReady && !this.readyPlanCurrent(state, queued, agent.id)) {
+        this.acknowledge(state, agent.id, [queued.id]);
+        return;
+      }
+      const planOrigin = queued?.planReady ? this.readyPlanOrigin(state, queued, agent) : null;
+      const mayUseComputer = queued?.planReady ? Boolean(planOrigin) : queued ? queued.kind === "owner" || authorized || queued.delegated : state.ownerOrigin;
       // The invocation authority must outlive the in-memory queue and reply steering.
       const origin = mayUseComputer ? queued || snapshot.findLast((item) => item.kind === "owner") : null;
-      const requestOrigin = this.requestOrigin(origin);
+      const requestOrigin = planOrigin || this.requestOrigin(origin);
       const computer = Boolean(agent.tools && mayUseComputer && !this.threadWork.has(state.id, agent.id));
-      this.acknowledge(state, agent.id, [...state.humanQueue.values()].filter((item) => item.id === queued?.id || snapshot.includes(item)).map((item) => item.id));
-      const delegationAuthorized = queued ? queued.kind === "owner" || Boolean(queued.delegated) : state.ownerOrigin;
+      this.acknowledge(state, agent.id, [...state.humanQueue.values()].filter((item) => item.id === queued?.id || (!queued?.planReady && snapshot.includes(item))).map((item) => item.id));
+      const delegationAuthorized = queued?.planReady ? planOrigin?.kind === "owner" : queued ? queued.kind === "owner" || Boolean(queued.delegated) : state.ownerOrigin;
       const started = Date.now();
       if (computer) this.threadWork.set(state.id, agent.id);
       const say = (text, target = state.id, { voice = false, endConversation = false, replyTo = queued, traceId } = {}) =>
@@ -1538,8 +1561,13 @@ export class Orchestrator {
         if (result.stopped) this.cancelColleagueReturns(state.id, agent.id);
       } catch (error) {
         this.log({ type: "error", agentId: agent.id, channelId: state.id, text: error.message });
-        if (isForced) result = { text: error.userMessage || `(non riesco a rispondere: ${error.message.slice(0, 180)})` };
-        else return;
+        if (error.answeredMessageIds?.length) this.acknowledge(state, agent.id, error.answeredMessageIds);
+        const handled = [...new Set([queued?.id, ...(error.handledMessageIds || [])].filter(Boolean))];
+        if (isForced) result = { text: error.userMessage || `(non riesco a rispondere: ${error.message.slice(0, 180)})`, traceId: error.traceId, handledMessageIds: handled };
+        else {
+          if (error.handledMessageIds?.length) this.acknowledge(state, agent.id, error.handledMessageIds);
+          return;
+        }
       } finally {
         working.stop();
         if (computer) this.threadWork.delete(state.id, agent.id);
@@ -1556,10 +1584,11 @@ export class Orchestrator {
         if (posted > 0) await sleep(700 + Math.random() * 1500);
         try {
           await this.postAs(agent, state, result.text, undefined, result.traceId, { ...this.replyDelivery(result.replyTo || queued), delegationAuthorized, returnToAgentId: !result.stopped && !result.asked ? this.colleagueRequester(queued, state) : "" });
-          this.acknowledge(state, agent.id, result.handledMessageIds || []);
           posted += 1;
         } catch (error) {
           this.log({ type: "error", agentId: agent.id, channelId: state.id, text: `post: ${error.message}` });
+        } finally {
+          this.acknowledge(state, agent.id, result.handledMessageIds || []);
         }
       });
       await queue;
@@ -1982,8 +2011,7 @@ export class Orchestrator {
       item.addressed = [...new Set([...(item.addressed || []), agent.id])];
       item.handledBy = (item.handledBy || []).filter((id) => id !== agent.id);
       state.focus = { ids: [...new Set([...(state.focus?.ids || []), agent.id])], turn: [...new Set([...(state.focus?.turn || state.focus?.ids || []), agent.id])], at: Date.now(), remindedAt: 0, owner: true };
-      this.engagements[state.id] = state.focus;
-      this.store.setValue("conversationEngagements", this.engagements);
+      this.saveEngagement(state.id, state.focus);
       state.humanQueue.set(item.id, item);
       state.ownerOrigin = item.kind === "owner";
       state.generation += 1;
@@ -2124,7 +2152,8 @@ export class Orchestrator {
       else this.returnSpokenResult(state, agent, replyTo, result, Date.parse(trace.startedAt));
       this.acknowledge(state, agent.id, result.handledMessageIds || []);
     } catch (error) {
-      if (error.userMessage) await this.postAs(agent, state, error.userMessage, undefined, undefined, this.replyDelivery(replyTo)).catch(() => {});
+      if (error.handledMessageIds?.length) this.acknowledge(state, agent.id, error.handledMessageIds);
+      if (error.userMessage) await this.postAs(agent, state, error.userMessage, undefined, error.traceId, this.replyDelivery(replyTo)).catch(() => {});
       throw error;
     } finally {
       working.stop();
@@ -2143,7 +2172,8 @@ export class Orchestrator {
       && item.addressed?.includes(agentId) && !item.handledBy?.includes(agentId) && state.humanQueue.has(item.id);
     const seen = new Set(seenItems.filter((item) => !colleagueReport(item)).map((item) => item.id));
     return () => {
-      const fresh = state.history.filter((item) => !seen.has(item.id) && (item.kind === "owner" || item.kind === "human" || colleagueReport(item)));
+      const signals = [...state.humanQueue.values()].filter((item) => item.planReady && item.addressed.includes(agentId) && this.readyPlanCurrent(state, item, agentId));
+      const fresh = [...state.history, ...signals].filter((item) => !seen.has(item.id) && (item.kind === "owner" || item.kind === "human" || colleagueReport(item)));
       for (const item of fresh) seen.add(item.id);
       return fresh.filter((item) => !refused(item));
     };
@@ -2203,8 +2233,7 @@ export class Orchestrator {
     const focus = state.focus || this.engagements[state.id];
     const ids = (focus?.ids || []).filter((id) => id !== agentId);
     state.focus = ids.length ? { ...focus, ids, turn: (focus.turn || []).filter((id) => id !== agentId) } : null;
-    this.engagements[state.id] = state.focus;
-    this.store.setValue("conversationEngagements", this.engagements);
+    this.saveEngagement(state.id, state.focus);
     this.acknowledge(state, agentId, [...state.humanQueue.keys()]);
   }
 
@@ -2656,6 +2685,40 @@ export class Orchestrator {
     return cancelledAt && Number(item.at) <= cancelledAt ? "" : item.agentId || "";
   }
 
+  queueReadyPlan(plan, source, requestId) {
+    const state = this.state(plan.channelId);
+    if (!state.focus?.ids.includes(plan.agentId)) return;
+    const agent = this.store.agent(plan.agentId);
+    if (!agent?.enabled) return;
+    const id = `plan-ready:${plan.id}:${plan.revision}:${source.id}:${source.revision}`;
+    const content = withPromptLanguage(this.brain.agentLanguage(agent), () => L`I prerequisiti del passo ${plan.next} sono completati. Riprendi il piano se la richiesta attuale lo autorizza.`);
+    const item = { id, kind: "agent", authorName: "Cora", agentId: source.agentId, content, at: Date.now(),
+      addressed: [plan.agentId], handoffResult: true, planReady: { id: plan.id, revision: plan.revision, requestId } };
+    state.humanQueue.set(id, item);
+    this.schedule(state, 300);
+  }
+
+  readyPlanCurrent(state, item, agentId) {
+    const plan = this.store.plans.open(state.id, agentId);
+    const stoppedAt = this.store.value("cancelledColleagueReturns", {})[state.id]?.[agentId] || 0;
+    const agent = this.store.agent(agentId);
+    return agent?.enabled && state.focus?.ids.includes(agentId) && plan?.id === item.planReady.id && plan.revision === item.planReady.revision
+      && plan.next && Date.parse(plan.updatedAt) > stoppedAt && this.store.plans.canShare(agentId, item.agentId)
+      && (!this.brain.knowledge || this.brain.knowledge.acceptsMessage(agent, item, state.id));
+  }
+
+  readyPlanOrigin(state, item, agent) {
+    const id = item.planReady.requestId;
+    if (!id) return null;
+    const request = state.history.find((entry) => entry.id === id) || this.store.archivedMessage(state.id, id);
+    const person = this.requestPerson(request, state.id);
+    if (!person?.messageId || person.channelId !== state.id) return null;
+    if (isWebRoom(state.id) && this.store.panelUser(person.id)?.blocked !== false) return null;
+    const origin = { kind: person.kind, authorId: person.id, id: person.messageId };
+    if (this.brain.knowledge && !this.brain.knowledge.acceptsMessage(agent, origin, state.id)) return null;
+    return this.recoveredRequestAuthorized(origin, agent, state) ? origin : null;
+  }
+
   queueColleagues(state, item, authorized = false) {
     if (!state.focus?.ids.includes(item.agentId)) return;
     const called = this.agentsFor(state.id).filter((agent) => agent.id !== item.agentId
@@ -2852,7 +2915,7 @@ export class Orchestrator {
   requestPerson(item, channelId, hops = 0) {
     if (!item || hops > 5) return null;
     const person = item.kind === "owner" || item.kind === "human" || (!item.kind && !item.agentId);
-    if (person) return item.authorId ? { id: String(item.authorId), name: String(item.authorName || ""), kind: item.kind || "human" } : null;
+    if (person) return item.authorId ? { id: String(item.authorId), name: String(item.authorName || ""), kind: item.kind || "human", messageId: item.id, channelId } : null;
     if (item.kind !== "agent" || !item.traceId) return null;
     const trace = this.brain?.traces?.get?.(item.traceId) || this.store.trace(item.traceId);
     const origin = trace?.requestOrigin;
@@ -3066,12 +3129,13 @@ export class Orchestrator {
       this.log({ type: "warning", agentId: agent.id, channelId, text: `recupero harness: nuova istanza autorizzata: ${decision.reason}` });
       return true;
     };
-    const once = () => recoverHarness.run(replace, () => noteChildPid.run((pid) => this.sessions.notePid(holder.session.id, pid), fn));
     const remember = (value) => {
-      if (!value?.traceId) return;
-      const brief = this.store.traceBrief(value.traceId);
-      this.store.noteThreadSessionTrace(holder.session.id, value.traceId, brief?.tokensIn || 0, brief?.tokensOut || 0);
+      const traceId = typeof value === "string" ? value : value?.traceId;
+      if (!traceId || !holder.session?.id) return;
+      const brief = this.store.traceBrief(traceId);
+      this.store.noteThreadSessionTrace(holder.session.id, traceId, brief?.tokensIn || 0, brief?.tokensOut || 0);
     };
+    const once = () => recoverHarness.run(replace, () => noteSessionTrace.run(remember, () => noteChildPid.run((pid) => this.sessions.notePid(holder.session.id, pid), fn)));
     try {
       try {
         const value = await once();

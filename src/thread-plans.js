@@ -36,6 +36,7 @@ export class ThreadPlans {
   constructor(db) {
     this.db = db;
     this.onChange = null;
+    this.onReady = null;
     this.canShare = () => true;
     db.exec(`
       CREATE TABLE IF NOT EXISTS thread_plans (
@@ -67,8 +68,12 @@ export class ThreadPlans {
       CREATE INDEX IF NOT EXISTS thread_plan_task_reasoning ON thread_plan_reasoning(plan_id, task_id, seq);
       CREATE INDEX IF NOT EXISTS thread_plan_trace_reasoning ON thread_plan_reasoning(trace_id, plan_id, task_id);
     `);
-    if (!db.prepare("PRAGMA table_info(thread_plans)").all().some(({ name }) => name === "dependencies")) {
+    const columns = db.prepare("PRAGMA table_info(thread_plans)").all().map(({ name }) => name);
+    if (!columns.includes("dependencies")) {
       db.exec("ALTER TABLE thread_plans ADD COLUMN dependencies TEXT NOT NULL DEFAULT '[]'");
+    }
+    if (!columns.includes("wake_request_id")) {
+      db.exec("ALTER TABLE thread_plans ADD COLUMN wake_request_id TEXT");
     }
   }
 
@@ -162,11 +167,11 @@ export class ThreadPlans {
     }
   }
 
-  create(channelId, agentId, input) {
-    return this.write(() => this.#create(channelId, agentId, input));
+  create(channelId, agentId, input, requestId = null) {
+    return this.write(() => this.#create(channelId, agentId, input, requestId));
   }
 
-  #create(channelId, agentId, { name, items, dependencies }) {
+  #create(channelId, agentId, { name, items, dependencies }, requestId) {
     const duplicate = () => Object.assign(new Error("this agent already has an open plan in this thread"), { status: 409 });
     if (this.open(channelId, agentId)) throw duplicate();
     const plan = {
@@ -174,16 +179,43 @@ export class ThreadPlans {
       items: checklist(items).map((text) => ({ id: randomUUID(), text })),
     };
     this.validate(plan, { dependencies, itemsChanged: true });
-    const row = this.db.prepare(`INSERT INTO thread_plans (id, channel_id, agent_id, name, items, dependencies, status, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, 'active', ?) ON CONFLICT DO NOTHING RETURNING *`)
-      .get(plan.id, channelId, agentId, plan.name, JSON.stringify(plan.items), JSON.stringify(plan.dependencies || []), new Date().toISOString());
+    const row = this.db.prepare(`INSERT INTO thread_plans (id, channel_id, agent_id, name, items, dependencies, status, updated_at, wake_request_id)
+      VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?) ON CONFLICT DO NOTHING RETURNING *`)
+      .get(plan.id, channelId, agentId, plan.name, JSON.stringify(plan.items), JSON.stringify(plan.dependencies || []), new Date().toISOString(), requestId);
     if (!row) throw duplicate();
     return this.withDependencies(planRow(row));
   }
 
-  change(channelId, agentId, operation, args) {
+  change(channelId, agentId, operation, args, requestId = null) {
     const apply = () => this.#change(channelId, agentId, operation, args);
-    return operation === "resume" ? apply() : this.write(apply);
+    if (operation === "resume") return apply();
+    let waiting = [];
+    const result = this.write(() => {
+      if (operation === "advance" && this.onReady) {
+        const rows = this.db.prepare(`SELECT * FROM thread_plans WHERE channel_id = ? AND status = 'active'
+          AND EXISTS (SELECT 1 FROM json_each(dependencies) WHERE json_extract(value, '$.planId') = ?)`).all(channelId, args.id);
+        waiting = rows.filter((row) => this.withDependencies(planRow(row)).waitingOn?.some((edge) => edge.planId === args.id));
+      }
+      const plan = apply();
+      if (operation === "update" && args.dependencies !== undefined) {
+        this.db.prepare("UPDATE thread_plans SET wake_request_id = ? WHERE id = ?").run(requestId, plan.id);
+      }
+      return plan;
+    });
+    for (const row of waiting) {
+      const ready = this.open(channelId, row.agent_id);
+      if (ready?.id === row.id && ready.revision === row.revision && ready.next) this.onReady(ready, result, row.wake_request_id);
+    }
+    return result;
+  }
+
+  archiveIdle(channelId, agentIds, reason, now) {
+    const rows = this.db.prepare(`UPDATE thread_plans SET status = 'closed',
+      blocked_reason = CASE WHEN blocked_reason = '' THEN ? ELSE ? || char(10) || blocked_reason END,
+      revision = revision + 1, updated_at = ? WHERE channel_id = ? AND status IN ('active', 'blocked')
+      AND agent_id IN (SELECT value FROM json_each(?)) RETURNING *`)
+      .all(reason, reason, new Date(now).toISOString(), channelId, JSON.stringify(agentIds));
+    for (const row of rows) this.changed(planRow(row));
   }
 
   #change(channelId, agentId, operation, args) {
