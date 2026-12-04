@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { connectorForTool } from "./connectors/index.js";
-import { geminiSettings } from "./gemini-profile.js";
+import { geminiCoraCall, geminiHooks, geminiMediaRead, geminiSettings } from "./gemini-profile.js";
 import { mistralCheckKey, mistralKey } from "./mistral-auth.js";
 import { removeTree } from "./remove-tree.js";
 import { codexCredentialStore } from "./harnesses.js";
@@ -147,7 +147,10 @@ export async function runGemini({ bin, model, system, prompt, mcp, toolNames, wo
   const geminiDir = join(directory, ".gemini");
   for (const dir of [agents, join(geminiDir, "config"), join(geminiDir, "antigravity-cli")]) mkdirSync(dir, { recursive: true, mode: 0o700 });
   const tools = mcp && toolNames.length ? toolNames : [];
-  writeFileSync(join(agents, "cora.md"), `---\nname: cora\ndescription: Cora agent with Cora MCP tools only\nmainAgent: true\nsubagent: false\ntools: []\ncommandExecutionPolicy: off\n---\n${system}\n`, { mode: 0o600 });
+  // An image from a Cora tool reaches the model only as a file there, opened with read_file.
+  const brain = tools.length ? join(geminiDir, "antigravity-cli", "brain") : "";
+  writeFileSync(join(agents, "cora.md"), `---\nname: cora\ndescription: Cora agent with Cora MCP tools only\nmainAgent: true\nsubagent: false\ntools: [${brain ? "read_file" : ""}]\ncommandExecutionPolicy: off\n---\n${system}\n`, { mode: 0o600 });
+  if (brain) writeFileSync(join(directory, ".agents", "hooks.json"), JSON.stringify(geminiHooks(brain)), { mode: 0o600 });
   writeFileSync(join(geminiDir, "config", "mcp_config.json"), JSON.stringify({ mcpServers: tools.length ? {
     cora: { command: process.execPath, args: [MCP_SCRIPT], env: { CORA_BRIDGE_URL: mcp.url, CORA_BRIDGE_TOKEN: mcp.token, CORA_TOOLS_BUDGET: String(GEMINI_TOOLS_BUDGET),
       CORA_TOOLS_CORE: tools.filter((name) => !connectorForTool(name)).join(",") }, enabledTools: tools,
@@ -158,6 +161,7 @@ export async function runGemini({ bin, model, system, prompt, mcp, toolNames, wo
   const text = `<istruzioni_di_sistema>\n${system}\n</istruzioni_di_sistema>\n\n${prompt}`;
   const texts = textSteps(onStep);
   const pending = new Map();
+  const approved = new Set();
   let nextId = 0;
   let fragment = "";
   let thought = "";
@@ -197,6 +201,11 @@ export async function runGemini({ bin, model, system, prompt, mcp, toolNames, wo
     const message = JSON.parse(line);
     if (message.method === "session/update") {
       const update = message.params?.update || {};
+      // A read Cora did not allow means Antigravity skipped the hook: the run stops there.
+      if (update.status === "completed" && (update.kind === "read" || update.name === "read_file") && !approved.has(update.toolCallId)) {
+        fail(io, new Error("Antigravity ha letto un file senza chiedere a Cora"));
+        return;
+      }
       const chunk = String(update.content?.text || "");
       if (update.sessionUpdate === "agent_thought_chunk") thought += chunk;
       else if (update.sessionUpdate === "agent_message_chunk") {
@@ -211,7 +220,8 @@ export async function runGemini({ bin, model, system, prompt, mcp, toolNames, wo
     }
     if (message.method === "session/request_permission") {
       const call = message.params?.toolCall || {};
-      const ours = /^mcp_cora_/.test(String(call.name || call.title || "")) || /^mcp_cora_/.test(String(call.rawInput?.name || ""));
+      const ours = geminiCoraCall(call) || geminiMediaRead(call, brain);
+      if (ours) approved.add(call.toolCallId);
       const options = message.params?.options || [];
       const option = options.find((item) => String(item.kind).startsWith(ours ? "allow_once" : "reject")) || options.find((item) => String(item.kind).startsWith(ours ? "allow" : "reject"));
       io.write({ jsonrpc: "2.0", id: message.id, result: { outcome: option ? { outcome: "selected", optionId: option.optionId } : { outcome: "cancelled" } } });

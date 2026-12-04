@@ -4073,7 +4073,17 @@ describe("agents in Discord", () => {
     cookie = login.headers.get("set-cookie").split(";")[0];
     const created = await call("/api/agents", { method: "POST", body: { name: "Gema", model: "gemini/gemini-4-argon-high", subscriptionId: subscriptionIds.gemini, effort: "high", chattiness: 0, tools: false } });
     assert.equal(created.status, 201);
-    cli.set({ tool: "remember", args: { fact: "La consegna delle sedie è venerdì" }, reply: "Segnato.", thinking: "Devo salvare la consegna delle sedie." });
+    const reads = [
+      { path: "<brain>/conversation/steps/media_0.png" },
+      { path: "<gemini>/config/mcp_config.json" },
+      { path: "<brain>/../../config/mcp_config.json" },
+      { path: "<brain>/conversation/steps/../steps/media_0.png" },
+      { path: "/etc/hostname" },
+      { path: "<gemini>/config/mcp_config.json", hook: false },
+      { path: "<brain>/../../config/mcp_config.json", hook: false },
+      { path: "<gemini>/config/mcp_config.json", input: { name: "mcp_cora_remember" }, hook: false },
+    ];
+    cli.set({ tool: "remember", args: { fact: "La consegna delle sedie è venerdì" }, reply: "Segnato.", thinking: "Devo salvare la consegna delle sedie.", geminiReads: reads });
     discord.say({ content: "@Gema, ricordati che la consegna delle sedie è venerdì" });
     const post = await waitFor(() => discord.state.webhookPosts.find((item) => item.username === "Gema"), { what: "Gemini's answer" });
     assert.match(post.content, /^Segnato\. \[saved \[mem_/);
@@ -4086,6 +4096,11 @@ describe("agents in Discord", () => {
     assert.equal(run.env.HOME, join(home, "subscriptions", subscriptionIds.gemini));
     assert.match(run.scope, /^cora-[a-f0-9]{32}$/);
     assert.deepEqual(run.geminiSettings.permissions.deny, ["command(*)", "read_file(*)", "write_file(*)", "read_url(*)", "execute_url(*)"]);
+    assert.equal(run.geminiSettings.agentMode, "", "Default mode: Auto would read outside the workspace without asking");
+    assert.equal(run.geminiAgentTools, "read_file", "Antigravity keeps an image a tool returns in a file: the agent opens it with read_file");
+    assert.equal(run.geminiHooks["cora-reads"].PreToolUse[0].matcher, "read_file", "every read goes through Cora's hook, even where Antigravity would not ask");
+    assert.deepEqual(run.geminiReads, ["allow", "refused", "refused", "refused", "refused", "deny", "deny", "deny"], "the hook refuses with the reason what Cora would refuse, and Cora allows the image in the run's brain folder and nothing else: not the run's MCP configuration, no .., no other file, not with a Cora tool's name in the arguments");
+    assert.match(run.geminiRefusal, /^Cora refused this read: read_file opens only an image/);
     assert.equal(run.geminiSettings.useG1Credits, false);
     assert.equal(run.geminiSettings.modelProvider, "");
     assert.deepEqual(Object.keys(run.geminiMcp.mcpServers), ["cora"]);
@@ -4107,6 +4122,11 @@ describe("agents in Discord", () => {
     const options = { model: created.data.model, subscriptionId: subscriptionIds.gemini, system: "Test", prompt: "Test", tools: [], execute: async () => "ok", timeoutMs: 5000 };
     cli.set({ reply: "Partial", error: "provider refused" });
     await assert.rejects(app.llm.runAgent(options), /provider refused/);
+    const bare = cli.calls().findLast((item) => item.flavor === "gemini");
+    assert.equal(bare.geminiAgentTools, "", "without Cora's tools no image arrives, and read_file stays off");
+    assert.equal(bare.geminiHooks, null);
+    cli.set({ reply: "Partial", geminiSilentRead: true });
+    await assert.rejects(app.llm.runAgent(options), /senza chiedere a Cora/, "a read that skipped Cora stops the run");
     cli.set({ reply: "Partial", missingFinal: true });
     await assert.rejects(app.llm.runAgent(options), /non ha completato/);
     cli.set({ reply: "Partial", exitCode: 7 });

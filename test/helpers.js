@@ -756,6 +756,7 @@ const control = JSON.parse(fs.readFileSync(${JSON.stringify(control)}, "utf8"));
 if (control.runs) Object.assign(control, { tool: null, args: null }, control.runs[Math.min(countCalls(${JSON.stringify(log)}, flavor) - (control.from || 0), control.runs.length - 1)]);
 let stdin = "";
 let acp = null;
+let acpAsk = null;
 const handle = async () => {
   let server = null;
   let hermesConfig = null;
@@ -764,6 +765,8 @@ const handle = async () => {
   let dshPatch = null;
   let geminiSettings = null;
   let geminiMcp = null;
+  let geminiAgentTools = null;
+  let geminiHooks = null;
   if (flavor === "claude") {
     const index = argv.indexOf("--mcp-config");
     if (index >= 0) server = JSON.parse(fs.readFileSync(argv[index + 1], "utf8")).mcpServers.cora;
@@ -810,6 +813,9 @@ const handle = async () => {
     const dir = argv[argv.indexOf("--gemini-dir") + 1];
     geminiSettings = JSON.parse(fs.readFileSync(path.join(dir, "antigravity-cli", "settings.json"), "utf8"));
     geminiMcp = JSON.parse(fs.readFileSync(path.join(dir, "config", "mcp_config.json"), "utf8"));
+    geminiAgentTools = fs.readFileSync(path.join(dir, "..", ".agents", "agents", "cora.md"), "utf8").match(/^tools: \\[(.*)\\]$/m)[1];
+    const hooks = path.join(dir, "..", ".agents", "hooks.json");
+    geminiHooks = fs.existsSync(hooks) ? JSON.parse(fs.readFileSync(hooks, "utf8")) : null;
     server = geminiMcp.mcpServers.cora;
   } else if (flavor === "muse") {
     // Muse takes the server for this run in -c and fills \${...} in its env from its own environment.
@@ -838,7 +844,7 @@ const handle = async () => {
   const env = Object.fromEntries(["HOME", "GROK_HOME", "GROK_AUTH_PATH", "GROK_CLAUDE_MCPS_ENABLED", "GROK_CLAUDE_HOOKS_ENABLED", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "TBH_CREDENTIAL_BACKEND", "MISE_DATA_DIR"].map((key) => [key, process.env[key] || ""]));
   if (flavor === "dsh") Object.assign(env, { DSH_HOME: process.env.DSH_HOME || "", DSH_TELEMETRY_MODE: process.env.DSH_TELEMETRY_MODE || "", DEEPSEEK_API_KEY: process.env.DEEPSEEK_API_KEY ? "set" : "", CORA_DSH_KEY: process.env.CORA_DSH_KEY ? "set" : "" });
   const providerKeyLast4 = flavor === "dsh" ? String(process.env.DEEPSEEK_API_KEY || process.env.CORA_DSH_KEY || "").slice(-4) : "";
-  const record = { flavor, argv, stdin, env, cwd: process.cwd(), geminiSettings, geminiMcp, acp: acp && { model: acp.model, thoughtLevel: acp.thoughtLevel }, scope: process.env.ANTIGRAVITY_CREDENTIAL_SCOPE, tools: null, output: null, hermesConfig, grokConfig, dshPatch, hermesHome: process.env.HERMES_HOME || "", endpointKey: process.env.CORA_ENDPOINT_KEY ? "set" : "", endpointKeyLast4: String(process.env.CORA_ENDPOINT_KEY || "").slice(-4), providerKeyLast4, secretEnv: Object.keys(process.env).filter((key) => /^COR[AO]_(BOT|KNOWLEDGE|GH_KEY)_/.test(key) || key === "GEMINI_API_KEY" || key === "GOOGLE_API_KEY" || key === "BRAIN_DATABASE_URL" || key === "DISCORD_BOT_TOKEN" || key === "ORCAROUTER_API_KEY" || key === "OLLAMA_API_KEY") };
+  const record = { flavor, argv, stdin, env, cwd: process.cwd(), geminiSettings, geminiMcp, geminiAgentTools, geminiHooks, acp: acp && { model: acp.model, thoughtLevel: acp.thoughtLevel }, scope: process.env.ANTIGRAVITY_CREDENTIAL_SCOPE, tools: null, output: null, hermesConfig, grokConfig, dshPatch, hermesHome: process.env.HERMES_HOME || "", endpointKey: process.env.CORA_ENDPOINT_KEY ? "set" : "", endpointKeyLast4: String(process.env.CORA_ENDPOINT_KEY || "").slice(-4), providerKeyLast4, secretEnv: Object.keys(process.env).filter((key) => /^COR[AO]_(BOT|KNOWLEDGE|GH_KEY)_/.test(key) || key === "GEMINI_API_KEY" || key === "GOOGLE_API_KEY" || key === "BRAIN_DATABASE_URL" || key === "DISCORD_BOT_TOKEN" || key === "ORCAROUTER_API_KEY" || key === "OLLAMA_API_KEY") };
   if (control.hang) {
     fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ ...record, pid: process.pid }) + "\\n");
     setInterval(() => {}, 1000);
@@ -873,6 +879,33 @@ const handle = async () => {
     const output = await bridge("/tools/call", { name: control.tool, arguments: control.args || {} });
     record.output = output.text;
     record.content = [{ type: "text", text: output.text }, ...(output.image ? [{ type: "image", data: output.image, mimeType: output.mimeType }] : [])];
+  }
+  if (flavor === "gemini" && control.geminiReads) {
+    // Antigravity keeps a tool's image in the run's brain folder. Before each read_file it runs the
+    // workspace's PreToolUse hooks: a deny fails the read with its reason, force_ask asks the client.
+    const gemini = argv[argv.indexOf("--gemini-dir") + 1];
+    const brain = path.join(gemini, "antigravity-cli", "brain");
+    fs.mkdirSync(path.join(brain, "conversation", "steps"), { recursive: true });
+    fs.writeFileSync(path.join(brain, "conversation", "steps", "media_0.png"), "png");
+    const hooksFile = path.join(gemini, "..", ".agents", "hooks.json");
+    const readHooks = fs.existsSync(hooksFile) ? Object.values(JSON.parse(fs.readFileSync(hooksFile, "utf8"))).flatMap((group) => group.PreToolUse || []).filter((group) => group.matcher === "read_file").flatMap((group) => group.hooks) : [];
+    record.geminiReads = [];
+    for (const [index, item] of control.geminiReads.entries()) {
+      const file = item.path.replace("<brain>", brain).replace("<gemini>", gemini);
+      const args = { Path: file, ...(item.input || {}) };
+      const toolCall = { toolCallId: "read_" + index, name: "read_file", kind: "read", status: "pending", rawInput: args, locations: [{ path: file }] };
+      const hookInput = JSON.stringify({ hookEventName: "PreToolUse", toolCall: { id: toolCall.toolCallId, name: "read_file", args } });
+      const refusal = item.hook === false ? null : readHooks.map((hook) => JSON.parse(require("node:child_process").execFileSync("sh", ["-c", hook.command], { input: hookInput, encoding: "utf8" }))).find((answer) => answer.decision === "deny");
+      if (refusal) {
+        record.geminiReads.push("refused");
+        record.geminiRefusal = refusal.reason;
+        process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "fixture-gemini", update: { ...toolCall, sessionUpdate: "tool_call_update", status: "failed" } } }) + "\\n");
+        continue;
+      }
+      const chosen = (await acpAsk(toolCall))?.outcome?.optionId || "none";
+      record.geminiReads.push(chosen);
+      if (chosen === "allow") process.stdout.write(JSON.stringify({ jsonrpc: "2.0", method: "session/update", params: { sessionId: "fixture-gemini", update: { ...toolCall, sessionUpdate: "tool_call_update", status: "completed" } } }) + "\\n");
+    }
   }
   fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify(record) + "\\n");
   if (control.exitBeforeReply) process.exit(control.exitBeforeReply);
@@ -956,6 +989,8 @@ const handle = async () => {
       update({ sessionUpdate: "tool_call", toolCallId: "call_1", name: "mcp_cora_" + control.tool, status: "in_progress" });
       update({ sessionUpdate: "tool_call_update", toolCallId: "call_1", name: "mcp_cora_" + control.tool, status: "completed" });
     }
+    // A read the hook should have sent to Cora first.
+    if (control.geminiSilentRead) update({ sessionUpdate: "tool_call_update", toolCallId: "silent", name: "read_file", kind: "read", status: "completed" });
     // Antigravity reports a failed turn, a spent quota included, as a warning line in the answer.
     if (control.error) say("\\n\u26a0 " + control.error + "\\n");
     else { say(answer.slice(0, 4)); say(answer.slice(4)); }
@@ -984,8 +1019,15 @@ if (flavor === "gemini" && argv[0] === "acp") {
   // Antigravity's ACP server: answer the handshake, then run the turn when the prompt arrives.
   const reply = (id, result) => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, result }) + "\\n");
   acp = {};
+  const asked = new Map();
+  acpAsk = (toolCall) => new Promise((resolve) => {
+    const id = "permission-" + (asked.size + 1) + "-" + toolCall.toolCallId;
+    asked.set(id, resolve);
+    process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id, method: "session/request_permission", params: { sessionId: "fixture-gemini", toolCall, options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }, { optionId: "deny", name: "Deny", kind: "reject_once" }] } }) + "\\n");
+  });
   require("node:readline").createInterface({ input: process.stdin }).on("line", (text) => {
     const message = JSON.parse(text);
+    if (!message.method && asked.has(message.id)) { asked.get(message.id)(message.result); asked.delete(message.id); return; }
     if (message.method === "initialize") reply(message.id, { protocolVersion: 1, agentCapabilities: {} });
     else if (message.method === "session/new") reply(message.id, { sessionId: "fixture-gemini" });
     else if (message.method === "session/set_model") { acp.model = message.params.modelId; reply(message.id, {}); }
