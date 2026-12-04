@@ -1,5 +1,5 @@
 import { keyHint } from "./key-hint.js";
-import { EmbedChats, EMBED_LIMITS, frameAncestors } from "./embed.js";
+import { EmbedChats, EMBED_LIMITS, embedFontHref, frameAncestors } from "./embed.js";
 import { panelAssets } from "./panel-assets.js";
 import { VERSION } from "./version.js";
 import { encryptedSpaceFor, encryptedFolder, encryptedOnly, encryptionRequired } from "./encrypted-space.js";
@@ -482,6 +482,17 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
     if (!part) {
       if (!["GET", "HEAD"].includes(req.method)) throw new HttpError(405, "method not allowed");
       const page = assets.resolve("/embed");
+      let body = page.body;
+      if (found) {
+        const fontHref = embedFontHref(found.config.theme);
+        let html = page.body.toString("utf8");
+        if (fontHref) {
+          html = html.replace(/<link id="em-fonts"[^>]*>/, `<link id="em-fonts" rel="stylesheet" href="${fontHref}">`);
+        } else {
+          html = html.replace(/<link id="em-fonts-preconnect"[^>]*>\n?/, "").replace(/<link id="em-fonts"[^>]*>\n?/, "");
+        }
+        body = Buffer.from(html);
+      }
       res.writeHead(found ? 200 : 404, {
         "Content-Type": page.type,
         "Cache-Control": "no-store",
@@ -489,7 +500,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
         "Referrer-Policy": "no-referrer",
         "Content-Security-Policy": `default-src 'none'; script-src 'self'; style-src 'self' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors ${found ? frameAncestors(found.config.domains) : "'none'"}`,
       });
-      return res.end(req.method === "HEAD" ? undefined : page.body);
+      return res.end(req.method === "HEAD" ? undefined : body);
     }
     if (part === "widget.js") {
       if (!["GET", "HEAD"].includes(req.method)) throw new HttpError(405, "method not allowed");

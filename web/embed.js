@@ -79,8 +79,71 @@ async function api(path, options = {}) {
   return data;
 }
 
-/** The owner's colours: the four they pick, and the shades the chat draws from them. */
+/** The owner's colours and fonts: the four colours, optional custom fonts, and the shades the chat draws from them. */
 const HEX = /^#[0-9a-f]{6}$/i;
+const FONT_NAME = /^[A-Za-z0-9]+(?: [A-Za-z0-9]+)*$/;
+const SYSTEM_FONTS = {
+  "system-ui": 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+  "sans-serif": "sans-serif",
+  serif: "Georgia, Cambria, serif",
+  monospace: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
+};
+const GOOGLE_FONTS = new Map([
+  ["inter", { name: "Inter", weights: "400;500;600;700", fallback: "sans-serif" }],
+  ["dm sans", { name: "DM Sans", weights: "400;500;600;700", fallback: "sans-serif" }],
+  ["plus jakarta sans", { name: "Plus Jakarta Sans", weights: "400;500;600;700", fallback: "sans-serif" }],
+  ["space grotesk", { name: "Space Grotesk", weights: "400;500;600;700", fallback: "sans-serif" }],
+  ["chakra petch", { name: "Chakra Petch", weights: "400;500;600;700", fallback: "sans-serif" }],
+  ["ibm plex mono", { name: "IBM Plex Mono", weights: "400;500;600;700", fallback: "monospace" }],
+  ["jetbrains mono", { name: "JetBrains Mono", weights: "400;500;600;700", fallback: "monospace" }],
+  ["space mono", { name: "Space Mono", weights: "400;700", fallback: "monospace" }],
+  ["newsreader", { name: "Newsreader", weights: "400;500;600;700", fallback: "serif" }],
+  ["playfair display", { name: "Playfair Display", weights: "400;500;600;700", fallback: "serif" }],
+  ["syne", { name: "Syne", weights: "500;600;700", fallback: "sans-serif" }],
+  ["bricolage grotesque", { name: "Bricolage Grotesque", weights: "400;500;600;700", fallback: "sans-serif" }],
+  ["silkscreen", { name: "Silkscreen", weights: "400;700", fallback: "monospace" }],
+  ["press start 2p", { name: "Press Start 2P", weights: "", fallback: "monospace" }],
+  ["unbounded", { name: "Unbounded", weights: "500;600", fallback: '"Helvetica Neue", Arial, sans-serif' }],
+  ["schibsted grotesk", { name: "Schibsted Grotesk", weights: "400;500;600", fallback: '"Helvetica Neue", Arial, sans-serif' }],
+]);
+const DEFAULT_FONTS = {
+  displayFont: GOOGLE_FONTS.get("unbounded"),
+  bodyFont: GOOGLE_FONTS.get("schibsted grotesk"),
+};
+function cleanFont(value) {
+  if (typeof value !== "string") return "";
+  const text = value.replace(/\s+/g, " ").trim();
+  if (!text) return "";
+  const lower = text.toLowerCase();
+  if (Object.hasOwn(SYSTEM_FONTS, lower)) return lower;
+  const known = GOOGLE_FONTS.get(lower);
+  if (known) return known.name;
+  return text.length >= 2 && text.length <= 50 && FONT_NAME.test(text) && /[A-Za-z]/.test(text) ? text : "";
+}
+function fontStack(value, role) {
+  const font = cleanFont(value);
+  if (!font) {
+    const def = role === "display" ? DEFAULT_FONTS.displayFont : DEFAULT_FONTS.bodyFont;
+    return `"${def.name}", ${def.fallback}`;
+  }
+  if (Object.hasOwn(SYSTEM_FONTS, font)) return SYSTEM_FONTS[font];
+  const known = GOOGLE_FONTS.get(font.toLowerCase());
+  return `"${font}", ${known ? known.fallback : "sans-serif"}`;
+}
+function fontHref(theme = {}) {
+  const specs = [], seen = new Set();
+  for (const key of ["bodyFont", "displayFont"]) {
+    const chosen = cleanFont(theme[key]);
+    if (chosen && Object.hasOwn(SYSTEM_FONTS, chosen)) continue;
+    const entry = !chosen ? DEFAULT_FONTS[key] : GOOGLE_FONTS.get(chosen.toLowerCase()) || { name: chosen, weights: "" };
+    const id = entry.name.toLowerCase();
+    if (seen.has(id)) continue;
+    seen.add(id);
+    specs.push(entry);
+  }
+  if (!specs.length) return "";
+  return "https://fonts.googleapis.com/css2?" + specs.map((entry) => `family=${encodeURIComponent(entry.name).replace(/%20/g, "+")}${entry.weights ? `:wght@${entry.weights}` : ""}`).join("&") + "&display=swap";
+}
 function luminance(hex) {
   const [r, g, b] = [1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16) / 255).map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
   return 0.2126 * r + 0.7152 * g + 0.0722 * b;
@@ -95,6 +158,20 @@ function applyTheme(theme = {}) {
   set("--slate", `color-mix(in srgb, ${text} 72%, ${background})`);
   set("--faint", `color-mix(in srgb, ${text} 50%, ${background})`);
   set("--line", `color-mix(in srgb, ${text} 13%, ${background})`);
+  set("--display", fontStack(theme.displayFont, "display"));
+  set("--body", fontStack(theme.bodyFont, "body"));
+  const href = fontHref(theme);
+  let link = document.getElementById("em-fonts");
+  if (!href) link?.remove();
+  else {
+    if (!link) {
+      link = document.createElement("link");
+      link.id = "em-fonts";
+      link.rel = "stylesheet";
+      document.head.appendChild(link);
+    }
+    if (link.getAttribute("href") !== href) link.setAttribute("href", href);
+  }
   const dark = luminance(background) < 0.2;
   set("--red", dark ? "#ff9b8f" : "#b42318");
   document.documentElement.style.colorScheme = dark ? "dark" : "light";
