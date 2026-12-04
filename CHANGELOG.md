@@ -2,6 +2,28 @@
 
 Release entries are copied into GitHub Releases. See the [public changelog](https://usecora.space/docs/changelog).
 
+## 0.14.0
+
+All changes since 0.13.0: [v0.13.0...v0.14.0](https://github.com/digitaloracles/cora/compare/v0.13.0...v0.14.0).
+
+### New
+
+- **External conversations CRM.** The visitors of an agent's public chat now live in a lightweight CRM under **Embed → Conversations**, people who only filled in the pre-chat form included. A summary shows contacts, new ones, messages, tokens, costs and errors; search covers names, emails, phones, tags, notes and message text; filters by stage (**New**, **Contacted**, **Qualified**, **Closed**, **Archived**) or **With contact info**; **Export CSV** downloads the current view. Each visitor opens a dossier with its own address: stage, contact details (also for an anonymous visitor), tags and notes save as you type, with quick email, call and copy actions, the source page, embed mode, browser language and device, the privacy consent and the whole conversation. Deleting a conversation asks for **Confirm delete** and removes its messages, visitor record and traces. See [Public chat on your website](https://usecora.space/docs/embed#conversations).
+- **Public chat replies in Reasoning.** Every reply attempt in a public chat, answered or failed, is recorded as a trace in the agent's **Reasoning**, with the system prompt, the conversation, the reasoning steps, model, tokens, cost and source page, and counts in the token usage and in OpenTelemetry exports. In the dossier each reply shows its model, tokens and cost, its reasoning inline, the error details for the owner and **Open in Reasoning**; in **Reasoning** external turns carry an **external chat** badge, an **All / Internal / External** filter and **Open in CRM**. Visitors never see traces or internal error details.
+- **Functions read Embed messages.** A function lists up to 10 Embed public chat tokens in `"embeds"` inside its `function.json` and reads their messages on `$CORA_API`, read-only: `GET /embeds` says which chats it may read, and `GET /embed/messages` returns their messages in order, each visitor as an anonymous hash with an optional display name. Contact details, CRM notes and tags, consent, source pages, devices, traces and error rows never reach the function. Access follows whoever wrote `function.json`: a person must be able to manage the chat's agent; an agent may read the chats of the agents its owner manages, and a sealed or external-brain agent only its own. Disabled chats, rotated tokens and spaces that require encryption are refused. The folder's **Function** tab lists the declared chats under **Embed**, with their access. See [Functions](https://usecora.space/docs/functions).
+
+### Improved
+
+- **Artifacts on a phone open on the folders.** A path level such as `clienti/acme` now opens on its **Folders** at once, with **Permissions**, **Sharing** and, for its owner, **Settings** in a row above them, instead of first showing that list of sections. The back arrow in the top bar goes up one level, also after a reload on a section's address. On a computer nothing changes. See [Artifacts](https://usecora.space/docs/artifacts#in-the-panel).
+
+### Fixed
+
+- **Agents on Antigravity see the images tools return.** An agent on a Gemini / Antigravity subscription answered that it could not see an image one of Cora's tools returned (a chat image read with `read_attachment`, a screenshot, a browser snapshot): Antigravity saves such an image in a file, and the agent had no way to open it. The agent now has one native tool, `read_file`, and every read asks Cora first: Cora opens only files in the folder where Antigravity saved that turn's images. Any other read, such as the turn's configuration or a path with `..`, is refused with a reason the model reads, so the agent still answers; a read that skips Cora stops the turn with an error. See [Gemini through Antigravity](https://usecora.space/docs/subscriptions#gemini-through-antigravity).
+
+### Upgrade notes
+
+- Visitors from before the update join the CRM in the **New** stage. Their earlier replies have no trace, so the dossier marks them **Turn predates trace recording**; source page, embed mode, language and device are recorded from the visitor's next message.
+
 ## 0.13.0
 
 All changes since 0.12.1: [v0.12.1...v0.13.0](https://github.com/digitaloracles/cora/compare/v0.12.1...v0.13.0).
