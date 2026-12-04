@@ -72,8 +72,27 @@ function fieldProblem(key, value) {
   return "";
 }
 
+const SOURCE_META = (() => {
+  const params = new URLSearchParams(location.search);
+  const embedded = window.parent !== window;
+  const mode = params.get("floating") === "1" ? "floating" : embedded ? "inline" : "direct";
+  const fromParam = params.get("page") || "";
+  const ref = document.referrer && !document.referrer.startsWith(location.origin + "/embed/") ? document.referrer : "";
+  const page = (fromParam || ref).split("#")[0].slice(0, 500);
+  const lang = String(navigator.language || "").slice(0, 32);
+  return { mode, page, lang };
+})();
+
 async function api(path, options = {}) {
-  const response = await fetch(`${BASE}${path}`, { credentials: "omit", cache: "no-store", ...options, headers: { "x-cora": "1", "x-cora-visitor": S.visitor, ...(options.body ? { "content-type": "application/json" } : {}) } });
+  const headers = {
+    "x-cora": "1",
+    "x-cora-visitor": S.visitor,
+    "x-cora-embed-mode": SOURCE_META.mode,
+    ...(SOURCE_META.page ? { "x-cora-embed-page": SOURCE_META.page } : {}),
+    ...(SOURCE_META.lang ? { "x-cora-embed-lang": SOURCE_META.lang } : {}),
+    ...(options.body ? { "content-type": "application/json" } : {}),
+  };
+  const response = await fetch(`${BASE}${path}`, { credentials: "omit", cache: "no-store", ...options, headers });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw Object.assign(new Error(data.error || String(response.status)), { status: response.status });
   return data;

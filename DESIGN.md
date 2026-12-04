@@ -440,3 +440,12 @@ A site folder whose published version has a `function.json` gets a **Funzione** 
 5. **Output** (`terminal`): one `.md-pre` block; `.fn-pre` caps it at 360px with its own scroll and wraps long lines.
 
 The hints say what Cora fixes and what `function.json` chooses; the state labels are full sentences («In pausa: si riattiva alla prossima richiesta», «Risponde la versione precedente mentre parte la nuova»), never codes.
+
+
+## External conversations CRM (agent › Embed › Conversazioni)
+
+`#/agent/:id/embed/conversazioni` replaces the flat accordion log with a lightweight CRM built strictly from Cora's daylight/theme tokens:
+
+- **List view:** a hairline summary ledger (`.crm-summary`, tabular figures for total conversations, with contacts, messages, tokens + cost, and errors in `--err-text` when non-zero), a search bar with preserved focus during debounced queries (matching contacts, notes, tags, source URLs and full message text), stage filter chips (`Tutti`, `Nuovo`, `Contattato`, `Qualificato`, `Chiuso`, `Archiviato` with semantic stage dots and counts, plus `Solo con contatti`), `Aggiorna` and `Esporta CSV` in the panel header, and a bordered `.crm-list` of scannable rows (including form-only leads).
+- **Contact dossier (`#/agent/:id/embed/conversazioni/:visitor`):** top navigation bar (`Tutte le conversazioni`, `Aggiorna`, armed `Elimina`), an in-place autosaving **contact card** (one-click stage segmented picker, editable Name / Email with `mailto:` + Copy / Mobile with `tel:` + Copy, removable tag chips + inline add, notes textarea, and a two-column hairline metadata grid for visitor ID, source URL + mode, language/device, privacy consent timestamp + notice link, activity counts, and trace token/cost totals), followed by **Conversazione e ragionamento**: chronological bubbles (visitor, Markdown agent, and owner-visible error detail on `--err-soft`) where every traced turn shows its model tag, duration, tokens/cost, an inline expandable `Ragionamento` step drawer using `stepEl()`, and an `Apri in Ragionamento` link.
+- **Reasoning integration (`#/agent/:id/ragionamento`):** external turns appear with the `chat esterna` tag and resolved visitor name/label; when an agent has external turns, a compact `Tutti · Interne · Esterne` segmented filter appears above the list, and `traceDetail` exposes `Apri nel CRM` back to the visitor's dossier.

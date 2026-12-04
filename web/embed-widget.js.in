@@ -64,7 +64,8 @@
       iframe = document.createElement("iframe");
       iframe.title = T[0] + C.name;
       iframe.allow = "clipboard-write";
-      iframe.src = origin + C.path + "?floating=1";
+      var hostPage = String(location.href || (location.origin + (location.pathname || "/"))).split("#")[0].slice(0, 500);
+      iframe.src = origin + C.path + "?floating=1&page=" + encodeURIComponent(hostPage);
       frame.appendChild(iframe);
     }
     wrap.classList.toggle("open", open);

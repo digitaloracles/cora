@@ -209,7 +209,7 @@ const TABS = [
   ["embed", "Embed", "code"],
 ];
 const SALOTTO = "web";
-const TRACE_KIND = { chat: "conversazione", routine: "routine", reminder: "reminder", verification: "verifica", sleep: "sonno" };
+const TRACE_KIND = { chat: "conversazione", embed: "chat esterna", routine: "routine", reminder: "reminder", verification: "verifica", sleep: "sonno" };
 const TRACE_STATUS = { running: ["in corso", "agent"], done: ["ha risposto", "ok"], pass: ["passa", ""], error: ["errore", "err"], interrupted: ["interrotto", "err"], stopped: ["fermato", ""] };
 const TRANSPORTS = {
   discord: { label: "Discord", icon: "hash", brand: "brand:discord" },
@@ -540,6 +540,7 @@ function channelName(id) {
   if (!id) return "";
   if (id === SALOTTO) return tr("salotto");
   if (/^web-/.test(id)) return tr("chat con {name}", { name: S.data?.agents.find((agent) => agent.id === id.slice(4))?.name || "?" });
+  if (/^embed:/.test(id)) return tr("visitatore {tag}", { tag: id.slice(6, 12) });
   if (/^tg:/.test(id)) return S.data?.telegram.chats.find((chat) => chat.id === id.slice(3))?.title || "chat Telegram";
   if (/^sl:/.test(id)) {
     const [channelId, threadTs] = id.slice(3).split(":");
@@ -6334,6 +6335,39 @@ async function renderAgent() {
   if (isCurrent()) slot.replaceChildren(...[body].flat().filter(Boolean));
 }
 
+/* ---------- embed agent (NOT-117 / NOT-215) ---------- */
+const EMBED_CRM_STAGES = [
+  ["new", "Nuovo"],
+  ["contacted", "Contattato"],
+  ["qualified", "Qualificato"],
+  ["closed", "Chiuso"],
+  ["archived", "Archiviato"],
+];
+const EMBED_CRM_STAGE_LABEL = Object.fromEntries(EMBED_CRM_STAGES);
+const EMBED_SOURCE_MODE = { floating: "Flottante", inline: "Incorporata", direct: "Link diretto" };
+
+function embedHostLabel(sourceUrl) {
+  if (!sourceUrl) return "";
+  try { return new URL(sourceUrl).host; } catch { return ""; }
+}
+
+function embedVisitorTitle(item, visitorId = "") {
+  const id = item?.visitor || visitorId || "";
+  return item?.name || item?.email || item?.phone || tr("Visitatore {tag}", { tag: id.slice(0, 6) });
+}
+
+async function downloadCsv(path, fileName) {
+  try {
+    const response = await fetch(path, { headers: { "X-Cora": "1" }, credentials: "same-origin" });
+    if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error || response.statusText);
+    const url = URL.createObjectURL(new Blob([await response.text()], { type: "text/csv; charset=utf-8" }));
+    const anchor = h("a", { href: url, download: fileName });
+    document.body.append(anchor); anchor.click(); anchor.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+    toast("CSV esportato");
+  } catch (error) { toast(error.message, true); }
+}
+
 /* ---------- embed agent (NOT-117) ---------- */
 function embedSnippet(agent, path, mode = "inline") {
   if (mode === "floating") return `<script src="${location.origin}${path}/widget.js" async></script>`;
@@ -6371,9 +6405,486 @@ async function embedTab(agent, isCurrent) {
     visitatore: ASK.some(([key]) => data.ask[key] !== "off") ? ASK.filter(([key]) => data.ask[key] !== "off").map(([, label]) => tr(label)).join(", ") : tr("Non chiede niente"),
     limiti: tr("{perVisitor} a visitatore · {perAgent} all'agente", { perVisitor: unlimited(data.limits.perVisitorDay), perAgent: unlimited(data.limits.perAgentDay) }),
     aspetto: tr("Come la vedono i visitatori"),
-    conversazioni: today(),
+    conversazioni: data.totalVisitors
+      ? [
+          data.totalVisitors === 1 ? tr("1 contatto") : tr("{count} contatti", { count: data.totalVisitors }),
+          data.byStatus?.new ? tr("{count} nuovi", { count: data.byStatus.new }) : "",
+        ].filter(Boolean).join(" · ")
+      : today(),
   });
   const railHints = () => { for (const [id, text] of Object.entries(hints())) { const small = root.querySelector(`#section-tab-${id} .rail-name small`); if (small) small.textContent = text; } };
+  const initialVisitor = route()[3] === "conversazioni" && /^[0-9a-f]{32}$/.test(route()[4] || "") ? route()[4] : "";
+  const crm = {
+    q: "",
+    status: "all",
+    hasContact: false,
+    selected: initialVisitor,
+    detail: null,
+    loadingDetail: false,
+    expandReasoning: false,
+    items: data.conversations || [],
+    root: h("div", { class: "crm-root" }),
+  };
+  let crmSearchTimer = 0, crmLiveTimer = 0;
+
+  const crmQuery = () => {
+    const params = new URLSearchParams();
+    if (crm.q.trim()) params.set("q", crm.q.trim());
+    if (crm.status && crm.status !== "all") params.set("status", crm.status);
+    if (crm.hasContact) params.set("hasContact", "1");
+    const qs = params.toString();
+    return qs ? `?${qs}` : "";
+  };
+
+  const refreshCrmList = async ({ quiet = false } = {}) => {
+    try {
+      const fresh = await api(`${url}/conversations${crmQuery()}`);
+      if (!isCurrent()) return;
+      data = { ...data, ...fresh, conversations: fresh.conversations };
+      crm.items = fresh.conversations || [];
+      railHints();
+      if (!crm.selected) renderCrm();
+    } catch (error) {
+      if (!quiet) toast(tr(error.message), true);
+    }
+  };
+
+  const openDossier = async (visitor, { updateHash = true, quiet = false } = {}) => {
+    crm.selected = visitor;
+    if (updateHash) history.replaceState(null, "", `#/agent/${agent.id}/embed/conversazioni/${visitor}`);
+    if (!quiet) { crm.loadingDetail = true; crm.detail = null; renderCrm(); }
+    try {
+      const detail = await api(`${url}/conversations/${visitor}`);
+      if (!isCurrent() || crm.selected !== visitor) return;
+      crm.detail = detail;
+      crm.loadingDetail = false;
+      renderCrm();
+    } catch (error) {
+      if (!isCurrent()) return;
+      crm.loadingDetail = false;
+      if (!quiet) {
+        toast(tr(error.message), true);
+        if (error.status === 404) { crm.selected = ""; history.replaceState(null, "", `#/agent/${agent.id}/embed/conversazioni`); }
+        renderCrm();
+      }
+    }
+  };
+
+  const closeDossier = () => {
+    crm.selected = "";
+    crm.detail = null;
+    history.replaceState(null, "", `#/agent/${agent.id}/embed/conversazioni`);
+    renderCrm();
+    void refreshCrmList({ quiet: true });
+  };
+
+  const patchDossier = async (visitor, patch, savedEl = null) => {
+    try {
+      const updated = await api(`${url}/conversations/${visitor}`, { method: "PATCH", body: patch });
+      if (!isCurrent()) return false;
+      crm.detail = updated;
+      if (savedEl) flashSaved(savedEl);
+      void refreshCrmList({ quiet: true });
+      return true;
+    } catch (error) {
+      toast(tr(error.message), true);
+      return false;
+    }
+  };
+
+  const renderCrmList = () => {
+    const totalTokens = (data.tokensIn || 0) + (data.tokensOut || 0);
+    const totalCost = costLabel(data.meter ? [{ meter: data.meter, model: "" }] : []);
+    const summary = h("div", { class: "crm-summary" },
+      h("div", { class: "crm-stat" }, h("b", {}, raw(String(data.totalVisitors ?? crm.items.length))), h("small", {}, "Conversazioni")),
+      h("div", { class: "crm-stat" }, h("b", {}, raw(String(data.totalContacts ?? 0))), h("small", {}, "Con contatti")),
+      h("div", { class: "crm-stat" }, h("b", {}, raw(String(data.totalMessages ?? 0))), h("small", {}, "Messaggi")),
+      h("div", { class: "crm-stat" },
+        h("b", {}, raw(totalTokens ? shortTokens(totalTokens) : "—"), totalCost ? h("span", { class: "usage-cost" }, raw(totalCost)) : null),
+        h("small", {}, "Token")),
+      data.totalErrors ? h("div", { class: "crm-stat err" }, h("b", {}, raw(String(data.totalErrors))), h("small", {}, "Errori")) : null);
+
+    const searchInput = h("input", {
+      type: "search",
+      class: "crm-search",
+      value: crm.q,
+      placeholder: "Cerca nome, email, telefono, tag, note o testo…",
+      "aria-label": "Cerca conversazioni esterne",
+    });
+    searchInput.addEventListener("input", () => {
+      crm.q = searchInput.value;
+      clearTimeout(crmSearchTimer);
+      crmSearchTimer = setTimeout(() => void refreshCrmList({ quiet: true }), 220);
+    });
+
+    const stageCounts = data.byStatus || {};
+    const stagesBar = h("div", { class: "crm-filters", role: "group", "aria-label": "Filtra per stato" },
+      h("button", {
+        type: "button",
+        class: `crm-chip${crm.status === "all" ? " on" : ""}`,
+        "aria-pressed": String(crm.status === "all"),
+        onclick: () => { crm.status = "all"; void refreshCrmList(); },
+      }, "Tutti", h("span", { class: "crm-chip-n" }, raw(String(data.totalVisitors ?? crm.items.length)))),
+      ...EMBED_CRM_STAGES.map(([code, label]) => {
+        const count = stageCounts[code] || 0;
+        return h("button", {
+          type: "button",
+          class: `crm-chip stage-${code}${crm.status === code ? " on" : ""}`,
+          "aria-pressed": String(crm.status === code),
+          onclick: () => { crm.status = code; void refreshCrmList(); },
+        }, h("i", { class: `crm-dot stage-${code}`, "aria-hidden": "true" }), label, count ? h("span", { class: "crm-chip-n" }, raw(String(count))) : null);
+      }),
+      h("button", {
+        type: "button",
+        class: `crm-chip${crm.hasContact ? " on" : ""}`,
+        "aria-pressed": String(crm.hasContact),
+        onclick: () => { crm.hasContact = !crm.hasContact; void refreshCrmList(); },
+      }, icon("user"), "Solo con contatti"));
+
+    const toolbar = h("div", { class: "crm-toolbar" },
+      h("div", { class: "crm-search-wrap" }, icon("search"), searchInput),
+      stagesBar);
+
+    const hasFilters = Boolean(crm.q.trim() || crm.status !== "all" || crm.hasContact);
+    const listEl = crm.items.length
+      ? h("div", { class: "crm-list" }, crm.items.map((item) => {
+          const title = embedVisitorTitle(item);
+          const anonymous = !item.name && !item.email && !item.phone;
+          const contacts = [item.name ? item.email : "", item.name || item.email ? item.phone : "", embedHostLabel(item.sourceUrl)].filter(Boolean);
+          const tokens = (item.tokensIn || 0) + (item.tokensOut || 0);
+          const previewText = item.count ? (item.lastMessage || item.opener || "…") : tr("Solo modulo contatti inviato");
+          return h("button", { type: "button", class: "crm-row", onclick: () => void openDossier(item.visitor) },
+            h("span", { class: "crm-row-main" },
+              h("span", { class: "crm-row-head" },
+                h("i", { class: `crm-dot stage-${item.status || "new"}`, "aria-hidden": "true" }),
+                h("b", { class: anonymous ? "crm-anon" : "" }, raw(title)),
+                h("span", { class: `crm-stage stage-${item.status || "new"}` }, EMBED_CRM_STAGE_LABEL[item.status] || item.status || "Nuovo"),
+                item.running ? tag("in corso", "agent") : null,
+                item.errorCount ? tag(raw(item.errorCount === 1 ? tr("1 errore") : tr("{count} errori", { count: item.errorCount })), "err") : null),
+              contacts.length || item.consentAt ? h("span", { class: "crm-row-sub" },
+                ...contacts.map((value) => h("span", {}, raw(value))),
+                item.consentAt ? h("span", { class: "crm-consent-mark" }, icon("shield"), "consenso") : null) : null,
+              h("span", { class: "crm-row-snippet" }, raw(previewText)),
+              (item.tags?.length || item.notes) ? h("span", { class: "crm-row-tags" },
+                ...(item.tags || []).slice(0, 4).map((t) => h("span", { class: "crm-tag static" }, raw(t))),
+                item.notes ? h("span", { class: "crm-note-mark" }, icon("edit"), raw(item.notes.slice(0, 60))) : null) : null),
+            h("span", { class: "crm-row-meta" },
+              h("time", {}, raw(item.last ? fmtTime(item.last, true) : "—")),
+              h("small", {}, raw([messages(item.count), tokens ? `${shortTokens(tokens)} tok` : ""].filter(Boolean).join(" · ")))),
+            icon("next", "chev"));
+        }))
+      : hasFilters
+        ? empty("search", "Nessuna conversazione corrisponde ai filtri.", btn("Azzera filtri", { cls: "sm ghost", onclick: () => { crm.q = ""; crm.status = "all"; crm.hasContact = false; void refreshCrmList(); } }))
+        : empty("users", "Nessun visitatore ha ancora scritto.");
+
+    const slug = String(agent.name || agent.id).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || agent.id;
+    const actions = h("div", { class: "row crm-head-actions" },
+      btn("Aggiorna", { icon: "refresh", cls: "sm ghost", onclick: () => void refreshCrmList() }),
+      btn("Esporta CSV", { icon: "download", cls: "sm ghost", disabled: !crm.items.length, onclick: () => void downloadCsv(`${url}/conversations/export.csv${crmQuery()}`, `crm-${slug}.csv`) }));
+
+    return [panel({ icon: "users", title: "CRM conversazioni esterne", hint: today(), actions }, summary, toolbar, listEl)];
+  };
+
+  const renderCrmDossier = () => {
+    const bar = h("div", { class: "crm-dossier-bar" },
+      btn("Tutte le conversazioni", { icon: "back", cls: "sm ghost", onclick: closeDossier }),
+      h("div", { class: "row" },
+        btn("Aggiorna", { icon: "refresh", cls: "sm ghost", onclick: () => void openDossier(crm.selected, { updateHash: false }) }),
+        armedButton("Elimina", "Conferma elimina", {
+          icon: "trash",
+          cls: "sm ghost",
+          onconfirm: async () => {
+            if (await guard(api(`${url}/conversations/${crm.selected}`, { method: "DELETE" }), "Conversazione eliminata")) {
+              closeDossier();
+            }
+          },
+        })));
+
+    if (crm.loadingDetail || !crm.detail) {
+      return [bar, panel({ icon: "user", title: "Caricamento…" }, skeleton("rows", 3))];
+    }
+
+    const detail = crm.detail;
+    const profile = detail.profile || {};
+    const stats = detail.stats || {};
+    const title = embedVisitorTitle(profile, detail.visitor);
+    const savedContact = h("span", { class: "set-saved", "aria-live": "polite" });
+    let activeStatus = profile.status || "new";
+    const stageButtons = new Map();
+    const syncStageButtons = (nextStatus) => {
+      activeStatus = nextStatus;
+      for (const [code, button] of stageButtons) {
+        button.classList.toggle("on", code === nextStatus);
+        button.setAttribute("aria-checked", String(code === nextStatus));
+      }
+    };
+    const stageBar = h("div", { class: "segmented crm-stage-picker", role: "radiogroup", "aria-label": "Stato contatto" },
+      EMBED_CRM_STAGES.map(([code, label]) => {
+        const button = h("button", {
+          type: "button",
+          role: "radio",
+          class: `stage-${code}${activeStatus === code ? " on" : ""}`,
+          "aria-checked": String(activeStatus === code),
+          onclick: async () => {
+            if (activeStatus === code) return;
+            const prev = activeStatus;
+            syncStageButtons(code);
+            if (!(await patchDossier(detail.visitor, { status: code }, savedContact.parentElement))) syncStageButtons(prev);
+          },
+        }, h("i", { class: `crm-dot stage-${code}`, "aria-hidden": "true" }), label);
+        stageButtons.set(code, button);
+        return button;
+      }));
+
+    let contactTitleEl = null;
+    const makeEmailQuick = (email) => email ? h("span", { class: "crm-quick" },
+      btn("", { icon: "mail", cls: "sm ghost only-icon", href: `mailto:${encodeURIComponent(email)}`, title: "Scrivi email" }),
+      btn("", { icon: "copy", cls: "sm ghost only-icon", title: "Copia email", onclick: () => copy(email) })) : null;
+    const makePhoneQuick = (phone) => phone ? h("span", { class: "crm-quick" },
+      btn("", { icon: "phone", cls: "sm ghost only-icon", href: `tel:${phone.replace(/[^+0-9]/g, "")}`, title: "Chiama" }),
+      btn("", { icon: "copy", cls: "sm ghost only-icon", title: "Copia telefono", onclick: () => copy(phone) })) : null;
+
+    const fieldRow = (key, label, type, placeholder, makeQuick = null) => {
+      const box = h("label", { class: "crm-field" },
+        h("span", { class: "crm-field-label" }, label, h("span", { class: "set-saved", "aria-live": "polite" })));
+      const input = h("input", { type, value: profile[key] || "", placeholder, autocomplete: "off" });
+      const quickSlot = h("span", { class: "crm-quick-slot" }, makeQuick ? makeQuick(profile[key] || "") : null);
+      let lastSent = input.value;
+      const saveField = async () => {
+        const value = input.value.trim();
+        if (value === lastSent) return;
+        if (await patchDossier(detail.visitor, { [key]: value }, box)) {
+          lastSent = value;
+          const latest = crm.detail?.profile || profile;
+          if (makeQuick) quickSlot.replaceChildren(...[makeQuick(latest[key] || "")].filter(Boolean));
+          if (contactTitleEl) contactTitleEl.textContent = embedVisitorTitle(latest, detail.visitor);
+        } else {
+          input.value = lastSent;
+        }
+      };
+      input.addEventListener("change", () => void saveField());
+      input.addEventListener("keydown", (event) => { if (event.key === "Enter") { event.preventDefault(); input.blur(); } });
+      const wrap = h("div", { class: "crm-field-control" }, input, quickSlot);
+      box.append(wrap);
+      return box;
+    };
+
+    const tagBox = h("div", { class: "crm-tags-block" },
+      h("span", { class: "crm-field-label" }, "Tag", h("span", { class: "set-saved", "aria-live": "polite" })));
+    const tagInput = h("input", { type: "text", class: "crm-tag-input", placeholder: "Aggiungi tag…", maxLength: 40, "aria-label": "Aggiungi tag" });
+    const tagAddWrap = h("span", { class: "crm-tag-add" }, tagInput, btn("", { icon: "plus", cls: "sm ghost only-icon", title: "Aggiungi tag", onclick: () => void addTag() }));
+    const tagsRow = h("div", { class: "crm-tags-row" });
+    let currentTags = [...(profile.tags || [])];
+    const renderTags = () => {
+      const chips = currentTags.map((t) => h("span", { class: "crm-tag" },
+        raw(t),
+        h("button", {
+          type: "button",
+          class: "crm-tag-x",
+          "aria-label": tr("Rimuovi tag {tag}", { tag: t }),
+          onclick: async () => {
+            const next = currentTags.filter((item) => item !== t);
+            if (await patchDossier(detail.visitor, { tags: next }, tagBox)) {
+              currentTags = [...(crm.detail?.profile?.tags || next)];
+              renderTags();
+            }
+          },
+        }, icon("close"))));
+      tagsRow.replaceChildren(...chips, tagAddWrap);
+    };
+    const addTag = async () => {
+      const nextTag = tagInput.value.trim();
+      if (!nextTag) return;
+      const next = [...currentTags, nextTag];
+      if (await patchDossier(detail.visitor, { tags: next }, tagBox)) {
+        currentTags = [...(crm.detail?.profile?.tags || next)];
+        tagInput.value = "";
+        renderTags();
+        tagInput.focus();
+      }
+    };
+    tagInput.addEventListener("keydown", (event) => { if (event.key === "Enter") { event.preventDefault(); void addTag(); } });
+    renderTags();
+    tagBox.append(tagsRow);
+
+    const notesBox = h("label", { class: "crm-field crm-notes-field" },
+      h("span", { class: "crm-field-label" }, "Note", h("span", { class: "set-saved", "aria-live": "polite" })));
+    const notesInput = h("textarea", { rows: 3, value: profile.notes || "", placeholder: "Appunti sul contatto, esito, prossimi passi…" });
+    let lastNotes = notesInput.value, notesTimer = 0;
+    const saveNotes = async () => {
+      clearTimeout(notesTimer);
+      const value = notesInput.value.trim();
+      if (value === lastNotes) return;
+      if (await patchDossier(detail.visitor, { notes: value }, notesBox)) lastNotes = value;
+    };
+    notesInput.addEventListener("input", () => { clearTimeout(notesTimer); notesTimer = setTimeout(() => void saveNotes(), 800); });
+    notesInput.addEventListener("change", () => void saveNotes());
+    notesBox.append(notesInput);
+
+    const totalTokens = (stats.tokensIn || 0) + (stats.tokensOut || 0);
+    const totalCost = costLabel(stats.meter ? [{ meter: stats.meter, model: "" }] : []);
+    const facts = h("dl", { class: "crm-facts" },
+      h("div", { class: "crm-fact" },
+        h("dt", {}, "ID visitatore"),
+        h("dd", { class: "mono" }, raw(detail.visitor.slice(0, 12)), " ", btn("", { icon: "copy", cls: "sm ghost only-icon", title: "Copia ID visitatore", onclick: () => copy(detail.visitor) }))),
+      h("div", { class: "crm-fact" },
+        h("dt", {}, "Origine"),
+        h("dd", {},
+          profile.sourceUrl ? h("a", { href: profile.sourceUrl, target: "_blank", rel: "noopener noreferrer", class: "crm-link" }, raw(profile.sourceUrl)) : "Non rilevata",
+          profile.sourceMode ? [" ", tag(EMBED_SOURCE_MODE[profile.sourceMode] || profile.sourceMode)] : null)),
+      h("div", { class: "crm-fact" },
+        h("dt", {}, "Lingua e dispositivo"),
+        h("dd", {}, raw([profile.language, profile.userAgent].filter(Boolean).join(" · ") || "—"))),
+      h("div", { class: "crm-fact" },
+        h("dt", {}, "Consenso privacy"),
+        h("dd", {}, profile.consentAt
+          ? [raw(fmtTime(profile.consentAt, true)), profile.consentUrl ? [" · ", h("a", { href: profile.consentUrl, target: "_blank", rel: "noopener noreferrer", class: "crm-link" }, "Informativa")] : null]
+          : "Nessun consenso registrato")),
+      h("div", { class: "crm-fact" },
+        h("dt", {}, "Attività"),
+        h("dd", {}, raw([
+          stats.first ? tr("prima {when}", { when: fmtTime(stats.first, true) }) : "",
+          stats.last ? tr("ultima {when}", { when: fmtTime(stats.last, true) }) : "",
+          tr("{v} visitatore · {a} agente", { v: stats.visitorMessages || 0, a: stats.agentMessages || 0 }),
+          stats.errorCount ? (stats.errorCount === 1 ? tr("1 errore") : tr("{count} errori", { count: stats.errorCount })) : "",
+        ].filter(Boolean).join(" · ")))),
+      h("div", { class: "crm-fact" },
+        h("dt", {}, "Ragionamento e costi"),
+        h("dd", {},
+          raw(stats.traceCount
+            ? [
+                stats.traceCount === 1 ? tr("1 turno") : tr("{count} turni", { count: stats.traceCount }),
+                totalTokens ? tr("{in} in · {out} out", { in: shortTokens(stats.tokensIn || 0), out: shortTokens(stats.tokensOut || 0) }) : "",
+              ].filter(Boolean).join(" · ")
+            : tr("Nessun turno registrato")),
+          totalCost ? [" ", h("span", { class: "usage-cost" }, raw(totalCost))] : null)));
+
+    const contactPanel = panel({
+      icon: "user",
+      title: raw(title),
+      hint: h("span", { class: "crm-saved-host" }, raw(profile.updatedAt ? tr("Aggiornato {when}", { when: fmtTime(profile.updatedAt, true) }) : tr("Scheda contatto esterna")), savedContact),
+    },
+      stageBar,
+      h("div", { class: "crm-fields" },
+        fieldRow("name", "Nome", "text", "Nome del contatto"),
+        fieldRow("email", "Email", "email", "nome@azienda.it", makeEmailQuick),
+        fieldRow("phone", "Cellulare", "tel", "+39 …", makePhoneQuick)),
+      tagBox,
+      notesBox,
+      facts);
+    contactTitleEl = contactPanel.querySelector(".panel-title h2");
+
+    const tracesById = new Map((detail.traces || []).map((t) => [t.id, t]));
+    const linkedTraceIds = new Set();
+    const traceFooter = (trace, isError = false) => {
+      if (!trace) return h("div", { class: "crm-turn-foot muted" }, "Turno precedente al tracciamento");
+      linkedTraceIds.add(trace.id);
+      const started = Date.parse(trace.startedAt) || 0;
+      const tokens = (trace.tokensIn || 0) + (trace.tokensOut || 0);
+      const turnCost = costLabel([trace]);
+      const steps = trace.steps || [];
+      const metaParts = [
+        duration(trace),
+        tokens ? tr("{in} in · {out} out", { in: shortTokens(trace.tokensIn || 0), out: shortTokens(trace.tokensOut || 0) }) : "",
+      ].filter(Boolean).join(" · ");
+      const summaryRow = h("div", { class: "crm-turn-meta" },
+        trace.model ? tag(modelLabel(trace.model, { short: true })) : null,
+        metaParts ? h("span", { class: "mono" }, raw(metaParts)) : null,
+        turnCost ? h("span", { class: "usage-cost" }, raw(turnCost)) : null,
+        h("a", { class: "crm-trace-link", href: `#/agent/${agent.id}/ragionamento/${trace.id}` },
+          icon("bulb"), isError ? "Apri errore in Ragionamento" : "Apri in Ragionamento"));
+      const reasoning = steps.length
+        ? h("details", { class: "crm-reasoning", open: crm.expandReasoning || undefined },
+            h("summary", {}, icon("bulb"), raw(steps.length === 1 ? tr("Ragionamento · 1 passo") : tr("Ragionamento · {count} passi", { count: steps.length }))),
+            h("div", { class: "steps-log" }, steps.map((step) => stepEl(step, started))))
+        : null;
+      return h("div", { class: "crm-turn-foot" }, summaryRow, reasoning);
+    };
+
+    const threadNodes = [];
+    const visitorAuthor = profile.name || tr("Visitatore");
+    for (const message of detail.messages || []) {
+      const trace = message.traceId ? tracesById.get(message.traceId) : null;
+      if (message.role === "visitor") {
+        threadNodes.push(h("article", { class: "crm-msg visitor" },
+          h("header", { class: "crm-msg-head" }, h("b", {}, raw(visitorAuthor)), h("time", {}, raw(fmtTime(message.at, true)))),
+          h("div", { class: "crm-msg-body" }, raw(message.content))));
+      } else if (message.role === "agent") {
+        threadNodes.push(h("article", { class: "crm-msg agent" },
+          h("header", { class: "crm-msg-head" }, h("b", {}, raw(agent.name)), h("time", {}, raw(fmtTime(message.at, true)))),
+          h("div", { class: "crm-msg-body md" }, markdown(message.content)),
+          traceFooter(trace, false)));
+      } else {
+        const errText = trace?.error || message.content || tr("L'agente non è riuscito a rispondere.");
+        threadNodes.push(h("article", { class: "crm-msg error" },
+          h("header", { class: "crm-msg-head" }, h("b", {}, "Errore risposta"), h("time", {}, raw(fmtTime(message.at, true)))),
+          h("div", { class: "crm-msg-body err-text" }, raw(errText)),
+          traceFooter(trace, true)));
+      }
+    }
+    const extraTraces = (detail.traces || []).filter((t) => !linkedTraceIds.has(t.id));
+    for (const trace of extraTraces) {
+      const [statusLabel, statusCls] = TRACE_STATUS[trace.status] || [trace.status, ""];
+      threadNodes.push(h("article", { class: `crm-msg trace-only ${trace.status}` },
+        h("header", { class: "crm-msg-head" },
+          h("b", {}, raw(agent.name)),
+          tag(statusLabel, statusCls),
+          h("time", {}, raw(fmtTime(trace.startedAt, true)))),
+        trace.error ? h("div", { class: "crm-msg-body err-text" }, raw(trace.error)) : null,
+        traceFooter(trace, trace.status === "error")));
+    }
+
+    const hasSteps = (detail.traces || []).some((t) => t.steps?.length);
+    const threadActions = hasSteps
+      ? btn(crm.expandReasoning ? "Comprimi ragionamento" : "Espandi ragionamento", {
+          icon: "bulb",
+          cls: "sm ghost",
+          onclick: () => { crm.expandReasoning = !crm.expandReasoning; renderCrm(); },
+        })
+      : null;
+
+    const threadPanel = panel({
+      icon: "chat",
+      title: "Conversazione e ragionamento",
+      hint: raw(detail.running ? tr("{name} sta rispondendo adesso…", { name: agent.name }) : messages(stats.count || 0)),
+      actions: threadActions,
+    }, threadNodes.length
+      ? h("div", { class: "crm-thread" }, threadNodes)
+      : empty("chat", "Ha lasciato i contatti nel modulo ma non ha ancora inviato messaggi."));
+
+    return [bar, contactPanel, threadPanel];
+  };
+
+  const renderCrm = () => {
+    if (!isCurrent()) return;
+    const searching = document.activeElement?.classList?.contains("crm-search") && crm.root.contains(document.activeElement);
+    const selStart = searching ? document.activeElement.selectionStart : null;
+    const selEnd = searching ? document.activeElement.selectionEnd : null;
+    crm.root.replaceChildren(...(crm.selected ? renderCrmDossier() : renderCrmList()));
+    if (searching) {
+      const nextSearch = crm.root.querySelector(".crm-search");
+      if (nextSearch) {
+        nextSearch.focus({ preventScroll: true });
+        if (selStart !== null && selEnd !== null) try { nextSearch.setSelectionRange(selStart, selEnd); } catch {}
+      }
+    }
+  };
+
+  S.live = (entry) => {
+    const isEmbed = entry.type === "embed" && entry.agentId === agent.id;
+    const isEmbedTrace = entry.type === "trace" && entry.event !== "step" && entry.trace?.kind === "embed" && entry.trace?.agentId === agent.id;
+    if (!isEmbed && !isEmbedTrace) return;
+    clearTimeout(crmLiveTimer);
+    crmLiveTimer = setTimeout(() => {
+      if (!isCurrent()) return;
+      const focused = crm.root.contains(document.activeElement) && document.activeElement.matches("input, textarea");
+      if (crm.selected) {
+        if (!focused) void openDossier(crm.selected, { updateHash: false, quiet: true });
+      } else {
+        void refreshCrmList({ quiet: true });
+      }
+    }, 600);
+  };
   // Text saves a moment after the last keystroke, and at once when the field is left.
   const autosave = (control, key, body, { delay = 700, after = () => {}, ready = () => true } = {}) => {
     // While typing a half-written value is not an error: only leaving the field reports a refusal.
@@ -6455,28 +6966,9 @@ async function embedTab(agent, isCurrent) {
         after: () => { if (document.activeElement !== input) input.value = String(data.limits[key]); } });
       return input;
     };
-    const who = (item) => [item.name, item.email, item.phone].filter(Boolean);
-    const list = h("div", { class: "embed-convos" });
-    const openConversation = async (row, item) => {
-      const visitorName = item.name || tr("Visitatore");
-      if (row.nextElementSibling?.classList.contains("embed-log")) { row.nextElementSibling.remove(); row.setAttribute("aria-expanded", "false"); return; }
-      const log = await guard(api(`${url}/conversations/${item.visitor}`));
-      if (!log) return;
-      row.setAttribute("aria-expanded", "true");
-      row.after(h("div", { class: "embed-log" }, log.messages.map((message) => h("div", { class: `embed-line ${message.role}` },
-        h("small", {}, message.role === "visitor" ? visitorName : message.role === "agent" ? agent.name : "Errore", " · ", raw(fmtTime(message.at, true))),
-        message.role === "error" ? h("p", {}, "L'agente non è riuscito a rispondere.") : h("p", {}, raw(message.content))))));
-    };
-    list.append(...(data.conversations.length ? data.conversations.map((item) => {
-      const row = h("button", { type: "button", class: "embed-convo", "aria-expanded": "false" },
-        who(item).length ? h("span", { class: "embed-who" }, who(item).map((value) => h("span", {}, raw(value)))) : null,
-        h("span", { class: "embed-opener" }, raw(item.opener || "…")),
-        h("small", {}, raw(fmtTime(item.last, true)), " · ", messages(item.count),
-          item.consentAt ? [" · ", tr("consenso privacy {when}", { when: fmtTime(item.consentAt, true) })] : null));
-      row.addEventListener("click", () => openConversation(row, item));
-      return row;
-    }) : [h("p", { class: "muted" }, "Nessun visitatore ha ancora scritto.")]));
-    root.replaceChildren(sectionWorkspace({ title: "Embed", base: `#/agent/${agent.id}/embed`, current: route()[3], entries: [
+    const workspace = sectionWorkspace({ title: "Embed", base: `#/agent/${agent.id}/embed`, current: route()[3], onSelect: (section) => {
+      if (section !== "conversazioni") crm.selected = "";
+    }, entries: [
       ["chat", "Chat pubblica", "code", hints().chat, [
         panel({ icon: "code", title: "Chat pubblica", hint: tr("La chat di {name} dentro qualsiasi sito: copia il codice e incollalo nella pagina.", { name: agent.name }) },
           setRows(
@@ -6507,11 +6999,13 @@ async function embedTab(agent, isCurrent) {
               h("div", { class: "embed-presets" }, PRESETS.map(([label, colors]) => btn(label, { cls: "sm ghost", onclick: () => setTheme(colors, 0) }))),
               COLORS.map(([key, label, hint]) => h("label", { class: "embed-color" }, pickers[key], h("span", {}, h("b", {}, label), h("small", {}, hint))))),
             preview ? h("div", { class: "embed-preview" }, preview) : h("p", { class: "muted embed-preview-off" }, "Attiva la chat pubblica per vederla qui.")))]],
-      ["conversazioni", "Conversazioni", "users", hints().conversazioni, [
-        panel({ icon: "users", title: "Conversazioni dei visitatori", hint: today() }, list)]],
-    ] }));
+      ["conversazioni", "Conversazioni", "users", hints().conversazioni, [crm.root]],
+    ] });
+    root.replaceChildren(workspace);
+    renderCrm();
   };
   draw();
+  if (crm.selected) void openDossier(crm.selected, { updateHash: false });
   return root;
 }
 
@@ -8156,6 +8650,11 @@ async function renderAppThread(id) {
 /* ---------- reasoning ---------- */
 function traceWhere(trace) {
   if (trace.kind === "sleep") return tr("memoria");
+  if (trace.kind === "embed") {
+    if (trace.visitorLabel) return trace.visitorLabel;
+    const visitor = trace.visitor || (trace.channelId?.startsWith("embed:") ? trace.channelId.slice(6) : "");
+    return visitor ? tr("visitatore {tag}", { tag: visitor.slice(0, 6) }) : tr("chat esterna");
+  }
   return trace.channelId ? channelName(trace.channelId) : "";
 }
 
@@ -8243,12 +8742,40 @@ async function tracesTab(agent, isCurrent = () => true) {
   const [initial, otel] = await Promise.all([read(), api("/api/otel").catch(() => null)]);
   if (!isCurrent()) return null;
   const content = h("div", { class: "reasoning-list" });
+  const filterSlot = h("div", { class: "reasoning-filter" });
   const totals = h("span", { class: "reasoning-totals" });
   const rows = new Map();
+  let scope = "all";
+  let lastData = initial;
   const paint = ([list, goals]) => {
-    const groups = goals?.goals || [];
+    lastData = [list, goals];
+    const allList = list || [];
+    const embedCount = allList.filter((trace) => trace.kind === "embed").length;
+    if (embedCount) {
+      const internalCount = allList.length - embedCount;
+      filterSlot.hidden = false;
+      filterSlot.replaceChildren(h("div", { class: "segmented", role: "group", "aria-label": "Filtra ragionamenti" },
+        [
+          ["all", tr("Tutti ({count})", { count: allList.length })],
+          ["internal", tr("Interne ({count})", { count: internalCount })],
+          ["embed", tr("Esterne ({count})", { count: embedCount })],
+        ].map(([id, text]) => h("button", {
+          type: "button",
+          class: scope === id ? "on" : "",
+          "aria-pressed": String(scope === id),
+          onclick: () => { if (scope !== id) { scope = id; paint(lastData); } },
+        }, raw(text)))));
+    } else {
+      scope = "all";
+      filterSlot.hidden = true;
+      filterSlot.replaceChildren();
+    }
+    const scoped = scope === "embed" ? allList.filter((trace) => trace.kind === "embed")
+      : scope === "internal" ? allList.filter((trace) => trace.kind !== "embed")
+        : allList;
+    const groups = scope === "embed" ? [] : (goals?.goals || []);
     const grouped = (trace) => trace.goal && groups.some((item) => item.goal === trace.goal && (item.channelId || "") === (trace.channelId || ""));
-    const ungrouped = (list || []).filter((trace) => !grouped(trace));
+    const ungrouped = scoped.filter((trace) => !grouped(trace));
     const items = [
       ...groups.map(item => ({ key: JSON.stringify([item.goal, item.channelId || ""]), at: Date.parse(item.last) || 0, item, goal: true })),
       ...ungrouped.map(item => ({ key: item.id, at: Date.parse(item.startedAt) || 0, item })),
@@ -8293,7 +8820,7 @@ async function tracesTab(agent, isCurrent = () => true) {
     pending = setTimeout(() => { pending = null; if (isCurrent()) void refresh(); }, 1500);
   };
   const hint = "Un obiettivo raccoglie le esecuzioni di Cora. Ogni esecuzione può contenere molti passaggi del modello. I costi API si aggiornano con il consumo; i dati storici mancanti restano non disponibili.";
-  return [panel({ icon: "bulb", title: "Ragionamento", hint, actions: totals }, content), otelPanel(otel)];
+  return [panel({ icon: "bulb", title: "Ragionamento", hint, actions: totals }, filterSlot, content), otelPanel(otel)];
 }
 
 function stepEl(step, startedAt) {
@@ -8348,9 +8875,14 @@ async function traceDetail(agent, traceId, isCurrent = () => true) {
   const answer = trace.status === "error"
     ? h("p", { class: "err-text" }, raw(trace.error))
     : h("div", { class: "answer" }, trace.output ? raw(trace.output) : trace.status === "running" ? "…" : "(niente)");
-  return [
+  const embedVisitor = trace.kind === "embed" ? (trace.visitor || (trace.channelId?.startsWith("embed:") ? trace.channelId.slice(6) : "")) : "";
+  const nav = h("div", { class: "trace-nav" },
     btn("Tutti i turni", { icon: "back", href: `#/agent/${agent.id}/ragionamento`, cls: "ghost sm back-link" }),
-    panel({ icon: trace.kind === "sleep" ? "moon" : trace.kind === "routine" ? "clock" : "chat", title: `${tr(TRACE_KIND[trace.kind] || trace.kind)} · ${traceWhere(trace)}`, hint: tr("{time} · {duration} · {count} passi", { time: fmtTime(trace.startedAt, true), duration: duration(trace), count: trace.steps.length }),
+    embedVisitor ? btn("Apri nel CRM", { icon: "users", href: `#/agent/${agent.id}/embed/conversazioni/${embedVisitor}`, cls: "ghost sm" }) : null);
+  const originHint = trace.requestOrigin?.sourceUrl ? tr("Pagina di origine: {url}", { url: trace.requestOrigin.sourceUrl }) : "";
+  return [
+    nav,
+    panel({ icon: trace.kind === "sleep" ? "moon" : trace.kind === "routine" ? "clock" : trace.kind === "embed" ? "globe" : "chat", title: raw(`${tr(TRACE_KIND[trace.kind] || trace.kind)} · ${traceWhere(trace)}`), hint: tr("{time} · {duration} · {count} passi", { time: fmtTime(trace.startedAt, true), duration: duration(trace), count: trace.steps.length }),
       actions: h("span", { class: "badges" }, tag(label, cls), tag(modelLabel(trace.model, { short: true }))) },
       usageSlot,
       h("h3", { class: "label" }, "Passi"),
@@ -8358,7 +8890,7 @@ async function traceDetail(agent, traceId, isCurrent = () => true) {
       h("h3", { class: "label" }, trace.status === "pass" ? "Risposta (ha deciso di passare)" : "Risposta"),
       answer,
       otelActions),
-    panel({ icon: "eye", title: "Cosa ha ricevuto", hint: "Il contesto del turno e le istruzioni di sistema." },
+    panel({ icon: "eye", title: "Cosa ha ricevuto", hint: originHint ? raw(originHint) : "Il contesto del turno e le istruzioni di sistema." },
       h("details", { class: "raw" }, h("summary", {}, icon("chat"), h("span", {}, "Contesto del turno")), h("pre", {}, raw(trace.prompt))),
       h("details", { class: "raw" }, h("summary", {}, icon("shield"), h("span", {}, "Istruzioni di sistema")), h("pre", {}, raw(trace.system)))),
   ];
