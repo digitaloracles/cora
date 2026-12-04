@@ -93,9 +93,10 @@ export function nextRuns(expression, timezone, count = 3, from = new Date()) {
 }
 
 const FIRED = "schedulerFired";
+export const DEFAULT_SLEEP_CONCURRENCY = 2;
 
 export class Scheduler {
-  constructor({ store, orchestrator, brain, librarian = null, companyBrain = null, artifacts = null, backups = "", storage = null, timezone, tickMs, log }) {
+  constructor({ store, orchestrator, brain, librarian = null, companyBrain = null, artifacts = null, backups = "", storage = null, timezone, tickMs, log, sleepConcurrency = DEFAULT_SLEEP_CONCURRENCY }) {
     this.librarian = librarian;
     this.artifacts = artifacts;
     this.companyBrain = companyBrain;
@@ -112,6 +113,11 @@ export class Scheduler {
     const saved = Object.entries(store.value(FIRED, {}) || {});
     this.fired = new Map(saved.filter(([name]) => name === "librarian" || name === "digest" || name.startsWith("sleep:") || store.routine(name)));
     this.timer = null;
+    this.stopped = false;
+    this.sleepConcurrency = Math.max(1, Number.isInteger(sleepConcurrency) ? sleepConcurrency : DEFAULT_SLEEP_CONCURRENCY);
+    this.sleepQueue = [];
+    this.sleepQueued = new Set();
+    this.sleepActive = 0;
   }
 
   mark(name, key) {
@@ -120,12 +126,46 @@ export class Scheduler {
   }
 
   start() {
+    this.stopped = false;
     this.timer = setInterval(() => this.tick(), this.tickMs);
     this.tick();
   }
 
   stop() {
+    this.stopped = true;
     clearInterval(this.timer);
+    this.timer = null;
+    this.sleepQueue.length = 0;
+    this.sleepQueued.clear();
+  }
+
+  enqueueSleep(agentId, day) {
+    if (this.stopped || this.sleepQueued.has(agentId) || this.fired.get(`sleep:${agentId}`) === day) return;
+    this.sleepQueued.add(agentId);
+    this.sleepQueue.push({ agentId, day });
+    this.drainSleep();
+  }
+
+  drainSleep() {
+    while (!this.stopped && this.sleepActive < this.sleepConcurrency && this.sleepQueue.length) {
+      const { agentId, day } = this.sleepQueue.shift();
+      const current = this.store.agent(agentId);
+      if (!current?.enabled || this.fired.get(`sleep:${agentId}`) === day) {
+        this.sleepQueued.delete(agentId);
+        continue;
+      }
+      this.mark(`sleep:${agentId}`, day);
+      this.sleepActive += 1;
+      let run;
+      try { run = Promise.resolve(this.brain.sleep(current)); }
+      catch (error) { run = Promise.reject(error); }
+      run.catch((error) => this.log({ type: "error", agentId, text: `sonno: ${error.message}` }))
+        .finally(() => {
+          this.sleepQueued.delete(agentId);
+          this.sleepActive -= 1;
+          this.drainSleep();
+        });
+    }
   }
 
   async nightly(day) {
@@ -185,8 +225,7 @@ export class Scheduler {
       const day = `${parts.year}-${parts.month}-${parts.day}`;
       for (const agent of this.store.agents()) {
         if (!agent.enabled || this.fired.get(`sleep:${agent.id}`) === day) continue;
-        this.mark(`sleep:${agent.id}`, day);
-        this.brain.sleep(agent).catch((error) => this.log({ type: "error", agentId: agent.id, text: `sonno: ${error.message}` }));
+        this.enqueueSleep(agent.id, day);
       }
     }
     const pending = this.store.pendingRoutineRuns();

@@ -502,6 +502,7 @@ export function startCora(overrides = {}) {
     if (cfg.startBoxes !== false) {
       for (const agent of store.agents()) {
         if (agent.enabled && agent.tools) boxes.ensure(agent, { upgrade: true }).catch((error) => activity({ type: "error", agentId: agent.id, text: `desktop: ${error.message}` }));
+        else boxes.inspect(agent.id).then((state) => (state?.running ? boxes.stop(agent.id) : null)).catch((error) => activity({ type: "error", agentId: agent.id, text: `desktop: ${error.message}` }));
       }
     }
   };
