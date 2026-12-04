@@ -4,19 +4,28 @@
 // for what pixels cannot say — the DOM, the page's own data, where the requests went.
 // Cookie values and storage values are never printed: a session is not evidence.
 import { spawn } from "node:child_process";
+import { readdirSync, readFileSync } from "node:fs";
 import { setTimeout as delay } from "node:timers/promises";
 
 const PORT = process.env.CORA_CDP_PORT || "9222";
 const BASE = `http://127.0.0.1:${PORT}`;
 const LIMIT = 60000;
+// A new desktop starts Chromium on an empty profile: on a slow machine its port answers many seconds later.
+const START_MS = Number(process.env.CORA_CDP_START_MS) || 30000;
+const NOT_RUNNING = "chromium is not running on the desktop: open a page with open_url first";
 
 const [action, ...rest] = process.argv.slice(2);
 const argument = rest.join(" ");
 
+const refused = (error) => error?.cause?.code === "ECONNREFUSED";
+/** Chromium holds the port but cannot answer yet: it is still starting. */
+const busy = (error) => error?.name === "TimeoutError" || ["ECONNRESET", "UND_ERR_SOCKET"].includes(error?.cause?.code);
+
 async function targets({ browserMayBeClosed = false } = {}) {
   const response = await fetch(`${BASE}/json/list`, { signal: AbortSignal.timeout(5000) }).catch((error) => {
-    if (browserMayBeClosed && error.cause?.code === "ECONNREFUSED") return null;
-    throw error;
+    if (!refused(error)) throw error;
+    if (browserMayBeClosed) return null;
+    throw new Error(NOT_RUNNING);
   });
   if (!response) return [];
   if (!response.ok) throw new Error(`chromium is not listening on ${PORT}`);
@@ -50,30 +59,65 @@ function send(target, method, params = {}, timeoutMs = 30000) {
   });
 }
 
-async function browserEndpoint() {
-  const response = await fetch(BASE + "/json/version", { signal: AbortSignal.timeout(1000) }).catch((error) => {
-    if (error.cause?.code === "ECONNREFUSED") return null;
+/** The debugging endpoint, or null while nothing answers on the port. */
+async function browserEndpoint(timeoutMs) {
+  const response = await fetch(BASE + "/json/version", { signal: AbortSignal.timeout(timeoutMs) }).catch((error) => {
+    if (refused(error) || busy(error)) return null;
     throw error;
   });
   if (!response) return null;
   if (!response.ok) throw new Error("chromium debugging endpoint failed on " + PORT);
-  return response.json();
+  return response.json().catch(() => null);
+}
+
+/** A Chromium already launched with this port, even one still starting: launching another would only hand its window to it. */
+function launched() {
+  const flag = `--remote-debugging-port=${PORT}`;
+  let pids = [];
+  try { pids = readdirSync("/proc"); } catch {}
+  for (const pid of pids) {
+    if (!/^\d+$/.test(pid)) continue;
+    let argv;
+    try { argv = readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0"); } catch { continue; }
+    if (argv.includes(flag) && !argv.some((arg) => arg.startsWith("--type="))) return true;
+  }
+  return false;
 }
 
 async function startBrowser() {
-  const existing = await browserEndpoint();
-  if (existing) return existing;
-  const chromium = spawn("chromium", ["about:blank"], { detached: true, stdio: "ignore" });
-  let failure;
-  chromium.on("error", (error) => { failure = error; });
-  chromium.unref();
-  for (let attempt = 0; attempt < 30; attempt++) {
-    await delay(250);
-    if (failure) throw failure;
-    const endpoint = await browserEndpoint();
+  const deadline = Date.now() + START_MS;
+  let chromium = null;
+  let failure = null;
+  let exited = false;
+  for (;;) {
+    const endpoint = await browserEndpoint(Math.min(5000, Math.max(1000, deadline - Date.now())));
     if (endpoint) return endpoint;
+    if (failure) throw failure;
+    const running = launched();
+    if (!chromium && !running) {
+      chromium = spawn("chromium", ["about:blank"], { detached: true, stdio: "ignore" });
+      chromium.on("error", (error) => { failure = error; });
+      chromium.on("exit", () => { exited = true; });
+      chromium.unref();
+    } else if (exited && !running) {
+      throw new Error(`chromium closed before opening port ${PORT}`);
+    }
+    if (Date.now() >= deadline) throw new Error(`chromium did not answer on port ${PORT} within ${Math.round(START_MS / 1000)} s`);
+    await delay(250);
   }
-  throw new Error("chromium is not listening on " + PORT);
+}
+
+/** The tab in front; a Chromium just launched lists its first tab a moment after its port answers. */
+async function firstPage() {
+  const until = Date.now() + 5000;
+  for (;;) {
+    const [front] = await targets().catch((error) => {
+      if (busy(error)) return [];
+      throw error;
+    });
+    if (front || Date.now() >= until) return front || null;
+    await delay(250);
+  }
 }
 
 async function closeTabs(ids) {
@@ -101,7 +145,7 @@ const cut = (text) => String(text ?? "").slice(0, LIMIT);
 
 const actions = {
   async targets() {
-    return (await targets()).map((target) => ({ id: target.id, title: target.title, url: target.url }));
+    return (await targets({ browserMayBeClosed: true })).map((target) => ({ id: target.id, title: target.title, url: target.url }));
   },
   async open() {
     const url = new URL(argument);
@@ -185,7 +229,12 @@ const actions = {
     };
   },
   async goto() {
-    const target = await page();
+    const browser = await startBrowser();
+    const target = await firstPage();
+    if (!target) {
+      const { targetId } = await send(browser, "Target.createTarget", { url: argument });
+      return { id: targetId, url: argument, navigating: true };
+    }
     await send(target, "Page.navigate", { url: argument });
     return { url: argument, navigating: true };
   },

@@ -761,12 +761,13 @@ export class Boxes {
    * its elements, which sessions it holds, where its requests went. Cookie and
    * storage values never come back — only their names and sizes.
    */
-  async browser(agentId, action, argument = "", { timeoutMs = 45000 } = {}) {
+  async browser(agentId, action, argument = "", { timeoutMs = ["open", "goto"].includes(action) ? 90000 : 45000 } = {}) {
     // Use the installed Cora helper even when the desktop predates this release.
     const helper = readFileSync(new URL("../box/cdp.mjs", import.meta.url));
     const command = ["node", "--input-type=module", "-", String(action), ...(argument ? [String(argument)] : [])];
     const result = await runProcess(this.docker, this.execArgs(agentId, command), { input: helper, timeoutMs });
     const output = `${result.stdout.toString("utf8")}${result.stderr}`.trim();
+    if (result.timedOut) throw new Error(`browser ${action}: chromium did not answer within ${Math.round(timeoutMs / 1000)} s`);
     if (result.code !== 0) throw new Error(clip(output, 300) || `browser ${action} failed`);
     try {
       return JSON.parse(result.stdout.toString("utf8"));
