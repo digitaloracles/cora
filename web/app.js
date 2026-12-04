@@ -6367,7 +6367,7 @@ async function embedTab(agent, isCurrent) {
   // What each section of the rail says under its name: it follows every save.
   const hints = () => ({
     chat: data.enabled ? tr("Attiva · {mode}", { mode: tr(data.mode === "floating" ? "Flottante" : "Sempre aperta") }) : tr("Spenta"),
-    siti: data.domains.length === 1 ? tr("1 sito ammesso") : data.domains.length ? tr("{count} siti ammessi", { count: data.domains.length }) : tr("Qualsiasi sito"),
+    siti: [data.domains.length === 1 ? tr("1 sito ammesso") : data.domains.length ? tr("{count} siti ammessi", { count: data.domains.length }) : tr("Qualsiasi sito"), data.useSealedMemories && data.sealedMemoriesAvailable ? tr("Ricordi sigillati") : ""].filter(Boolean).join(" · "),
     visitatore: ASK.some(([key]) => data.ask[key] !== "off") ? ASK.filter(([key]) => data.ask[key] !== "off").map(([, label]) => tr(label)).join(", ") : tr("Non chiede niente"),
     limiti: tr("{perVisitor} a visitatore · {perAgent} all'agente", { perVisitor: unlimited(data.limits.perVisitorDay), perAgent: unlimited(data.limits.perAgentDay) }),
     aspetto: tr("Come la vedono i visitatori"),
@@ -6411,6 +6411,32 @@ async function embedTab(agent, isCurrent) {
     const brief = h("textarea", { rows: 10, maxlength: 6000, placeholder: tr("Chi siamo, cosa offriamo, orari, prezzi, come contattarci, che tono usare."), "aria-label": tr("Cosa sa per i visitatori") });
     brief.value = data.brief;
     autosave(brief, "brief", (value) => ({ brief: value }));
+    const sealedReady = Boolean(data.sealedMemoriesAvailable);
+    const sealedActive = Boolean(data.useSealedMemories && sealedReady);
+    const sealedPaused = Boolean(data.useSealedMemories && !sealedReady);
+    const sealedMemories = switchInput("embed-sealed-memories", "", Boolean(data.useSealedMemories));
+    const sealedInput = sealedMemories.querySelector("input");
+    sealedInput.setAttribute("aria-label", tr("Usa i ricordi dell'agente sigillato"));
+    sealedInput.disabled = !sealedReady && !data.useSealedMemories;
+    sealedInput.addEventListener("change", async () => {
+      if (!(await put({ useSealedMemories: sealedInput.checked }, "sealedMemories", { redraw: true }))) {
+        sealedInput.checked = Boolean(data.useSealedMemories);
+      }
+    });
+    const sealedFacts = data.sealedMemoriesCount === 1 ? tr("1 ricordo") : tr("{count} ricordi", { count: data.sealedMemoriesCount || 0 });
+    const sealedScope = data.sealedCorePresent && data.sealedMemoriesCount
+      ? tr("la scheda e {facts} propri", { facts: sealedFacts })
+      : data.sealedCorePresent ? tr("la scheda propria")
+      : data.sealedMemoriesCount ? tr("{facts} propri", { facts: sealedFacts }) : "";
+    const sealedHint = sealedActive
+      ? sealedScope
+        ? tr("Attivo in sola lettura: usa {scope}. Brain aziendale, diario, strumenti e altri agenti restano esclusi.", { scope: sealedScope })
+        : tr("Attivo in sola lettura, ma l'agente non ha ancora una scheda o ricordi salvati. Brain aziendale, diario, strumenti e altri agenti restano esclusi.")
+      : sealedPaused
+        ? tr("Sospeso: l'agente non è più sigillato, quindi la chat pubblica non legge i suoi ricordi finché non rimetti il sigillo.")
+        : sealedReady
+          ? tr("Consente alla chat pubblica di leggere in sola lettura la scheda e i ricordi propri di questo agente sigillato (mai il Brain aziendale o altri agenti).")
+          : tr("Disponibile solo per agenti sigillati: evita di esporre il Brain aziendale o ricordi condivisi nella chat pubblica.");
     const privacy = h("input", { type: "url", inputmode: "url", placeholder: "https://esempio.it/privacy", spellcheck: "false", autocomplete: "off", value: data.privacyUrl || "", "aria-label": tr("Informativa privacy") });
     autosave(privacy, "privacy", (value) => ({ privacyUrl: value.trim() }), { delay: 1200, ready: (value) => !value.trim() || /^https?:\/\/[^\s/]+\.[^\s/]+/i.test(value.trim()) });
     const rotate = btn("Rigenera il link", { icon: "refresh", cls: "sm ghost", onclick: async () => {
@@ -6544,7 +6570,11 @@ async function embedTab(agent, isCurrent) {
         panel({ icon: "globe", title: "Siti e risposte", hint: "Dove può comparire la chat e cosa l'agente sa dire ai visitatori. Si salva mentre scrivi." },
           setRows(
             row("domains", "Siti ammessi", "Uno per riga. Vuoto: qualsiasi sito può mostrare la chat.", domains, { stack: true }),
-            row("brief", "Cosa sa per i visitatori", "Con i visitatori l'agente usa il suo carattere e questo testo, nient'altro: niente strumenti, memorie, Brain, file o altre chat.", brief, { stack: true })))]],
+            row("brief", "Cosa sa per i visitatori", sealedActive
+              ? "Si aggiunge al carattere, alla scheda e ai ricordi propri dell'agente sigillato. Strumenti, Brain aziendale, file e altre chat restano esclusi."
+              : "Con i visitatori l'agente usa il suo carattere e questo testo, nient'altro: niente strumenti, memorie, Brain, file o altre chat.", brief, { stack: true }),
+            row("sealedMemories", "Usa i ricordi dell'agente sigillato", raw(sealedHint), sealedMemories)),
+          sealedPaused ? h("p", { class: "notice warn", role: "status" }, icon("alert"), h("span", {}, tr("I ricordi sigillati nella chat pubblica sono sospesi finché l'agente non è di nuovo sigillato: i visitatori leggono solo il testo sopra."))) : null)]],
       ["visitatore", "Dati e privacy", "user", hints().visitatore, [
         panel({ icon: "user", title: "Dati del visitatore", hint: "Cosa chiedere a chi apre la chat, prima del primo messaggio. Li trovi nelle conversazioni." },
           setRows(...ASK.map(([key, label]) => row(`ask-${key}`, label, null, askControl(key, label)))),

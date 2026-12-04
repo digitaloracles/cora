@@ -827,6 +827,8 @@ input[type=color] { width: 64px; height: 44px; padding: 4px; background: var(--w
 .switch input:checked + .rocker { background: var(--amber-wash); border-color: var(--amber-line); }
 .switch input:checked + .rocker::after { transform: translateX(20px); background: var(--amber); box-shadow: 0 0 10px var(--amber-glow); }
 .switch input:focus-visible + .rocker { box-shadow: 0 0 0 3px var(--amber-glow); }
+.switch input:disabled + .rocker { opacity: 0.45; cursor: not-allowed; }
+.switch:has(input:disabled) { cursor: not-allowed; }
 .switch-text { display: flex; flex-direction: column; min-width: 0; font-size: 14px; }
 .switch-text small { color: var(--faint); font-size: 12px; line-height: 1.35; }
 .agent-security [role="status"]:empty { display: none; }

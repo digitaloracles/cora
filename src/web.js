@@ -1,5 +1,5 @@
 import { keyHint } from "./key-hint.js";
-import { EmbedChats, EMBED_LIMITS, embedFontHref, frameAncestors } from "./embed.js";
+import { EmbedChats, EMBED_LIMITS, canUseSealedEmbedMemories, embedFontHref, frameAncestors } from "./embed.js";
 import { panelAssets } from "./panel-assets.js";
 import { VERSION } from "./version.js";
 import { encryptedSpaceFor, encryptedFolder, encryptedOnly, encryptionRequired } from "./encrypted-space.js";
@@ -2441,14 +2441,29 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       const agent = store.agent(match[1]);
       if (!agent) throw new HttpError(404, "agente non trovato");
       if (!(knowledge ? knowledge.canManage(agent, user) : user.role === "owner")) throw new HttpError(403, "Solo chi gestisce l'agente apre la sua chat pubblica.");
-      const view = () => ({ ...embeds.config(agent.id), path: `/embed/${embeds.config(agent.id).token}`, ...embeds.stats(agent.id), conversations: embeds.conversations(agent.id), encryptionRequired: encryptionRequired(store) });
+      const view = () => {
+        const current = store.agent(agent.id) || agent;
+        const sealedMemoriesAvailable = canUseSealedEmbedMemories(current);
+        const cfg = embeds.config(current.id);
+        return {
+          ...cfg,
+          path: `/embed/${cfg.token}`,
+          ...embeds.stats(current.id),
+          conversations: embeds.conversations(current.id),
+          encryptionRequired: encryptionRequired(store),
+          sealed: Boolean(current.sealed),
+          sealedMemoriesAvailable,
+          sealedMemoriesCount: sealedMemoriesAvailable ? store.memoryCount(current.id) : 0,
+          sealedCorePresent: sealedMemoriesAvailable ? Boolean(String(current.core || "").trim()) : false,
+        };
+      };
       if (!match[2] && method === "GET") {
         if (!embeds.config(agent.id).token) embeds.save(agent.id, {});
         return send(res, 200, view());
       }
       if (!match[2] && method === "PUT") {
         const body = await readJson(req, 16384);
-        try { embeds.save(agent.id, { enabled: body.enabled, domains: body.domains, brief: body.brief, theme: body.theme, ask: body.ask, mode: body.mode, limits: body.limits, privacyUrl: body.privacyUrl }); }
+        try { embeds.save(agent.id, { enabled: body.enabled, domains: body.domains, brief: body.brief, theme: body.theme, ask: body.ask, mode: body.mode, limits: body.limits, privacyUrl: body.privacyUrl, useSealedMemories: body.useSealedMemories }); }
         catch (error) { throw new HttpError(error.status || 400, error.message); }
         return send(res, 200, view());
       }
