@@ -441,6 +441,13 @@ A site folder whose published version has a `function.json` gets a **Funzione** 
 
 The hints say what Cora fixes and what `function.json` chooses; the state labels are full sentences («In pausa: si riattiva alla prossima richiesta», «Risponde la versione precedente mentre parte la nuova»), never codes.
 
+## Embed › Sites and answers (sealed-agent memories)
+
+Under **Embed › Siti e risposte**, after *Siti ammessi* and *Cosa sa per i visitatori*, a third setting row — *Usa i ricordi dell'agente sigillato* — carries a `switchInput` rocker saved on toggle:
+
+- **Sealed agent**: enabled rocker, off by default; when on, its muted line reports the read-only scope (core card and/or memory count) and confirms that the company brain, diary, tools and other agents stay excluded. The *Siti e risposte* rail hint appends `· Ricordi sigillati`.
+- **Non-sealed agent (off)**: disabled rocker (`.switch input:disabled + .rocker` at `0.45` opacity, `not-allowed` cursor) explaining that only sealed agents can expose their own memories to visitors.
+- **Unsealed after enabling**: the rocker stays interactive so the owner can turn it off, and a `.notice.warn` below the rows explains that sealed-memory access is paused until the agent is sealed again.
 
 ## External conversations CRM (agent › Embed › Conversazioni)
 

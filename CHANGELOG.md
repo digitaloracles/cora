@@ -2,6 +2,27 @@
 
 Release entries are copied into GitHub Releases. See the [public changelog](https://usecora.space/docs/changelog).
 
+## 0.13.0
+
+All changes since 0.12.1: [v0.12.1...v0.13.0](https://github.com/digitaloracles/cora/compare/v0.12.1...v0.13.0).
+
+### New
+
+- **Embed custom fonts.** Customize the heading and body fonts of an agent's public Embed chat in **Embed → Appearance and preview** so the chat matches the host website's typography. Leave either slot on **Cora default** to keep the current look, choose a system font (with no Google Fonts request), pick from 14 verified Google Fonts (including *Chakra Petch* and *IBM Plex Mono*), or enter a custom Google Font family validated on the server. The live preview updates as you choose, saves automatically, and switching color presets preserves the chosen fonts. See [Public chat on your website](https://usecora.space/docs/embed).
+- **Embed memories for sealed agents.** A sealed agent without an external Brain can now opt in to reading its own core card and own memories in its public Embed chat via **Use sealed agent's memories** under **Embed → Sites and answers**. The option is off by default, rejected for non-sealed or external-brain agents, and strictly read-only: the public chat selects the agent's own matching, pinned and recent memories within bounded limits and never reads the company brain, owner/shared memories, diary, tools or other agents. Unsealing the agent stops memory access immediately and shows a paused notice in the panel, while `/embed/:token/state` never exposes internal memory flags or counts. See [Public chat on your website](https://usecora.space/docs/embed).
+
+## 0.12.1
+
+All changes since 0.12.0: [v0.12.0...v0.12.1](https://github.com/digitaloracles/cora/compare/v0.12.0...v0.12.1).
+
+### Fixed
+
+- **Antigravity sign-in in a space on your Mac.** In a space run by the macOS app, adding a Gemini / Antigravity account, in **Settings** or from an agent's **Brain** tab, opened a new Google sign-in page in the browser about every 18 seconds, and the sign-in could not be saved, so the account never connected. Cora now checks the sign-in and reads the quotas with `agy usage`, which answers at once when nobody is signed in instead of starting a sign-in of its own. On macOS agy now keeps the account's sign-in in a file in the account's folder, because the Keychain cannot be reached from there. On Linux nothing changes: sign-ins stay in the system keyring. Antigravity CLI older than 1.5.22, which has no `agy usage`, is checked as before. See [Gemini through Antigravity](https://usecora.space/docs/subscriptions#gemini-through-antigravity).
+
+### Upgrade notes
+
+- Spaces created by the macOS app run the server bundled in the app, so they get this fix with the app's next release, 0.3.8. See [A space on this Mac](https://usecora.space/docs/macos-app#a-space-on-this-mac).
+
 ## 0.12.0
 
 All changes since 0.11.0: [v0.11.0...v0.12.0](https://github.com/digitaloracles/cora/compare/v0.11.0...v0.12.0).

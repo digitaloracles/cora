@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { startCora } from "../src/main.js";
-import { EMBED_DAILY, EMBED_LIMITS, EMBED_STATUSES, embedConversationsCsv, embedDomain, embedFieldProblem, embedSourceUrl, frameAncestors, normalizeTags, summarizeUserAgent } from "../src/embed.js";
+import { EMBED_DAILY, EMBED_LIMITS, EMBED_STATUSES, canUseSealedEmbedMemories, embedConversationsCsv, embedDomain, embedFieldProblem, embedFont, embedFontHref, embedFontStack, embedSourceUrl, frameAncestors, normalizeTags, summarizeUserAgent } from "../src/embed.js";
 import { encodePng } from "../src/png.js";
 import { passKeys, signPass } from "../src/pass.js";
 import { fakeDocker, fakeOllama, tempHome, waitFor } from "./helpers.js";
+import { knowledgeWorld } from "./knowledge-fixtures.js";
 
 const keys = passKeys("fixture-embed-agent-signing-seed-0123456789abcdef");
 const VISITOR_A = "a".repeat(40);
@@ -85,17 +86,30 @@ test("an agent's public chat: one conversation per visitor, no private context, 
   assert.equal(on.enabled, true);
   assert.deepEqual(on.domains, ["shop.example.com", "*.example.it"]);
 
-  assert.deepEqual(on.theme, { accent: "#264cd6", background: "#f5f3ec", card: "#ffffff", text: "#0f1a3d" }, "Cora's colours until the owner picks others");
+  assert.deepEqual(on.theme, { accent: "#264cd6", background: "#f5f3ec", card: "#ffffff", text: "#0f1a3d", displayFont: "", bodyFont: "" }, "Cora's colours and default fonts until the owner picks others");
   assert.equal((await call(owner, `/api/agents/${agent.id}/embed`, { method: "PUT", body: { theme: { accent: "red; background:url(x)" } } })).status, 400, "only #rrggbb colours");
-  const painted = (await call(owner, `/api/agents/${agent.id}/embed`, { method: "PUT", body: { theme: { accent: "#E4572E", background: "#0F1420" } } })).data;
-  assert.deepEqual(painted.theme, { accent: "#e4572e", background: "#0f1420", card: "#ffffff", text: "#0f1a3d" });
-  assert.equal(painted.brief, on.brief, "saving colours keeps the rest");
+  for (const badFont of ["Chakra; url(x)", 'Inter" onclick="x', "https://evil.test/f.css", "A", "12345", "x".repeat(51), 42]) {
+    assert.equal((await call(owner, `/api/agents/${agent.id}/embed`, { method: "PUT", body: { theme: { bodyFont: badFont } } })).status, 400, `reject invalid font ${JSON.stringify(badFont)}`);
+  }
+  const painted = (await call(owner, `/api/agents/${agent.id}/embed`, { method: "PUT", body: { theme: { accent: "#E4572E", background: "#0F1420", displayFont: "ibm plex mono", bodyFont: "chakra   petch" } } })).data;
+  assert.deepEqual(painted.theme, { accent: "#e4572e", background: "#0f1420", card: "#ffffff", text: "#0f1a3d", displayFont: "IBM Plex Mono", bodyFont: "Chakra Petch" });
+  assert.equal(painted.brief, on.brief, "saving colours and fonts keeps the rest");
+  const keepFonts = (await call(owner, `/api/agents/${agent.id}/embed`, { method: "PUT", body: { theme: { card: "#141414" } } })).data;
+  assert.deepEqual(keepFonts.theme, { accent: "#e4572e", background: "#0f1420", card: "#141414", text: "#0f1a3d", displayFont: "IBM Plex Mono", bodyFont: "Chakra Petch" }, "updating colours preserves chosen fonts");
+  await call(owner, `/api/agents/${agent.id}/embed`, { method: "PUT", body: { theme: { card: "#ffffff" } } });
 
   const page = await fetch(`${base}${on.path}`);
   assert.equal(page.status, 200);
   assert.match(page.headers.get("content-security-policy"), /frame-ancestors 'self' https:\/\/shop\.example\.com https:\/\/\*\.example\.it$/);
   assert.equal(page.headers.get("x-frame-options"), null, "frame-ancestors decides who frames it");
-  assert.match(await page.text(), /\/assets\/v\/[^/]+\/embed\.js/);
+  const pageHtml = await page.text();
+  assert.match(pageHtml, /\/assets\/v\/[^/]+\/embed\.js/);
+  assert.match(pageHtml, /id="em-fonts" rel="stylesheet" href="https:\/\/fonts\.googleapis\.com\/css2\?family=Chakra\+Petch:wght@400;500;600;700&family=IBM\+Plex\+Mono:wght@400;500;600;700&display=swap"/, "server renders the configured Google Fonts stylesheet");
+
+  await call(owner, `/api/agents/${agent.id}/embed`, { method: "PUT", body: { theme: { displayFont: "system-ui", bodyFont: "monospace" } } });
+  const systemHtml = await (await fetch(`${base}${on.path}`)).text();
+  assert.doesNotMatch(systemHtml, /fonts\.googleapis\.com/, "system-only fonts omit external Google Fonts links");
+  await call(owner, `/api/agents/${agent.id}/embed`, { method: "PUT", body: { theme: { displayFont: "IBM Plex Mono", bodyFont: "Chakra Petch" } } });
   assert.equal((await fetch(`${base}/assets/embed.js`)).status, 200, "the page's script opens without a session");
   assert.equal((await fetch(`${base}/assets/embed.css`)).status, 200);
 
@@ -457,4 +471,175 @@ test("external conversations record full reasoning traces and support the CRM wo
   assert.equal(remainingTraces.length, 1, "other visitors' traces remain untouched");
   assert.equal(remainingTraces[0].id, anonTrace.id);
   assert.deepEqual(EMBED_STATUSES, ["new", "contacted", "qualified", "closed", "archived"]);
+});
+
+test("embed font validation, Google Fonts URLs and CSS stacks", () => {
+  assert.equal(embedFont(""), "");
+  assert.equal(embedFont("   "), "");
+  assert.equal(embedFont("chakra  petch"), "Chakra Petch");
+  assert.equal(embedFont("IBM Plex Mono"), "IBM Plex Mono");
+  assert.equal(embedFont("Fira Code"), "Fira Code");
+  assert.equal(embedFont("SYSTEM-UI"), "system-ui");
+  assert.equal(embedFont("monospace"), "monospace");
+  for (const bad of ["Inter; color:red", "Inter, Arial", "https://evil.test", "A", "999", "x".repeat(51), {}, []]) {
+    assert.equal(embedFont(bad), null, JSON.stringify(bad));
+  }
+  assert.equal(
+    embedFontHref({}),
+    "https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;500;600&family=Unbounded:wght@500;600&display=swap",
+  );
+  assert.equal(
+    embedFontHref({ displayFont: "IBM Plex Mono", bodyFont: "Chakra Petch" }),
+    "https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600;700&display=swap",
+  );
+  assert.equal(
+    embedFontHref({ displayFont: "Chakra Petch", bodyFont: "Chakra Petch" }),
+    "https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@400;500;600;700&display=swap",
+    "same font in both slots is requested once",
+  );
+  assert.equal(
+    embedFontHref({ displayFont: "Press Start 2P", bodyFont: "system-ui" }),
+    "https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap",
+    "single-weight and custom Google Fonts omit unsafe weight axes",
+  );
+  assert.equal(embedFontHref({ displayFont: "system-ui", bodyFont: "serif" }), "");
+  assert.equal(embedFontStack("", "display"), '"Unbounded", "Helvetica Neue", Arial, sans-serif');
+  assert.equal(embedFontStack("", "body"), '"Schibsted Grotesk", "Helvetica Neue", Arial, sans-serif');
+  assert.equal(embedFontStack("IBM Plex Mono", "display"), '"IBM Plex Mono", monospace');
+  assert.equal(embedFontStack("Chakra Petch", "body"), '"Chakra Petch", sans-serif');
+  assert.match(embedFontStack("system-ui", "body"), /^system-ui,/);
+});
+
+test("sealed-agent Embed memories: opt-in only for sealed agents, isolated read-only context, and immediate cutoff on unseal", async (t) => {
+  const f = await knowledgeWorld({ embedMailDomain: async () => true });
+  t.after(f.close);
+  f.app.boxes.inspect = async () => ({ exists: false });
+  const prompts = [];
+  f.state.answer = (body) => {
+    prompts.push(body);
+    return { content: `Risposta: ${body.messages.at(-1).content}` };
+  };
+  const visit = async (p, visitor, { method = "GET", body, headers = {} } = {}) => {
+    const response = await fetch(`${f.base}${p}`, { method, headers: { "X-Cora": "1", "X-Cora-Visitor": visitor, "Content-Type": "application/json", ...headers }, body: body === undefined ? undefined : JSON.stringify(body) });
+    return { status: response.status, data: await response.json().catch(() => null), headers: response.headers };
+  };
+
+  assert.equal(canUseSealedEmbedMemories({ sealed: true }), true);
+  assert.equal(canUseSealedEmbedMemories({ sealed: false }), false);
+  assert.equal(canUseSealedEmbedMemories({ sealed: true, brainSource: "external" }), false);
+
+  const normal = (await f.request(f.alice, "/api/agents", { method: "POST", body: { name: "NormalBot", model: "ollama/test-model", tools: false } })).data;
+  const sealed = (await f.request(f.alice, "/api/agents", { method: "POST", body: { name: "Sarah", model: "ollama/test-model", tools: false, sealed: true } })).data;
+  assert.equal(sealed.sealed, true);
+
+  // Non-sealed agent cannot enable useSealedMemories.
+  const normalCfg = (await f.request(f.alice, `/api/agents/${normal.id}/embed`)).data;
+  assert.equal(normalCfg.useSealedMemories, false);
+  assert.equal(normalCfg.sealed, false);
+  assert.equal(normalCfg.sealedMemoriesAvailable, false);
+  const refuseNormal = await f.request(f.alice, `/api/agents/${normal.id}/embed`, { method: "PUT", body: { useSealedMemories: true } });
+  assert.equal(refuseNormal.status, 400);
+  assert.equal((await f.request(f.alice, `/api/agents/${normal.id}/embed`)).data.useSealedMemories, false);
+
+  // Populate sealed agent's own core + pinned + searchable facts, plus private non-sealed data that must NEVER leak.
+  f.app.store.setCore(sealed.id, "CORE_SEALED_CARD_SARAH_CONNOR", "manual");
+  f.app.store.addMemory(sealed.id, "PINNED_SEALED_MOTTO_NO_FATE", "manual", { pinned: true });
+  for (let i = 0; i < 40; i += 1) {
+    f.app.store.addMemory(sealed.id, `FILLER_PINNED_FACT_${i}_GENERAL_LORE`, "manual", { pinned: true });
+  }
+  f.app.store.addMemory(sealed.id, "CROMARTIE_MEXICO_CHIP_EXTRACTION_DETAIL", "manual", { pinned: false });
+  f.app.store.addMemory(f.app.knowledge.memoryKey(normal), "OWNER_PRIVATE_MEMORY_NEVER_LEAK", "manual", { pinned: true });
+  f.app.store.addMemory("shared", "SHARED_MEMORY_NEVER_LEAK", "manual", { pinned: true });
+  f.app.store.addMemory(normal.id, "OTHER_AGENT_MEMORY_NEVER_LEAK", "manual", { pinned: true });
+  f.app.store.addDiary(sealed.id, "DIARY_ENTRY_NEVER_LEAK");
+  await f.app.knowledge.ownerBrain(f.alice.user.id).write({ slug: "secret-client", kind: "client", title: "Secret Client", body: "BRAIN_PAGE_NEVER_LEAK", author: "librarian" });
+
+  // Enable Embed with default useSealedMemories=false: sealed memories must NOT be injected yet.
+  const embedOff = (await f.request(f.alice, `/api/agents/${sealed.id}/embed`, {
+    method: "PUT",
+    body: { enabled: true, brief: "Brief evento Ragusa." },
+  })).data;
+  assert.equal(embedOff.useSealedMemories, false);
+  assert.equal(embedOff.sealed, true);
+  assert.equal(embedOff.sealedMemoriesAvailable, true);
+  assert.equal(embedOff.sealedCorePresent, true);
+  assert.equal(embedOff.sealedMemoriesCount, 42);
+
+  await visit(`${embedOff.path}/messages`, VISITOR_A, { method: "POST", body: { text: "Parlami di Cromartie" } });
+  await waitFor(async () => (await visit(`${embedOff.path}/messages`, VISITOR_A)).data.messages.some((m) => m.role === "agent"));
+  const promptOff = prompts.at(-1).messages.find((m) => m.role === "system").content;
+  assert.match(promptOff, /Brief evento Ragusa/);
+  assert.doesNotMatch(promptOff, /CORE_SEALED_CARD_SARAH_CONNOR/);
+  assert.doesNotMatch(promptOff, /PINNED_SEALED_MOTTO_NO_FATE/);
+  assert.doesNotMatch(promptOff, /CROMARTIE_MEXICO_CHIP_EXTRACTION_DETAIL/);
+
+  // Turn on useSealedMemories for the sealed agent.
+  const embedOn = (await f.request(f.alice, `/api/agents/${sealed.id}/embed`, {
+    method: "PUT",
+    body: { useSealedMemories: true },
+  })).data;
+  assert.equal(embedOn.useSealedMemories, true);
+
+  // Public state must never expose internal memory flags or counts.
+  const publicState = (await visit(`${embedOn.path}/state`, VISITOR_B)).data;
+  assert.equal(Object.hasOwn(publicState, "useSealedMemories"), false);
+  assert.equal(Object.hasOwn(publicState, "sealedMemoriesCount"), false);
+  assert.doesNotMatch(JSON.stringify(publicState), /CORE_SEALED_CARD|PINNED_SEALED|CROMARTIE/);
+
+  // Ask about Cromartie: FTS5-relevant unpinned fact must appear even with 41 pinned facts, along with core & pinned, with zero leaks.
+  await visit(`${embedOn.path}/messages`, VISITOR_B, { method: "POST", body: { text: "Cosa sai di Cromartie?" } });
+  await waitFor(async () => (await visit(`${embedOn.path}/messages`, VISITOR_B)).data.messages.some((m) => m.role === "agent"));
+  const promptOn = prompts.at(-1).messages.find((m) => m.role === "system").content;
+  assert.match(promptOn, /## Your core card\nCORE_SEALED_CARD_SARAH_CONNOR/);
+  assert.match(promptOn, /CROMARTIE_MEXICO_CHIP_EXTRACTION_DETAIL/, "relevant unpinned fact must not be crowded out by pinned facts");
+  assert.match(promptOn, /PINNED_SEALED_MOTTO_NO_FATE/);
+  assert.match(promptOn, /read-only/);
+  for (const forbidden of [
+    "OWNER_PRIVATE_MEMORY_NEVER_LEAK",
+    "SHARED_MEMORY_NEVER_LEAK",
+    "OTHER_AGENT_MEMORY_NEVER_LEAK",
+    "DIARY_ENTRY_NEVER_LEAK",
+    "BRAIN_PAGE_NEVER_LEAK",
+  ]) {
+    assert.doesNotMatch(promptOn, new RegExp(forbidden), `must never leak ${forbidden}`);
+  }
+
+  // Empty brief with sealed memories active must not emit "Nothing specific yet".
+  await f.request(f.alice, `/api/agents/${sealed.id}/embed`, { method: "PUT", body: { brief: "" } });
+  await visit(`${embedOn.path}/messages`, VISITOR_D, { method: "POST", body: { text: "Chi è Cromartie?" } });
+  await waitFor(async () => (await visit(`${embedOn.path}/messages`, VISITOR_D)).data.messages.some((m) => m.role === "agent"));
+  const noBriefSystem = prompts.at(-1).messages.find((m) => m.role === "system").content;
+  assert.doesNotMatch(noBriefSystem, /Nothing specific yet/);
+  assert.match(noBriefSystem, /CROMARTIE_MEXICO_CHIP_EXTRACTION_DETAIL/);
+
+  // Budget cap: even if many long memories exceed memoryChars, total injected memories stay within budget and FTS5 match stays included.
+  for (let i = 0; i < 90; i += 1) {
+    f.app.store.addMemory(sealed.id, `BULK_LORE_${i}_${"x".repeat(450)}`, "manual", { pinned: false });
+  }
+  await visit(`${embedOn.path}/messages`, VISITOR_D, { method: "POST", body: { text: "Ricordami Cromartie in Messico" } });
+  await waitFor(async () => (await visit(`${embedOn.path}/messages`, VISITOR_D)).data.messages.filter((m) => m.role === "agent").length >= 2);
+  const cappedSystem = prompts.at(-1).messages.find((m) => m.role === "system").content;
+  const memSection = cappedSystem.split("## Your memories\n")[1].split("\n\n## Rules")[0];
+  assert.ok(memSection.length <= EMBED_LIMITS.memoryChars + EMBED_LIMITS.memoryFacts * 4, `memories section exceeded budget: ${memSection.length}`);
+  assert.match(memSection, /CROMARTIE_MEXICO_CHIP_EXTRACTION_DETAIL/, "FTS5 match must survive under full memory budget");
+
+  // Unseal the agent: public chat must stop injecting memories immediately even while the flag remains stored.
+  const unsealed = await f.request(f.alice, `/api/agents/${sealed.id}/knowledge`, { method: "PUT", body: { sealed: false } });
+  assert.equal(unsealed.status, 200);
+  const pausedView = (await f.request(f.alice, `/api/agents/${sealed.id}/embed`)).data;
+  assert.equal(pausedView.useSealedMemories, true);
+  assert.equal(pausedView.sealed, false);
+  assert.equal(pausedView.sealedMemoriesAvailable, false);
+  assert.equal(pausedView.sealedMemoriesCount, 0);
+
+  await visit(`${embedOn.path}/messages`, VISITOR_C, { method: "POST", body: { text: "Dimmi ancora di Cromartie" } });
+  await waitFor(async () => (await visit(`${embedOn.path}/messages`, VISITOR_C)).data.messages.some((m) => m.role === "agent"));
+  const promptAfterUnseal = prompts.at(-1).messages.find((m) => m.role === "system").content;
+  assert.doesNotMatch(promptAfterUnseal, /CORE_SEALED_CARD_SARAH_CONNOR/);
+  assert.doesNotMatch(promptAfterUnseal, /PINNED_SEALED_MOTTO_NO_FATE/);
+  assert.doesNotMatch(promptAfterUnseal, /CROMARTIE_MEXICO_CHIP_EXTRACTION_DETAIL/);
+
+  // Turning off useSealedMemories is still allowed while unsealed, while re-enabling is rejected with 400.
+  assert.equal((await f.request(f.alice, `/api/agents/${sealed.id}/embed`, { method: "PUT", body: { useSealedMemories: false } })).status, 200);
+  assert.equal((await f.request(f.alice, `/api/agents/${sealed.id}/embed`, { method: "PUT", body: { useSealedMemories: true } })).status, 400);
 });
