@@ -6437,6 +6437,61 @@ async function embedTab(agent, isCurrent) {
       ["Scuro", { accent: "#7c9bff", background: "#0f1420", card: "#1b2232", text: "#eef1f8" }],
       ["Colore dell'agente", { accent: agentAccent, background: "#f5f3ec", card: "#ffffff", text: "#0f1a3d" }],
     ];
+    const GOOGLE_FONT_CHOICES = [
+      "Inter", "DM Sans", "Plus Jakarta Sans", "Space Grotesk", "Chakra Petch",
+      "IBM Plex Mono", "JetBrains Mono", "Space Mono", "Newsreader", "Playfair Display",
+      "Syne", "Bricolage Grotesque", "Silkscreen", "Press Start 2P",
+    ];
+    const SYSTEM_FONT_CHOICES = [
+      ["system-ui", "Sistema"],
+      ["monospace", "Monospace di sistema"],
+      ["serif", "Serif di sistema"],
+    ];
+    const KNOWN_FONT_VALUES = new Set(["", ...SYSTEM_FONT_CHOICES.map(([v]) => v), ...GOOGLE_FONT_CHOICES]);
+    const CUSTOM_FONT = "__custom__";
+    const VALID_CUSTOM_FONT = /^[A-Za-z0-9]+(?: [A-Za-z0-9]+)*$/;
+    const fontControl = (key, label, defaultLabel) => {
+      const current = theme[key] || "";
+      const isCustom = Boolean(current) && !KNOWN_FONT_VALUES.has(current);
+      const select = h("select", { "aria-label": tr(label) },
+        h("option", { value: "" }, tr(defaultLabel)),
+        ...SYSTEM_FONT_CHOICES.map(([value, text]) => h("option", { value }, tr(text))),
+        h("optgroup", { label: "Google Fonts" }, ...GOOGLE_FONT_CHOICES.map((name) => h("option", { value: name }, raw(name)))),
+        h("option", { value: CUSTOM_FONT }, tr("Altro Google Font…")));
+      select.value = isCustom ? CUSTOM_FONT : current;
+      const custom = h("input", {
+        type: "text",
+        class: "embed-font-custom",
+        value: isCustom ? current : "",
+        maxlength: "50",
+        placeholder: tr("es. Roboto, Orbitron, VT323"),
+        spellcheck: "false",
+        autocomplete: "off",
+        hidden: !isCustom,
+        "aria-label": tr("Nome Google Font ({role})", { role: tr(label) }),
+      });
+      select.addEventListener("change", () => {
+        if (select.value === CUSTOM_FONT) {
+          custom.hidden = false;
+          custom.focus();
+          const typed = custom.value.replace(/\s+/g, " ").trim();
+          if (typed) setTheme({ [key]: typed }, 0);
+          return;
+        }
+        custom.hidden = true;
+        setTheme({ [key]: select.value }, 0);
+      });
+      let customTimer = 0;
+      const applyCustom = (typing) => {
+        clearTimeout(customTimer);
+        const value = custom.value.replace(/\s+/g, " ").trim();
+        if (typing && value && (value.length < 2 || !VALID_CUSTOM_FONT.test(value) || !/[A-Za-z]/.test(value))) return;
+        setTheme({ [key]: value }, 0);
+      };
+      custom.addEventListener("input", () => { clearTimeout(customTimer); customTimer = setTimeout(() => applyCustom(true), 700); });
+      custom.addEventListener("change", () => applyCustom(false));
+      return h("div", { class: "embed-font" }, h("span", {}, tr(label)), select, custom);
+    };
     const MODES = [["off", "Non chiedere"], ["optional", "Facoltativo"], ["required", "Obbligatorio"]];
     const askControl = (key, label) => h("div", { class: "segmented embed-ask", role: "radiogroup", "aria-label": tr(label) }, MODES.map(([mode, text]) => h("button", {
       type: "button", role: "radio", class: data.ask[key] === mode ? "on" : "", "aria-checked": String(data.ask[key] === mode),
@@ -6499,13 +6554,17 @@ async function embedTab(agent, isCurrent) {
       ["limiti", "Limiti", "clock", hints().limiti, [
         panel({ icon: "clock", title: "Limiti giornalieri", hint: tr("Quanti messaggi accetta la chat pubblica in 24 ore. Oltre il limite il visitatore legge che ha finito i messaggi di oggi. {today}", { today: today() }) },
           setRows(...LIMITS.map(([key, label, hint]) => row(`limit-${key}`, label, hint, limitInput(key, label)))))]],
-      ["aspetto", "Colori e anteprima", "eye", hints().aspetto, [
-        panel({ icon: "eye", title: "Colori e anteprima", hint: "Scegli i colori della chat: l'anteprima cambia subito e i siti li ricevono appena salvati." },
+      ["aspetto", "Aspetto e anteprima", "eye", hints().aspetto, [
+        panel({ icon: "eye", title: "Aspetto e anteprima", hint: "Scegli colori e caratteri della chat: l'anteprima cambia subito e i siti li ricevono appena salvati." },
           rows.theme = h("div", { class: "embed-look" },
             h("div", { class: "embed-colors" },
               h("div", { class: "set-text embed-theme-saved" }, h("b", {}, tr("Colori"), h("span", { class: "set-saved", "aria-live": "polite" }))),
               h("div", { class: "embed-presets" }, PRESETS.map(([label, colors]) => btn(label, { cls: "sm ghost", onclick: () => setTheme(colors, 0) }))),
-              COLORS.map(([key, label, hint]) => h("label", { class: "embed-color" }, pickers[key], h("span", {}, h("b", {}, label), h("small", {}, hint))))),
+              COLORS.map(([key, label, hint]) => h("label", { class: "embed-color" }, pickers[key], h("span", {}, h("b", {}, label), h("small", {}, hint)))),
+              h("div", { class: "embed-fonts" },
+                h("b", {}, tr("Caratteri")),
+                fontControl("displayFont", "Titoli", "Predefinito Cora (Unbounded)"),
+                fontControl("bodyFont", "Testo", "Predefinito Cora (Schibsted Grotesk)"))),
             preview ? h("div", { class: "embed-preview" }, preview) : h("p", { class: "muted embed-preview-off" }, "Attiva la chat pubblica per vederla qui.")))]],
       ["conversazioni", "Conversazioni", "users", hints().conversazioni, [
         panel({ icon: "users", title: "Conversazioni dei visitatori", hint: today() }, list)]],

@@ -18,9 +18,42 @@ export const EMBED_LIMITS = { text: 2000, brief: 6000, domains: 20, history: 20,
 export const EMBED_DAILY = { perVisitorDay: 30, perAgentDay: 400 };
 const DAILY_MAX = 100000;
 const DAY = 86400000;
-/** The chat's colours, as the owner picks them for the sites it lives in. */
-export const EMBED_THEME = { accent: "#264cd6", background: "#f5f3ec", card: "#ffffff", text: "#0f1a3d" };
+/** The chat's colours and fonts, as the owner picks them for the sites it lives in. */
+export const EMBED_THEME_COLORS = { accent: "#264cd6", background: "#f5f3ec", card: "#ffffff", text: "#0f1a3d" };
+export const EMBED_FONT_FIELDS = ["displayFont", "bodyFont"];
+export const EMBED_SYSTEM_FONTS = {
+  "system-ui": 'system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif',
+  "sans-serif": "sans-serif",
+  serif: "Georgia, Cambria, serif",
+  monospace: "ui-monospace, SFMono-Regular, Menlo, Consolas, monospace",
+};
+export const EMBED_GOOGLE_FONTS = [
+  { name: "Inter", weights: "400;500;600;700", fallback: "sans-serif" },
+  { name: "DM Sans", weights: "400;500;600;700", fallback: "sans-serif" },
+  { name: "Plus Jakarta Sans", weights: "400;500;600;700", fallback: "sans-serif" },
+  { name: "Space Grotesk", weights: "400;500;600;700", fallback: "sans-serif" },
+  { name: "Chakra Petch", weights: "400;500;600;700", fallback: "sans-serif" },
+  { name: "IBM Plex Mono", weights: "400;500;600;700", fallback: "monospace" },
+  { name: "JetBrains Mono", weights: "400;500;600;700", fallback: "monospace" },
+  { name: "Space Mono", weights: "400;700", fallback: "monospace" },
+  { name: "Newsreader", weights: "400;500;600;700", fallback: "serif" },
+  { name: "Playfair Display", weights: "400;500;600;700", fallback: "serif" },
+  { name: "Syne", weights: "500;600;700", fallback: "sans-serif" },
+  { name: "Bricolage Grotesque", weights: "400;500;600;700", fallback: "sans-serif" },
+  { name: "Silkscreen", weights: "400;700", fallback: "monospace" },
+  { name: "Press Start 2P", weights: "", fallback: "monospace" },
+];
+const EMBED_DEFAULT_FONTS = {
+  displayFont: { name: "Unbounded", weights: "500;600", fallback: '"Helvetica Neue", Arial, sans-serif' },
+  bodyFont: { name: "Schibsted Grotesk", weights: "400;500;600", fallback: '"Helvetica Neue", Arial, sans-serif' },
+};
+const KNOWN_GOOGLE_FONTS = new Map(
+  [...EMBED_GOOGLE_FONTS, EMBED_DEFAULT_FONTS.displayFont, EMBED_DEFAULT_FONTS.bodyFont]
+    .map((entry) => [entry.name.toLowerCase(), entry])
+);
+export const EMBED_THEME = { ...EMBED_THEME_COLORS, displayFont: "", bodyFont: "" };
 const HEX = /^#[0-9a-f]{6}$/;
+const FONT_NAME = /^[A-Za-z0-9]+(?: [A-Za-z0-9]+)*$/;
 /** What the chat may ask a visitor before the first message, each off, optional or required. */
 /** How a site shows the chat: always open where the iframe sits, or floating behind a button in the corner. */
 export const EMBED_MODES = ["inline", "floating"];
@@ -99,11 +132,63 @@ export function embedDetails(ask, body = {}) {
   return out;
 }
 
+/** A safe font choice: "" (Cora default), a system keyword, a curated Google Font or a clean Google Fonts family name; null when invalid. */
+export function embedFont(value) {
+  if (value === undefined || value === null) return "";
+  if (typeof value !== "string") return null;
+  const text = value.replace(/\s+/g, " ").trim();
+  if (!text) return "";
+  const lower = text.toLowerCase();
+  if (Object.hasOwn(EMBED_SYSTEM_FONTS, lower)) return lower;
+  const known = KNOWN_GOOGLE_FONTS.get(lower);
+  if (known) return known.name;
+  if (text.length < 2 || text.length > 50 || !FONT_NAME.test(text) || !/[A-Za-z]/.test(text)) return null;
+  return text;
+}
+
+/** CSS font-family stack for one slot ("display" or "body"). */
+export function embedFontStack(value, role = "body") {
+  const font = embedFont(value);
+  if (!font) {
+    const def = role === "display" ? EMBED_DEFAULT_FONTS.displayFont : EMBED_DEFAULT_FONTS.bodyFont;
+    return `"${def.name}", ${def.fallback}`;
+  }
+  if (Object.hasOwn(EMBED_SYSTEM_FONTS, font)) return EMBED_SYSTEM_FONTS[font];
+  const known = KNOWN_GOOGLE_FONTS.get(font.toLowerCase());
+  return `"${font}", ${known ? known.fallback : "sans-serif"}`;
+}
+
+/** Google Fonts CSS2 stylesheet URL for the chat's theme, or "" when only system fonts are used. */
+export function embedFontHref(theme = {}) {
+  const specs = [];
+  const seen = new Set();
+  for (const key of ["bodyFont", "displayFont"]) {
+    const chosen = embedFont(theme?.[key]);
+    if (chosen && Object.hasOwn(EMBED_SYSTEM_FONTS, chosen)) continue;
+    const entry = !chosen
+      ? EMBED_DEFAULT_FONTS[key]
+      : KNOWN_GOOGLE_FONTS.get(chosen.toLowerCase()) || { name: chosen, weights: "" };
+    const id = entry.name.toLowerCase();
+    if (seen.has(id)) continue;
+    seen.add(id);
+    specs.push(entry);
+  }
+  if (!specs.length) return "";
+  const query = specs.map((entry) => {
+    const family = encodeURIComponent(entry.name).replace(/%20/g, "+");
+    return `family=${family}${entry.weights ? `:wght@${entry.weights}` : ""}`;
+  }).join("&");
+  return `https://fonts.googleapis.com/css2?${query}&display=swap`;
+}
+
 export function embedTheme(value = {}) {
   const theme = {};
-  for (const [key, fallback] of Object.entries(EMBED_THEME)) {
+  for (const [key, fallback] of Object.entries(EMBED_THEME_COLORS)) {
     const color = String(value?.[key] || "").trim().toLowerCase();
     theme[key] = HEX.test(color) ? color : fallback;
+  }
+  for (const key of EMBED_FONT_FIELDS) {
+    theme[key] = embedFont(value?.[key]) ?? "";
   }
   return theme;
 }
@@ -192,8 +277,10 @@ export class EmbedChats {
       next.domains = [...new Set(list.map(embedDomain))].slice(0, EMBED_LIMITS.domains);
     }
     if (patch.theme !== undefined) {
-      const invalid = Object.keys(EMBED_THEME).find((key) => patch.theme?.[key] !== undefined && !HEX.test(String(patch.theme[key]).trim().toLowerCase()));
-      if (invalid) throw Object.assign(new Error(`Colore non valido: ${invalid}`), { status: 400 });
+      const invalidColor = Object.keys(EMBED_THEME_COLORS).find((key) => patch.theme?.[key] !== undefined && !HEX.test(String(patch.theme[key]).trim().toLowerCase()));
+      if (invalidColor) throw Object.assign(new Error(`Colore non valido: ${invalidColor}`), { status: 400 });
+      const invalidFont = EMBED_FONT_FIELDS.find((key) => patch.theme?.[key] !== undefined && embedFont(patch.theme[key]) === null);
+      if (invalidFont) throw Object.assign(new Error(`Carattere non valido: ${invalidFont}`), { status: 400 });
       next.theme = embedTheme({ ...current.theme, ...patch.theme });
     }
     if (patch.ask !== undefined) {

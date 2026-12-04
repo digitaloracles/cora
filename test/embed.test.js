@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { startCora } from "../src/main.js";
-import { EMBED_DAILY, EMBED_LIMITS, embedDomain, embedFieldProblem, frameAncestors } from "../src/embed.js";
+import { EMBED_DAILY, EMBED_LIMITS, embedDomain, embedFieldProblem, embedFont, embedFontHref, embedFontStack, frameAncestors } from "../src/embed.js";
 import { encodePng } from "../src/png.js";
 import { passKeys, signPass } from "../src/pass.js";
 import { fakeDocker, fakeOllama, tempHome, waitFor } from "./helpers.js";
@@ -85,17 +85,30 @@ test("an agent's public chat: one conversation per visitor, no private context, 
   assert.equal(on.enabled, true);
   assert.deepEqual(on.domains, ["shop.example.com", "*.example.it"]);
 
-  assert.deepEqual(on.theme, { accent: "#264cd6", background: "#f5f3ec", card: "#ffffff", text: "#0f1a3d" }, "Cora's colours until the owner picks others");
+  assert.deepEqual(on.theme, { accent: "#264cd6", background: "#f5f3ec", card: "#ffffff", text: "#0f1a3d", displayFont: "", bodyFont: "" }, "Cora's colours and default fonts until the owner picks others");
   assert.equal((await call(owner, `/api/agents/${agent.id}/embed`, { method: "PUT", body: { theme: { accent: "red; background:url(x)" } } })).status, 400, "only #rrggbb colours");
-  const painted = (await call(owner, `/api/agents/${agent.id}/embed`, { method: "PUT", body: { theme: { accent: "#E4572E", background: "#0F1420" } } })).data;
-  assert.deepEqual(painted.theme, { accent: "#e4572e", background: "#0f1420", card: "#ffffff", text: "#0f1a3d" });
-  assert.equal(painted.brief, on.brief, "saving colours keeps the rest");
+  for (const badFont of ["Chakra; url(x)", 'Inter" onclick="x', "https://evil.test/f.css", "A", "12345", "x".repeat(51), 42]) {
+    assert.equal((await call(owner, `/api/agents/${agent.id}/embed`, { method: "PUT", body: { theme: { bodyFont: badFont } } })).status, 400, `reject invalid font ${JSON.stringify(badFont)}`);
+  }
+  const painted = (await call(owner, `/api/agents/${agent.id}/embed`, { method: "PUT", body: { theme: { accent: "#E4572E", background: "#0F1420", displayFont: "ibm plex mono", bodyFont: "chakra   petch" } } })).data;
+  assert.deepEqual(painted.theme, { accent: "#e4572e", background: "#0f1420", card: "#ffffff", text: "#0f1a3d", displayFont: "IBM Plex Mono", bodyFont: "Chakra Petch" });
+  assert.equal(painted.brief, on.brief, "saving colours and fonts keeps the rest");
+  const keepFonts = (await call(owner, `/api/agents/${agent.id}/embed`, { method: "PUT", body: { theme: { card: "#141414" } } })).data;
+  assert.deepEqual(keepFonts.theme, { accent: "#e4572e", background: "#0f1420", card: "#141414", text: "#0f1a3d", displayFont: "IBM Plex Mono", bodyFont: "Chakra Petch" }, "updating colours preserves chosen fonts");
+  await call(owner, `/api/agents/${agent.id}/embed`, { method: "PUT", body: { theme: { card: "#ffffff" } } });
 
   const page = await fetch(`${base}${on.path}`);
   assert.equal(page.status, 200);
   assert.match(page.headers.get("content-security-policy"), /frame-ancestors 'self' https:\/\/shop\.example\.com https:\/\/\*\.example\.it$/);
   assert.equal(page.headers.get("x-frame-options"), null, "frame-ancestors decides who frames it");
-  assert.match(await page.text(), /\/assets\/v\/[^/]+\/embed\.js/);
+  const pageHtml = await page.text();
+  assert.match(pageHtml, /\/assets\/v\/[^/]+\/embed\.js/);
+  assert.match(pageHtml, /id="em-fonts" rel="stylesheet" href="https:\/\/fonts\.googleapis\.com\/css2\?family=Chakra\+Petch:wght@400;500;600;700&family=IBM\+Plex\+Mono:wght@400;500;600;700&display=swap"/, "server renders the configured Google Fonts stylesheet");
+
+  await call(owner, `/api/agents/${agent.id}/embed`, { method: "PUT", body: { theme: { displayFont: "system-ui", bodyFont: "monospace" } } });
+  const systemHtml = await (await fetch(`${base}${on.path}`)).text();
+  assert.doesNotMatch(systemHtml, /fonts\.googleapis\.com/, "system-only fonts omit external Google Fonts links");
+  await call(owner, `/api/agents/${agent.id}/embed`, { method: "PUT", body: { theme: { displayFont: "IBM Plex Mono", bodyFont: "Chakra Petch" } } });
   assert.equal((await fetch(`${base}/assets/embed.js`)).status, 200, "the page's script opens without a session");
   assert.equal((await fetch(`${base}/assets/embed.css`)).status, 200);
 
@@ -239,4 +252,41 @@ test("an agent's public chat: one conversation per visitor, no private context, 
   assert.equal((await call(owner, `/api/agents/${agent.id}`, { method: "DELETE" })).status, 200);
   assert.equal(app.store.db.prepare("SELECT COUNT(*) AS n FROM embed_messages WHERE agent_id = ?").get(agent.id).n, 0, "deleting the agent deletes its visitors' conversations");
   assert.equal(app.store.db.prepare("SELECT COUNT(*) AS n FROM embed_visitors WHERE agent_id = ?").get(agent.id).n, 0, "and their details");
+});
+
+test("embed font validation, Google Fonts URLs and CSS stacks", () => {
+  assert.equal(embedFont(""), "");
+  assert.equal(embedFont("   "), "");
+  assert.equal(embedFont("chakra  petch"), "Chakra Petch");
+  assert.equal(embedFont("IBM Plex Mono"), "IBM Plex Mono");
+  assert.equal(embedFont("Fira Code"), "Fira Code");
+  assert.equal(embedFont("SYSTEM-UI"), "system-ui");
+  assert.equal(embedFont("monospace"), "monospace");
+  for (const bad of ["Inter; color:red", "Inter, Arial", "https://evil.test", "A", "999", "x".repeat(51), {}, []]) {
+    assert.equal(embedFont(bad), null, JSON.stringify(bad));
+  }
+  assert.equal(
+    embedFontHref({}),
+    "https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;500;600&family=Unbounded:wght@500;600&display=swap",
+  );
+  assert.equal(
+    embedFontHref({ displayFont: "IBM Plex Mono", bodyFont: "Chakra Petch" }),
+    "https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600;700&display=swap",
+  );
+  assert.equal(
+    embedFontHref({ displayFont: "Chakra Petch", bodyFont: "Chakra Petch" }),
+    "https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@400;500;600;700&display=swap",
+    "same font in both slots is requested once",
+  );
+  assert.equal(
+    embedFontHref({ displayFont: "Press Start 2P", bodyFont: "system-ui" }),
+    "https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap",
+    "single-weight and custom Google Fonts omit unsafe weight axes",
+  );
+  assert.equal(embedFontHref({ displayFont: "system-ui", bodyFont: "serif" }), "");
+  assert.equal(embedFontStack("", "display"), '"Unbounded", "Helvetica Neue", Arial, sans-serif');
+  assert.equal(embedFontStack("", "body"), '"Schibsted Grotesk", "Helvetica Neue", Arial, sans-serif');
+  assert.equal(embedFontStack("IBM Plex Mono", "display"), '"IBM Plex Mono", monospace');
+  assert.equal(embedFontStack("Chakra Petch", "body"), '"Chakra Petch", sans-serif');
+  assert.match(embedFontStack("system-ui", "body"), /^system-ui,/);
 });
