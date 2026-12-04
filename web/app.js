@@ -11198,6 +11198,9 @@ function artifactFunction(data) {
     missing: "Non esiste", closed: "Cifrata o di un agente sigillato: le funzioni non la vedono", author: "{name} non può leggerla",
     "author-write": "Solo lettura: {name} non può caricarci", review: "Solo lettura: ogni caricamento aspetta una revisione",
   };
+  const EMBED_REASONS = {
+    missing: "Non esiste", disabled: "Chat pubblica spenta", closed: "Spenta finché la cifratura è obbligatoria", author: "{name} non può leggerla",
+  };
   const when = (at) => fmtTime(new Date(at).toISOString(), true);
   const block = (label, text) => h("div", { class: "md fn-pre" }, h("div", { class: "md-pre" }, h("div", { class: "md-pre-head" }, h("span", {}, label)), h("pre", {}, h("code", {}, raw(text)))));
   async function load() {
@@ -11277,6 +11280,13 @@ function artifactFunction(data) {
         asked,
         data.canManage ? secretsEditor(status) : status.secrets.length ? h("div", { class: "row wrap" }, status.secrets.map((name) => tag(name))) : h("small", {}, tr("Nessun segreto collegato."))),
       panel({ icon: "folder", title: "Artefatti", hint: tr("Le cartelle che il programma legge e scrive con $CORA_API, senza token. Le sceglie function.json: una cartella, un livello con /* o tutte con *. La funzione ha i permessi di {name}, che ha caricato il codice, e scrive solo dove la cartella si pubblica subito: ogni scrittura è una versione pubblicata, firmata dalla funzione.", { name: status.author || tr("chi l'ha caricata") }) }, reach),
+      status.embeds?.length ? panel({ icon: "chat", title: "Embed", hint: tr("Le chat pubbliche Embed che il programma legge in sola lettura con $CORA_API, senza email né telefono dei visitatori. Le sceglie function.json con \"embeds\": la funzione ha i permessi di {name}, che ha caricato il codice.", { name: status.author || tr("chi l'ha caricata") }) },
+        h("ol", { class: "log-list" }, status.embeds.map((item) => h("li", { class: "log-row fn-reach" },
+          icon(item.read ? "eye" : "lock"),
+          h("span", { class: "grow log-text" },
+            h("span", { class: "fn-reach-name" }, h("code", { class: "log-path" }, raw(item.token)), item.agentName ? tag(raw(item.agentName)) : null),
+            item.reason ? h("small", {}, raw(tr(EMBED_REASONS[item.reason] || item.why, { name: status.author || tr("chi l'ha caricata") }))) : null),
+          tag(tr(item.read ? "Legge" : "Nessun accesso"), item.read ? "" : "err"))))) : null,
       panel({ icon: "clock", title: "Richieste", hint: "Le ultime cento, dalla più recente: chi chiama è l'indirizzo di un link per persone, il tipo di link o l'agente." }, requests),
       panel({ icon: "terminal", title: "Output", hint: tr("Quello che il programma ha scritto, anche nei giri precedenti. Le copie di /data prima di ogni versione nuova: {count}.", { count: status.backups.length }) },
         block("output", status.output || tr("Niente per ora."))));

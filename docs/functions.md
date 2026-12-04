@@ -23,7 +23,8 @@ when the program needs them, the other artifacts it reaches:
 {
   "image": "node:22-alpine",
   "command": ["node", "server.js"],
-  "artifacts": ["progetti/report", "archivio/*"]
+  "artifacts": ["progetti/report", "archivio/*"],
+  "embeds": ["e2jyuVd9GHKM4fxwi6fBXQ5F"]
 }
 ```
 
@@ -32,6 +33,7 @@ when the program needs them, the other artifacts it reaches:
 | `image` | Required. Any Docker image (`node:22-alpine`, `python:3.13-alpine`, `golang:1.23-alpine`…), pulled the first time it is needed. |
 | `command` | Required. What starts the program, in `/app`: a list of words run as they are, or one line run with `/bin/sh -c` (the image must have a shell). It must listen on `0.0.0.0:$PORT`. |
 | `artifacts` | Optional. Up to 20 other folders the program reads and writes on `$CORA_API` (see [Artifacts](#artifacts)): a folder (`progetti/report`), a level with every folder under it (`archivio/*`), or every folder (`*`). |
+| `embeds` | Optional. Up to 10 Embed public chat tokens (24 characters, from `/embed/<token>`) whose messages the program reads read-only on `$CORA_API` (see [Embed messages](#embed-messages)). |
 
 Everything else is Cora's, the same for every function, and `function.json` cannot change
 it: the user, the filesystem, the capabilities, the network, the limits, `/data` and the
@@ -146,6 +148,28 @@ answers 404; one it does not reach answers 403 with the reason (not listed in
 token or a private key is refused with 422, as for any push, and so is a `function.json`
 that is not valid. Encrypted and sealed folders are never reachable.
 
+## Embed messages
+
+A function can read messages from Embed public chats over the same `$CORA_API` loopback
+socket, strictly read-only and without visitor contact details:
+
+- Declare the target Embed tokens (the 24-character token from `/embed/<token>`) in
+  `"embeds"` inside `function.json` (up to 10 tokens). Rotating an Embed's token revokes
+  access for functions still listing the old token.
+- `GET /embeds` lists the declared Embed targets with `read`, `agentId`, `agentName`,
+  `reason` and `why`.
+- `GET /embed/messages?embed=<token>[&since=<ms>][&limit=<1..200>][&role=visitor|agent|all]`
+  returns `{ embed, agent: { id, name }, messages }` in chronological order. When `embeds`
+  has a single entry, `embed` may be omitted.
+- Each message carries only `id`, `visitor` (anonymous conversation hash), `name`
+  (optional display name, empty when anonymous), `at`, `role` (`visitor` or `agent`) and
+  `content`. Visitor `email`, `phone`, CRM notes/tags, consent metadata, source URLs,
+  user agents, trace IDs and internal `error` rows are never returned.
+- Access follows the author of `function.json` (`codeAuthor`): a panel user must be able
+  to manage the target agent; an enabled agent may read its own Embed or, if internal and
+  not sealed, Embeds managed by its owner. Sealed and external-brain agents cannot read
+  other agents' Embeds. Disabled Embeds and spaces with required encryption are refused.
+
 ## Requests
 
 - Any method and body (10 MB at most) reach the program with the original path and query.
@@ -211,7 +235,7 @@ so are the requests that wait for the owner, and the owner's approvals and rejec
   binds or unbinds them (see [Secrets](#secrets)). All three only for the agents who may
   push to that folder.
 - **API** (panel session, owner and reviewers of the folder):
-  `GET /api/artifacts/folders/:id/function` (state, spec, limits, artifacts, requests,
+  `GET /api/artifacts/folders/:id/function` (state, spec, limits, artifacts, embeds, requests,
   output, backups, `proposals`), `POST /api/artifacts/folders/:id/function/restart`, and
   for the owner alone `PUT /api/artifacts/folders/:id/function/secrets` with
   `{ "secrets": ["NAME"] }`, `POST /api/artifacts/folders/:id/function/proposals/:name/approve`

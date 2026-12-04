@@ -8,7 +8,8 @@ import { pipeline } from "node:stream/promises";
 import { createGzip } from "node:zlib";
 import { cleanTreePath, validFolderPath } from "./artifacts.js";
 import { runProcess, sealedFirewall } from "./box.js";
-import { encryptedFolder } from "./encrypted-space.js";
+import { EMBED_TOKEN, findEmbedByToken, readEmbedMessages } from "./embed.js";
+import { encryptedFolder, encryptionRequired } from "./encrypted-space.js";
 
 /**
  * Functions: a site folder in Artifacts whose published version has a function.json runs
@@ -32,11 +33,13 @@ export const HELPER_DOCKERFILE = "FROM alpine:3.22\nRUN apk add --no-cache iptab
 export const HELPER_IMAGE = `cora-fn-helper:${createHash("sha256").update(HELPER_DOCKERFILE).digest("hex").slice(0, 12)}`;
 export const BODY_LIMIT = 10 * 1024 * 1024;
 export const SPEC_BYTES = 64 * 1024;
-const SPEC_KEYS = new Set(["image", "command", "artifacts"]);
-// Where the program reaches Cora for the artifacts: a port on its own loopback, relayed by the guard to a socket of Cora's.
+const SPEC_KEYS = new Set(["image", "command", "artifacts", "embeds"]);
+// Where the program reaches Cora for artifacts and declared embeds: a port on its own loopback, relayed by the guard to a socket of Cora's.
 export const FUNCTION_API_PORT = 4400;
 const API_SOCKET = "s.sock";
 const ARTIFACTS_LISTED = 20;
+const EMBEDS_LISTED = 10;
+const EMBED_MESSAGE_ROLES = new Set(["all", "visitor", "agent"]);
 const WRITE_LIMIT = 25 * 1024 * 1024;
 // A function nobody called for this long is frozen; Cora looks at its containers this often.
 const IDLE_MS = 5 * 60000;
@@ -92,7 +95,7 @@ export function parseFunctionSpec(text) {
   try { raw = JSON.parse(String(text ?? "")); } catch (error) { return { error: `function.json is not valid JSON: ${error.message}` }; }
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return { error: "function.json must be an object with image and command" };
   const extra = Object.keys(raw).filter((key) => !SPEC_KEYS.has(key));
-  if (extra.length) return { error: `function.json takes only image, command and artifacts, Cora sets everything else: remove ${extra.join(", ")}` };
+  if (extra.length) return { error: `function.json takes only image, command, artifacts and embeds, Cora sets everything else: remove ${extra.join(", ")}` };
   const image = typeof raw.image === "string" ? raw.image.trim() : raw.image;
   if (image === undefined || image === null || image === "") return { error: "function.json needs image, the Docker image the program runs in, for example \"node:22-alpine\"" };
   if (typeof image !== "string" || image.length > 255 || !IMAGE.test(image)) return { error: "image must be a Docker image such as node:22-alpine or python:3.13-alpine" };
@@ -111,13 +114,23 @@ export function parseFunctionSpec(text) {
     if (raw.command.length > 64 || raw.command.some((word) => typeof word !== "string" || word.length > 2000 || word.includes("\0")) || !raw.command[0].trim()) return wrong;
     command = [...raw.command];
   } else return wrong;
-  if (raw.artifacts === undefined || raw.artifacts === null) return { spec: { image, command } };
-  const listed = Array.isArray(raw.artifacts) ? raw.artifacts.map((entry) => (typeof entry === "string" ? entry.trim().replace(/^\/+/, "").toLowerCase() : null)) : null;
-  if (!listed || listed.length > ARTIFACTS_LISTED || listed.some((entry) => entry === null || !(entry === "*" || validFolderPath(entry.replace(/\/\*$/, "").replace(/\/+$/, ""))))) {
-    return { error: `artifacts is a list of up to ${ARTIFACTS_LISTED} folders the program may read, and write where they publish at once: a folder ("progetti/report"), a level ("progetti/*") or every folder ("*")` };
+  let artifacts;
+  if (raw.artifacts !== undefined && raw.artifacts !== null) {
+    const listed = Array.isArray(raw.artifacts) ? raw.artifacts.map((entry) => (typeof entry === "string" ? entry.trim().replace(/^\/+/, "").toLowerCase() : null)) : null;
+    if (!listed || listed.length > ARTIFACTS_LISTED || listed.some((entry) => entry === null || !(entry === "*" || validFolderPath(entry.replace(/\/\*$/, "").replace(/\/+$/, ""))))) {
+      return { error: `artifacts is a list of up to ${ARTIFACTS_LISTED} folders the program may read, and write where they publish at once: a folder ("progetti/report"), a level ("progetti/*") or every folder ("*")` };
+    }
+    artifacts = [...new Set(listed.map((entry) => (entry.endsWith("/*") || entry === "*" ? entry : entry.replace(/\/+$/, ""))))];
   }
-  const artifacts = [...new Set(listed.map((entry) => (entry.endsWith("/*") || entry === "*" ? entry : entry.replace(/\/+$/, ""))))];
-  return { spec: { image, command, artifacts } };
+  let embeds;
+  if (raw.embeds !== undefined && raw.embeds !== null) {
+    const listed = Array.isArray(raw.embeds) ? raw.embeds.map((entry) => (typeof entry === "string" ? entry.trim() : null)) : null;
+    if (!listed || listed.length > EMBEDS_LISTED || listed.some((entry) => entry === null || !EMBED_TOKEN.test(entry))) {
+      return { error: `embeds is a list of up to ${EMBEDS_LISTED} embed tokens (24 characters, from /embed/<token>) whose public chat messages the program may read` };
+    }
+    embeds = [...new Set(listed)];
+  }
+  return { spec: { image, command, ...(artifacts ? { artifacts } : {}), ...(embeds ? { embeds } : {}) } };
 }
 
 /** The registry an image comes from: Docker Hub, unless its first part names a host. */
@@ -866,9 +879,57 @@ export class Functions {
     return [...paths].map((path) => ({ ...this.artifactAccess(path, author), self: path === self.path }));
   }
 
+  /** Whether a function may read messages from one Embed public chat: acts as the author of function.json, strictly read-only. */
+  embedAccess(token, author) {
+    if (encryptionRequired(this.store)) {
+      return { token, read: false, agentId: "", agentName: "", why: "public chats are off while space encryption is required", reason: "closed" };
+    }
+    const found = findEmbedByToken(this.store, token);
+    if (!found || !found.agent) {
+      return { token, read: false, agentId: "", agentName: "", why: "there is no public chat with this token", reason: "missing" };
+    }
+    const { agent, enabled } = found;
+    if (!enabled) {
+      return { token, read: false, agentId: agent.id, agentName: agent.name, why: "this public chat is off", reason: "disabled" };
+    }
+    const knowledge = this.artifacts?.knowledge;
+    let read = false;
+    if (author?.kind === "user") {
+      const user = this.store.panelUser(author.id);
+      read = Boolean(user && !user.blocked && (knowledge ? knowledge.canManage(agent, user) : user.role === "owner"));
+    } else if (author?.kind === "agent") {
+      const caller = this.store.agent(author.id);
+      if (caller && caller.enabled !== false) {
+        if (caller.id === agent.id) read = true;
+        else if (!knowledge?.isSealed(caller) && !knowledge?.isExternal(caller)) {
+          if (!knowledge) read = true;
+          else if (knowledge.ownerMemory) {
+            const owner = this.store.panelUser(knowledge.ownerId(caller));
+            read = Boolean(owner && knowledge.canManage(agent, owner));
+          } else {
+            const owner = caller.brainOwnerId ? this.store.panelUser(caller.brainOwnerId) : null;
+            read = owner
+              ? knowledge.canManage(agent, owner)
+              : !(knowledge.isSealed(agent) && knowledge.proprietorIds(agent).length);
+          }
+        }
+      }
+    }
+    if (!read) {
+      const who = author?.name || "who uploaded the function";
+      return { token, read: false, agentId: agent.id, agentName: agent.name, why: `${who} may not read this public chat, so neither may the function`, reason: "author" };
+    }
+    return { token, read: true, agentId: agent.id, agentName: agent.name, why: "", reason: "" };
+  }
+
+  /** The Embed public chats declared in function.json, each with whether the function may read its messages. */
+  embedTargets(spec, author) {
+    return (spec?.embeds || []).map((token) => this.embedAccess(token, author));
+  }
+
   /**
    * A request from a function's program to its socket: the folders it reaches, their files at the
-   * published version, and writes that publish at once where the folder allows it.
+   * published version, writes that publish at once where allowed, and read-only Embed messages.
    */
   async api(id, req, res) {
     const send = (status, body) => {
@@ -884,6 +945,37 @@ export class Functions {
       // The function acts as the one who wrote the function.json of the version it runs.
       const author = this.codeAuthor(self, head);
       if (url.pathname === "/folders" && req.method === "GET") return send(200, { self: self.path, folders: this.artifactFolders(self, parsed.spec, author) });
+      if (url.pathname === "/embeds") {
+        if (req.method !== "GET") throw new FunctionError("the method is GET", 405);
+        return send(200, { embeds: this.embedTargets(parsed.spec, author) });
+      }
+      if (url.pathname === "/embed/messages") {
+        if (req.method !== "GET") throw new FunctionError("the method is GET", 405);
+        const listed = parsed.spec.embeds || [];
+        const rawToken = String(url.searchParams.get("embed") || "").trim();
+        const token = rawToken || (listed.length === 1 ? listed[0] : "");
+        if (!token || !EMBED_TOKEN.test(token)) throw new FunctionError("embed must be a 24-character embed token", 400);
+        if (!listed.includes(token)) throw new FunctionError(`${token} is not among the embeds of this function: list it in function.json`, 403);
+        const access = this.embedAccess(token, author);
+        if (!access.read) throw new FunctionError(`${token}: ${access.why}`, access.reason === "missing" ? 404 : 403);
+        const role = String(url.searchParams.get("role") || "all").trim().toLowerCase();
+        if (!EMBED_MESSAGE_ROLES.has(role)) throw new FunctionError("role must be visitor, agent or all", 400);
+        const sinceRaw = url.searchParams.get("since");
+        let since = 0;
+        if (sinceRaw !== null && sinceRaw !== "") {
+          since = Number(sinceRaw);
+          if (!Number.isFinite(since) || !Number.isInteger(since) || since < 0) throw new FunctionError("since must be a non-negative integer timestamp in milliseconds", 400);
+        }
+        const limitRaw = url.searchParams.get("limit");
+        let limit = 100;
+        if (limitRaw !== null && limitRaw !== "") {
+          const parsedLimit = Number(limitRaw);
+          if (!Number.isFinite(parsedLimit) || !Number.isInteger(parsedLimit) || parsedLimit < 1) throw new FunctionError("limit must be a positive integer up to 200", 400);
+          limit = Math.min(parsedLimit, 200);
+        }
+        const messages = readEmbedMessages(this.store, access.agentId, { since, limit, role });
+        return send(200, { embed: token, agent: { id: access.agentId, name: access.agentName }, messages });
+      }
       const path = String(url.searchParams.get("folder") || self.path).trim().replace(/^\/+|\/+$/g, "").toLowerCase();
       if (path !== self.path && !artifactListed(parsed.spec.artifacts, path)) throw new FunctionError(`${path} is not among the artifacts of this function: list it in function.json`, 403);
       const access = this.artifactAccess(path, author);
@@ -894,7 +986,7 @@ export class Functions {
       if (url.pathname === "/files" && req.method === "GET") {
         return send(200, { folder: path, version: commit?.id || "", write: access.write, files: [...tree].sort(([a], [b]) => (a < b ? -1 : 1)).map(([name, file]) => ({ path: name, size: file.size })) });
       }
-      if (url.pathname !== "/file") throw new FunctionError("use /folders, /files?folder=… or /file?folder=…&path=…", 404);
+      if (url.pathname !== "/file") throw new FunctionError("use /folders, /files?folder=…, /file?folder=…&path=…, /embeds or /embed/messages?embed=…", 404);
       let name;
       try { name = cleanTreePath(String(url.searchParams.get("path") || "").replace(/^\/+/, "")); } catch (error) { throw new FunctionError(error.message, 400); }
       if (req.method === "GET" || req.method === "HEAD") {
@@ -1440,6 +1532,7 @@ export class Functions {
       limits: FUNCTION_LIMITS,
       routes: FUNCTION_ROUTES,
       artifacts: parsed.spec ? this.artifactFolders(folder, parsed.spec, author) : [],
+      embeds: parsed.spec ? this.embedTargets(parsed.spec, author) : [],
       author: author?.name || "",
       secrets: Array.isArray(folder.functionSecrets) ? folder.functionSecrets : [],
       proposals: proposalsOf(folder).map((item) => ({ name: item.name, by: item.by?.name || "", for: item.for || "", at: item.at || 0 })),
