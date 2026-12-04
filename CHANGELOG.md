@@ -2,6 +2,28 @@
 
 Release entries are copied into GitHub Releases. See the [public changelog](https://usecora.space/docs/changelog).
 
+## 0.11.0
+
+All changes since 0.10.0: [v0.10.0...v0.11.0](https://github.com/digitaloracles/cora/compare/v0.10.0...v0.11.0).
+
+### Improved
+
+- **Plans follow the work.** In an authorized turn, Cora links the reasoning to the next ready step of the agent's active plan in that conversation and, before the turn ends, reminds the agent to record its verified progress; an agent answering a separate question leaves the checklist as it was. When the last prerequisite of a step is met, Cora notifies the assigned agent once, in the same conversation, and a new turn continues the work only under a request that still authorizes it. When listening ends for inactivity, unfinished plans move to **Plan history** with the steps done and any blocker recorded. See [Work plans](https://usecora.space/docs/threads#work-plans).
+- **Lighter plan reasoning.** Plan steps point at the turn steps they record instead of keeping a second copy, and their reasoning is deleted with its turn, when turn retention or an agent's deletion removes it. The new Banco row **Ragionamento dei piani** removes the reasoning of turns that no longer exist and lightens older rows only where the turn still holds the same step, with a preview, **Esegui ora**, and every night with the automatic cleanup. See [Storage and backups](https://usecora.space/docs/memory#storage-and-backups).
+- **Nightly sleep in a queue.** At the sleep hour agents consolidate their memory at most two at a time, instead of all together on the same model. See [Sleep](https://usecora.space/docs/memory#sleep).
+
+### Fixed
+
+- **Backup models when an account is exhausted.** Disengagement, progress checks, harness recovery, the librarian and nightly sleep now share one cooldown for their models. A model that fails on authentication, rate limit or quota, or times out, moves behind the healthy backups until its cooldown ends or until the reset time its provider gave (`resetsAt`). When a subscription's quota is exhausted its other models are skipped too, so the backup answers at once instead of after a burst of errors and 20-second timeouts. See [Fallback chain](https://usecora.space/docs/models#fallback-chain).
+- **Old messages delivered again.** When an agent's turn ended in an error, its messages were not marked as handled and came back as new ones less than a second later, so an old request could run again. They are now marked as handled, also when the error reply itself cannot be posted: that reply is lost rather than the request repeated.
+- **A disabled agent's desktop kept running.** Switching an agent or its desktop off now stops its container, and at startup Cora stops any container left running for such an agent. See [Computers](https://usecora.space/docs/computers).
+- **Leftovers in the database.** Cleared settings and conversations where listening ended are deleted instead of being kept as empty entries. A turn cut by a restart keeps the link to its conversation and gets its end time.
+
+### Upgrade notes
+
+- Copies of the database made by hand in `~/.cora` (`cora.db.bak-*`, `cora.db.before-*`) now follow the rules of release copies: the first nightly cleanup after the update deletes those beyond the limits in **Settings → Pulizia e backup**. The Banco preview of **Backup di rilascio e cartelle temporanee** lists them beforehand; rename a copy to keep it.
+- The database file does not get smaller by itself: Cora reuses the space freed inside it, while the nightly copies shrink at once.
+
 ## 0.10.0
 
 All changes since 0.9.3: [v0.9.3...v0.10.0](https://github.com/digitaloracles/cora/compare/v0.9.3...v0.10.0).
