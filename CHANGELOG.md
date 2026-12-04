@@ -2,6 +2,18 @@
 
 Release entries are copied into GitHub Releases. See the [public changelog](https://usecora.space/docs/changelog).
 
+## 0.14.1
+
+All changes since 0.14.0: [v0.14.0...v0.14.1](https://github.com/digitaloracles/cora/compare/v0.14.0...v0.14.1).
+
+### Fixed
+
+- **The first page an agent opens on its desktop while Chromium is starting.** On a new desktop, or after Chromium had been closed, an agent's first `open_url` failed with `chromium is not listening` or a timeout when Chromium took more than about 7 seconds to start, and `browser goto` failed with `fetch failed` because it never started Chromium: the agent had to try again. Cora now waits up to 30 seconds for Chromium to start, without launching a second one, and `browser goto` starts Chromium when it is closed and loads the page. With Chromium closed, `browser targets` answers an empty list and the reading actions say to open a page first.
+
+### Upgrade notes
+
+- Spaces created by the macOS app run the server bundled in the app, so they get this fix with the app's next release, 0.3.10. See [A space on this Mac](https://usecora.space/docs/macos-app#a-space-on-this-mac).
+
 ## 0.14.0
 
 All changes since 0.13.0: [v0.13.0...v0.14.0](https://github.com/digitaloracles/cora/compare/v0.13.0...v0.14.0).
