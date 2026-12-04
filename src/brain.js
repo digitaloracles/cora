@@ -2,7 +2,7 @@ import { pagesPrompt } from "./app-pages.js";
 import { assessProgress, progressWindows } from "./agent-progress.js";
 import { defaultModelHealth } from "./model-health.js";
 import { ACCESS_ERROR, blockQuery, declaresBlock, findProcedures, procedureLines, toolFailure } from "./brain-procedures.js";
-import { noteChildPid, recoverHarness } from "./thread-sessions.js";
+import { noteChildPid, noteSessionTrace, recoverHarness } from "./thread-sessions.js";
 import { readFileSync, statSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { ThreadState } from "./thread-state.js";
@@ -1095,6 +1095,8 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
     let handover = null;
     let recorded = "";
     const questions = [];
+    const chainHandled = new Set();
+    const chainAnswered = new Set();
     for (let index = 0; index < chain.length; index++) {
       const entry = chain[index];
       const agent = entry.own ? args.agent : { ...args.agent, model: entry.model, subscriptionId: entry.subscriptionId || undefined, credentialId: entry.credentialId || "", ollamaHost: "" };
@@ -1102,11 +1104,18 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
         const result = await this.loopOn(handover ? { ...args, agent, user: `${args.user}\n\n${handover}` } : { ...args, agent });
         if (failures.length) this.log?.({ type: "warning", agentId: args.agent.id, channelId: args.channel?.id, text: `${args.agent.name} ha ${handover ? "continuato" : "risposto"} con il modello di riserva ${entry.model}: ${failures.join(" · ")}` });
         spent.delete(chainKey(entry));
+        if (chainHandled.size) {
+          result.handledMessageIds = [...new Set([...chainHandled, ...(result.handledMessageIds || [])])];
+        }
         return result;
       } catch (error) {
+        for (const id of error.answeredMessageIds || []) chainAnswered.add(id);
+        for (const id of error.handledMessageIds || []) chainHandled.add(id);
         const last = index === chain.length - 1;
         const later = args.deadline && args.deadline - Date.now() < 30000;
         if (last || later || !(error.untouched ? accountUnavailable(error) || modelFailed(error) : modelFailed(error))) {
+          if (chainAnswered.size) error.answeredMessageIds = [...chainAnswered];
+          if (chainHandled.size) error.handledMessageIds = [...chainHandled];
           if (failures.length) error.message = `${error.message} (riserve provate: ${failures.join(" · ")})`;
           throw error;
         }
@@ -1185,6 +1194,7 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
     if (followedPlan) linkPlanTask(currentPlan());
     const initialDeadline = deadline;
     onTrace?.(trace.id);
+    noteSessionTrace.getStore()?.(trace.id);
     const keepReplyTo = (item) => {
       const deliveryChanged = Boolean(replyTo?.voice || item?.voice || replyTo?.replyMode || item?.replyMode);
       replyTo = item;
@@ -1276,7 +1286,10 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
       }
       spokenMessages.push(String(text).trim());
       if (spokenMessages.length > 20) spokenMessages.shift();
-      for (const id of deliveredMessageIds) answeredMessageIds.add(id);
+      if (deliveredMessageIds.size) {
+        for (const id of deliveredMessageIds) answeredMessageIds.add(id);
+        onMessageHandled?.([...deliveredMessageIds]);
+      }
       return result;
     } : null;
     const temporaryTabs = new Set();
@@ -1967,6 +1980,8 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
       error.untouched = !touched;
       error.asked = asked;
       error.askedQuestions = askedQuestions;
+      error.answeredMessageIds = [...answeredMessageIds];
+      error.handledMessageIds = [...new Set([...answeredMessageIds, ...deliveredMessageIds])];
       error.recorded = trace.steps.filter((step) => ["text", "tool"].includes(step.type)).slice(-30)
         .map((step) => step.type === "tool" ? `${step.name} ${JSON.stringify(step.args || {}).slice(0, 1200)} → ${String(step.result || "").slice(-2400)}` : String(step.text || "").slice(-1600)).join("\n");
       throw error;

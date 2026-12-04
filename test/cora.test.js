@@ -6064,7 +6064,7 @@ describe("talking with the agents", () => {
     discord.say({ content: "Puoi smettere di ascoltare questa conversazione", channel: THREAD });
     await waitFor(() => posts("Olga").includes("Ho smesso di ascoltare questa conversazione."));
     await quiet();
-    assert.equal(app.store.value("conversationEngagements")[THREAD], null);
+    assert.equal(app.store.value("conversationEngagements")[THREAD], undefined);
     app.orchestrator.states.delete(THREAD);
     const before = posts("Olga").length;
     discord.say({ content: "messaggio senza chiamata", channel: THREAD });
@@ -6109,7 +6109,7 @@ describe("talking with the agents", () => {
     await waitFor(() => said().length === 2);
     await quiet();
     assert.equal(said()[1], "Ho smesso di ascoltare questa conversazione.", "the structural exit replaces an unsupported model farewell");
-    assert.equal(app.store.value("conversationEngagements")[THREAD], null);
+    assert.equal(app.store.value("conversationEngagements")[THREAD], undefined);
     assert.equal(app.orchestrator.state(THREAD).humanQueue.size, 0);
     const restored = new app.orchestrator.constructor(app.orchestrator);
     assert.equal(restored.state(THREAD).focus, null, "a fresh orchestrator restores the persisted exit");
@@ -6188,7 +6188,7 @@ describe("talking with the agents", () => {
         return [olga.id, "unrelated-agent"];
       };
       discord.say({ content: wording, channel: THREAD });
-      await waitFor(() => app.store.value("conversationEngagements")[THREAD] === null);
+      await waitFor(() => app.store.value("conversationEngagements")[THREAD] === undefined);
       await quiet();
       assert.equal(said("Olga").at(-1), "Ho smesso di ascoltare questa conversazione.");
     }
@@ -6368,7 +6368,7 @@ describe("talking with the agents", () => {
           return [olga.id];
         };
         discord.say({ content: message, channel: THREAD });
-        await waitFor(() => app.store.value("conversationEngagements")[THREAD] === null);
+        await waitFor(() => app.store.value("conversationEngagements")[THREAD] === undefined);
         await quiet();
         assert.equal(said().at(-1), "Ho smesso di ascoltare questa conversazione.");
         assert.equal(said().filter((text) => text === "Ricevuto.").length, answers, "a closing answer cannot start another model turn");
@@ -6380,7 +6380,7 @@ describe("talking with the agents", () => {
         discord.say({ content: "altra nota senza chiamata", channel: THREAD });
         await sleep(1500);
         await quiet();
-        assert.equal(app.store.value("conversationEngagements")[THREAD], null);
+        assert.equal(app.store.value("conversationEngagements")[THREAD], undefined);
         assert.equal(said().filter((text) => text === "Ricevuto.").length, answers, "an untagged note cannot reengage the departed listener");
       }
     } finally { departures = null; }

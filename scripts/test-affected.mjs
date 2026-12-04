@@ -74,7 +74,7 @@ const AREAS = [
   { name: "slack", paths: [/^src\/(slack|slack-bots|slack-apps)\.js$/], files: ["units"], cora: ["agents in Slack", "a fresh memory boundary", "the space owner connects Slack"] },
   { name: "process usage", paths: [/^src\/process-usage\.js$/], files: ["process-usage"] },
   { name: "thread plans", paths: [/^src\/thread-plans\.js$/, /^test\/thread-plans\.test\.js$/], files: ["thread-plans"], cora: ["thread plans", "thread privacy"] },
-  { name: "thread sessions", paths: [/^src\/thread-sessions\.js$/], files: ["thread-sessions", "reminders"], cora: ["thread goal lifecycle", "harness recovery", "thread privacy"] },
+  { name: "thread sessions", paths: [/^src\/thread-sessions\.js$/, /^test\/orchestrator-reliability\.test\.js$/], files: ["thread-sessions", "orchestrator-reliability", "reminders"], cora: ["thread goal lifecycle", "harness recovery", "thread privacy"] },
   { name: "scheduler", paths: [/^src\/(scheduler|traces)\.js$/], files: ["reminders", "units"], cora: ["routine workspaces"] },
   { name: "OpenTelemetry", paths: [/^src\/(otel|otel-migrate|traces)\.js$/, /^scripts\/otel-migrate\.mjs$/, /^test\/otel(-migrate)?\.test\.js$/], files: ["otel", "otel-migrate", "panel-mcp-tools"], cora: [] },
   { name: "knowledge", paths: [/^src\/(company-brain|librarian|brain-db|knowledge|memory|context)\.js$/, /^test\/knowledge-fixtures\.js$/], files: ["brain", "context", "usage", "agent-roles"], cora: ["owner memory", "shared agent owners", "an agent CLI cannot inherit", "a Brain link", "an external agent Brain", "immediate company brain"] },
