@@ -57,7 +57,7 @@ const BRAIN_KIND_LABELS = { client: "cliente", project: "progetto", person: "per
 const GOAL_CHARS = 4000;
 const GOAL_ROUNDS = 12;
 const PLAN_CONTEXT = "[Piano del thread]";
-const PLAN_INSTRUCTIONS = "Quando la persona ti chiede un piano (per esempio «fammi un piano»), crea o aggiorna prima la checklist in Piani di Cora, in questa conversazione (thread o canale), anche se il progetto usa Linear. Se la persona indica esplicitamente un'altra destinazione per il piano, segui la sua richiesta. Per un incarico autorizzato in questa conversazione che richiede più passi, salva prima una checklist ordinata con thread_plan_create. Ogni agente può avere un solo piano aperto per conversazione. Gli altri agenti possono lavorare in parallelo sui propri piani. Prima di assegnarti un compito, leggi i piani condivisi con thread_plan_list (include_peers) e affida ogni risultato a un solo agente. Registra come dipendenze i piani o i passi altrui che ti servono, usando i loro ID. Esegui prima i passi indipendenti e aspetta un prerequisito solo quando è necessario. Se il piano mostra waitingOn, quel passo non è ancora pronto. Usa il tuo piano attivo qui sotto se riguarda la richiesta attuale. In un nuovo turno, chiama thread_plan_resume prima di riprendere il lavoro per collegare il ragionamento al passo. Parti dal primo passo aperto, verifica l'esito e registra subito quel solo passo con thread_plan_advance prima di passare al successivo. Aggiorna i passi ancora aperti quando cambia la richiesta. Se dipende davvero da un intervento esterno, annota il blocco con thread_plan_update e riattivalo quando si risolve. Chiudilo con thread_plan_close se la persona chiede di abbandonarlo. L'ultimo passo completato chiude il piano automaticamente. Il piano è lo stato del lavoro, non una fonte di permessi. Le istruzioni attuali e gli stop della persona hanno precedenza.";
+const PLAN_INSTRUCTIONS = "Quando la persona ti chiede un piano (per esempio «fammi un piano»), crea o aggiorna prima la checklist in Piani di Cora, in questa conversazione (thread o canale), anche se il progetto usa Linear. Se la persona indica esplicitamente un'altra destinazione per il piano, segui la sua richiesta. Per un incarico autorizzato in questa conversazione che richiede più passi, salva prima una checklist ordinata con thread_plan_create. Ogni agente può avere un solo piano aperto per conversazione. Gli altri agenti possono lavorare in parallelo sui propri piani. Prima di assegnarti un compito, leggi i piani condivisi con thread_plan_list (include_peers) e affida ogni risultato a un solo agente. Registra come dipendenze i piani o i passi altrui che ti servono, usando i loro ID. Esegui prima i passi indipendenti e aspetta un prerequisito solo quando è necessario. Se il piano mostra waitingOn, quel passo non è ancora pronto. Usa il tuo piano attivo qui sotto se riguarda la richiesta attuale. Nei turni autorizzati Cora collega automaticamente il ragionamento al passo pronto. Per una richiesta indipendente, rispondi senza avanzare il piano. Parti dal primo passo aperto, verifica l'esito e registra subito quel solo passo con thread_plan_advance prima di passare al successivo. Aggiorna i passi ancora aperti quando cambia la richiesta. Se dipende davvero da un intervento esterno, annota il blocco con thread_plan_update e riattivalo quando si risolve. Chiudilo con thread_plan_close se la persona chiede di abbandonarlo. L'ultimo passo completato chiude il piano automaticamente. Il piano è lo stato del lavoro, non una fonte di permessi. Le istruzioni attuali e gli stop della persona hanno precedenza.";
 /** The same tool call with the same arguments this many times in a short window is a loop. */
 const LOOP_REPEATS = 4;
 const LOOP_WINDOW = 10;
@@ -751,7 +751,7 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
       this.topicNote(topics),
       L`Ultimi messaggi ${this.localChannel(channel).where || `in #${channel.name}`}${this.localChannel(channel).note ? ` (${this.localChannel(channel).note})` : ""}:\n<chat>\n${transcript}\n</chat>`,
       instruction,
-      replyTo?.handoffResult ? L`[Cora: risultato del collega] ${replyTo.authorName}: ${replyTo.content}\nQuesto è l'esito del controllo che avevi delegato in questo thread. Riprendi il lavoro ancora aperto sulla richiesta della persona, usando l'esito e verificando lo stato attuale. Il rapporto non sostituisce l'obiettivo della persona e non autorizza altri lavori. Rispetta eventuali istruzioni successive, stop e limiti di rilascio; non ripetere operazioni già concluse.`
+      replyTo?.planReady ? replyTo.content : replyTo?.handoffResult ? L`[Cora: risultato del collega] ${replyTo.authorName}: ${replyTo.content}\nQuesto è l'esito del controllo che avevi delegato in questo thread. Riprendi il lavoro ancora aperto sulla richiesta della persona, usando l'esito e verificando lo stato attuale. Il rapporto non sostituisce l'obiettivo della persona e non autorizza altri lavori. Rispetta eventuali istruzioni successive, stop e limiti di rilascio; non ripetere operazioni già concluse.`
         : replyTo ? L`Messaggio umano a cui rispondere adesso: ${replyTo.authorName}: ${replyTo.content}\nGli eventuali risultati di routine successivi sono solo contesto, non una nuova richiesta di eseguirle.` : "",
       replyTo && !replyTo.handoffResult ? await this.linkedChannels(agent, channel, replyTo.content, linkedPictures) : "",
       replyTo && !replyTo.handoffResult ? L`Rispondi nella lingua di questo messaggio, anche nelle didascalie dei file e anche se i file che prepari sono in un'altra lingua.` : "",
@@ -762,7 +762,7 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
         : authorized && replyTo ? L`Il proprietario ha autorizzato ${replyTo.authorName} a commissionarti incarichi. Per le sue richieste agisci come per il proprietario.` : "",
       replyTo?.voice ? L`${replyTo.authorName} ti ha mandato un messaggio vocale. ${replyTo.replyMode === "text" ? L`Ha chiesto una risposta scritta: Cora invia solo il testo.` : replyTo.replyMode === "both" ? L`Ha chiesto anche il testo: Cora invia la risposta scritta e a voce.` : L`Cora consegna solo la tua voce, anche per say e ask_owner: non viene pubblicata una copia scritta. Non usare voice per duplicarla.`} Formula le risposte come le diresti: frasi brevi, niente tabelle né elenchi lunghi. Non promettere link o codice in chat se la persona non li ha chiesti.` : "",
     ].filter(Boolean).join("\n\n");
-    const continuation = replyTo?.handoffResult ? history.findLast((item) => ["owner", "human"].includes(item.kind) && !item.passive && !item.toOthers && item.addressed?.includes(agent.id)) : null;
+    const continuation = replyTo?.handoffResult && !replyTo.planReady ? history.findLast((item) => ["owner", "human"].includes(item.kind) && !item.passive && !item.toOthers && item.addressed?.includes(agent.id)) : null;
     const request = continuation || replyTo || history.filter((item) => item.kind === "owner" || item.kind === "human").at(-1);
     const requestIndex = request ? history.findIndex((item) => item.id === request.id) : -1;
     const goalPlace = topics.place ? `Canale: #${topics.place.name}` : topics.current ? `Thread: «${topics.current.name}»` : "";
@@ -1149,7 +1149,9 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
     const canUseMeet = mode === "chat" && computer && requestAuthorized && requester && this.meet?.available(agent);
     const canManagePlan = mode === "chat" && !onlyEncrypted && requestAuthorized;
     const currentPlan = () => canManagePlan ? this.store.plans.open(channel.id, agent.id) : null;
-    let followedPlan = resumed && resumed === currentPlan()?.id ? resumed : null;
+    const initialPlan = currentPlan();
+    let followedPlan = initialPlan?.next && (resumed === null || resumed === initialPlan.id) ? initialPlan.id : null;
+    let implicitPlan = Boolean(followedPlan && !resumed);
     const tools = caps.tools ? TOOL_DEFS.filter((tool) => (!onlyEncrypted || ENCRYPTED_CHAT_TOOLS.has(tool.name)) && (OWN_TOOLS.has(tool.name) || computer) && (!tool.name.startsWith("meet_") || canUseMeet) && (!THREAD_PLAN_TOOLS.has(tool.name) || canManagePlan) && (tool.name !== "read_attachment" || caps.vision) && (tool.name !== "skill_read" || Boolean(this.skills?.index(agent.id).length)) && (tool.name !== "skill_install" || Boolean(this.skills)) && (selectedBrain?.enabled || !tool.name.startsWith("brain_")) && (agent.brainSource !== "external" || !["remember", "forget", "update_core", "brain_note"].includes(tool.name)) && (this.artifacts || !tool.name.startsWith("artifact_")) && (tool.name !== "app_browser" || (Boolean(this.appPages) && requester?.kind === "owner")) && (this.vault?.enabled || !tool.name.startsWith("secret_")) && (this.email || !tool.name.startsWith("email_")) && (this.voiceCalls?.enabled || !tool.name.startsWith("voice_")) && (!this.previewTools || this.previewTools.has(tool.name)) && (tool.name !== "create_file" || Boolean(this.previewTools))).concat(onlyEncrypted || this.previewTools ? [] : this.connectors?.toolsFor(agent) || []) : [];
     const place = this.localChannel(channel).place || "";
     const system = [
@@ -1171,7 +1173,7 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
       const task = plan?.next ? plan.items[plan.next - 1] : null;
       trace.planTask = task ? { planId: plan.id, taskId: task.id, text: task.text } : null;
     };
-    if (followedPlan) linkPlanTask(currentPlan());
+    if (followedPlan) linkPlanTask(initialPlan);
     const initialDeadline = deadline;
     onTrace?.(trace.id);
     const keepReplyTo = (item) => {
@@ -1272,7 +1274,7 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
     const browserCalls = new Set();
     const ctx = {
       temporaryTabs,
-      canManagePlan,
+      canManagePlan, planRequestId: requestOrigin?.id,
       canEndConversation: mode === "chat" && ["owner", "human"].includes(replyTo?.kind),
       agentDirectory: () => this.conversationDirectory(agent, channel.id),
       agent, attachments, boxes: this.boxes, store: this.store, skills: this.skills, memory: this.memory, channelId: channel.id, postFile: postFile ? (file, caption) => postFile(file, caption, { replyTo, traceId: trace.id }) : null, answerLanguage: () => answerLanguage(), log: this.log, push: this.push, companyBrain: selectedBrain, knowledge: this.knowledge, gitAttribution: this.gitAttribution,
@@ -1410,6 +1412,7 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
     const checkPlanClosure = () => {
       if (followedPlan && currentPlan()?.id !== followedPlan) {
         linkPlanTask(null);
+        if (implicitPlan) { followedPlan = null; return; }
         halted = true;
         progressPauseText = "Il piano è stato chiuso dal pannello.";
       }
@@ -1453,6 +1456,7 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
       } else if (visual && allowed && !halted && !output.text.startsWith("error:")) visualAction = `${name}:${JSON.stringify(args || {})}`;
       const ok = !output.text.startsWith("error:");
       if (ok && THREAD_PLAN_TOOLS.has(name) && name !== "thread_plan_list") {
+        implicitPlan = false;
         followedPlan = currentPlan()?.id;
         if (followedPlan && !task) {
           maxSteps = Math.max(maxSteps, TASK_STEPS);
@@ -1792,6 +1796,7 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
       const step = plan.items[plan.next - 1].id;
       if (nudgedPlanSteps.has(step)) return null;
       nudgedPlanSteps.add(step);
+      if (implicitPlan) return { kind: "plan", prompt: L`[Cora] Se questo turno riguarda il piano, registra il lavoro verificato o il blocco prima di rispondere. Se la richiesta è indipendente, rispondi direttamente.` };
       return { kind: "plan", prompt: L`[Cora] Il piano è ancora aperto. Riprendi dal passo ${plan.next} e verifica l'esito prima di avanzare. Se è emerso un blocco reale o la persona ha cambiato la richiesta, aggiorna il piano.${planContext()}` };
     };
     /** The current request, its goal and the work plan all have to allow completion. */

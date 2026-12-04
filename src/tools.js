@@ -625,8 +625,8 @@ export async function executeTool(call, ctx) {
         ...plan, agentName: store.agent(plan.agentId)?.name || plan.agentId,
       })) : store.plans.list(channelId, [agent.id], 20);
       const plan = operation === "list" ? list()
-        : operation === "create" ? store.plans.create(channelId, agent.id, args)
-        : store.plans.change(channelId, agent.id, operation, args);
+        : operation === "create" ? store.plans.create(channelId, agent.id, args, ctx.planRequestId)
+        : store.plans.change(channelId, agent.id, operation, args, ctx.planRequestId);
       return { text: JSON.stringify(plan) };
     }
     const externalBrain = agent.brainSource === "external";

@@ -8290,6 +8290,126 @@ test("thread plans let agents link shared prerequisites without exposing another
   assert.equal(JSON.parse(toolOutput.text).status, "completed");
 });
 
+test("thread plans attach authorized turns without a resume call and bound the reminder on unrelated replies", async (t) => {
+  const f = await knowledgeWorld();
+  t.after(f.close);
+  const agent = f.app.store.createAgent({ name: "Reporter", model: "ollama/test-model", tools: false, brainOwnerId: f.alice.user.id });
+  const channel = { id: "800000000000000063", name: "Continuity QA" };
+  const plan = f.app.store.plans.create(channel.id, agent.id, { name: "Verify delivery", items: ["Inspect the package"] });
+  const calls = [];
+  f.state.answer = (body) => {
+    calls.push(body.messages.at(-1).content);
+    return { thinking: "Status reasoning", content: "Risposta alla domanda." };
+  };
+  const replyTo = { id: "status", kind: "owner", authorId: f.alice.user.id, authorName: "Alice", content: "Che giorno è?", at: Date.now() };
+  const run = (authorized) => f.app.brain.chatTurn({ agent, history: [replyTo], channel, forced: true, computer: false, requestAuthorized: authorized, replyTo });
+  const result = await run(true);
+  assert.equal(result.text, "Risposta alla domanda.");
+  assert.equal(calls.length, 2);
+  assert.match(calls[1], /richiesta è indipendente/);
+  assert.deepEqual(f.app.store.plans.traceTasks([result.traceId]).map((step) => step.taskId), [plan.items[0].id]);
+  assert.equal(f.app.store.plans.open(channel.id, agent.id).revision, plan.revision);
+  calls.length = 0;
+  const denied = await run(false);
+  assert.equal(calls.length, 1);
+  assert.doesNotMatch(calls[0], /Inspect the package/);
+  assert.deepEqual(f.app.store.plans.traceTasks([denied.traceId]), []);
+});
+
+test("thread plans wake the waiting agent once after the last prerequisite, under the original request", async (t) => {
+  const f = await knowledgeWorld();
+  t.after(f.close);
+  const { store, orchestrator } = f.app;
+  const makeAgent = (name) => store.createAgent({ name, brainOwnerId: f.alice.user.id, model: "ollama/test-model", tools: false });
+  const builder = makeAgent("Builder"), writer = makeAgent("Writer"), reviewer = makeAgent("Reviewer");
+  const { id } = orchestrator.appThreads.create({ name: "Dependency QA", agentIds: [builder.id, writer.id, reviewer.id], ownerId: f.alice.user.id });
+  const state = orchestrator.state(id);
+  state.focus = orchestrator.engagements[id] = { ids: [builder.id, writer.id, reviewer.id], at: Date.now() };
+  const request = { id: "review-request", kind: "owner", authorId: f.alice.user.id, authorName: "Alice", content: "Verify after both deliveries.", at: Date.now() };
+  store.appendArchive(id, request);
+  const api = store.plans.create(id, builder.id, { name: "API", items: ["Publish API", "Collect metrics"] });
+  const docs = store.plans.create(id, writer.id, { name: "Docs", items: ["Publish guide"] });
+  const review = JSON.parse((await executeTool({ name: "thread_plan_create", args: { name: "Review", items: ["Verify both deliveries"],
+    dependencies: [{ plan_id: api.id, task_id: api.items[0].id }, { plan_id: docs.id }] } },
+    { store, agent: reviewer, channelId: id, canManagePlan: true, planRequestId: request.id })).text);
+  const advance = (plan) => store.plans.change(id, plan.agentId, "advance", { id: plan.id, revision: plan.revision, step: 1 });
+  advance(api);
+  assert.equal(state.humanQueue.size, 0);
+  const inbox = orchestrator.inbox(state, state.history, reviewer.id);
+  advance(docs);
+  assert.throws(() => advance(docs));
+  assert.equal(state.humanQueue.size, 1);
+  assert.equal(orchestrator.inbox(state, state.history, builder.id)().length, 0);
+  assert.deepEqual(inbox().map((item) => item.addressed), [[reviewer.id]]);
+  assert.deepEqual(inbox(), []);
+  const turns = [];
+  f.state.answer = (body) => {
+    if (!body.tools?.length) return { content: JSON.stringify({ pause: false }) };
+    turns.push(body);
+    if (!store.plans.open(id, reviewer.id)) return { content: "VERIFICATO" };
+    return { tool_calls: [{ function: { name: "thread_plan_advance", arguments: { id: review.id, revision: review.revision, step: 1 } } }] };
+  };
+  await waitFor(() => state.history.some((item) => item.agentId === reviewer.id && item.content === "VERIFICATO"));
+  assert.equal(state.humanQueue.size, 0);
+  assert.equal(turns.length, 2);
+  assert.match(turns[0].messages.at(-1).content, /I prerequisiti del passo 1 sono completati/);
+  assert.equal(store.plans.raw(id, review.id).status, "completed");
+});
+
+test("thread plans keep stops, departure and permission revocation in force when a dependency completes", async (t) => {
+  const f = await knowledgeWorld(); t.after(f.close);
+  const { orchestrator, store } = f.app;
+  const makeAgent = (name) => store.createAgent({ name, brainOwnerId: f.alice.user.id, model: "ollama/test-model", tools: false });
+  const source = makeAgent("Producer"), target = makeAgent("Consumer");
+  const calls = [];
+  f.app.brain.colleagueProgress = async () => ({ pause: false });
+  f.app.brain.chatTurn = async (args) => { calls.push(args); return { text: null }; };
+  for (const scenario of ["stopped", "departed", "revoked", "panel"]) {
+    const { id } = orchestrator.appThreads.create({ name: scenario, agentIds: [source.id, target.id], ownerId: f.alice.user.id });
+    const state = orchestrator.state(id);
+    state.focus = orchestrator.engagements[id] = { ids: [source.id, target.id], at: Date.now() };
+    state.ownerOrigin = true;
+    const sourcePlan = store.plans.create(id, source.id, { name: "Build", items: ["Publish"] });
+    const request = { id: "request-" + scenario, kind: "owner", authorId: f.alice.user.id, authorName: "Alice", content: "Review the build.", at: Date.now() };
+    store.appendArchive(id, request);
+    store.plans.create(id, target.id, { name: "Review", items: ["Verify build"], dependencies: [{ plan_id: sourcePlan.id }] }, scenario === "panel" ? null : request.id);
+    if (scenario === "stopped") orchestrator.stopThread(id, target.id);
+    if (scenario === "revoked") store.blockPanelUser(f.alice.user.id, true);
+    store.plans.change(id, source.id, "advance", { ...sourcePlan, step: 1 });
+    if (scenario === "departed") orchestrator.endListening(state, target.id);
+    clearTimeout(state.timer);
+    await orchestrator.round(state);
+    assert.equal(state.humanQueue.size, 0);
+    if (scenario === "revoked") store.blockPanelUser(f.alice.user.id, false);
+  }
+  assert.deepEqual(calls.map(({ agent, requestAuthorized, computer }) => [agent.id, requestAuthorized, computer]),
+    [[target.id, false, false], [target.id, false, false]]);
+});
+
+test("thread plans archive released agents' unfinished steps and retain the original blocker", async (t) => {
+  const f = await knowledgeWorld(); t.after(f.close);
+  const { orchestrator, store } = f.app;
+  const agents = ["Checking", "Blocked", "Elsewhere"].map((name) => store.createAgent({ name, brainOwnerId: f.alice.user.id }));
+  const [first, second, unrelated] = agents;
+  const id = "800000000000000082";
+  const plans = agents.map((agent) => store.plans.create(id, agent.id, { name: agent.name, items: [agent.name + " one", agent.name + " two"] }));
+  store.plans.change(id, first.id, "advance", { ...plans[0], step: 1 });
+  store.plans.change(id, second.id, "update", { ...plans[1], blocked_reason: "Waiting for reviewer" });
+  store.updateSettings({ conversationReleaseHours: 1 });
+  const state = orchestrator.state(id), now = Date.now();
+  state.focus = orchestrator.engagements[id] = { ids: [first.id, second.id], at: now - 3600000 };
+  state.working = new Set([first.id]);
+  assert.deepEqual(orchestrator.releaseIdleEngagements(now), []);
+  state.working.clear();
+  assert.deepEqual(orchestrator.releaseIdleEngagements(now), [id]);
+  const archived = plans.slice(0, 2).map((plan) => store.plans.raw(id, plan.id));
+  assert.deepEqual(archived.map((plan) => [plan.status, plan.done]), [["closed", 1], ["closed", 0]]);
+  assert.match(archived[0].blockedReason, /inattività/);
+  assert.match(archived[1].blockedReason, /Waiting for reviewer/);
+  assert.equal(store.plans.open(id, unrelated.id).status, "active");
+  assert.deepEqual(orchestrator.releaseIdleEngagements(now), []);
+});
+
 test("thread plans resume the saved next step instead of an interrupted trace's stale checklist", async (t) => {
   const f = await knowledgeWorld(); t.after(f.close);
   const agent = f.app.store.createAgent({ name: "ResumePlan", model: "ollama/test-model", tools: false, brainOwnerId: f.alice.user.id });
