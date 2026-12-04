@@ -340,6 +340,64 @@ export function embedDomain(value) {
   return /^(\*\.)?([a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9](:\d{1,5})?$/.test(text) || /^localhost(:\d{1,5})?$/.test(text) ? text : "";
 }
 
+/** Find an Embed configuration by its 24-character public token, regardless of whether it is currently enabled. */
+export function findEmbedByToken(store, token) {
+  const clean = String(token || "").trim();
+  if (!EMBED_TOKEN.test(clean)) return null;
+  const all = store?.value?.(EMBEDS_KEY, {}) || {};
+  for (const [agentId, saved] of Object.entries(all)) {
+    if (saved?.token !== clean) continue;
+    return { agentId, agent: store.agent(agentId) || null, enabled: saved.enabled === true, token: clean };
+  }
+  return null;
+}
+
+/**
+ * Read-only messages of one agent's Embed public chat for Functions over $CORA_API.
+ * Returns only conversation fields (id, anonymous visitor hash, optional display name, at, role, content)
+ * and never visitor contact details (email, phone), CRM notes/tags, consent metadata or trace ids.
+ */
+export function readEmbedMessages(store, agentId, { since = 0, limit = 100, role = "all" } = {}) {
+  if (!store?.db || !agentId) return [];
+  const tables = new Set(
+    store.db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('embed_messages', 'embed_visitors')").all().map((row) => row.name)
+  );
+  if (!tables.has("embed_messages")) return [];
+  const cap = Math.max(1, Math.min(200, Math.floor(Number(limit) || 100)));
+  const after = Math.max(0, Math.floor(Number(since) || 0));
+  const roleClause = role === "visitor" ? "m.role = 'visitor'" : role === "agent" ? "m.role = 'agent'" : "m.role IN ('visitor', 'agent')";
+  const join = tables.has("embed_visitors")
+    ? "LEFT JOIN embed_visitors AS v ON v.agent_id = m.agent_id AND v.visitor = m.visitor"
+    : "";
+  const nameCol = tables.has("embed_visitors") ? "COALESCE(v.name, '')" : "''";
+  const rows = after > 0
+    ? store.db.prepare(`
+        SELECT m.id, m.visitor, m.at, m.role, m.content, ${nameCol} AS visitor_name
+        FROM embed_messages AS m ${join}
+        WHERE m.agent_id = ? AND m.at > ? AND ${roleClause}
+        ORDER BY m.at ASC, m.rowid ASC
+        LIMIT ?
+      `).all(String(agentId), after, cap)
+    : store.db.prepare(`
+        SELECT id, visitor, at, role, content, visitor_name FROM (
+          SELECT m.id, m.visitor, m.at, m.role, m.content, ${nameCol} AS visitor_name, m.rowid AS _rowid
+          FROM embed_messages AS m ${join}
+          WHERE m.agent_id = ? AND ${roleClause}
+          ORDER BY m.at DESC, m.rowid DESC
+          LIMIT ?
+        )
+        ORDER BY at ASC, _rowid ASC
+      `).all(String(agentId), cap);
+  return rows.map((row) => ({
+    id: row.id,
+    visitor: row.visitor,
+    name: row.visitor_name || "",
+    at: row.at,
+    role: row.role,
+    content: row.content,
+  }));
+}
+
 /** Whether an agent may expose its own isolated memories to its public Embed chat (only when explicitly enabled). */
 export function canUseSealedEmbedMemories(agent) {
   return Boolean(agent?.sealed === true && agent?.brainSource !== "external");
