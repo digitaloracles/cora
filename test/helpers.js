@@ -684,7 +684,7 @@ if (flavor === "claude" && argv[0] === "auth" && argv[1] === "status") {
   process.stdout.write(JSON.stringify({ loggedIn: true, authMethod: "claude.ai", configDirectory: process.env.CLAUDE_CONFIG_DIR, email: "fixture@example.test" }));
   process.exit(0);
 }
-if (flavor === "gemini" && argv.includes("/usage")) {
+if (flavor === "gemini" && (argv.includes("/usage") || argv[0] === "usage")) {
   const options = fs.existsSync(${JSON.stringify(control)}) ? JSON.parse(fs.readFileSync(${JSON.stringify(control)}, "utf8")) : {};
   if (options.geminiUsage || options.geminiUsageFailed) fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ flavor: "gemini-usage", argv, home: process.env.HOME, scope: process.env.ANTIGRAVITY_CREDENTIAL_SCOPE }) + "\\n");
   process.stdout.write(JSON.stringify(options.geminiUsage || { status: "SUCCESS", response: "Account: fixture@example.test" }));

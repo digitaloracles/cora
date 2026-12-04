@@ -8,6 +8,7 @@ import { fakeDocker, tempHome, waitFor } from "./helpers.js";
 import { panelHarness } from "./panel.js";
 import { identityCli } from "./subscription-fixtures.js";
 import { codexCredentialStore } from "../src/harnesses.js";
+import { subscriptionEnvironment } from "../src/subscriptions.js";
 
 async function fixture(t, { storeSecret, harnesses = ["claude", "codex"] } = {}) {
   const home = tempHome();
@@ -401,6 +402,32 @@ test("changing an agent's brain offers the accounts already signed in, the serve
   assert.match(kept.text, /Server account · default/);
 });
 
+test("Antigravity checks a sign-in without starting one, older CLIs included, and a Mac keeps it in the account's profile", async (t) => {
+  const { app, identity } = await fixture(t, { harnesses: ["claude", "codex", "gemini"] });
+  const record = app.store.createSubscription({ provider: "gemini", label: "Antigravity" });
+  const directory = app.subscriptions.directory(record);
+  const last = () => identity.usageCalls().at(-1).argv.join(" ");
+  await app.subscriptions.check(record.id);
+  assert.equal(app.store.subscription(record.id).status, "disconnected");
+  assert.equal(last(), "usage --json", "an unknown installed version is a current one");
+  writeFileSync(join(directory, "fixture-account.json"), JSON.stringify({ email: "antigravity@example.test" }));
+  for (const [version, args] of [["1.5.21", '--settings {"disableSlashCommands":false} -p /usage --output-format json'], ["1.5.22", "usage --json"], ["1.6.0", "usage --json"]]) {
+    app.subscriptions.harnessVersion = (provider) => provider === "gemini" ? version : "";
+    await app.subscriptions.check(record.id);
+    assert.equal(app.store.subscription(record.id).status, "ready", version);
+    assert.equal(last(), args, `Antigravity ${version}`);
+  }
+  const host = { PATH: "/bin", HOME: "/fixture/user", DBUS_SESSION_BUS_ADDRESS: "unix:path=/fixture/bus", XDG_RUNTIME_DIR: "/fixture/run" };
+  const mac = subscriptionEnvironment("gemini", directory, host, "darwin");
+  assert.equal(mac.HOME, directory);
+  assert.equal(mac.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, "1", "macOS finds no Keychain under the profile's HOME");
+  assert.equal(mac.SSH_CONNECTION, "127.0.0.1 0 127.0.0.1 0", "a Mac's agy never opens Google's sign-in by itself");
+  const linux = subscriptionEnvironment("gemini", directory, host, "linux");
+  assert.equal(linux.AGY_CLI_FORCE_FILE_TOKEN_STORAGE, undefined, "Linux sign-ins stay in the system keyring they are already in");
+  assert.equal(linux.SSH_CONNECTION, undefined);
+  assert.equal(linux.DBUS_SESSION_BUS_ADDRESS, host.DBUS_SESSION_BUS_ADDRESS);
+});
+
 test("Gemini connects through Google's manual authorization and keeps each subscription in its own profile", async (t) => {
   const { app, home, identity, request } = await fixture(t, { harnesses: ["claude", "codex", "gemini"] });
   assert.equal(app.store.residentSubscription("gemini"), null, "the machine's shared keyring is never borrowed");
@@ -430,6 +457,10 @@ test("Gemini connects through Google's manual authorization and keeps each subsc
     assert.ok(!JSON.stringify(record).includes("authorization-code"));
     accounts.push(record);
   }
+  // On a Mac `-p /usage` without a sign-in opens Google's sign-in in the browser: the checks ask `agy usage`.
+  const checks = identity.usageCalls();
+  assert.ok(accounts.every((record) => checks.some((call) => call.directory === join(home, "subscriptions", record.id))), "each sign-in is confirmed in its own profile");
+  assert.ok(checks.every((call) => call.argv.join(" ") === "usage --json"), "sign-in checks never start Antigravity's own sign-in");
   const options = { model: "gemini/gemini-4-argon-high", tools: [], system: "Test", prompt: "Identity?", timeoutMs: 5000 };
   const answers = await Promise.all(accounts.map((record) => app.llm.runAgent({ ...options, subscriptionId: record.id })));
   assert.deepEqual(answers.map((answer) => answer.text), accounts.map((record) => `Identity: ${record.id}@example.test`));

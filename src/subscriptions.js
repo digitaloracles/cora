@@ -10,6 +10,7 @@ import { geminiScope, prepareGeminiProfile } from "./gemini-profile.js";
 import { qwenAccount, qwenAuthorizeUrl, qwenDevice, qwenPoll, qwenSaveLogin } from "./qwen-auth.js";
 import { mistralAccount, mistralCheckKey, mistralKeyShape, mistralModels, mistralSaveKey, mistralSignIn, mistralSignInKey, mistralUsage } from "./mistral-auth.js";
 import { geminiQuotaMessage } from "./gemini-quota.js";
+import { compareVersions } from "./harness-updates.js";
 import { nodeCli } from "./cli.js";
 import { VERSION } from "./version.js";
 import { qwenUsage } from "./subscription-usage.js";
@@ -29,6 +30,13 @@ const AUTH_FAILURE = /authentication_failed|failed to authenticate|login expired
 const DEVICE_LOGIN = { grok: ["login", "--device-auth"], muse: ["login"], kimi: ["login", "--region", "global"] };
 // Kimi Code has no logout command and Pi's only forgets: removing the profile is the logout.
 const LOGOUT = { claude: ["auth", "logout"], codex: ["-c", 'cli_auth_credentials_store="file"', "logout"], grok: ["logout"], muse: ["logout"], gemini: ["--settings", '{"disableSlashCommands":false}', "-p", "/logout"] };
+/**
+ * Antigravity's quota, which also says whether the account is signed in. `agy usage` (1.5.22) only reads
+ * the saved sign-in; `-p /usage` without one starts Google's sign-in, which on a Mac opens the browser.
+ */
+const GEMINI_USAGE = ["usage", "--json"];
+const GEMINI_PRINT_USAGE = ["--settings", '{"disableSlashCommands":false}', "-p", "/usage", "--output-format", "json"];
+const GEMINI_USAGE_SINCE = "1.5.22";
 
 function terminate(child) {
   if (child.exitCode !== null || child.signalCode !== null) return Promise.resolve();
@@ -41,7 +49,7 @@ function terminate(child) {
 }
 
 /** Do not let a host API key, proxy or cloud-provider override select another account. */
-export function subscriptionEnvironment(provider, directory, source = process.env) {
+export function subscriptionEnvironment(provider, directory, source = process.env, platform = process.platform) {
   const env = {};
   for (const [key, value] of Object.entries(source)) {
     if (/^(PATH|HOME|USER|LOGNAME|SHELL|LANG|LANGUAGE|TERM|TMPDIR|TEMP|TMP|SystemRoot|SSL_CERT_FILE|SSL_CERT_DIR|NODE_EXTRA_CA_CERTS|CODEX_CA_CERTIFICATE)$/.test(key) || /^LC_/.test(key)) env[key] = value;
@@ -73,6 +81,13 @@ export function subscriptionEnvironment(provider, directory, source = process.en
     env.AGY_CLI_DISABLE_AUTO_UPDATE = "1";
     env.TERM = "xterm-256color";
     for (const key of ["DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR"]) if (source[key]) env[key] = source[key];
+    if (platform === "darwin") {
+      // A Mac's agy keeps the sign-in in the login Keychain, which macOS cannot find under the account's
+      // own HOME: the sign-in stays in a file in that home instead.
+      env.AGY_CLI_FORCE_FILE_TOKEN_STORAGE = "1";
+      // Nor does it open Google's sign-in in the Mac's browser by itself: accounts sign in from the panel.
+      env.SSH_CONNECTION = "127.0.0.1 0 127.0.0.1 0";
+    }
   }
   return env;
 }
@@ -689,7 +704,7 @@ export class Subscriptions {
       catch (error) { throw unavailable(error.code === "KIMI_AUTH" ? "AUTH_REQUIRED" : "UNAVAILABLE"); }
     }
     if (record.provider === "gemini") {
-      const result = await this.geminiCommand(record, ["--settings", '{"disableSlashCommands":false}', "-p", "/usage", "--output-format", "json"], signal);
+      const result = await this.geminiCommand(record, this.geminiUsageArgs(), signal);
       let data; try { data = JSON.parse(result.output); } catch { throw unavailable(); }
       if (result.code || data.status !== "SUCCESS") throw unavailable();
       return data;
@@ -806,6 +821,12 @@ export class Subscriptions {
     });
   }
 
+  /** `agy usage` where the installed Antigravity has it; an older one answers only `-p /usage`. */
+  geminiUsageArgs() {
+    const version = this.harnessVersion?.("gemini") || "";
+    return version && compareVersions(version, GEMINI_USAGE_SINCE) < 0 ? GEMINI_PRINT_USAGE : GEMINI_USAGE;
+  }
+
   geminiCommand(record, args, signal) {
     return new Promise((resolve, reject) => {
       const child = spawn(this.bins.gemini, args, { env: this.environment(record), cwd: this.directory(record), stdio: ["ignore", "pipe", "ignore"], signal: signal || undefined });
@@ -818,7 +839,7 @@ export class Subscriptions {
   }
 
   async readGemini(record, signal) {
-    const { code, output } = await this.geminiCommand(record, ["--settings", '{"disableSlashCommands":false}', "-p", "/usage", "--output-format", "json"], signal);
+    const { code, output } = await this.geminiCommand(record, this.geminiUsageArgs(), signal);
     if (code !== 0 || !output.trim() || AUTH_FAILURE.test(output) || /authentication required|authentication failed/i.test(output)) return null;
     let value;
     try { value = JSON.parse(output); } catch {}
@@ -1186,7 +1207,7 @@ export class Subscriptions {
         signal?.throwIfAborted();
         let usage;
         try {
-          const { code, output } = await this.geminiCommand(record, ["--settings", '{"disableSlashCommands":false}', "-p", "/usage", "--output-format", "json"], signal);
+          const { code, output } = await this.geminiCommand(record, this.geminiUsageArgs(), signal);
           if (code === 0) { const data = JSON.parse(output); if (data.status === "SUCCESS") usage = data; }
         } catch {}
         signal?.throwIfAborted();
