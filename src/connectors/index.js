@@ -6,6 +6,7 @@ import { earendil } from "./earendil.js";
 import { firecrawl } from "./firecrawl/index.js";
 import { higgsfield } from "./higgsfield.js";
 import { lovable } from "./lovable.js";
+import { juice } from "./juice.js";
 import { monid } from "./monid.js";
 import { outlook } from "./outlook.js";
 import { ubercal } from "./ubercal.js";
@@ -15,7 +16,7 @@ import { ubercal } from "./ubercal.js";
  * each card and each form from what the module declares: to add a connector, write
  * its module next to these and list it here (see README.md).
  */
-export const CONNECTORS = [google, outlook, ubercal, linear, asana, canva, lovable, firecrawl, earendil, higgsfield, monid];
+export const CONNECTORS = [google, outlook, ubercal, linear, asana, canva, lovable, firecrawl, earendil, higgsfield, monid, juice];
 
 /** The connectors that a person connects with a key or an app's credentials. */
 export const KEY_SERVICES = Object.fromEntries(CONNECTORS.filter((connector) => (connector.kind || "key") === "key")
