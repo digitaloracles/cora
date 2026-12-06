@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { dirname, join, posix } from "node:path";
 import { runProcess } from "./box.js";
 
@@ -213,6 +214,26 @@ export class Skills {
     }
     const tree = folder ? repository.tree.find((entry) => entry.type === "tree" && entry.path === folder)?.sha : repository.rootTree;
     return this.store_(agent, files, { source: `${source.owner}/${source.repo}`, path: folder, ref: repository.ref, commit: repository.commit, tree: tree || "", origin: "github" }, by);
+  }
+
+  /** Install a built-in skill shipped in this Cora repository under skills/<name>/ without network access. */
+  async installBuiltIn(agent, name, by = null) {
+    const cleanName = skillName(name);
+    if (!SKILL_NAME.test(cleanName)) throw new SkillError(400, "Nome della skill non valido.");
+    const baseDir = fileURLToPath(new URL(`../skills/${cleanName}`, import.meta.url));
+    if (!existsSync(join(baseDir, "SKILL.md"))) throw new SkillError(404, `Skill integrata non trovata: ${cleanName}.`);
+    const files = [];
+    const walk = (dir, prefix = "") => {
+      for (const entry of readdirSync(dir)) {
+        const full = join(dir, entry);
+        const rel = prefix ? `${prefix}/${entry}` : entry;
+        const st = statSync(full);
+        if (st.isDirectory()) walk(full, rel);
+        else if (st.isFile()) files.push({ path: rel, data: readFileSync(full), exec: Boolean(st.mode & 0o111) });
+      }
+    };
+    walk(baseDir);
+    return this.store_(agent, files, { source: "digitaloracles/cora", path: `skills/${cleanName}`, ref: "main", commit: "", tree: "", origin: "builtin" }, by);
   }
 
   async store_(agent, files, origin, by) {

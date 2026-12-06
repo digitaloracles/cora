@@ -55,6 +55,7 @@ import { createWeb } from "./web.js";
 import { Functions } from "./functions.js";
 import { HarnessUpdates } from "./harness-updates.js";
 import { Skills } from "./skills.js";
+import { Payments } from "./payments.js";
 import { ServerUpdates } from "./server-updates.js";
 
 export function startCora(overrides = {}) {
@@ -361,7 +362,19 @@ export function startCora(overrides = {}) {
   // Cora's own app on Slack keeps its name and wears Cora's mark, served by this instance.
   const syncMainSlackApp = (options) => slackApps.sync({ key: "main", botToken: slack.botToken, name: "Cora", iconUrl: instanceUrl ? `${instanceUrl}/assets/icon-512.png` : "" }, options);
   const agentTransfer = new AgentTransfer({ store, knowledge, companyBrain, vault, keyConnectors, activity, timezone: cfg.timezone, allowLocal: cfg.agentImportAllowLocal === true });
-  web = createWeb({ storage, config: { ...cfg, filesDir }, store, subscriptions, discord, telegram, slack, channels, boxes, llm, orchestrator, brain, bots, tgBots, skBots, activity, storeSecret, traces, push, voice, companyBrain, librarian, slackApps, syncMainSlackApp, artifacts, vault, functions, credentials, github, mailDomains, email, googleConnector, keyConnectors, knowledge, agentTransfer, voiceCalls, harnessUpdates, serverUpdates, skills, meet, appPages });
+  const payments = new Payments({
+    store,
+    key: cfg.vaultKey || cfg.sessionKey || cfg.adminPassword,
+    mailDomains,
+    skills,
+    instanceUrl,
+    ...(cfg.stripeApi ? { stripeApi: cfg.stripeApi } : {}),
+    ...(cfg.paymentsFetch ? { fetchImpl: cfg.paymentsFetch } : {}),
+    ...(cfg.paymentsEmailSender ? { emailSender: cfg.paymentsEmailSender } : {}),
+    log: activity,
+  });
+  brain.payments = payments;
+  web = createWeb({ storage, config: { ...cfg, filesDir }, store, subscriptions, discord, telegram, slack, channels, boxes, llm, orchestrator, brain, bots, tgBots, skBots, activity, storeSecret, traces, push, voice, companyBrain, librarian, slackApps, syncMainSlackApp, artifacts, vault, functions, credentials, github, mailDomains, email, googleConnector, keyConnectors, knowledge, agentTransfer, voiceCalls, harnessUpdates, serverUpdates, skills, meet, appPages, payments });
 
   discord.on("message", (message) => {
     // An agent already receives guild messages on its own gateway.

@@ -563,6 +563,7 @@ export function summarizeArgs(name, args) {
   if (name === "delete_routine") return String(args.id || "");
   if (name === "ask_owner") return String(args.question || "").slice(0, 200);
   if (toolFor(name)) return summarizeTool(name, args);
+  if (name.startsWith("stripe_")) return [args.name, args.amount !== undefined ? `${args.amount} ${String(args.currency || "").toUpperCase()}`.trim() : "", args.interval ? `/${args.interval}` : "", args.customer_email || args.email, args.payment_link_id || args.subscription_id || args.id, args.path].filter(Boolean).join(" · ").slice(0, 180);
   return "";
 }
 
@@ -647,6 +648,10 @@ export async function executeTool(call, ctx) {
         ctx.artifacts.checkMember(folder, artifactUserId, call.name === "artifact_push");
         if (["artifact_share", "artifact_folder_update"].includes(call.name) && !ctx.artifacts.canReview(folder, store.panelUser(artifactUserId))) return { text: L`error: cambiano una cartella o i suoi link solo il proprietario e i revisori` };
       }
+    }
+    if (ctx.payments?.handles(call.name)) {
+      if (!ctx.mailAuthorized && !["owner", "authorized"].includes(ctx.requester?.kind)) return { text: "error: Stripe payment tools run only for an authorized request" };
+      return await ctx.payments.runTool(agent, call.name, args);
     }
     if (ctx.connectors?.handles(call.name)) {
       if (!ctx.mailAuthorized && !["owner", "authorized"].includes(ctx.requester?.kind)) return { text: "error: connectors work on the owner's accounts: they run only for an authorized request" };
