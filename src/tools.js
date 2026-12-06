@@ -180,7 +180,7 @@ export const TOOL_DEFS = [
   },
   {
     name: "meet_join",
-    description: "When the person asks you to attend a Google Meet, join with the shared account in Settings → Google Meet using their meetings/project folder. Optionally enable live speaking, toggle mid-call LAVORO: operations (with optional speaker allowlist), and pick the virtual camera mode (off, rings, avatar, custom).",
+    description: "When the person asks you to attend a Google Meet, join with the shared account in Settings → Google Meet using their meetings/project folder. Optionally enable live speaking, toggle mid-call LAVORO: operations (requires non-empty allowed_speakers; empty blocks everyone; runs as human authority until the owner flips the live toggle in the panel), and pick the virtual camera mode (off, rings, avatar, custom).",
     parameters: {
       type: "object",
       properties: {
@@ -198,7 +198,7 @@ export const TOOL_DEFS = [
   },
   {
     name: "meet_control",
-    description: "Change live settings of your current Google Meet call without restarting Chromium: toggle microphone/live voice, toggle mid-call LAVORO: operations or speaker allowlist, or switch camera video mode (off, rings, avatar, custom) and fit (cover, contain).",
+    description: "Change live settings of your current Google Meet call without restarting Chromium: toggle microphone/live voice, toggle mid-call LAVORO: operations or required speaker allowlist (empty blocks everyone; agent changes run at human authority and never grant owner authority), or switch camera video mode (off, rings, avatar, custom) and fit (cover, contain).",
     parameters: {
       type: "object",
       properties: {

@@ -189,7 +189,7 @@ The archive uses a compact filter bar and a vertical ledger of restrained black 
 
 ## Agent Google Meet studio controls
 
-In **Agent Settings → Google Meet**, the camera preview and controls sit in a two-column `.meet-camera-deck` (stacks to one column below 760 px): a 16:9 `.meet-monitor` on `--screen` (`#0b1027`) previewing `off`, `rings` (subtle concentric rings respecting `prefers-reduced-motion`), `avatar` (agent picture with reactive halo), or `custom` (looping MP4/WebM or PNG/JPEG/WebP with `cover`/`contain`) beside a 2×2 `.meet-mode-grid` of radio cards and upload/remove actions. Live voice, mid-call operations (`LAVORO:`) and optional allowed speakers use standard `setRows()`; an active call adds a single `.meet-live-bar` strip at the top with status LED, device summary and `Leave meeting`, and recent calls sit in a flush hairline `.meet-recent-list`.
+In **Agent Settings → Google Meet**, the camera preview and controls sit in a two-column `.meet-camera-deck` (stacks to one column below 760 px): a 16:9 `.meet-monitor` on `--screen` (`#0b1027`) previewing `off`, `rings` (subtle concentric rings respecting `prefers-reduced-motion`), `avatar` (agent picture with reactive halo), or `custom` (looping MP4/WebM or PNG/JPEG/WebP with `cover`/`contain`) beside a 2×2 `.meet-mode-grid` of radio cards and upload/remove actions. Live voice, mid-call operations (`LAVORO:`) with explicit authority state (human vs live owner toggle), and required allowed speakers (fail-closed when empty) use standard `setRows()`; an active call adds a single `.meet-live-bar` strip at the top with status LED, device summary and `Leave meeting`, and recent calls sit in a flush hairline `.meet-recent-list`.
 
 ## Motion
 

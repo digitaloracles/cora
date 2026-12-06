@@ -5012,11 +5012,19 @@ function agentMeetPane(agent) {
       void applyPatch({ work: next });
     };
 
-    const speakersRow = currentWork ? (() => {
+    const workNote = active
+      ? (active.work
+        ? (active.workAuthority === "owner"
+          ? "Attivo dal vivo dal proprietario: i nomi autorizzati possono avviare compiti con computer e delega. I sottotitoli di Meet non sono autenticati: usalo solo in riunioni fidate."
+          : "Attivo in fascia standard (human): niente computer né delega. Per l’autorità del proprietario spegni e riaccendi questo toggle dal vivo qui nel pannello.")
+        : "Spento. Accendilo dal vivo qui nel pannello (con almeno un nome autorizzato) per consentire compiti con autorità del proprietario.")
+      : "Lista vuota = nessuno. I compiti da Meet partono in fascia standard (human, senza computer né delega) e ottengono l’autorità del proprietario solo quando accendi il toggle dal vivo nel pannello.";
+
+    const speakersRow = (currentSpeak || currentWork) ? (() => {
       const initial = speakersDraft !== null ? speakersDraft : currentSpeakers.join(", ");
       const input = h("input", {
         type: "text", value: initial, disabled: lockedCall,
-        placeholder: "Es. Sebastiano, Giovanni (vuoto = tutti)",
+        placeholder: "Es. Sebastiano, Giovanni",
         onfocus: () => { speakersFocused = true; },
         onblur: () => { speakersFocused = false; },
         oninput: (event) => { speakersDraft = event.target.value; },
@@ -5028,7 +5036,10 @@ function agentMeetPane(agent) {
           void applyPatch({ allowedSpeakers: list }, "Nomi autorizzati aggiornati");
         },
       });
-      return setRow("Nomi autorizzati", "Opzionale: solo chi compare nei sottotitoli con questi nomi può avviare operazioni.",
+      const speakersNote = currentSpeakers.length
+        ? "Solo chi compare nei sottotitoli con questi nomi può avviare operazioni."
+        : "Obbligatorio per le operazioni: con lista vuota nessuno può avviarle.";
+      return setRow("Nomi autorizzati", speakersNote,
         h("div", { class: "meet-speakers-control" }, input, saveBtn), { stack: true });
     })() : null;
 
@@ -5038,9 +5049,7 @@ function agentMeetPane(agent) {
           ? "Ascolta i partecipanti e risponde a voce in tempo reale, con interruzione (barge-in) e contesto completo."
           : "Per parlare dal vivo collega Fish Audio in Impostazioni → Connettori.",
         speakSwitch),
-      setRow("Operazioni nel mezzo (LAVORO:)",
-        "Esegue i compiti chiesti a voce nella chat privata o nel thread e annuncia l’esito in breve. L’audio di Meet non è autenticato: attivalo solo in riunioni fidate.",
-        workSwitch),
+      setRow("Operazioni nel mezzo (LAVORO:)", workNote, workSwitch),
       speakersRow));
 
     if (!active && account) {
@@ -5053,7 +5062,7 @@ function agentMeetPane(agent) {
       language.value = languageValue || data.language;
       const joinSummary = [
         tr(currentSpeak ? "Voce live attiva" : "Solo ascolto"),
-        tr(currentWork ? "Operazioni attive" : "Operazioni spente"),
+        tr(!currentWork ? "Operazioni spente" : currentSpeakers.length ? "Operazioni standard (human)" : "Operazioni bloccate (nessun nome)"),
         tr("Videocamera: {mode}", { mode: tr(videoModeName(currentVideo.mode)) }),
       ].join(" · ");
       body.append(h("form", {

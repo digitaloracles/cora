@@ -2413,7 +2413,8 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
         meet.updateSettings(agent, body);
       } else if (action === "live" && (method === "PATCH" || method === "POST")) {
         const body = await readJson(req, 8192);
-        await meet.updateLive(agent, body, user);
+        const ownerPanel = !actingUser && (user.role === "owner" || Boolean(knowledge?.ownerMemory && knowledge.canManage(agent, user)));
+        await meet.updateLive(agent, body, user, { ownerPanel });
       } else if (action === "media" && (method === "GET" || method === "HEAD")) {
         const media = meet.readMedia(agent);
         if (!media) throw new HttpError(404, "Nessun media personalizzato caricato.");

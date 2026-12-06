@@ -475,7 +475,7 @@ export class VoiceCalls {
 
   speakerAllowed(call, speakerName) {
     if (!call.workEnabled) return false;
-    if (!call.allowedSpeakers.length) return true;
+    if (!call.allowedSpeakers.length) return false;
     const candidate = fold(speakerName).trim();
     if (!candidate) return false;
     const tokens = candidate.split(/\s+/).filter(Boolean);
@@ -969,7 +969,8 @@ export class VoiceCalls {
     const groupMeet = Boolean(isMeet && latest && !latest.agent && people.length > 1 && !namedAgent(latest.text, [agent]) && !this.askedQuestion(call));
     // A person spoke last and this agent was picked to answer: they get words, never silence (unless multi-person Meet not addressing the agent).
     const toMe = Boolean(latest && !latest.agent && !groupMeet);
-    const canWork = Boolean(this.dispatch && call.workEnabled);
+    const canWork = Boolean(this.dispatch && call.workEnabled && (!isMeet || (call.allowedSpeakers.length > 0 && (!latest || latest.agent || this.speakerAllowed(call, latest.name)))));
+    const canDelegate = !isMeet || Boolean(call.workAuthor?.isOwner);
     const language = this.language(agent);
     const cut = this.pendingCut(call, agent);
     const known = String(call.members.get(agent.id)?.context?.text || "").trim().slice(0, CONTEXT_CHARS);
@@ -1001,7 +1002,9 @@ export class VoiceCalls {
         L`Parla poco: niente riassunti, niente spiegazioni non richieste, niente aggiornamenti a voce sui lavori in corso (i risultati vanno per scritto).`,
         ...(canWork ? [
           L`In chiamata coordini il lavoro: parli e intanto lavori. Se una persona ti chiede un lavoro (cercare, controllare, scrivere, aggiustare, rilasciare…), non farlo a voce e non inventare risultati: di' solo «ci lavoro» o poche parole, poi aggiungi in fondo una riga a parte che comincia con «LAVORO:» seguita dal compito completo e comprensibile da solo, come lo scriverebbe chi te lo chiede, con il nome del progetto. ${origin ? L`Il lavoro resta nel thread da cui ti hanno chiamato: metti la sigla di una issue (es. NOT-43, REF-73) solo se la persona l'ha detta a voce, e solo allora Cora lo porta nel thread di quella issue.` : L`Metti la sigla della issue a cui si riferisce, se ne ha una (es. NOT-43, REF-73): Cora lo porta nel thread di quella issue; se quella issue o quel progetto non ha un thread, gliene apre uno, e non lo scrive mai nel thread di un altro argomento.`} Quella riga non viene detta: diventa il compito che svolgi con tutti i tuoi strumenti mentre la chiamata continua, e lì scrivi i risultati.`,
-          L`Se il lavoro è per un collega, in chiamata o fuori, scrivi «LAVORO per Nome:» e il compito va a lui.`,
+          ...(canDelegate
+            ? [L`Se il lavoro è per un collega, in chiamata o fuori, scrivi «LAVORO per Nome:» e il compito va a lui.`]
+            : [L`In questa chiamata i compiti partono in fascia standard (senza computer né delega a colleghi): non assegnare lavori a colleghi.`]),
           L`Non creare un lavoro se nessuno te l'ha chiesto o se è già tra quelli avviati: una richiesta uguale a una già avviata non si riapre.`,
           L`Una domanda su cosa stai facendo, su come va o su chi c'è non è un lavoro: rispondi a voce in una frase con quello che trovi in «Cosa sai e cosa stai facendo», senza riga LAVORO.`,
           L`Quello che sai qui è solo un estratto. Se ti chiedono di un lavoro, di un tema o di un fatto che non trovi qui, non dire mai che non esiste, che non lo conosci o che non hai niente di aperto: di' che controlli per scritto e aggiungi la riga «LAVORO:» con la domanda, così la risposta la dai per scritto con i tuoi strumenti.`,
@@ -1178,7 +1181,11 @@ Hai risposto PASS, ma la persona ha parlato a te: rispondi a voce con parole ver
     if (controller.signal.aborted) return;
     if (reply.task && this.dispatch && lastIsHuman && asker) {
       if (call.platform === "meet" && !this.speakerAllowed(call, asker.name)) {
-        const why = call.workEnabled ? `speaker "${asker.name}" non autorizzato` : "toggle operazioni spento";
+        const why = !call.workEnabled
+          ? "toggle operazioni spento"
+          : !call.allowedSpeakers.length
+            ? "nessun nome autorizzato configurato"
+            : `speaker "${asker.name}" non autorizzato`;
         this.log({ type: "voice", agentId: agent.id, channelId: call.channelId, text: `Meet: operazione bloccata (${why}): ${reply.task.slice(0, 160)}` });
       } else {
         this.startWork(call, agent, asker, reply.task, reply.for);
@@ -1206,7 +1213,9 @@ Hai risposto PASS, ma la persona ha parlato a te: rispondi a voce con parole ver
   startWork(call, agent, asker, task, workerName = "") {
     const member = call.members.get(agent.id);
     if (!member) return;
-    const wanted = fold(workerName).trim();
+    const isMeetCall = call.platform === "meet";
+    const ownerLive = Boolean(call.workAuthor?.isOwner);
+    const wanted = isMeetCall && !ownerLive ? "" : fold(workerName).trim();
     const worker = (wanted && (this.store.agents?.() || []).find((entry) => entry.enabled !== false && fold(entry.name) === wanted)) || agent;
     const key = workKey(task);
     // The same job is opened once per call, whoever took it first: a colleague does not take it again.
@@ -1230,9 +1239,9 @@ Hai risposto PASS, ma la persona ha parlato a te: rispondi a voce con parole ver
     Promise.resolve()
       .then(() => this.dispatch({
         agent: worker, from: agent, channelId: work.channelId, fromOrigin: Boolean(member.origin),
-        speakerId: isMeet ? (call.workAuthor?.userId || asker.userId) : asker.userId,
+        speakerId: isMeet ? (ownerLive ? (call.workAuthor?.userId || asker.userId) : asker.userId) : asker.userId,
         speakerName: asker.name, said: asker.text, task, callName: call.name, callChannelId: call.channelId,
-        platform: call.platform, announce: isMeet, workId, ownerAuthorized: isMeet ? Boolean(call.workAuthor?.isOwner) : undefined,
+        platform: call.platform, announce: isMeet, workId, ownerAuthorized: isMeet ? ownerLive : undefined,
       }))
       .catch((error) => {
         if (isMeet) { call.pendingWorks.delete(workId); this.syncVisualState(call); }

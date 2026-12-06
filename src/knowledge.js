@@ -240,6 +240,7 @@ export class KnowledgeSources {
   }
   acceptsMessage(agent, message, channelId) {
     if (!this.ownerMemory) return true;
+    if (message.callWork?.platform === "meet" && message.callWork?.agentId === agent.id) return true;
     const sender = message.agentId && this.store.agent(message.agentId);
     if (!sender && this.store.agentOwnerChats(agent).includes(`${transportOf(channelId)}:${message.authorId}`)) return true;
     if (!sender && ["owner", "human"].includes(message.kind) && transportOf(channelId) !== "web") {

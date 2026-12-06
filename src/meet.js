@@ -391,6 +391,7 @@ export class Meet {
       link: session.link, folder: session.folder, by: session.by?.name || "", startedAt: session.startedAt, joinedAt: session.joinedAt || 0, endedAt: session.endedAt || 0,
       people: session.people || 0, names: session.names || [], heard: Boolean(session.audioBytes > 4000), transcript: session.transcript || null, error: session.error || "",
       live: Boolean(session.live), speak: Boolean(session.speak), work: Boolean(session.work),
+      workAuthority: session.work && session.workAuthor?.isOwner ? "owner" : "human",
       allowedSpeakers: cleanSpeakers(session.allowedSpeakers),
       video: { mode: session.video?.mode || "off", fit: session.video?.fit || "cover" },
       micOn: Boolean(session.micOn), camOn: Boolean(session.camOn),
@@ -594,7 +595,8 @@ export class Meet {
       if (who.email?.toLowerCase() !== seat.email || this.sharedSeat(agent.brainOwnerId)?.id !== seat.id)
         throw new MeetError("Verifica l’accesso del browser condiviso in Impostazioni → Google Meet.", 409);
       const sessionId = `ms_${randomBytes(6).toString("hex")}`;
-      const workAuthor = { userId: String(memberUserId || by?.id || "owner"), name: String(by?.name || "Owner"), isOwner: Boolean(by?.kind !== "calendar") };
+      // Meet tasks always start at human authority; only the owner flipping the live toggle in the browser panel grants owner authority.
+      const workAuthor = { userId: String(memberUserId || by?.id || "meet"), name: String(by?.name || "Meet"), isOwner: false };
       const session = {
         id: sessionId, agentId: agent.id, seatId: seat.id, memberUserId, panelOrigin, language: spokenLanguage, link: url.split(/[?#]/)[0], folder: path, folderId: target.id, by, channelId: String(channelId || ""),
         phase: "starting", reason: "", startedAt: Date.now(), joinedAt: 0, endedAt: 0, people: 0, names: [], audioBytes: 0, account: seat.email, self: who.name || seat.displayName,
@@ -691,11 +693,14 @@ export class Meet {
   }
 
   /** Hot-update live voice, mid-call LAVORO: toggle/allowlist, or camera video without restarting Chromium. */
-  async updateLive(agent, patch = {}, actor = null) {
+  async updateLive(agent, patch = {}, actor = null, { ownerPanel = false } = {}) {
     const session = this.session(agent.id);
     if (!session || session.phase === "transcribing") throw new MeetError("Nessuna riunione attiva da modificare.", 409);
     if (!session.live) throw new MeetError("Questa riunione è stata avviata in solo ascolto: esci e rientra con i controlli live attivi.", 409);
-    const next = { ...session, video: { ...(session.video || { mode: "off", fit: "cover" }) } };
+    const priorAuthor = session.workAuthor && typeof session.workAuthor === "object"
+      ? { userId: String(session.workAuthor.userId || session.memberUserId || session.by?.id || "meet"), name: String(session.workAuthor.name || session.by?.name || "Meet"), isOwner: Boolean(session.workAuthor.isOwner) }
+      : { userId: String(session.memberUserId || session.by?.id || "meet"), name: String(session.by?.name || "Meet"), isOwner: false };
+    const next = { ...session, workAuthor: priorAuthor, video: { ...(session.video || { mode: "off", fit: "cover" }) } };
     let speakChanged = false;
     let workChanged = false;
     let videoChanged = false;
@@ -707,18 +712,25 @@ export class Meet {
         if (!this.voiceCalls?.enabled) throw new MeetError("Per parlare dal vivo in Google Meet collega Fish Audio in Impostazioni → Connettori.", 409);
       }
       next.speak = patch.speak;
-      if (!next.speak) { next.work = false; workChanged = true; }
+      if (!next.speak) {
+        next.work = false;
+        next.workAuthor = { ...next.workAuthor, isOwner: false };
+        workChanged = true;
+      }
       speakChanged = true;
     }
     if (patch.work !== undefined) {
       if (typeof patch.work !== "boolean") throw new MeetError("Serve un valore booleano per work.");
       if (patch.work && !next.speak) throw new MeetError("Attiva prima la voce dal vivo per abilitare le operazioni in riunione.");
       next.work = patch.work;
-      if (actor) next.workAuthor = { userId: String(actor.id || "owner"), name: String(actor.name || "Owner"), isOwner: true };
+      next.workAuthor = next.work && ownerPanel
+        ? { userId: String(actor?.id || "owner"), name: String(actor?.name || "Owner"), isOwner: true }
+        : { userId: String(actor?.id || priorAuthor.userId || "meet"), name: String(actor?.name || priorAuthor.name || "Meet"), isOwner: false };
       workChanged = true;
     }
     if (patch.allowedSpeakers !== undefined) {
       next.allowedSpeakers = cleanSpeakers(patch.allowedSpeakers);
+      if (!ownerPanel && next.workAuthor.isOwner) next.workAuthor = { ...next.workAuthor, isOwner: false };
       workChanged = true;
     }
     if (patch.video !== undefined) {

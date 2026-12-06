@@ -370,13 +370,22 @@ test("Meet API: custom media upload/range/delete, live controls, orchestrator.fr
   await meet.poll();
   assert.ok(meet.links.size === 1, "live bridge attached on join");
 
-  // Hot-update camera to custom (contain) and turn work=true mid-call
+  // Even if join started with work=false, initial authority is always human
+  assert.equal(joined.data.active.workAuthority, "human");
+
+  // Agent meet_control (without ownerPanel) turning work=true keeps authority at human
+  const viaAgent = await meet.updateLive(agent, { work: true, allowedSpeakers: ["Sebastiano"] }, { id: f.alice.user.id, name: "Alice" });
+  assert.equal(viaAgent.active.work, true);
+  assert.equal(viaAgent.active.workAuthority, "human");
+
+  // Hot-update camera to custom (contain) and turn work=true mid-call from owner's browser panel -> owner authority
   const hot = await f.request(f.alice, `${base}/live`, {
     method: "PATCH",
     body: { work: true, allowedSpeakers: ["Sebastiano"], video: { mode: "custom", fit: "contain" } },
   });
   assert.equal(hot.status, 200);
   assert.equal(hot.data.active.work, true);
+  assert.equal(hot.data.active.workAuthority, "owner");
   assert.equal(hot.data.active.video.mode, "custom");
   assert.equal(hot.data.active.video.fit, "contain");
   await until(() => pair.received.some((f) => f.type === FRAME_CONTROL && JSON.parse(f.payload.toString("utf8")).mode === "custom"), "hot video control");
@@ -416,4 +425,165 @@ test("mergeSpokenTurns interleaves human and agent spoken turns chronologically"
     rec,
   );
   assert.deepEqual(merged.map((t) => [t.name, t.text]), [["Seb", "Ciao"], ["Radix", "Eccomi"], ["Seb", "Grazie"]]);
+});
+
+test("VoiceCalls Meet fails closed when allowedSpeakers is empty and restricts human-tier tasks (no computer, no delegation)", async () => {
+  const pair = fakeBridgePair();
+  const link = new MeetVoiceLink({
+    boxes: { meetBridge: () => pair.bridge },
+    seatId: "meet_fc", sessionId: "ms_112233445566", agentId: "ag_radix",
+    selfName: "Cora Team", language: "it",
+  });
+  const stts = [];
+  const dispatched = [];
+  const spoken = [];
+  const prompts = [];
+  let nextReply = "Ci lavoro.\nLAVORO per Nico: controlla produzione";
+
+  const radix = { id: "ag_radix", name: "Radix", gender: "male", model: "ollama/fast", personality: "Custode." };
+  const nico = { id: "ag_nico", name: "Nico", gender: "male", model: "ollama/fast", personality: "Dev." };
+  const calls = new VoiceCalls({
+    store: { agents: () => [radix, nico], settings: { language: "it" } },
+    bots: null,
+    llm: {
+      isAgentic: () => false,
+      chat: async ({ messages }) => {
+        prompts.push(messages[0].content);
+        return { text: nextReply };
+      },
+    },
+    fish: { enabled: true, openStt: () => { const s = new FakeStt(); stts.push(s); return s; }, openTts: () => new FakeTts() },
+    dispatch: async (work) => { dispatched.push(work); },
+  });
+
+  pair.bridge.stdin.on("data", createFrameParser((type, payload) => {
+    if (type === FRAME_AUDIO_END) {
+      const { id } = JSON.parse(payload.toString("utf8"));
+      pair.sendIn(FRAME_EVENT, { type: "playback_done", id, how: "played" });
+    }
+  }));
+
+  // 1. work=true and owner workAuthor, BUT allowedSpeakers is empty -> fail-closed (nobody allowed)
+  await calls.joinMeet(radix, {
+    sessionId: "ms_112233445566", link, name: "https://meet.google.com/aaa-bbbb-ccc",
+    origin: privateRoom(radix.id), work: true, allowedSpeakers: [],
+    workAuthor: { userId: "u-owner", name: "Sebastiano", isOwner: true },
+    onSpoken: (turn) => spoken.push(turn),
+  });
+  assert.equal(calls.speakerAllowed(calls.calls.get("meet:ms_112233445566"), "Sebastiano"), false);
+
+  pair.sendIn(FRAME_EVENT, { type: "state", names: ["Cora Team", "Sebastiano"] });
+  pair.sendIn(FRAME_EVENT, { type: "caption", block: 1, at: 1, speaker: "Sebastiano", text: "Radix controlla produzione" });
+  pair.sendIn(FRAME_AUDIO_IN, pcmFrame(2500));
+  await until(() => stts.length === 1, "STT opened");
+  stts[0].emit("committed", { text: "Radix controlla produzione" });
+  await until(() => spoken.length === 1, "reply spoken with empty allowlist");
+  assert.equal(dispatched.length, 0, "empty allowedSpeakers must block LAVORO:");
+  assert.doesNotMatch(prompts[0], /LAVORO:/, "prompt must not offer LAVORO: when allowlist is empty");
+
+  // 2. Allow Sebastiano, but workAuthor.isOwner=false (default human tier):
+  //    dispatches with ownerAuthorized=false, speakerId != owner userId, and refuses colleague delegation to Nico
+  calls.updateMeet("ms_112233445566", {
+    work: true,
+    allowedSpeakers: ["Sebastiano"],
+    workAuthor: { userId: "u-owner", name: "Sebastiano", isOwner: false },
+  });
+  pair.sendIn(FRAME_EVENT, { type: "caption", block: 2, at: 5, speaker: "Sebastiano", text: "Radix chiedi a Nico di controllare produzione" });
+  stts[0].emit("committed", { text: "Radix chiedi a Nico di controllare produzione" });
+  await until(() => dispatched.length === 1, "human-tier work dispatched");
+  assert.equal(dispatched[0].ownerAuthorized, false);
+  assert.equal(dispatched[0].agent.id, radix.id, "human-tier Meet task must not delegate to colleague Nico");
+  assert.notEqual(dispatched[0].speakerId, "u-owner", "human-tier Meet task must not carry owner userId");
+  assert.doesNotMatch(prompts[1], /LAVORO per Nome:/, "human-tier prompt must not advertise colleague delegation");
+
+  calls.leaveMeet("ms_112233445566", radix.id, { closeLink: true });
+});
+
+test("Meet API: join starts at human authority, Panel MCP / meet_control cannot elevate or keep owner authority, and human Meet tasks stay unprivileged in orchestrator", async (t) => {
+  const f = await knowledgeWorld();
+  t.after(f.close);
+  const { meet, boxes, store, artifacts, orchestrator, googleConnector } = f.app;
+  const voiceCalls = meet.voiceCalls;
+  meet.stopCalendar();
+  voiceCalls.fish = { enabled: true, openStt: () => new FakeStt(), openTts: () => new FakeTts() };
+
+  const agent = store.createAgent({ name: "Radix", brainOwnerId: f.alice.user.id, tools: true, enabled: true, model: "ollama/test-model" });
+  const target = artifacts.createFolder({ path: "meetings/sec", createdBy: { kind: "user", id: f.alice.user.id } });
+  store.setValue(googleConnector.meetIdentityKey(f.alice.user.id), { email: "shared@gmail.com", name: "Cora Team", subject: "sec" });
+
+  const base = `/api/agents/${agent.id}/meet`;
+  await f.request(f.alice, base, { method: "PUT", body: { enabled: true, speak: true, work: true, allowedSpeakers: ["Sebastiano"] } });
+
+  const pair = fakeBridgePair();
+  let state = { phase: "joined", alive: true, joinedAt: Date.now(), recordingAt: Date.now(), people: 2, names: ["Cora Team", "Sebastiano"], micOn: true, camOn: false };
+  boxes.ensure = async () => {};
+  boxes.meetBridge = () => pair.bridge;
+  boxes.meet = async (_seat, [cmd]) => {
+    if (cmd === "account") return { email: "shared@gmail.com", name: "Cora Team" };
+    if (cmd === "start") return { started: true };
+    if (cmd === "state") return state;
+    return {};
+  };
+
+  // 1. Even joining from panel with work=true + allowedSpeakers starts at human authority
+  const joined = await f.request(f.alice, `${base}/join`, {
+    method: "POST",
+    body: { link: "https://meet.google.com/xyz-abcd-efg", folder: target.path, speak: true, work: true, allowedSpeakers: ["Sebastiano"], live: true },
+  });
+  assert.equal(joined.status, 200);
+  assert.equal(joined.data.active.work, true);
+  assert.equal(joined.data.active.workAuthority, "human");
+  await meet.poll();
+
+  // 2. Owner live toggle in browser panel elevates to owner authority
+  const liveOn = await f.request(f.alice, `${base}/live`, { method: "PATCH", body: { work: true } });
+  assert.equal(liveOn.status, 200);
+  assert.equal(liveOn.data.active.workAuthority, "owner");
+
+  // 3. Owner updating allowedSpeakers from browser panel preserves owner authority
+  const ownerList = await f.request(f.alice, `${base}/live`, { method: "PATCH", body: { allowedSpeakers: ["Sebastiano", "Elena"] } });
+  assert.equal(ownerList.status, 200);
+  assert.equal(ownerList.data.active.workAuthority, "owner");
+
+  // 4. Non-panel update (agent meet_control / MCP) touching allowedSpeakers drops owner authority back to human
+  const tampered = await meet.updateLive(agent, { allowedSpeakers: ["Attacker"] }, { id: f.alice.user.id, name: "Alice" });
+  assert.equal(tampered.active.workAuthority, "human");
+
+  // 5. Panel MCP call (actingUser) cannot elevate workAuthority to owner
+  const tokenRes = await f.request(f.alice, "/api/mcp/tokens", { method: "POST", body: { name: "sec-test" } });
+  assert.equal(tokenRes.status, 201);
+  const mcpRes = await fetch(`${f.base}/mcp`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Accept: "application/json", Authorization: `Bearer ${tokenRes.data.token}` },
+    body: JSON.stringify({
+      jsonrpc: "2.0", id: 1, method: "tools/call",
+      params: { name: "cora_agent_meet_live", arguments: { agent_id: agent.id, work: true, allowedSpeakers: ["Sebastiano"] } },
+    }),
+  });
+  assert.equal(mcpRes.status, 200);
+  const afterMcp = await f.request(f.alice, base);
+  assert.equal(afterMcp.data.active.work, true);
+  assert.equal(afterMcp.data.active.workAuthority, "human");
+
+  // 6. Turning speak=false resets work and owner authority
+  await f.request(f.alice, `${base}/live`, { method: "PATCH", body: { work: true } });
+  assert.equal((await f.request(f.alice, base)).data.active.workAuthority, "owner");
+  const muted = await f.request(f.alice, `${base}/live`, { method: "PATCH", body: { speak: false } });
+  assert.equal(muted.data.active.work, false);
+  assert.equal(muted.data.active.workAuthority, "human");
+
+  // 7. orchestrator.fromCall with ownerAuthorized=false creates a human unauthenticated item that cannot be elevated via permissions
+  await orchestrator.fromCall({
+    agent, channelId: privateRoom(agent.id), callChannelId: `meet:${joined.data.active.id}`,
+    speakerId: "meet-speaker:sebastiano", speakerName: "Sebastiano", said: "Controlla", task: "Controlla stato",
+    callName: "https://meet.google.com/xyz-abcd-efg", platform: "meet", announce: true, workId: "w_human", ownerAuthorized: false,
+  });
+  const roomState = orchestrator.state(privateRoom(agent.id));
+  const msg = roomState.history.find((item) => item.callWork?.workId === "w_human");
+  assert.equal(msg.kind, "human");
+  assert.equal(msg.meetUnauthenticated, true);
+  assert.equal(orchestrator.authorized(msg, agent, roomState), false);
+  assert.equal(orchestrator.ownsAgent(msg, agent, roomState), false);
+
+  meet.detachLive(meet.session(agent.id));
 });

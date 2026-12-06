@@ -421,6 +421,7 @@ export class Orchestrator {
    * its computer, as if they had asked themselves (Settings → Permissions).
    */
   authorized(item, agent, state) {
+    if (item?.meetUnauthenticated) return false;
     if (item?.kind !== "human" || !item.authorId) return false;
     const transport = transportOf(state.id);
     if (transport === "web") return false;
@@ -432,6 +433,7 @@ export class Orchestrator {
 
   /** Whether this message comes from the person the agent belongs to (not the owner of the space). */
   ownsAgent(item, agent, state) {
+    if (item?.meetUnauthenticated) return false;
     if (!item?.authorId || !agent) return false;
     return this.store.agentOwnerChats(agent).includes(`${transportOf(state.id)}:${item.authorId}`);
   }
@@ -1666,7 +1668,8 @@ export class Orchestrator {
       agentId: null,
       content: `@${agent.name} ${task}\n[chiesto a voce nella chiamata ${place}${via}${said ? `: «${String(said).slice(0, 600)}»` : ""}]`,
       others: [],
-      ...(announce && callChannelId ? { callWork: { callChannelId, agentId: agent.id, workId, task } } : {}),
+      ...(platform === "meet" && !isOwnerKind ? { meetUnauthenticated: true } : {}),
+      ...(announce && callChannelId ? { callWork: { callChannelId, agentId: agent.id, workId, task, platform } } : {}),
     };
     await this.ingest(state, item);
     return target;
