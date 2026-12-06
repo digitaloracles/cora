@@ -12,20 +12,25 @@
 <script type="module" src="/assets/embed.js"></script>
 </head>
 <body>
-<div class="pv em" id="pv">
+<div class="pv em em-loading" id="pv" aria-busy="true">
   <header class="pv-top em-top">
     <div class="em-who"><img class="em-face" id="em-face" alt="" width="36" height="36" hidden><span class="em-names"><b id="em-name"></b><small id="em-desc"></small></span></div>
     <button type="button" class="em-close" id="em-close" hidden><svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg></button>
   </header>
-  <main class="pv-thread" id="pv-thread" aria-live="polite"></main>
+  <main class="pv-thread" id="pv-thread" aria-live="polite">
+    <div class="em-loader" id="em-loader" role="status" aria-live="polite">
+      <span class="em-spinner" aria-hidden="true"></span>
+      <span class="em-loader-text" id="em-loader-text">Loading chat…</span>
+    </div>
+  </main>
   <footer class="pv-compose">
     <form id="pv-form" autocomplete="off">
       <label class="sr" for="pv-input" id="pv-label">Message</label>
-      <textarea id="pv-input" rows="1" maxlength="2000"></textarea>
-      <button type="submit" id="pv-send"></button>
+      <textarea id="pv-input" rows="1" maxlength="2000" disabled></textarea>
+      <button type="submit" id="pv-send" disabled>Send</button>
     </form>
     <p class="pv-fine" id="pv-fine"></p>
-    <p class="em-mark"><a href="https://usecora.space" target="_blank" rel="noopener" id="em-mark"></a></p>
+    <p class="em-mark"><a href="https://usecora.space" target="_blank" rel="noopener" id="em-mark">Agent on Cora</a></p>
   </footer>
 </div>
 </body>

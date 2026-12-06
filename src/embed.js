@@ -223,6 +223,47 @@ export function embedTheme(value = {}) {
   return theme;
 }
 
+export const EMBED_CHROME_TEXT = {
+  en: { loading: "Loading chat…", send: "Send", message: "Message", mark: "Agent on Cora" },
+  it: { loading: "Caricamento della chat…", send: "Invia", message: "Messaggio", mark: "Agente su Cora" },
+  es: { loading: "Cargando el chat…", send: "Enviar", message: "Mensaje", mark: "Agente en Cora" },
+  de: { loading: "Chat wird geladen…", send: "Senden", message: "Nachricht", mark: "Agent auf Cora" },
+};
+
+function hexLuminance(hex) {
+  const [r, g, b] = [1, 3, 5]
+    .map((i) => parseInt(hex.slice(i, i + 2), 16) / 255)
+    .map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+/** Pick the embed UI language from Accept-Language, falling back to agent language and English. */
+export function embedLocale(acceptLanguage = "", agentLanguage = "") {
+  const supported = ["en", "it", "es", "de"];
+  for (const raw of String(acceptLanguage || "").split(",")) {
+    const code = raw.split(";")[0].trim().toLowerCase().split("-")[0];
+    if (supported.includes(code)) return code;
+  }
+  const agentCode = String(agentLanguage || "").trim().toLowerCase().split("-")[0];
+  return supported.includes(agentCode) ? agentCode : "en";
+}
+
+/** Deterministic CSS custom properties for an embed's saved theme, served as a same-origin stylesheet before JS runs. */
+export function embedThemeCss(value = {}) {
+  const theme = embedTheme(value);
+  const { accent, background, card, text } = theme;
+  const onAccent = hexLuminance(accent) > 0.45 ? "#0f1a3d" : "#ffffff";
+  const dark = hexLuminance(background) < 0.2;
+  const red = dark ? "#ff9b8f" : "#b42318";
+  const display = embedFontStack(theme.displayFont, "display");
+  const body = embedFontStack(theme.bodyFont, "body");
+  return `:root{--cobalt:${accent};--paper:${background};--card:${card};--ink:${text};--on-accent:${onAccent};--slate:color-mix(in srgb,${text} 72%,${background});--faint:color-mix(in srgb,${text} 50%,${background});--line:color-mix(in srgb,${text} 13%,${background});--red:${red};--display:${display};--body:${body};color-scheme:${dark ? "dark" : "light"}}\n`;
+}
+
+export function embedThemeHash(value = {}) {
+  return createHash("sha256").update(embedThemeCss(value)).digest("hex").slice(0, 12);
+}
+
 /** Whether the embed shows the agent header: an explicit query override ("0"/"false" or "1"/"true") wins over the saved theme. */
 export function embedShowHeader(theme = {}, query = "") {
   const value = String(query ?? "").trim().toLowerCase();
