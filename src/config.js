@@ -96,6 +96,7 @@ export const config = {
   apnsKeyId: setting("APNS_KEY_ID") || "",
   apnsTeamId: setting("APNS_TEAM_ID") || "",
   apnsTopic: setting("APNS_TOPIC") || "space.usecora.ios",
+  fcmServiceAccount: env.FCM_SERVICE_ACCOUNT || "",
   publicUrl: setting("PUBLIC_URL") || "https://github.com/digitaloracles/cora",
   sshAuthorizedKeys: setting("SSH_AUTHORIZED_KEYS") || join(homedir(), ".ssh", "authorized_keys"),
   sshJump: setting("SSH_JUMP") || `${userInfo().username}@${hostname().replace(/\.local$/i, "").toLowerCase()}`,

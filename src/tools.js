@@ -108,14 +108,14 @@ export const TOOL_DEFS = [
   },
   {
     name: "app_browser",
-    description: "Drive the browser beside the panel in the Cora app on the owner's Mac: the owner's own browser, on their screen, not your desktop. Use it whenever they ask you to open, show, look at or click something in the browser beside the panel, in the app or on their side: they watch your cursor, in your color, move and click. Only on the owner's request in this conversation. tabs lists what is open; open loads a url in a new tab (an address on 127.0.0.1 or localhost is your desktop's: Cora brings it to their app; from mac for one on their Mac); read returns a tab's text and its numbered controls; snapshot shows you the tab as it looks (a desktop or a canvas too); click, type and key act on a control by its number (ref), its visible text or x/y in the page; scroll, back, reload, close; eval runs JavaScript in the page and returns its value.",
+    description: "Drive the browser beside the panel in the Cora app on the owner's computer: the owner's own browser, on their screen, not your desktop. Use it whenever they ask you to open, show, look at or click something in the browser beside the panel, in the app or on their side: they watch your cursor, in your color, move and click. Only on the owner's request in this conversation. tabs lists what is open; open loads a url in a new tab (an address on 127.0.0.1 or localhost is your desktop's: Cora brings it to their app; from app for one on their computer); read returns a tab's text and its numbered controls; snapshot shows you the tab as it looks (a desktop or a canvas too); click, type and key act on a control by its number (ref), its visible text or x/y in the page; scroll, back, reload, close; eval runs JavaScript in the page and returns its value.",
     parameters: {
       type: "object",
       properties: {
         action: { type: "string", enum: ["tabs", "open", "read", "snapshot", "click", "type", "key", "scroll", "back", "reload", "eval", "close"] },
         tab: { type: "number", description: "the tab's number from tabs (default the one shown)" },
         url: { type: "string", description: "open: the address" },
-        from: { type: "string", enum: ["desktop", "mac"], description: "open: whose 127.0.0.1 or localhost it is (default desktop, yours)" },
+        from: { type: "string", enum: ["desktop", "app", "mac"], description: "open: whose 127.0.0.1 or localhost it is (default desktop, yours; app for the owner's computer)" },
         ref: { type: "number", description: "click, type: the control's number from read" },
         text: { type: "string", description: "click: the visible text to click; type: what to write" },
         x: { type: "number", description: "click: page x in CSS pixels (with y), for canvases such as a desktop" },
@@ -563,6 +563,7 @@ export function summarizeArgs(name, args) {
   if (name === "delete_routine") return String(args.id || "");
   if (name === "ask_owner") return String(args.question || "").slice(0, 200);
   if (toolFor(name)) return summarizeTool(name, args);
+  if (name.startsWith("stripe_")) return [args.name, args.amount !== undefined ? `${args.amount} ${String(args.currency || "").toUpperCase()}`.trim() : "", args.interval ? `/${args.interval}` : "", args.customer_email || args.email, args.payment_link_id || args.subscription_id || args.id, args.path].filter(Boolean).join(" · ").slice(0, 180);
   return "";
 }
 
@@ -647,6 +648,10 @@ export async function executeTool(call, ctx) {
         ctx.artifacts.checkMember(folder, artifactUserId, call.name === "artifact_push");
         if (["artifact_share", "artifact_folder_update"].includes(call.name) && !ctx.artifacts.canReview(folder, store.panelUser(artifactUserId))) return { text: L`error: cambiano una cartella o i suoi link solo il proprietario e i revisori` };
       }
+    }
+    if (ctx.payments?.handles(call.name)) {
+      if (!ctx.mailAuthorized && !["owner", "authorized"].includes(ctx.requester?.kind)) return { text: "error: Stripe payment tools run only for an authorized request" };
+      return await ctx.payments.runTool(agent, call.name, args);
     }
     if (ctx.connectors?.handles(call.name)) {
       if (!ctx.mailAuthorized && !["owner", "authorized"].includes(ctx.requester?.kind)) return { text: "error: connectors work on the owner's accounts: they run only for an authorized request" };
@@ -738,9 +743,9 @@ export async function executeTool(call, ctx) {
         if (!owner) return { text: "error: this space has no owner signed in to the panel" };
         const { action, from, ...rest } = args;
         let routed = "";
-        const loop = action === "open" && from !== "mac" ? loopbackAddress(rest.url) : null;
+        const loop = action === "open" && from !== "app" && from !== "mac" ? loopbackAddress(rest.url) : null;
         if (loop) {
-          // The agent's own 127.0.0.1: its desktop's port, opened on the owner's Mac when the space runs there.
+          // The agent's own 127.0.0.1: its desktop's port, opened on the owner's computer when the space runs there.
           if (!ctx.appPages.local || !ctx.appPages.boxPorts || !ctx.boxes) return { text: `error: the owner's Cora app is not on the computer this space runs on, so your desktop's ${loop.host} cannot open there; share what it serves as a link with artifact_share` };
           if (ctx.boxes.sealed?.(agent.id)) return { text: "error: your desktop is sealed: its ports do not open outside it" };
           const state = await ctx.boxes.inspect(agent.id);
@@ -748,7 +753,7 @@ export async function executeTool(call, ctx) {
           if (!(await ctx.appPages.boxPorts.listening(agent.id, loop.port))) return { text: `error: nothing answers on port ${loop.port} of your desktop: start the site first` };
           const port = await ctx.appPages.boxPorts.forward(agent.id, loop.port);
           rest.url = `http://127.0.0.1:${port}${loop.path}`;
-          routed = `Your desktop's ${loop.host} opened on their Mac as 127.0.0.1:${port}. `;
+          routed = `Your desktop's ${loop.host} opened on their computer as 127.0.0.1:${port}. `;
         }
         try {
           const result = await ctx.appPages.command(owner.id, { agent, action: String(action || ""), args: rest });

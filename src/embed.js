@@ -64,6 +64,29 @@ export const EMBED_MODES = ["inline", "floating"];
 export const EMBED_SOURCE_MODES = ["floating", "inline", "direct"];
 /** What the chat may ask a visitor before the first message, each off, optional or required. */
 export const EMBED_ASK_FIELDS = ["name", "email", "phone"];
+export const EMBED_PAYWALL_MODES = ["lifetime", "timed"];
+export const EMBED_PAYWALL_CURRENCIES = ["eur", "usd", "gbp", "chf"];
+export const EMBED_PAYWALL_LIMITS = { minCents: 50, maxCents: 99999900, minHours: 1, maxHours: 8760, title: 120, description: 400 };
+export const EMBED_PAYWALL_DEFAULT = { enabled: false, mode: "lifetime", durationHours: 24, amountCents: 900, currency: "eur", title: "", description: "", sendAccessEmail: true };
+
+export function embedPaywall(raw = {}) {
+  const mode = EMBED_PAYWALL_MODES.includes(raw?.mode) ? raw.mode : EMBED_PAYWALL_DEFAULT.mode;
+  const currency = EMBED_PAYWALL_CURRENCIES.includes(String(raw?.currency || "").toLowerCase()) ? String(raw.currency).toLowerCase() : EMBED_PAYWALL_DEFAULT.currency;
+  const amount = Number(raw?.amountCents);
+  const amountCents = Number.isInteger(amount) && amount >= EMBED_PAYWALL_LIMITS.minCents && amount <= EMBED_PAYWALL_LIMITS.maxCents ? amount : EMBED_PAYWALL_DEFAULT.amountCents;
+  const hours = Number(raw?.durationHours);
+  const durationHours = Number.isInteger(hours) && hours >= EMBED_PAYWALL_LIMITS.minHours && hours <= EMBED_PAYWALL_LIMITS.maxHours ? hours : EMBED_PAYWALL_DEFAULT.durationHours;
+  return {
+    enabled: raw?.enabled === true,
+    mode,
+    durationHours,
+    amountCents,
+    currency,
+    title: String(raw?.title || "").replace(/[\r\n]+/g, " ").trim().slice(0, EMBED_PAYWALL_LIMITS.title),
+    description: String(raw?.description || "").trim().slice(0, EMBED_PAYWALL_LIMITS.description),
+    sendAccessEmail: raw?.sendAccessEmail !== false,
+  };
+}
 const ASK_MODES = ["off", "optional", "required"];
 const EMAIL = /^[a-z0-9!#$%&'*+\/=?^_`{|}~-]+(?:\.[a-z0-9!#$%&'*+\/=?^_`{|}~-]+)*@(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59})$/i;
 const PHONE = /^\+?[0-9(][0-9 ().\/-]{4,22}$/;
@@ -198,6 +221,47 @@ export function embedTheme(value = {}) {
   }
   theme.showHeader = value?.showHeader !== false;
   return theme;
+}
+
+export const EMBED_CHROME_TEXT = {
+  en: { loading: "Loading chat…", send: "Send", message: "Message", mark: "Agent on Cora" },
+  it: { loading: "Caricamento della chat…", send: "Invia", message: "Messaggio", mark: "Agente su Cora" },
+  es: { loading: "Cargando el chat…", send: "Enviar", message: "Mensaje", mark: "Agente en Cora" },
+  de: { loading: "Chat wird geladen…", send: "Senden", message: "Nachricht", mark: "Agent auf Cora" },
+};
+
+function hexLuminance(hex) {
+  const [r, g, b] = [1, 3, 5]
+    .map((i) => parseInt(hex.slice(i, i + 2), 16) / 255)
+    .map((c) => (c <= 0.03928 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4));
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+
+/** Pick the embed UI language from Accept-Language, falling back to agent language and English. */
+export function embedLocale(acceptLanguage = "", agentLanguage = "") {
+  const supported = ["en", "it", "es", "de"];
+  for (const raw of String(acceptLanguage || "").split(",")) {
+    const code = raw.split(";")[0].trim().toLowerCase().split("-")[0];
+    if (supported.includes(code)) return code;
+  }
+  const agentCode = String(agentLanguage || "").trim().toLowerCase().split("-")[0];
+  return supported.includes(agentCode) ? agentCode : "en";
+}
+
+/** Deterministic CSS custom properties for an embed's saved theme, served as a same-origin stylesheet before JS runs. */
+export function embedThemeCss(value = {}) {
+  const theme = embedTheme(value);
+  const { accent, background, card, text } = theme;
+  const onAccent = hexLuminance(accent) > 0.45 ? "#0f1a3d" : "#ffffff";
+  const dark = hexLuminance(background) < 0.2;
+  const red = dark ? "#ff9b8f" : "#b42318";
+  const display = embedFontStack(theme.displayFont, "display");
+  const body = embedFontStack(theme.bodyFont, "body");
+  return `:root{--cobalt:${accent};--paper:${background};--card:${card};--ink:${text};--on-accent:${onAccent};--slate:color-mix(in srgb,${text} 72%,${background});--faint:color-mix(in srgb,${text} 50%,${background});--line:color-mix(in srgb,${text} 13%,${background});--red:${red};--display:${display};--body:${body};color-scheme:${dark ? "dark" : "light"}}\n`;
+}
+
+export function embedThemeHash(value = {}) {
+  return createHash("sha256").update(embedThemeCss(value)).digest("hex").slice(0, 12);
 }
 
 /** Whether the embed shows the agent header: an explicit query override ("0"/"false" or "1"/"true") wins over the saved theme. */
@@ -502,6 +566,7 @@ export class EmbedChats {
       limits: embedDaily(saved.limits),
       privacyUrl: embedPrivacyUrl(saved.privacyUrl) || "",
       useSealedMemories: saved.useSealedMemories === true,
+      paywall: embedPaywall(saved.paywall),
       updatedAt: Number(saved.updatedAt) || 0,
     };
   }
@@ -558,7 +623,32 @@ export class EmbedChats {
       }
       next.useSealedMemories = want;
     }
-    if (patch.rotate === true || !next.token) next.token = newToken();
+    if (patch.paywall !== undefined) {
+      if (!patch.paywall || typeof patch.paywall !== "object" || Array.isArray(patch.paywall)) {
+        throw Object.assign(new Error("Configurazione paywall non valida."), { status: 400 });
+      }
+      const p = patch.paywall;
+      if (p.mode !== undefined && !EMBED_PAYWALL_MODES.includes(p.mode)) {
+        throw Object.assign(new Error("Modalità paywall non valida: scegli una tantum o a tempo."), { status: 400 });
+      }
+      if (p.currency !== undefined && !EMBED_PAYWALL_CURRENCIES.includes(String(p.currency).toLowerCase())) {
+        throw Object.assign(new Error("Valuta non supportata: scegli EUR, USD, GBP o CHF."), { status: 400 });
+      }
+      if (p.amountCents !== undefined) {
+        const amt = Number(p.amountCents);
+        if (!Number.isInteger(amt) || amt < EMBED_PAYWALL_LIMITS.minCents || amt > EMBED_PAYWALL_LIMITS.maxCents) {
+          throw Object.assign(new Error("Importo non valido: minimo 0,50."), { status: 400 });
+        }
+      }
+      if (p.durationHours !== undefined) {
+        const hrs = Number(p.durationHours);
+        if (!Number.isInteger(hrs) || hrs < EMBED_PAYWALL_LIMITS.minHours || hrs > EMBED_PAYWALL_LIMITS.maxHours) {
+          throw Object.assign(new Error("Durata non valida: scegli da 1 a 8760 ore."), { status: 400 });
+        }
+      }
+      next.paywall = embedPaywall({ ...current.paywall, ...p });
+    }
+        if (patch.rotate === true || !next.token) next.token = newToken();
     this.store.setValue(EMBEDS_KEY, { ...this.all(), [agentId]: next });
     return next;
   }
@@ -594,7 +684,24 @@ export class EmbedChats {
     return !profile || !profile.at || EMBED_ASK_FIELDS.some((key) => ask[key] === "required" && !profile[key]);
   }
 
-  /** Record source/device metadata for a visitor without marking an optional pre-chat form completed. */
+  /** Attach contact details learned from a Stripe checkout without overwriting fields the visitor already provided. */
+  recordPaidContact(agentId, visitor, { email = "", name = "" } = {}) {
+    if (!visitor) return;
+    const cleanEmail = String(email || "").trim().toLowerCase().slice(0, 160);
+    const cleanName = String(name || "").trim().slice(0, 80);
+    if (!cleanEmail && !cleanName) return;
+    const now = this.now();
+    this.store.db.prepare(`INSERT INTO embed_visitors (agent_id, visitor, at, first_seen_at, updated_at, name, email, phone)
+      VALUES (?, ?, 0, ?, ?, ?, ?, '')
+      ON CONFLICT (agent_id, visitor) DO UPDATE SET
+        first_seen_at = CASE WHEN embed_visitors.first_seen_at > 0 THEN embed_visitors.first_seen_at ELSE excluded.first_seen_at END,
+        updated_at = excluded.updated_at,
+        name = CASE WHEN embed_visitors.name != '' THEN embed_visitors.name ELSE excluded.name END,
+        email = CASE WHEN embed_visitors.email != '' THEN embed_visitors.email ELSE excluded.email END`)
+      .run(String(agentId), String(visitor), now, now, cleanName, cleanEmail);
+  }
+
+    /** Record source/device metadata for a visitor without marking an optional pre-chat form completed. */
   touchVisitor(agentId, visitor, meta = {}) {
     const clean = normalizeMeta(meta);
     const now = this.now();

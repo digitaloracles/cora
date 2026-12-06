@@ -450,6 +450,8 @@ Su GitHub sei ${github.login}, la tua app, installata su: ${where}. Sul tuo comp
     const connectorTools = this.connectors?.toolsFor(agent) || [];
     const connectorPrefixes = [...new Set(connectorTools.map((tool) => `${tool.name.split("_")[0]}_`))];
     if (connectorTools.length) sections.push(L`## Connettori\nIl proprietario ti ha autorizzato su ${connectorPrefixes.map((prefix) => prefix.slice(0, -1)).join(", ")}: per lavorarci usa gli strumenti che iniziano con ${connectorPrefixes.join(", ")}, uno per azione (gli strumenti _api e _graphql solo per quello che gli altri non coprono). Cora aggiunge la chiave a ogni chiamata: non serve secret_import né curl, e non vedi mai la chiave. Agisci con l'account che ha creato la chiave: scrivi, crei o cambi qualcosa solo quando te lo chiedono.`);
+    const paymentTools = this.payments?.toolsFor(agent) || [];
+    if (paymentTools.length) sections.push(L`## Stripe e pagamenti\nIl proprietario ti ha autorizzato su Stripe: usa gli strumenti stripe_* (stripe_create_payment_link per creare subito un link di pagamento una tantum o ricorrente, stripe_create_subscription per abbonamenti, stripe_create_checkout_session, stripe_list_*, stripe_status). Cora firma ogni chiamata sul server: non vedi mai la chiave e non devi chiederla in chat. Distingui sempre TEST e LIVE nelle risposte e chiedi conferma prima di rimborsi o cancellazioni immediate.`);
     if (this.vault?.enabled) {
       sections.push([
         L`## I segreti`,
@@ -1173,7 +1175,7 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
     const initialPlan = currentPlan();
     let followedPlan = initialPlan?.next && (resumed === null || resumed === initialPlan.id) ? initialPlan.id : null;
     let implicitPlan = Boolean(followedPlan && !resumed);
-    const tools = caps.tools ? TOOL_DEFS.filter((tool) => (!onlyEncrypted || ENCRYPTED_CHAT_TOOLS.has(tool.name)) && (OWN_TOOLS.has(tool.name) || computer) && (!tool.name.startsWith("meet_") || canUseMeet) && (!THREAD_PLAN_TOOLS.has(tool.name) || canManagePlan) && (tool.name !== "read_attachment" || caps.vision) && (tool.name !== "skill_read" || Boolean(this.skills?.index(agent.id).length)) && (tool.name !== "skill_install" || Boolean(this.skills)) && (selectedBrain?.enabled || !tool.name.startsWith("brain_")) && (agent.brainSource !== "external" || !["remember", "forget", "update_core", "brain_note"].includes(tool.name)) && (this.artifacts || !tool.name.startsWith("artifact_")) && (tool.name !== "app_browser" || (Boolean(this.appPages) && requester?.kind === "owner")) && (this.vault?.enabled || !tool.name.startsWith("secret_")) && (this.email || !tool.name.startsWith("email_")) && (this.voiceCalls?.enabled || !tool.name.startsWith("voice_")) && (!this.previewTools || this.previewTools.has(tool.name)) && (tool.name !== "create_file" || Boolean(this.previewTools))).concat(onlyEncrypted || this.previewTools ? [] : this.connectors?.toolsFor(agent) || []) : [];
+    const tools = caps.tools ? TOOL_DEFS.filter((tool) => (!onlyEncrypted || ENCRYPTED_CHAT_TOOLS.has(tool.name)) && (OWN_TOOLS.has(tool.name) || computer) && (!tool.name.startsWith("meet_") || canUseMeet) && (!THREAD_PLAN_TOOLS.has(tool.name) || canManagePlan) && (tool.name !== "read_attachment" || caps.vision) && (tool.name !== "skill_read" || Boolean(this.skills?.index(agent.id).length)) && (tool.name !== "skill_install" || Boolean(this.skills)) && (selectedBrain?.enabled || !tool.name.startsWith("brain_")) && (agent.brainSource !== "external" || !["remember", "forget", "update_core", "brain_note"].includes(tool.name)) && (this.artifacts || !tool.name.startsWith("artifact_")) && (tool.name !== "app_browser" || (Boolean(this.appPages) && requester?.kind === "owner")) && (this.vault?.enabled || !tool.name.startsWith("secret_")) && (this.email || !tool.name.startsWith("email_")) && (this.voiceCalls?.enabled || !tool.name.startsWith("voice_")) && (!this.previewTools || this.previewTools.has(tool.name)) && (tool.name !== "create_file" || Boolean(this.previewTools))).concat(onlyEncrypted || this.previewTools ? [] : [...(this.connectors?.toolsFor(agent) || []), ...(this.payments?.toolsFor(agent) || [])]) : [];
     const place = this.localChannel(channel).place || "";
     const system = [
       this.systemPrompt(agent, { place, computer: computer && caps.tools, withoutComputer: Boolean(agent.tools && !computer && caps.tools), people: channel.people || [], colleagues: await this.conversationDirectory(agent, channel.id) }),
@@ -1304,7 +1306,7 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
       agentDirectory: () => this.conversationDirectory(agent, channel.id),
       agent, attachments, boxes: this.boxes, store: this.store, skills: this.skills, memory: this.memory, channelId: channel.id, postFile: postFile ? (file, caption) => postFile(file, caption, { replyTo, traceId: trace.id }) : null, answerLanguage: () => answerLanguage(), log: this.log, push: this.push, companyBrain: selectedBrain, knowledge: this.knowledge, gitAttribution: this.gitAttribution,
       // Who asked, when a person did: only then may an agent open a new artifact folder.
-      appPages: this.appPages, artifacts: this.artifacts, functions: this.functions, artifactUserId: transportOf(channel.id) === "web" ? replyTo?.authorId || requester?.id || "" : "", vault: this.vault, connectors: this.connectors, requester, mailAuthorized: Boolean(computer || requestAuthorized), email: this.email, emailInvocation: channel.emailInvocation || null,
+      appPages: this.appPages, artifacts: this.artifacts, functions: this.functions, artifactUserId: transportOf(channel.id) === "web" ? replyTo?.authorId || requester?.id || "" : "", vault: this.vault, connectors: this.connectors, payments: this.payments, requester, mailAuthorized: Boolean(computer || requestAuthorized), email: this.email, emailInvocation: channel.emailInvocation || null,
       // A request the agent may act on, and its own routines and reminders: what lets it change a function's secrets on its own.
       requestAuthorized: Boolean(requestAuthorized), routine: mode === "routine" || mode === "reminder", traceId: trace.id, messageOwner: this.knowledge?.ownerMemory ? (text) => this.messagePersonFor?.(agent, text) || Promise.resolve(false) : this.messageOwner,
       openThread: this.openThread ? (options) => this.openThread(agent, channel.id, options) : null,
@@ -2049,15 +2051,19 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
       const chain = [own, ...(this.store.settings.brainBackups || []).filter((backup) => backup.model !== own.model || (backup.subscriptionId || "") !== (own.subscriptionId || "") || (backup.credentialId || "") !== own.credentialId)];
       const health = this.modelHealth || defaultModelHealth;
       let summary;
+      const ask = (entry, activePrompt, trace) => {
+        const { model, subscriptionId, credentialId = "", host = "", effort = "" } = entry;
+        return this.llm.isAgentic(model)
+          ? this.llm.runAgent({ model, subscriptionId: subscriptionId || undefined, credentialId, system, prompt: activePrompt, tools: [], execute: null, timeoutMs: 5 * 60 * 1000, onStep: (step) => trace.add(step), effort, host })
+          : this.llm.chat({ model, subscriptionId: subscriptionId || undefined, credentialId, messages: [{ role: "system", content: system }, { role: "user", content: activePrompt }], tools: [], effort });
+      };
       const failures = [];
       for (const entry of health.order(chain)) {
-        const { model, subscriptionId, credentialId = "", host = "", effort = "" } = entry;
+        const { model } = entry;
         const trace = this.startTrace({ agentId: agent.id, kind: "sleep", model, system, prompt });
         let result;
         try {
-          result = this.llm.isAgentic(model)
-            ? await this.llm.runAgent({ model, subscriptionId: subscriptionId || undefined, credentialId, system, prompt, tools: [], execute: null, timeoutMs: 5 * 60 * 1000, onStep: (step) => trace.add(step), effort, host })
-            : await this.llm.chat({ model, subscriptionId: subscriptionId || undefined, credentialId, messages: [{ role: "system", content: system }, { role: "user", content: prompt }], tools: [], effort });
+          result = await ask(entry, prompt, trace);
         } catch (error) {
           trace.finish({ status: "error", error: error.message });
           health.noteFailure(entry, error);
@@ -2065,12 +2071,38 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
           continue;
         }
         health.noteSuccess(entry);
+        if (result.thinking) trace.add({ type: "thinking", text: result.thinking });
+        let plan;
         try {
-          if (result.thinking) trace.add({ type: "thinking", text: result.thinking });
-          summary = this.applySleep(agent, parseJsonObject(result.text));
+          plan = parseJsonObject(result.text);
+        } catch (parseError) {
+          trace.add({ type: "note", text: `La risposta non era JSON valido, la richiedo (${parseError.message.slice(0, 120)})` });
+          const retryPrompt = `${prompt}\n\nLa tua risposta precedente non era JSON valido (${parseError.message.slice(0, 200)}). Rispondi di nuovo con lo stesso contenuto, solo JSON valido: nessuna virgola finale prima di } o ], dentro le stringhe le virgolette vanno scritte \\" e gli a capo \\n.`;
+          let retryResult;
+          try {
+            retryResult = await ask(entry, retryPrompt, trace);
+          } catch (retryError) {
+            trace.finish({ status: "error", error: retryError.message, output: result.text });
+            health.noteFailure(entry, retryError);
+            failures.push(`${model}: ${String(retryError.message).replace(/\s+/g, " ").slice(0, 160)}`);
+            continue;
+          }
+          if (retryResult.thinking) trace.add({ type: "thinking", text: retryResult.thinking });
+          const firstOutput = result.text;
+          result = retryResult;
+          try {
+            plan = parseJsonObject(result.text);
+          } catch (retryParseError) {
+            trace.finish({ status: "error", error: retryParseError.message, output: result.text || firstOutput });
+            failures.push(`${model}: ${String(retryParseError.message).replace(/\s+/g, " ").slice(0, 160)}`);
+            continue;
+          }
+        }
+        try {
+          summary = this.applySleep(agent, plan);
           trace.finish({ status: "done", output: result.text });
         } catch (error) {
-          trace.finish({ status: "error", error: error.message });
+          trace.finish({ status: "error", error: error.message, output: result.text });
           throw error;
         }
         if (model !== own.model || failures.length) {

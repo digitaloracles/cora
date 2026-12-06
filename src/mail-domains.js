@@ -261,6 +261,34 @@ export class MailDomains {
     });
   }
 
+  /** Sends a transactional email (such as an embed paywall access link) through a verified Resend domain. */
+  sendTransactional({ domainId, local = "access", fromName = "", to, subject, text, html }) {
+    const run = async () => {
+      const data = this.data();
+      const domain = data.domains.find((item) => item.id === domainId);
+      const cleanLocal = String(local || "").trim().toLowerCase();
+      if (!/^[a-z0-9][a-z0-9._-]{0,62}[a-z0-9]$/.test(cleanLocal) || !domain || !this.sendingReady(domain)) {
+        throw new MailError(409, "Scegli un dominio con invio verificato e un mittente valido.");
+      }
+      const account = data.accounts.find((item) => item.id === domain.accountId && item.ready);
+      if (!account) throw new MailError(409, "Account Resend del dominio non pronto.");
+      const recipient = String(to || "").trim().toLowerCase();
+      if (!/^[^\s<>@]+@[^\s<>@]+\.[a-z]{2,}$/i.test(recipient)) throw new MailError(400, "Destinatario email non valido.");
+      const fromEmail = `${cleanLocal}@${domain.name}`;
+      const safeName = String(fromName || "").replace(/[\r\n<>"]+/g, " ").trim().slice(0, 80);
+      const from = safeName ? `${safeName} <${fromEmail}>` : fromEmail;
+      const result = await this.resend(account, "/emails", {
+        method: "POST",
+        body: { from, to: [recipient], subject: String(subject || "").slice(0, 200), text: String(text || ""), html: String(html || "") },
+      });
+      if (!result.id) throw new MailError(502, "Resend non ha confermato l'invio.");
+      return { message_id: result.id, provider: "resend", email: fromEmail };
+    };
+    const next = this.queue.then(run);
+    this.queue = next.catch(() => {});
+    return next;
+  }
+
   async refresh(domain, account, data, verify = false) {
     if (verify) await this.resend(account, `/domains/${encodeURIComponent(domain.resendId)}/verify`, { method: "POST" });
     const checked = await this.resend(account, `/domains/${encodeURIComponent(domain.resendId)}`);

@@ -5,7 +5,7 @@ export const PAGE_ACTIONS = ["tabs", "open", "read", "snapshot", "click", "type"
 const WAIT_MS = { open: 45000, read: 20000, snapshot: 30000, eval: 20000 };
 
 /**
- * The pages beside the panel in the Cora app on the person's Mac, driven by an agent:
+ * The pages beside the panel in the Cora app on the person's computer, driven by an agent:
  * a command goes down the app's event stream, the app does it on the page (with the
  * agent's cursor over it) and posts the result back. Only an app that said it can
  * (X-Cora-Pages) receives them, and only the most recent one of that person.
@@ -40,7 +40,7 @@ export class AppPages {
   command(userId, { agent, action, args = {} }) {
     if (!PAGE_ACTIONS.includes(action)) return Promise.reject(new Error(`unknown action ${action}: use one of ${PAGE_ACTIONS.join(", ")}`));
     const stream = this.streamFor(userId);
-    if (!stream) return Promise.reject(new Error("no Cora app is open on the person's Mac with the pages beside the panel: ask them to open the Cora app"));
+    if (!stream) return Promise.reject(new Error("no Cora app is open on the person's computer with the pages beside the panel: ask them to open the Cora app"));
     const id = `pc_${randomBytes(8).toString("hex")}`;
     const wait = this.timeoutMs || WAIT_MS[action] || 15000;
     return new Promise((resolve, reject) => {
@@ -67,7 +67,7 @@ export class AppPages {
   /** For the agent: whether the browser beside the panel is open, and what it shows. */
   describe(userId, { agent = null, nameOf = () => "" } = {}) {
     const stream = this.streamFor(userId);
-    if (!stream) return L`Adesso è chiuso: l'app Cora non è aperta sul Mac di questa persona, quindi app_browser non può fare nulla finché non la apre.`;
+    if (!stream) return L`Adesso è chiuso: l'app Cora non è aperta sul computer di questa persona, quindi app_browser non può fare nulla finché non la apre.`;
     const tabs = stream.pages?.tabs || [];
     if (!tabs.length) return L`Adesso è chiuso: l'app Cora è aperta, ma accanto al pannello non c'è nessuna scheda. app_browser con open ne apre una e gliela mostra.`;
     const whose = (url) => {
@@ -114,7 +114,7 @@ export function pagesPrompt({ appPages, store, requester, agent }) {
   const state = appPages.describe(user.id, { agent, nameOf: (id) => store.agent?.(id)?.name || "" });
   return [
     L`## Il browser accanto al pannello
-È il browser dell'app Cora sul Mac di ${user.name || L`chi ti scrive`}, accanto al pannello: lo guarda lui, sul suo schermo. Non è il tuo desktop e non è la tua Chromium. Quando ti chiede di aprire, mostrare, guardare o cliccare qualcosa «nel browser accanto», «nell'app», «qui», «da me» o «fammi vedere», usa app_browser e lavora lì: lui vede il tuo cursore muoversi. Usa il tuo computer solo per il lavoro che resta sul tuo desktop.
+È il browser dell'app Cora sul computer di ${user.name || L`chi ti scrive`}, accanto al pannello: lo guarda lui, sul suo schermo. Non è il tuo desktop e non è la tua Chromium. Quando ti chiede di aprire, mostrare, guardare o cliccare qualcosa «nel browser accanto», «nell'app», «qui», «da me» o «fammi vedere», usa app_browser e lavora lì: lui vede il tuo cursore muoversi. Usa il tuo computer solo per il lavoro che resta sul tuo desktop.
 Un indirizzo 127.0.0.1 o localhost del tuo desktop (un sito che hai avviato tu) aprilo con app_browser così com'è: Cora lo porta dal tuo desktop alla sua app.`,
     state,
     L`Questo è lo stato all'inizio del turno: app_browser con action tabs ti dice quello di adesso.`,

@@ -3,24 +3,24 @@
 const TEXTS = {
   en: { send: "Send", message: "Message", placeholder: (n) => `Write to ${n}…`, writing: (n) => `${n} is writing`, hello: (n) => `Hi, I'm ${n}.`, intro: "Ask me anything: I answer here, right away.",
     failed: "The message did not go through. Try again.", noReply: "I could not answer this one. Try again in a moment.", limit: "You have reached today's message limit for this chat.", busy: "Too many conversations right now: try again in a minute.",
-    offline: (n) => `${n} is offline right now.`, gone: "This chat is not available.", mark: "Agent on Cora", close: "Close the chat",
+    offline: (n) => `${n} is offline right now.`, gone: "This chat is not available.", mark: "Agent on Cora", close: "Close the chat", loading: "Loading chat…", loadFailed: "Could not load the chat. Check your connection and try again.", retry: "Try again", starting: "Starting…",
     lead: "Before we start, leave your details.", leadOptional: "If you like, leave your details so you can be contacted.", name: "Name", email: "Email", phone: "Mobile", optional: "optional",
-    need: "Required.", consent: { pre: "I agree to the processing of my details to be contacted, as described in the ", link: "privacy notice", post: ".", plain: "I agree to the processing of my details to be contacted by whoever runs this chat." }, start: "Start the chat", skip: "Skip", note: "They go to whoever runs this chat.", bad: { consent: "To leave your details, tick the consent.", name: "Write your name: letters only, at least 2.", email: "Check the email address, e.g. name@example.com.", "email-domain": "This email domain does not receive mail: check it.", phone: "Check the number: 8 to 15 digits, with the country code if you like.", missing: "Fill in the required fields." }, details: "Fill in the form first.", },
+    need: "Required.", consent: { pre: "I agree to the processing of my details to be contacted, as described in the ", link: "privacy notice", post: ".", plain: "I agree to the processing of my details to be contacted by whoever runs this chat." }, start: "Start the chat", skip: "Skip", note: "They go to whoever runs this chat.", bad: { consent: "To leave your details, tick the consent.", name: "Write your name: letters only, at least 2.", email: "Check the email address, e.g. name@example.com.", "email-domain": "This email domain does not receive mail: check it.", phone: "Check the number: 8 to 15 digits, with the country code if you like.", missing: "Fill in the required fields." }, details: "Fill in the form first.", pw: { title: (n) => `Unlock chat with ${n}`, descLifetime: "One-time payment. You receive an email with your personal access link.", descTimed: (h) => `Pay once for ${h}h of chat access.`, lifetimeBadge: "One-time access", timedBadge: (h) => `${h}h access`, expiredTitle: "Your timed access has ended", expiredDesc: "Purchase a new pass to keep chatting.", emailLabel: "Email for access", emailHint: "Used to send your access link and receipt.", pay: "Pay and unlock", paying: "Opening Stripe…", waiting: "Complete payment in the Stripe tab…", verifyNow: "Check payment", openCheckout: "Open payment page", cancelled: "Payment cancelled. You can try again anytime.", haveAccess: "Already have access?", codePlaceholder: "Paste access code or link", unlock: "Unlock", resendPrompt: "Lost your access email?", resendBtn: "Resend access email", resendSent: "If an active pass matches this email, we sent the access link.", unlockedTitle: "Access unlocked", unlockedEmail: (e) => `Your access link was sent to ${e}.`, unlockedSave: "Save your access code to reopen this chat from any device:", copyCode: "Copy code", copied: "Copied", activeLifetime: "Permanent access active", activeTimed: (r) => `Access active · ${r} left`, lockedPlaceholder: "Unlock access to write…", badCode: "Check the access code or link." }, },
   it: { send: "Invia", message: "Messaggio", placeholder: (n) => `Scrivi a ${n}…`, writing: (n) => `${n} sta scrivendo`, hello: (n) => `Ciao, sono ${n}.`, intro: "Chiedimi pure: ti rispondo qui, subito.",
     failed: "Il messaggio non è partito. Riprova.", noReply: "Non sono riuscito a rispondere. Riprova tra poco.", limit: "Hai raggiunto il limite di messaggi di oggi per questa chat.", busy: "Troppe conversazioni in corso: riprova tra un minuto.",
-    offline: (n) => `${n} adesso non è disponibile.`, gone: "Questa chat non è disponibile.", mark: "Agente su Cora", close: "Chiudi la chat",
+    offline: (n) => `${n} adesso non è disponibile.`, gone: "Questa chat non è disponibile.", mark: "Agente su Cora", close: "Chiudi la chat", loading: "Caricamento della chat…", loadFailed: "Impossibile caricare la chat. Controlla la connessione e riprova.", retry: "Riprova", starting: "Avvio…",
     lead: "Prima di iniziare, lasciaci i tuoi dati.", leadOptional: "Se vuoi, lasciaci i tuoi dati per essere ricontattato.", name: "Nome", email: "Email", phone: "Cellulare", optional: "facoltativo",
-    need: "Campo obbligatorio.", consent: { pre: "Acconsento al trattamento dei miei dati per essere ricontattato, come descritto nell'", link: "informativa privacy", post: ".", plain: "Acconsento al trattamento dei miei dati per essere ricontattato da chi gestisce questa chat." }, start: "Inizia la chat", skip: "Salta", note: "Li riceve chi gestisce questa chat.", bad: { consent: "Per lasciare i tuoi dati serve il consenso.", name: "Scrivi il tuo nome: solo lettere, almeno 2.", email: "Controlla l'indirizzo email, es. nome@esempio.it.", "email-domain": "Questo dominio non riceve email: controlla l'indirizzo.", phone: "Controlla il numero: da 8 a 15 cifre, con il prefisso se vuoi.", missing: "Compila i campi obbligatori." }, details: "Compila prima il modulo.", },
+    need: "Campo obbligatorio.", consent: { pre: "Acconsento al trattamento dei miei dati per essere ricontattato, come descritto nell'", link: "informativa privacy", post: ".", plain: "Acconsento al trattamento dei miei dati per essere ricontattato da chi gestisce questa chat." }, start: "Inizia la chat", skip: "Salta", note: "Li riceve chi gestisce questa chat.", bad: { consent: "Per lasciare i tuoi dati serve il consenso.", name: "Scrivi il tuo nome: solo lettere, almeno 2.", email: "Controlla l'indirizzo email, es. nome@esempio.it.", "email-domain": "Questo dominio non riceve email: controlla l'indirizzo.", phone: "Controlla il numero: da 8 a 15 cifre, con il prefisso se vuoi.", missing: "Compila i campi obbligatori." }, details: "Compila prima il modulo.", pw: { title: (n) => `Sblocca la chat con ${n}`, descLifetime: "Pagamento una tantum. Ricevi un'email con il tuo link personale di accesso.", descTimed: (h) => `Paga una volta per ${h} ore di accesso alla chat.`, lifetimeBadge: "Accesso una tantum", timedBadge: (h) => `Accesso ${h}h`, expiredTitle: "Il tuo accesso a tempo è scaduto", expiredDesc: "Acquista un nuovo pass per continuare la conversazione.", emailLabel: "Email per l'accesso", emailHint: "Usata per inviarti il link di accesso e la ricevuta.", pay: "Paga e sblocca", paying: "Apertura Stripe…", waiting: "Completa il pagamento nella scheda Stripe…", verifyNow: "Verifica pagamento", openCheckout: "Apri pagina di pagamento", cancelled: "Pagamento annullato. Puoi riprovare quando vuoi.", haveAccess: "Hai già un accesso?", codePlaceholder: "Incolla codice o link di accesso", unlock: "Sblocca", resendPrompt: "Non trovi l'email di accesso?", resendBtn: "Rimandami l'email", resendSent: "Se esiste un accesso attivo per questa email, abbiamo inviato il link.", unlockedTitle: "Accesso sbloccato", unlockedEmail: (e) => `Abbiamo inviato il link di accesso a ${e}.`, unlockedSave: "Salva questo codice per riaprire la chat da qualsiasi dispositivo:", copyCode: "Copia codice", copied: "Copiato", activeLifetime: "Accesso permanente attivo", activeTimed: (r) => `Accesso attivo · ${r} rimanenti`, lockedPlaceholder: "Sblocca l'accesso per scrivere…", badCode: "Controlla il codice o il link di accesso." }, },
   es: { send: "Enviar", message: "Mensaje", placeholder: (n) => `Escribe a ${n}…`, writing: (n) => `${n} está escribiendo`, hello: (n) => `Hola, soy ${n}.`, intro: "Pregúntame lo que quieras: te respondo aquí mismo.",
     failed: "El mensaje no se ha enviado. Inténtalo de nuevo.", noReply: "No he podido responder. Inténtalo de nuevo en un momento.", limit: "Has alcanzado el límite de mensajes de hoy en este chat.", busy: "Demasiadas conversaciones ahora: inténtalo en un minuto.",
-    offline: (n) => `${n} no está disponible ahora.`, gone: "Este chat no está disponible.", mark: "Agente en Cora", close: "Cerrar el chat",
+    offline: (n) => `${n} no está disponible ahora.`, gone: "Este chat no está disponible.", mark: "Agente en Cora", close: "Cerrar el chat", loading: "Cargando el chat…", loadFailed: "No se ha podido cargar el chat. Revisa tu conexión e inténtalo de nuevo.", retry: "Reintentar", starting: "Iniciando…",
     lead: "Antes de empezar, déjanos tus datos.", leadOptional: "Si quieres, déjanos tus datos para que te contacten.", name: "Nombre", email: "Email", phone: "Móvil", optional: "opcional",
-    need: "Campo obligatorio.", consent: { pre: "Acepto el tratamiento de mis datos para ser contactado, según la ", link: "política de privacidad", post: ".", plain: "Acepto el tratamiento de mis datos para ser contactado por quien gestiona este chat." }, start: "Empezar el chat", skip: "Omitir", note: "Los recibe quien gestiona este chat.", bad: { consent: "Para dejar tus datos, marca el consentimiento.", name: "Escribe tu nombre: solo letras, al menos 2.", email: "Revisa la dirección de email, p. ej. nombre@ejemplo.es.", "email-domain": "Este dominio no recibe correo: revisa la dirección.", phone: "Revisa el número: de 8 a 15 cifras, con el prefijo si quieres.", missing: "Rellena los campos obligatorios." }, details: "Rellena antes el formulario.", },
+    need: "Campo obligatorio.", consent: { pre: "Acepto el tratamiento de mis datos para ser contactado, según la ", link: "política de privacidad", post: ".", plain: "Acepto el tratamiento de mis datos para ser contactado por quien gestiona este chat." }, start: "Empezar el chat", skip: "Omitir", note: "Los recibe quien gestiona este chat.", bad: { consent: "Para dejar tus datos, marca el consentimiento.", name: "Escribe tu nombre: solo letras, al menos 2.", email: "Revisa la dirección de email, p. ej. nombre@ejemplo.es.", "email-domain": "Este dominio no recibe correo: revisa la dirección.", phone: "Revisa el número: de 8 a 15 cifras, con el prefijo si quieres.", missing: "Rellena los campos obligatorios." }, details: "Rellena antes el formulario.", pw: { title: (n) => `Desbloquea el chat con ${n}`, descLifetime: "Pago único. Recibirás un correo con tu enlace personal de acceso.", descTimed: (h) => `Paga una vez para ${h} h de acceso al chat.`, lifetimeBadge: "Acceso único", timedBadge: (h) => `Acceso ${h}h`, expiredTitle: "Tu acceso temporal ha expirado", expiredDesc: "Compra un nuevo pase para seguir chateando.", emailLabel: "Email de acceso", emailHint: "Se usa para enviarte tu enlace de acceso y el recibo.", pay: "Pagar y desbloquear", paying: "Abriendo Stripe…", waiting: "Completa el pago en la pestaña de Stripe…", verifyNow: "Verificar pago", openCheckout: "Abrir página de pago", cancelled: "Pago cancelado. Puedes intentarlo de nuevo.", haveAccess: "¿Ya tienes acceso?", codePlaceholder: "Pega tu código o enlace de acceso", unlock: "Desbloquear", resendPrompt: "¿No encuentras tu correo de acceso?", resendBtn: "Reenviar correo", resendSent: "Si existe un acceso activo para ese correo, hemos enviado el enlace.", unlockedTitle: "Acceso desbloqueado", unlockedEmail: (e) => `Enviamos tu enlace de acceso a ${e}.`, unlockedSave: "Guarda este código para reabrir el chat desde cualquier dispositivo:", copyCode: "Copiar código", copied: "Copiado", activeLifetime: "Acceso permanente activo", activeTimed: (r) => `Acceso activo · quedan ${r}`, lockedPlaceholder: "Desbloquea el acceso para escribir…", badCode: "Revisa el código o enlace de acceso." }, },
   de: { send: "Senden", message: "Nachricht", placeholder: (n) => `Schreib ${n}…`, writing: (n) => `${n} schreibt`, hello: (n) => `Hallo, ich bin ${n}.`, intro: "Frag mich, was du willst: Ich antworte hier, sofort.",
     failed: "Die Nachricht wurde nicht gesendet. Versuch es noch einmal.", noReply: "Ich konnte nicht antworten. Versuch es gleich noch einmal.", limit: "Du hast das heutige Nachrichtenlimit für diesen Chat erreicht.", busy: "Gerade zu viele Gespräche: versuch es in einer Minute.",
-    offline: (n) => `${n} ist gerade nicht erreichbar.`, gone: "Dieser Chat ist nicht verfügbar.", mark: "Agent auf Cora", close: "Chat schließen",
+    offline: (n) => `${n} ist gerade nicht erreichbar.`, gone: "Dieser Chat ist nicht verfügbar.", mark: "Agent auf Cora", close: "Chat schließen", loading: "Chat wird geladen…", loadFailed: "Der Chat konnte nicht geladen werden. Prüfe deine Verbindung und versuche es erneut.", retry: "Erneut versuchen", starting: "Wird gestartet…",
     lead: "Bevor wir anfangen, hinterlass bitte deine Daten.", leadOptional: "Wenn du magst, hinterlass deine Daten, damit man dich kontaktieren kann.", name: "Name", email: "E-Mail", phone: "Handy", optional: "optional",
-    need: "Pflichtfeld.", consent: { pre: "Ich willige in die Verarbeitung meiner Daten zur Kontaktaufnahme ein, wie in der ", link: "Datenschutzerklärung", post: " beschrieben.", plain: "Ich willige in die Verarbeitung meiner Daten zur Kontaktaufnahme durch die Person ein, die diesen Chat betreut." }, start: "Chat starten", skip: "Überspringen", note: "Sie gehen an die Person, die diesen Chat betreut.", bad: { consent: "Um deine Daten zu hinterlassen, setz das Häkchen.", name: "Schreib deinen Namen: nur Buchstaben, mindestens 2.", email: "Prüf die E-Mail-Adresse, z. B. name@beispiel.de.", "email-domain": "Diese Domain empfängt keine E-Mails: prüf die Adresse.", phone: "Prüf die Nummer: 8 bis 15 Ziffern, gern mit Ländervorwahl.", missing: "Füll die Pflichtfelder aus." }, details: "Füll zuerst das Formular aus.", },
+    need: "Pflichtfeld.", consent: { pre: "Ich willige in die Verarbeitung meiner Daten zur Kontaktaufnahme ein, wie in der ", link: "Datenschutzerklärung", post: " beschrieben.", plain: "Ich willige in die Verarbeitung meiner Daten zur Kontaktaufnahme durch die Person ein, die diesen Chat betreut." }, start: "Chat starten", skip: "Überspringen", note: "Sie gehen an die Person, die diesen Chat betreut.", bad: { consent: "Um deine Daten zu hinterlassen, setz das Häkchen.", name: "Schreib deinen Namen: nur Buchstaben, mindestens 2.", email: "Prüf die E-Mail-Adresse, z. B. name@beispiel.de.", "email-domain": "Diese Domain empfängt keine E-Mails: prüf die Adresse.", phone: "Prüf die Nummer: 8 bis 15 Ziffern, gern mit Ländervorwahl.", missing: "Füll die Pflichtfelder aus." }, details: "Füll zuerst das Formular aus.", pw: { title: (n) => `Chat mit ${n} freischalten`, descLifetime: "Einmalzahlung. Du erhältst eine E-Mail mit deinem persönlichen Zugangslink.", descTimed: (h) => `Einmal zahlen für ${h} Std. Chat-Zugang.`, lifetimeBadge: "Einmaliger Zugang", timedBadge: (h) => `${h} Std. Zugang`, expiredTitle: "Dein Zeitzugang ist abgelaufen", expiredDesc: "Kaufe einen neuen Pass, um weiterzuschreiben.", emailLabel: "E-Mail für den Zugang", emailHint: "Für deinen Zugangslink und die Quittung.", pay: "Bezahlen & freischalten", paying: "Stripe wird geöffnet…", waiting: "Schließe die Zahlung im Stripe-Tab ab…", verifyNow: "Zahlung prüfen", openCheckout: "Zahlungsseite öffnen", cancelled: "Zahlung abgebrochen. Du kannst es jederzeit erneut versuchen.", haveAccess: "Schon Zugang?", codePlaceholder: "Zugangscode oder Link einfügen", unlock: "Freischalten", resendPrompt: "Zugangs-E-Mail nicht gefunden?", resendBtn: "E-Mail erneut senden", resendSent: "Falls ein aktiver Zugang zu dieser E-Mail existiert, haben wir den Link gesendet.", unlockedTitle: "Zugang freigeschaltet", unlockedEmail: (e) => `Dein Zugangslink wurde an ${e} gesendet.`, unlockedSave: "Speichere diesen Code, um den Chat auf jedem Gerät wieder zu öffnen:", copyCode: "Code kopieren", copied: "Kopiert", activeLifetime: "Dauerhafter Zugang aktiv", activeTimed: (r) => `Zugang aktiv · noch ${r}`, lockedPlaceholder: "Zugang freischalten zum Schreiben…", badCode: "Prüf den Zugangscode oder Link." }, },
 };
 const LANG = (["it", "es", "de"].find((code) => (navigator.language || "").toLowerCase().startsWith(code))) || "en";
 const T = TEXTS[LANG];
@@ -52,7 +52,44 @@ function visitorKey() {
   } catch { return (visitorKey.memory ||= make()); }
 }
 
-const S = { agent: null, ask: {}, details: { needed: false }, messages: [], running: false, sending: false, poll: null, visitor: visitorKey() };
+function readAccessToken() {
+  const name = `cora.embed.access.${TOKEN}`;
+  const params = new URLSearchParams(location.search);
+  const fromUrl = String(params.get("access") || "").trim();
+  if (/^cp_[A-Za-z0-9_-]{24,64}$/.test(fromUrl)) {
+    try { localStorage.setItem(name, fromUrl); } catch {}
+    try {
+      params.delete("access");
+      const clean = `${location.pathname}${params.toString() ? `?${params}` : ""}${location.hash}`;
+      history.replaceState(null, "", clean);
+    } catch {}
+    return fromUrl;
+  }
+  try { return localStorage.getItem(name) || ""; } catch { return ""; }
+}
+function saveAccessToken(code) {
+  const clean = String(code || "").trim();
+  S.accessToken = clean;
+  try {
+    const name = `cora.embed.access.${TOKEN}`;
+    if (clean) localStorage.setItem(name, clean); else localStorage.removeItem(name);
+  } catch {}
+}
+function formatPrice(cents, currency) {
+  const cur = String(currency || "eur").toUpperCase();
+  const locale = LANG === "it" ? "it-IT" : LANG === "es" ? "es-ES" : LANG === "de" ? "de-DE" : "en-US";
+  try { return new Intl.NumberFormat(locale, { style: "currency", currency: cur }).format((Number(cents) || 0) / 100); }
+  catch { return `${((Number(cents) || 0) / 100).toFixed(2)} ${cur}`; }
+}
+function formatRemaining(ms) {
+  const totalMin = Math.max(1, Math.ceil((Number(ms) || 0) / 60000));
+  const h = Math.floor(totalMin / 60), m = totalMin % 60;
+  return h > 0 ? (m > 0 ? `${h}h ${m}m` : `${h}h`) : `${m}m`;
+}
+
+const S = { agent: null, ask: {}, details: { needed: false }, paywall: { enabled: false }, access: { required: false, unlocked: true, expired: false }, accessToken: readAccessToken(), unlockedBanner: null, pendingCheckout: null, messages: [], loading: true, running: false, sending: false, poll: null, accessTick: null, visitor: visitorKey() };
+let previewTheme = null;
+let faceErrorBound = false;
 const ASKED = ["name", "email", "phone"];
 // The same rules the server holds (embedFieldProblem in src/embed.js): the form says what is wrong before sending.
 const EMAIL = /^[a-z0-9!#$%&'*+\/=?^_`{|}~-]+(?:\.[a-z0-9!#$%&'*+\/=?^_`{|}~-]+)*@(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+(?:[a-z]{2,63}|xn--[a-z0-9-]{1,59})$/i;
@@ -94,6 +131,7 @@ async function api(path, options = {}) {
   const headers = {
     "x-cora": "1",
     "x-cora-visitor": S.visitor,
+    ...(S.accessToken ? { "x-cora-access": S.accessToken } : {}),
     "x-cora-embed-mode": SOURCE_META.mode,
     ...(SOURCE_META.page ? { "x-cora-embed-page": SOURCE_META.page } : {}),
     ...(SOURCE_META.lang ? { "x-cora-embed-lang": SOURCE_META.lang } : {}),
@@ -206,16 +244,49 @@ function applyTheme(theme = {}) {
 }
 // The panel's preview repaints while the owner picks colours, before they are saved.
 window.addEventListener("message", (event) => {
-  if (event.origin === location.origin && event.data?.type === "cora-embed-theme") applyTheme(event.data.theme);
+  if (event.origin === location.origin && event.data?.type === "cora-embed-theme") {
+    previewTheme = event.data.theme;
+    applyTheme(previewTheme);
+  }
 });
 
 function notice(text) { $("pv-fine").textContent = text || ""; }
 
 /** The compose box opens once the visitor has answered the form, when the owner asks for details. */
+function isPaywallLocked() {
+  return Boolean(S.paywall?.enabled && !S.access?.unlocked);
+}
+
+function syncAccessBar() {
+  clearInterval(S.accessTick);
+  let bar = document.getElementById("em-access-bar");
+  const showTimed = !S.loading && S.paywall?.enabled && S.access?.unlocked && S.access?.mode === "timed" && S.access?.expiresAt > 0;
+  if (!showTimed) { bar?.remove(); return; }
+  if (!bar) {
+    bar = el("div", { class: "em-access-bar", id: "em-access-bar" });
+    document.querySelector(".pv-compose")?.prepend(bar);
+  }
+  const update = () => {
+    const left = (S.access?.expiresAt || 0) - Date.now();
+    if (left <= 0) {
+      clearInterval(S.accessTick);
+      S.access = { ...S.access, unlocked: false, expired: true, remainingMs: 0 };
+      bar?.remove();
+      thread(); compose();
+      return;
+    }
+    bar.textContent = T.pw.activeTimed(formatRemaining(left));
+  };
+  update();
+  S.accessTick = setInterval(update, 30000);
+}
+
 function compose() {
-  const closed = !S.agent?.online || S.details.needed;
+  const locked = isPaywallLocked();
+  const closed = S.loading || !S.agent?.online || S.details.needed || locked;
   $("pv-input").disabled = closed; $("pv-send").disabled = closed || S.sending;
-  $("pv-input").placeholder = S.details.needed ? T.details : T.placeholder(S.agent?.name || "");
+  $("pv-input").placeholder = S.loading ? "" : locked ? T.pw.lockedPlaceholder : S.details.needed ? T.details : T.placeholder(S.agent?.name || "");
+  syncAccessBar();
 }
 
 /** The details the owner asks for, before the first message: name, email and mobile, each optional or required. */
@@ -275,7 +346,9 @@ function detailsForm() {
       if (fields.some((key) => inputs[key].value.trim()) && !consent.checked) return fail("consent");
     }
     const body = skip ? {} : { ...Object.fromEntries(fields.map((key) => [key, inputs[key].value])), consent: consent.checked };
+    const startBtn = form.querySelector(".em-start");
     for (const button of form.querySelectorAll("button")) button.disabled = true;
+    if (startBtn && !skip) { startBtn.setAttribute("aria-busy", "true"); startBtn.textContent = T.starting; }
     try {
       const data = await api("/visitor", { method: "POST", body: JSON.stringify(body) });
       S.details = data.details;
@@ -285,11 +358,169 @@ function detailsForm() {
       if (failure.status === 404) return gone();
       fail(failure.message);
     } finally {
+      if (startBtn) { startBtn.removeAttribute("aria-busy"); startBtn.textContent = T.start; }
       for (const button of form.querySelectorAll("button")) button.disabled = false;
     }
   }
   form.addEventListener("submit", (event) => { event.preventDefault(); submit(); });
   return form;
+}
+
+function paywallCard() {
+  const pw = S.paywall || {};
+  const expired = Boolean(S.access?.expired);
+  const title = expired ? T.pw.expiredTitle : (pw.title || T.pw.title(S.agent?.name || ""));
+  const desc = expired ? T.pw.expiredDesc : (pw.description || (pw.mode === "timed" ? T.pw.descTimed(pw.durationHours || 24) : T.pw.descLifetime));
+  const priceText = formatPrice(pw.amountCents, pw.currency);
+  const modeText = pw.mode === "timed" ? T.pw.timedBadge(pw.durationHours || 24) : T.pw.lifetimeBadge;
+
+  const emailInput = el("input", { id: "em-pw-email", type: "email", autocomplete: "email", inputmode: "email", maxlength: "160", placeholder: "nome@esempio.it", value: S.access?.email || "" });
+  const errorEl = el("p", { class: "em-details-error", role: "alert" });
+  const payBtn = el("button", { type: "submit", class: "em-start em-pw-pay" }, T.pw.pay);
+  const waitBox = el("div", { class: "em-pw-wait", hidden: "" });
+  const waitText = el("p", { class: "em-pw-wait-text" }, T.pw.waiting);
+  const verifyBtn = el("button", { type: "button", class: "em-start" }, T.pw.verifyNow);
+  const reopenLink = el("a", { class: "em-skip", target: "_blank", rel: "noopener noreferrer" }, T.pw.openCheckout);
+  waitBox.append(waitText, el("div", { class: "em-details-actions" }, verifyBtn, reopenLink));
+
+  let pollTimer = 0;
+  const stopWait = () => { clearInterval(pollTimer); pollTimer = 0; };
+  const checkPending = async (manual = false) => {
+    if (!S.pendingCheckout?.sessionId) return;
+    if (manual) verifyBtn.disabled = true;
+    try {
+      const res = await api("/paywall/verify", { method: "POST", body: JSON.stringify({ sessionId: S.pendingCheckout.sessionId }) });
+      if (res.paid) {
+        stopWait();
+        S.pendingCheckout = null;
+        if (res.accessCode) saveAccessToken(res.accessCode);
+        S.access = res.access;
+        S.unlockedBanner = { email: res.email || "", emailStatus: res.emailStatus || "", accessCode: res.accessCode || "" };
+        NODES.delete("paywall");
+        thread(); compose();
+        $("pv-input").focus();
+      } else if (res.status === "expired") {
+        stopWait();
+        S.pendingCheckout = null;
+        waitBox.hidden = true;
+        payBtn.disabled = false;
+        payBtn.textContent = T.pw.pay;
+      }
+    } catch (err) {
+      if (manual) errorEl.textContent = err.message || T.failed;
+    } finally {
+      if (manual) verifyBtn.disabled = false;
+    }
+  };
+  verifyBtn.addEventListener("click", () => checkPending(true));
+
+  const checkoutForm = el("form", { class: "em-pw-form", novalidate: "" },
+    el("label", { class: "em-field", for: "em-pw-email" },
+      el("span", {}, T.pw.emailLabel, pw.mode === "timed" ? el("small", {}, T.optional) : null),
+      emailInput,
+      el("small", { class: "em-pw-hint" }, T.pw.emailHint)),
+    errorEl,
+    el("div", { class: "em-details-actions" }, payBtn),
+    waitBox);
+
+  checkoutForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    errorEl.textContent = "";
+    const email = emailInput.value.trim();
+    if (pw.mode === "lifetime" && !email) { errorEl.textContent = T.need; emailInput.focus(); return; }
+    if (email && fieldProblem("email", email)) { errorEl.textContent = T.bad.email; emailInput.focus(); return; }
+    payBtn.disabled = true;
+    payBtn.textContent = T.pw.paying;
+    try {
+      const res = await api("/paywall/checkout", { method: "POST", body: JSON.stringify({ email }) });
+      if (window.self === window.top) {
+        location.href = res.checkoutUrl;
+        return;
+      }
+      S.pendingCheckout = { sessionId: res.sessionId, checkoutUrl: res.checkoutUrl };
+      reopenLink.href = res.checkoutUrl;
+      waitBox.hidden = false;
+      window.open(res.checkoutUrl, "_blank", "noopener");
+      stopWait();
+      pollTimer = setInterval(() => checkPending(false), 2500);
+    } catch (err) {
+      errorEl.textContent = err.message || T.failed;
+      payBtn.disabled = false;
+      payBtn.textContent = T.pw.pay;
+    }
+  });
+
+  const redeemWrap = el("div", { class: "em-pw-redeem", hidden: "" });
+  const codeInput = el("input", { type: "text", placeholder: T.pw.codePlaceholder, autocomplete: "off", spellcheck: "false" });
+  const codeErr = el("p", { class: "em-details-error", role: "alert" });
+  const codeBtn = el("button", { type: "submit", class: "em-start" }, T.pw.unlock);
+  const redeemForm = el("form", { class: "em-pw-inline" }, codeInput, codeBtn);
+  redeemForm.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    codeErr.textContent = "";
+    const code = codeInput.value.trim();
+    if (!code) { codeErr.textContent = T.pw.badCode; codeInput.focus(); return; }
+    codeBtn.disabled = true;
+    try {
+      const res = await api("/paywall/redeem", { method: "POST", body: JSON.stringify({ code }) });
+      if (res.accessCode) saveAccessToken(res.accessCode);
+      S.access = res.access;
+      NODES.delete("paywall");
+      thread(); compose();
+      $("pv-input").focus();
+    } catch (err) {
+      codeErr.textContent = err.message || T.pw.badCode;
+    } finally {
+      codeBtn.disabled = false;
+    }
+  });
+  redeemWrap.append(redeemForm, codeErr);
+
+  if (pw.mode === "lifetime") {
+    const resendEmail = el("input", { type: "email", placeholder: "nome@esempio.it", autocomplete: "email" });
+    const resendBtn = el("button", { type: "submit", class: "em-skip" }, T.pw.resendBtn);
+    const resendMsg = el("p", { class: "em-pw-hint", role: "status" });
+    const resendForm = el("form", { class: "em-pw-resend" },
+      el("span", { class: "em-pw-hint" }, T.pw.resendPrompt),
+      el("div", { class: "em-pw-inline" }, resendEmail, resendBtn),
+      resendMsg);
+    resendForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      resendMsg.textContent = "";
+      const val = resendEmail.value.trim();
+      if (!val || fieldProblem("email", val)) { resendMsg.textContent = T.bad.email; return; }
+      resendBtn.disabled = true;
+      try {
+        await api("/paywall/resend", { method: "POST", body: JSON.stringify({ email: val }) });
+        resendMsg.textContent = T.pw.resendSent;
+      } catch (err) {
+        resendMsg.textContent = err.message || T.failed;
+      } finally {
+        resendBtn.disabled = false;
+      }
+    });
+    redeemWrap.append(resendForm);
+  }
+
+  const toggleRedeem = el("button", { type: "button", class: "em-skip em-pw-toggle", onclick: () => { redeemWrap.hidden = !redeemWrap.hidden; if (!redeemWrap.hidden) codeInput.focus(); } }, T.pw.haveAccess);
+
+  return el("section", { class: `em-paywall${expired ? " is-expired" : ""}` },
+    el("div", { class: "em-pw-head" },
+      el("div", { class: "em-pw-price" }, el("strong", {}, priceText), el("span", { class: "em-pw-badge" }, modeText)),
+      el("h2", {}, title),
+      el("p", { class: "em-pw-desc" }, desc)),
+    checkoutForm,
+    el("div", { class: "em-pw-foot" }, toggleRedeem, redeemWrap));
+}
+
+function unlockedBannerEl() {
+  const b = S.unlockedBanner;
+  if (!b) return null;
+  const copyBtn = b.accessCode ? el("button", { type: "button", class: "em-skip", onclick: () => navigator.clipboard?.writeText(b.accessCode).then(() => { copyBtn.textContent = T.pw.copied; }) }, T.pw.copyCode) : null;
+  return el("div", { class: "em-pw-ok", role: "status" },
+    el("strong", {}, T.pw.unlockedTitle),
+    b.email && b.emailStatus === "sent" ? el("p", {}, T.pw.unlockedEmail(b.email)) : null,
+    b.accessCode ? el("div", { class: "em-pw-code-row" }, el("span", {}, T.pw.unlockedSave), el("code", {}, b.accessCode), copyBtn) : null);
 }
 
 const NODES = new Map();
@@ -310,7 +541,9 @@ function thread() {
     if (message.role !== "error" && item.dataset.content !== message.content) { item.innerHTML = render(message.content); item.dataset.content = message.content; }
     items.push(item);
   }
+  if (S.unlockedBanner) items.push(node("unlocked", unlockedBannerEl));
   if (S.details.needed) items.push(node("details", detailsForm));
+  if (!S.details.needed && isPaywallLocked()) items.push(node("paywall", paywallCard));
   if (S.running || S.sending) items.push(node("writing", () => el("div", { class: "pv-msg agent writing", role: "status" }, el("span", {}, T.writing(name)), el("span", { class: "pv-dots", "aria-hidden": "true" }, el("i"), el("i"), el("i")))));
   items.forEach((item, i) => { if (box.children[i] !== item) box.insertBefore(item, box.children[i] || null); });
   while (box.children.length > items.length) box.lastElementChild.remove();
@@ -327,6 +560,7 @@ async function load() {
     S.messages = [...data.messages, ...local];
     S.running = Boolean(data.running);
     if (data.details) S.details = data.details;
+    if (data.access) S.access = data.access;
     thread(); compose();
   } catch (error) {
     if (error.status === 404) return gone();
@@ -336,7 +570,7 @@ async function load() {
 
 async function send(text) {
   const value = String(text || "").trim();
-  if (!value || S.sending || !S.agent?.online || S.details.needed) return;
+  if (!value || S.sending || !S.agent?.online || S.details.needed || isPaywallLocked()) return;
   S.sending = true; $("pv-send").disabled = true; notice("");
   const at = Date.now(), key = `local:${at}`;
   S.messages.push({ key, role: "visitor", content: value, at }); thread();
@@ -347,20 +581,125 @@ async function send(text) {
   } catch (error) {
     S.messages = S.messages.filter((message) => message.key !== key);
     if (error.status === 428) S.details = { needed: true };
-    notice(error.status === 428 ? "" : error.status === 429 ? T.limit : error.status === 503 ? T.busy : error.status === 409 ? T.offline(S.agent.name) : error.status === 404 ? T.gone : T.failed);
+    if (error.status === 402) S.access = { ...S.access, required: true, unlocked: false, expired: error.message === "paywall_expired" };
+    notice(error.status === 428 || error.status === 402 ? "" : error.status === 429 ? T.limit : error.status === 503 ? T.busy : error.status === 409 ? T.offline(S.agent.name) : error.status === 404 ? T.gone : T.failed);
   } finally {
     S.sending = false; compose();
     await load();
   }
 }
 
+function setLoading(on) {
+  S.loading = Boolean(on);
+  $("pv").classList.toggle("em-loading", S.loading);
+  $("pv").setAttribute("aria-busy", String(S.loading));
+}
+
+function showLoader() {
+  NODES.clear();
+  const existing = $("em-loader");
+  if (existing && existing.parentElement === $("pv-thread") && existing.querySelector(".em-spinner")) {
+    const label = $("em-loader-text");
+    if (label) label.textContent = T.loading;
+  } else {
+    $("pv-thread").replaceChildren(
+      el("div", { class: "em-loader", id: "em-loader", role: "status", "aria-live": "polite" },
+        el("span", { class: "em-spinner", "aria-hidden": "true" }),
+        el("span", { class: "em-loader-text", id: "em-loader-text" }, T.loading))
+    );
+  }
+  $("pv-input").disabled = true; $("pv-send").disabled = true;
+}
+
+function showLoadError() {
+  setLoading(false);
+  NODES.clear();
+  $("pv-thread").replaceChildren(
+    el("div", { class: "em-loader", id: "em-loader", role: "alert" },
+      el("p", { class: "em-loader-text" }, T.loadFailed),
+      el("button", { type: "button", class: "em-retry", onclick: () => void bootstrap() }, T.retry))
+  );
+  $("pv-input").disabled = true; $("pv-send").disabled = true;
+}
+
 function gone() {
+  setLoading(false);
+  NODES.clear();
   document.body.classList.add("em-off");
   $("pv-thread").replaceChildren(el("section", { class: "pv-intro" }, el("p", {}, T.gone)));
   $("pv-input").disabled = true; $("pv-send").disabled = true;
 }
 
 function grow() { const input = $("pv-input"); input.style.height = "auto"; input.style.height = `${Math.min(160, input.scrollHeight)}px`; }
+
+async function bootstrap() {
+  clearTimeout(S.poll);
+  document.body.classList.remove("em-off");
+  setLoading(true);
+  showLoader();
+  notice("");
+  const [stateRes, msgRes] = await Promise.allSettled([api("/state"), api("/messages")]);
+  const errors = [stateRes, msgRes].filter((entry) => entry.status === "rejected").map((entry) => entry.reason);
+  if (errors.length) {
+    if (errors.some((error) => error?.status === 404)) return gone();
+    return showLoadError();
+  }
+  const state = stateRes.value;
+  const data = msgRes.value;
+  S.agent = state.agent;
+  S.ask = state.ask || {};
+  S.paywall = state.paywall || { enabled: false };
+  S.privacyUrl = /^https?:\/\//.test(state.privacyUrl || "") ? state.privacyUrl : "";
+  applyTheme(previewTheme || state.theme);
+  document.title = S.agent.name;
+  $("em-name").textContent = S.agent.name;
+  $("em-desc").textContent = S.agent.description || "";
+  const face = $("em-face");
+  if (!faceErrorBound) {
+    faceErrorBound = true;
+    face.addEventListener("error", () => { face.hidden = true; });
+  }
+  face.src = S.agent.avatar; face.hidden = false;
+  const local = S.messages.filter((message) => message.key && !data.messages.some((item) => item.role === "visitor" && item.content === message.content && item.at >= message.at - 60000));
+  S.messages = [...data.messages, ...local];
+  S.running = Boolean(data.running);
+  if (data.details) S.details = data.details;
+  if (data.access) S.access = data.access;
+  const qp = new URLSearchParams(location.search);
+  const pwState = qp.get("paywall");
+  const sessionId = qp.get("session_id") || "";
+  let paywallCancelled = false;
+  if (pwState === "success" && sessionId) {
+    try {
+      const verified = await api("/paywall/verify", { method: "POST", body: JSON.stringify({ sessionId }) });
+      if (verified.paid) {
+        if (verified.accessCode) saveAccessToken(verified.accessCode);
+        S.access = verified.access;
+        S.unlockedBanner = { email: verified.email || "", emailStatus: verified.emailStatus || "", accessCode: verified.accessCode || "" };
+      }
+    } catch {}
+    try {
+      qp.delete("paywall"); qp.delete("session_id");
+      history.replaceState(null, "", `${location.pathname}${qp.toString() ? `?${qp}` : ""}${location.hash}`);
+    } catch {}
+  } else if (pwState === "cancel") {
+    paywallCancelled = true;
+    try {
+      qp.delete("paywall");
+      history.replaceState(null, "", `${location.pathname}${qp.toString() ? `?${qp}` : ""}${location.hash}`);
+    } catch {}
+  }
+  setLoading(false);
+  if (!S.agent.online) {
+    document.body.classList.add("em-off");
+    notice(T.offline(S.agent.name));
+  } else if (paywallCancelled) {
+    notice(T.pw.cancelled);
+  }
+  thread();
+  compose();
+  if (S.running) S.poll = setTimeout(load, 1500);
+}
 
 async function start() {
   document.documentElement.lang = LANG;
@@ -375,21 +714,7 @@ async function start() {
     $("pv").classList.remove("em-floating");
   }
   if (!TOKEN) return gone();
-  let state;
-  try { state = await api("/state"); } catch { return gone(); }
-  S.agent = state.agent;
-  S.ask = state.ask || {};
-  S.privacyUrl = /^https?:\/\//.test(state.privacyUrl || "") ? state.privacyUrl : "";
-  applyTheme(state.theme);
-  document.title = S.agent.name;
-  $("em-name").textContent = S.agent.name;
-  $("em-desc").textContent = S.agent.description || "";
-  const face = $("em-face");
-  face.src = S.agent.avatar; face.hidden = false; face.addEventListener("error", () => { face.hidden = true; });
-  $("pv-input").placeholder = T.placeholder(S.agent.name);
-  if (!S.agent.online) { document.body.classList.add("em-off"); $("pv-input").disabled = true; $("pv-send").disabled = true; notice(T.offline(S.agent.name)); }
-  thread();
-  await load();
+  await bootstrap();
 }
 
 $("pv-input").addEventListener("input", grow);

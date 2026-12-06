@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { avatarVersion, drawnAvatar } from "./avatar.js";
 import { sanitizeCharacter } from "./character.js";
-import { plainKeys } from "./box.js";
+import { DEFAULT_DESKTOP_MEMORY_GB, DESKTOP_MEMORY_MAX_GB, DESKTOP_MEMORY_MIN_GB, normalizeDesktopMemoryGb, parseDesktopMemoryGb, plainKeys } from "./box.js";
 import { cleanGithubOrg } from "./github-apps.js";
 import { HARNESSES, PI_SERVICES, SUBSCRIPTION_PROVIDERS, isSubscriptionProvider, subscriptionProviderOf } from "./harnesses.js";
 import { modelKeyBackend } from "./hermes-keys.js";
@@ -115,6 +115,7 @@ const AGENT_DEFAULTS = {
   platformsOff: [],
   enabled: true,
   tools: true,
+  desktopMemoryGb: DEFAULT_DESKTOP_MEMORY_GB,
   think: false,
   effort: "",
 };
@@ -357,6 +358,14 @@ export function sanitizeAgent(input, previous = {}, { avatarBase = "" } = {}) {
     platformsOff: [...new Set((Array.isArray(merged.platformsOff) ? merged.platformsOff : []).filter((kind) => TRANSPORTS.includes(kind)))],
     enabled: Boolean(merged.enabled),
     tools: Boolean(merged.tools),
+    desktopMemoryGb: (() => {
+      if (input.desktopMemoryGb !== undefined) {
+        const parsed = parseDesktopMemoryGb(input.desktopMemoryGb);
+        if (parsed === null) throw new ValidationError(`la memoria del desktop deve essere un intero tra ${DESKTOP_MEMORY_MIN_GB} e ${DESKTOP_MEMORY_MAX_GB} GB`);
+        return parsed;
+      }
+      return normalizeDesktopMemoryGb(previous.desktopMemoryGb);
+    })(),
     think: Boolean(merged.think),
     effort: EFFORTS.includes(merged.effort) ? merged.effort : merged.think && merged.effort === undefined ? "high" : "",
     // Its voice (a Soniox voice id) and the language it speaks; empty means the instance's language and Soniox's first voice for it.
@@ -693,7 +702,7 @@ CREATE INDEX IF NOT EXISTS thread_sessions_channel ON thread_sessions(channel_id
     const savedSettings = settingsRow ? JSON.parse(settingsRow.value) : {};
     this.cachedSettings = sanitizeSettings(savedSettings, DEFAULT_SETTINGS);
     // Agents saved before a platform could be switched off for them are on every platform.
-    this.cachedAgents = this.db.prepare("SELECT data FROM agents ORDER BY position").all().map((row) => ({ platformsOff: [], ...JSON.parse(row.data) }));
+    this.cachedAgents = this.db.prepare("SELECT data FROM agents ORDER BY position").all().map((row) => ({ platformsOff: [], desktopMemoryGb: DEFAULT_DESKTOP_MEMORY_GB, ...JSON.parse(row.data) }));
     this.cachedRoutines = this.db.prepare("SELECT data FROM routines ORDER BY rowid").all().map((row) => JSON.parse(row.data));
     this.recoverRoutineRuns();
     this.importRoutineHistory();

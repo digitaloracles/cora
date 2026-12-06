@@ -1,5 +1,5 @@
 import { keyHint } from "./key-hint.js";
-import { EmbedChats, EMBED_LIMITS, canUseSealedEmbedMemories, embedConversationsCsv, embedFontHref, embedShowHeader, frameAncestors } from "./embed.js";
+import { EmbedChats, EMBED_CHROME_TEXT, EMBED_LIMITS, canUseSealedEmbedMemories, embedConversationsCsv, embedFontHref, embedLocale, embedShowHeader, embedThemeCss, embedThemeHash, frameAncestors } from "./embed.js";
 import { panelAssets } from "./panel-assets.js";
 import { VERSION } from "./version.js";
 import { encryptedSpaceFor, encryptedFolder, encryptedOnly, encryptionRequired } from "./encrypted-space.js";
@@ -8,6 +8,7 @@ import { spawn } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
+import { totalmem } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomBytes } from "node:crypto";
@@ -35,6 +36,7 @@ import { tagged } from "./orchestrator.js";
 import { PreviewWindow } from "./preview.js";
 import { nextRuns } from "./scheduler.js";
 import { SHARED } from "./store.js";
+import { DEFAULT_DESKTOP_MEMORY_GB, DESKTOP_MEMORY_CHOICES_GB, normalizeDesktopMemoryGb, parseDesktopMemoryGb } from "./box.js";
 import { otelIds, otelStatus, otlpRequest } from "./otel.js";
 import { HERMES_KEY_PROVIDERS, dshPlace, modelKeyBackend } from "./hermes-keys.js";
 import { BRAIN_KINDS } from "./company-brain.js";
@@ -250,7 +252,7 @@ async function readJson(req, limit = 256 * 1024) {
   }
 }
 
-export function createWeb({ storage, config, store, subscriptions, discord, telegram, slack = null, channels, boxes, llm, orchestrator, brain, bots, tgBots, skBots = null, activity, storeSecret, traces, push = null, voice = null, companyBrain = null, librarian = null, slackApps = null, syncMainSlackApp = null, artifacts = null, vault = null, functions = null, credentials = null, github = null, mailDomains = null, email = null, googleConnector = null, keyConnectors = null, knowledge = null, agentTransfer = null, voiceCalls = null, harnessUpdates = null, serverUpdates = null, skills = null, meet = null, appPages = null }) {
+export function createWeb({ storage, config, store, subscriptions, discord, telegram, slack = null, channels, boxes, llm, orchestrator, brain, bots, tgBots, skBots = null, activity, storeSecret, traces, push = null, voice = null, companyBrain = null, librarian = null, slackApps = null, syncMainSlackApp = null, artifacts = null, vault = null, functions = null, credentials = null, github = null, mailDomains = null, email = null, googleConnector = null, keyConnectors = null, knowledge = null, agentTransfer = null, voiceCalls = null, harnessUpdates = null, serverUpdates = null, skills = null, meet = null, appPages = null, payments = null }) {
   // Tries of a doc rule across the brains in use: they take a while, so the panel follows them.
   const ruleTests = new Map();
   const encrypted = encryptedSpaceFor(store, { llm, knowledge, artifacts, publicOrigin: config.publicHost ? `https://${config.publicHost}` : "" });
@@ -482,21 +484,29 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
     if (!part) {
       if (!["GET", "HEAD"].includes(req.method)) throw new HttpError(405, "method not allowed");
       const page = assets.resolve("/embed");
-      let body = page.body;
+      const lang = embedLocale(req.headers["accept-language"], found?.agent?.language);
+      const chrome = EMBED_CHROME_TEXT[lang] || EMBED_CHROME_TEXT.en;
+      let html = page.body.toString("utf8")
+        .replace('<html lang="en">', `<html lang="${lang}">`)
+        .replace('<span class="em-loader-text" id="em-loader-text">Loading chat…</span>', `<span class="em-loader-text" id="em-loader-text">${chrome.loading}</span>`)
+        .replace('<label class="sr" for="pv-input" id="pv-label">Message</label>', `<label class="sr" for="pv-input" id="pv-label">${chrome.message}</label>`)
+        .replace('<button type="submit" id="pv-send" disabled>Send</button>', `<button type="submit" id="pv-send" disabled>${chrome.send}</button>`)
+        .replace('<a href="https://usecora.space" target="_blank" rel="noopener" id="em-mark">Agent on Cora</a>', `<a href="https://usecora.space" target="_blank" rel="noopener" id="em-mark">${chrome.mark}</a>`);
       if (found) {
         const fontHref = embedFontHref(found.config.theme);
-        let html = page.body.toString("utf8");
         if (fontHref) {
           html = html.replace(/<link id="em-fonts"[^>]*>/, `<link id="em-fonts" rel="stylesheet" href="${fontHref}">`);
         } else {
           html = html.replace(/<link id="em-fonts-preconnect"[^>]*>\n?/, "").replace(/<link id="em-fonts"[^>]*>\n?/, "");
         }
+        const themeVersion = embedThemeHash(found.config.theme);
+        html = html.replace(/(<link rel="stylesheet" href="[^"]*embed\.css">)/, `$1\n<link id="em-theme" rel="stylesheet" href="/embed/${token}/theme.css?v=${themeVersion}">`);
         const showHeader = embedShowHeader(found.config.theme, url.searchParams.get("header"));
         const floating = url.searchParams.get("floating") === "1";
-        const rootClasses = ["pv", "em", ...(floating ? ["em-floating"] : []), ...(showHeader ? [] : ["em-no-header"])];
-        html = html.replace('<div class="pv em" id="pv">', `<div class="${rootClasses.join(" ")}" id="pv">`);
-        body = Buffer.from(html);
+        const rootClasses = ["pv", "em", "em-loading", ...(floating ? ["em-floating"] : []), ...(showHeader ? [] : ["em-no-header"])];
+        html = html.replace('<div class="pv em em-loading" id="pv" aria-busy="true">', `<div class="${rootClasses.join(" ")}" id="pv" aria-busy="true">`);
       }
+      const body = Buffer.from(html);
       res.writeHead(found ? 200 : 404, {
         "Content-Type": page.type,
         "Cache-Control": "no-store",
@@ -506,12 +516,29 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       });
       return res.end(req.method === "HEAD" ? undefined : body);
     }
+    if (part === "theme.css") {
+      if (!["GET", "HEAD"].includes(req.method)) throw new HttpError(405, "method not allowed");
+      const baseHead = {
+        "Content-Type": "text/css; charset=utf-8",
+        "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "no-referrer",
+        "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
+      };
+      if (!found) {
+        res.writeHead(404, { ...baseHead, "Cache-Control": "no-store" });
+        return res.end(req.method === "HEAD" ? undefined : "/* unavailable */\n");
+      }
+      const css = embedThemeCss(found.config.theme);
+      const current = url.searchParams.get("v") === embedThemeHash(found.config.theme);
+      res.writeHead(200, { ...baseHead, "Cache-Control": current ? "public, max-age=31536000, immutable" : "no-store" });
+      return res.end(req.method === "HEAD" ? undefined : css);
+    }
     if (part === "widget.js") {
       if (!["GET", "HEAD"].includes(req.method)) throw new HttpError(405, "method not allowed");
       const head = { "Content-Type": "text/javascript; charset=utf-8", "X-Content-Type-Options": "nosniff", "Cache-Control": "public, max-age=300" };
       if (!found) { res.writeHead(404, head); return res.end(req.method === "HEAD" ? undefined : "/* This chat is not available. */\n"); }
       const { agent, config: chat } = found;
-      const settings = { path: `/embed/${token}`, name: agent.name, accent: chat.theme.accent, domains: chat.domains, avatar: `/avatars/${agent.id}.png?v=${encodeURIComponent(agent.avatarVersion || "")}` };
+      const settings = { path: `/embed/${token}`, name: agent.name, accent: chat.theme.accent, background: chat.theme.background, text: chat.theme.text, domains: chat.domains, avatar: `/avatars/${agent.id}.png?v=${encodeURIComponent(agent.avatarVersion || "")}` };
       const body = readFileSync(join(WEB_DIR, "embed-widget.js.in"), "utf8").replace("/*CONFIG*/{}", () => JSON.stringify(settings).replace(/</g, "\\u003c"));
       res.writeHead(200, head);
       return res.end(req.method === "HEAD" ? undefined : body);
@@ -519,13 +546,20 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
     const json = { "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'" };
     if (!found) return send(res, 404, { error: "unavailable" }, json);
     const { agent } = found;
+    const publicPaywall = () => {
+      const pw = found.config.paywall || {};
+      if (!pw.enabled || !payments?.readyForPaywall()) return { enabled: false };
+      return { enabled: true, mode: pw.mode, durationHours: pw.durationHours, amountCents: pw.amountCents, currency: pw.currency, title: pw.title || "", description: pw.description || "" };
+    };
     if (part === "state" && req.method === "GET") {
-      return send(res, 200, { agent: { name: agent.name, description: agent.description || "", color: agent.color || "#264cd6", avatar: `/avatars/${agent.id}.png?v=${encodeURIComponent(agent.avatarVersion || "")}`, online: agent.enabled !== false, language: agent.language || "" }, theme: found.config.theme, ask: found.config.ask, privacyUrl: found.config.privacyUrl, limits: { text: EMBED_LIMITS.text } }, json);
+      return send(res, 200, { agent: { name: agent.name, description: agent.description || "", color: agent.color || "#264cd6", avatar: `/avatars/${agent.id}.png?v=${encodeURIComponent(agent.avatarVersion || "")}`, online: agent.enabled !== false, language: agent.language || "" }, theme: found.config.theme, ask: found.config.ask, privacyUrl: found.config.privacyUrl, paywall: publicPaywall(), limits: { text: EMBED_LIMITS.text } }, json);
     }
     const visitor = embeds.visitor(agent.id, req.headers["x-cora-visitor"]);
     if (!visitor) throw new HttpError(400, "visitor");
     const details = () => ({ needed: embeds.detailsNeeded(agent.id, visitor), given: Boolean(embeds.profile(agent.id, visitor)?.at) });
-    if (part === "messages" && req.method === "GET") return send(res, 200, { messages: embeds.messages(agent.id, visitor, 100, { publicView: true }), running: embeds.running(agent.id, visitor), details: details() }, json);
+    const accessHeader = String(req.headers["x-cora-access"] || "");
+    const access = () => (payments ? payments.accessStatus(agent.id, visitor, accessHeader, found.config.paywall) : { required: false, unlocked: true, expired: false });
+    if (part === "messages" && req.method === "GET") return send(res, 200, { messages: embeds.messages(agent.id, visitor, 100, { publicView: true }), running: embeds.running(agent.id, visitor), details: details(), access: access() }, json);
     if (req.method !== "POST") throw new HttpError(405, "method not allowed");
     if (req.headers["x-cora"] !== "1" || (req.headers.origin && originHost(req.headers.origin) !== req.headers.host)) throw new HttpError(403, "cross-origin request");
     const acceptLang = String(req.headers["accept-language"] || "").split(",")[0]?.split(";")[0]?.trim() || "";
@@ -537,8 +571,50 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
     };
     const body = await readJson(req, 16384);
     try {
-      if (part === "visitor") { await embeds.saveProfile(agent.id, visitor, body, meta); return send(res, 200, { details: details() }, json); }
+      if (part === "visitor") { await embeds.saveProfile(agent.id, visitor, body, meta); return send(res, 200, { details: details(), access: access() }, json); }
+      if (part === "paywall/checkout") {
+        if (!payments) throw new HttpError(503, "Pagamenti non disponibili.");
+        const profile = embeds.profile(agent.id, visitor);
+        const result = await payments.createPaywallCheckout({
+          agent,
+          paywall: found.config.paywall,
+          visitor,
+          email: body.email || profile?.email || "",
+          origin: connectorOrigin(req),
+          embedPath: `/embed/${token}`,
+        });
+        return send(res, 201, result, json);
+      }
+      if (part === "paywall/verify") {
+        if (!payments) throw new HttpError(503, "Pagamenti non disponibili.");
+        const result = await payments.verifyPaywallSession({
+          agent,
+          paywall: found.config.paywall,
+          visitor,
+          sessionId: body.sessionId || body.session_id || "",
+          origin: connectorOrigin(req),
+          embedToken: token,
+          embeds,
+        });
+        return send(res, 200, result, json);
+      }
+      if (part === "paywall/redeem") {
+        if (!payments) throw new HttpError(503, "Pagamenti non disponibili.");
+        const result = payments.redeemAccess({ agentId: agent.id, visitor, code: body.code || "", paywall: found.config.paywall });
+        return send(res, 200, result, json);
+      }
+      if (part === "paywall/resend") {
+        if (!payments) throw new HttpError(503, "Pagamenti non disponibili.");
+        const result = await payments.resendAccessByEmail({ agent, email: body.email || "", origin: connectorOrigin(req), embedToken: token });
+        return send(res, 200, result, json);
+      }
       if (part !== "messages") throw new HttpError(404, "not found");
+      if (found.config.paywall?.enabled) {
+        const currentAccess = access();
+        if (!currentAccess.unlocked) {
+          return send(res, 402, { error: currentAccess.expired ? "paywall_expired" : "paywall", access: currentAccess }, json);
+        }
+      }
       return send(res, 201, { message: embeds.post(agent, visitor, body.text, meta) }, json);
     }
     catch (error) { if (error.status) return send(res, error.status, { error: error.message }, json); throw error; }
@@ -546,7 +622,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
 
   const boxStatus = async (agent) => {
     try {
-      return await Promise.race([boxes.inspect(agent.id), new Promise((resolve) => setTimeout(() => resolve({ status: "unknown" }), 5000))]);
+      return await Promise.race([boxes.inspect(agent.id, { expectedMemoryGb: normalizeDesktopMemoryGb(agent.desktopMemoryGb) }), new Promise((resolve) => setTimeout(() => resolve({ status: "unknown" }), 5000))]);
     } catch (error) {
       return { status: "error", error: error.message };
     }
@@ -639,6 +715,11 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
     boxes.ensure(agent).catch((error) => activity({ type: "error", agentId: agent.id, text: `desktop: ${error.message}` }));
   };
 
+  const upgradeBoxSoon = (agent, { force = false } = {}) => {
+    if (!agent.enabled || !agent.tools) return;
+    boxes.upgrade(agent, { force }).catch((error) => activity({ type: "error", agentId: agent.id, text: `desktop: ${error.message}` }));
+  };
+
   const stopBoxSoon = (agent) => {
     if (!boxes?.inspect || !boxes?.stop) return;
     boxes.inspect(agent.id)
@@ -677,7 +758,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
 
   const mcpGrants = sessionKey ? new McpGrants({ store, panelMcp, gateways: config.mcpGateways || [], key: sessionKey, insecure: config.insecureCookies === true }) : null;
   const appAccess = new AppAccess({ store });
-  if (push) { push.appTargets = () => appAccess.pushTargets(); push.dropAppToken = (token) => appAccess.dropPush(token); }
+  if (push) { push.appTargets = () => appAccess.pushTargets(); push.dropAppToken = (token, provider) => appAccess.dropPush(token, provider); }
   const threadScopeFor = (user) => {
     const privateThreads = Boolean(knowledge?.ownerMemory || store.agents().some((agent) => agent.sealed));
     if (!privateThreads) return {};
@@ -802,7 +883,11 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
     }
     if (path === "/app/v1/push" && method === "POST") {
       const body = await readJson(req, 4096);
-      try { return send(res, 200, { ...appAccess.setPush(device.id, body), enabled: Boolean(push?.enabled && push.apns) }); }
+      try {
+        const saved = appAccess.setPush(device.id, body);
+        const enabled = push?.providerEnabled ? push.providerEnabled(saved.provider) : Boolean(push?.enabled && (saved.provider === "fcm" ? push.fcm : push.apns));
+        return send(res, 200, { ...saved, enabled });
+      }
       catch (error) { throw new HttpError(error.status || 400, error.message); }
     }
     const choice = /^\/app\/v1\/choices\/(ch_[a-f0-9]{12})(\/dismiss)?$/.exec(path);
@@ -1652,9 +1737,11 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
         quotaAccounts: quotaAccountsFor(user),
         providerUsage: providerQuotasFor(user),
         boxImage: { name: config.boxImage, ready: imageReady },
+        boxMemory: { defaultGb: DEFAULT_DESKTOP_MEMORY_GB, choicesGb: DESKTOP_MEMORY_CHOICES_GB, hostTotalGb: Math.max(0, Math.floor(totalmem() / (1024 ** 3))) },
         timezone: config.timezone,
         artifacts: artifacts ? { reviews: artifacts.reviewsFor(user).length, ...(user.role === "owner" ? { space: artifacts.space() } : {}) } : null,
         externalConversations: embeds.summaryForAgents(manageableEmbedAgents(user).map((agent) => agent.id)),
+        payments: payments && user.role === "owner" ? payments.stateSummary(embeds) : null,
       });
     }
     if (path === "/api/server-updates") {
@@ -2239,7 +2326,13 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
     if (path === "/api/agents" && method === "POST") {
       const body = await readJson(req);
       // Whom an agent answers to is the owner of the space's choice.
-      if (user?.role !== "owner") delete body.ownerId;
+      if (user?.role !== "owner") {
+        delete body.ownerId;
+        if (body.desktopMemoryGb !== undefined && parseDesktopMemoryGb(body.desktopMemoryGb) !== DEFAULT_DESKTOP_MEMORY_GB) {
+          throw new HttpError(403, "Solo il proprietario dello spazio può cambiare la memoria del desktop.");
+        }
+        delete body.desktopMemoryGb;
+      }
       delete body.brainSource;
       delete body.coOwnerIds; delete body.ownerIds;
       body.brainOwnerId = user.id;
@@ -2262,7 +2355,13 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       if (method === "GET") return send(res, 200, await publicAgent(agent));
       if (method === "PUT") {
         const body = await readJson(req);
-        if (user?.role !== "owner") delete body.ownerId;
+        if (user?.role !== "owner") {
+          delete body.ownerId;
+          if (body.desktopMemoryGb !== undefined && parseDesktopMemoryGb(body.desktopMemoryGb) !== normalizeDesktopMemoryGb(agent.desktopMemoryGb)) {
+            throw new HttpError(403, "Solo il proprietario dello spazio può cambiare la memoria del desktop.");
+          }
+          delete body.desktopMemoryGb;
+        }
         delete body.brainSource;
         delete body.brainOwnerId;
         // The seal is set in the agent's Brain, where only its owners reach; named grants stay.
@@ -2280,8 +2379,12 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
         tgBots?.sync();
         // A new name, description or image reaches the agent's Slack app on its own.
         skBots?.sync();
-        if (updated.enabled && updated.tools) ensureBoxSoon(updated);
-        else if (agent.enabled || agent.tools) stopBoxSoon(updated);
+        const memoryChanged = normalizeDesktopMemoryGb(updated.desktopMemoryGb) !== normalizeDesktopMemoryGb(agent.desktopMemoryGb);
+        if (memoryChanged) activity({ type: "box", agentId: updated.id, text: `memoria desktop: ${updated.desktopMemoryGb} GB` });
+        if (updated.enabled && updated.tools) {
+          if (memoryChanged) upgradeBoxSoon(updated, { force: true });
+          else ensureBoxSoon(updated);
+        } else if (agent.enabled || agent.tools) stopBoxSoon(updated);
         return send(res, 200, await publicAgent(updated));
       }
       if (method === "DELETE") {
@@ -2451,6 +2554,138 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       }
     }
 
+    if (path === "/api/payments" || path.startsWith("/api/payments/")) {
+      if (!payments) throw new HttpError(404, "Pagamenti non disponibili.");
+      if (user.role !== "owner") throw new HttpError(403, "Solo il proprietario gestisce i pagamenti e Stripe.");
+      const origin = connectorOrigin(req);
+      const actor = { kind: "user", id: user.id, name: user.name || user.email || "Owner" };
+      try {
+        if (path === "/api/payments" && method === "GET") return send(res, 200, payments.overview({ embeds, origin }));
+        if (path === "/api/payments/stripe") {
+          if (method === "GET") return send(res, 200, payments.publicStripeConfig(origin));
+          if (method === "PUT") return send(res, 200, await payments.connectStripe(await readJson(req, 16384), user, origin));
+          if (method === "DELETE") return send(res, 200, payments.disconnectStripe(user, origin));
+          throw new HttpError(405, "method not allowed");
+        }
+        if (path === "/api/payments/stripe/check" && method === "POST") {
+          return send(res, 200, await payments.checkStripe(origin));
+        }
+        if (path === "/api/payments/agents" && method === "PATCH") {
+          const body = await readJson(req, 8192);
+          return send(res, 200, await payments.updateAgents(body.agents, { syncSkill: body.syncSkill !== false }, user, origin));
+        }
+        if (path === "/api/payments/skill/sync" && method === "POST") {
+          const cfg = payments.rawConfig();
+          const targets = store.agents().filter((agent) => (agent.sealed ? cfg.agents.includes(agent.id) : cfg.agents.includes("*") || cfg.agents.includes(agent.id)));
+          const synced = await payments.syncBuiltInSkill(targets, user);
+          return send(res, 200, { synced, stripe: payments.publicStripeConfig(origin) });
+        }
+        if (path === "/api/payments/access" && method === "GET") {
+          return send(res, 200, {
+            items: payments.listAccess({
+              agentId: url.searchParams.get("agentId") || "",
+              status: url.searchParams.get("status") || "",
+              mode: url.searchParams.get("mode") || "",
+              q: url.searchParams.get("q") || "",
+              limit: Number(url.searchParams.get("limit")) || 200,
+            }),
+          });
+        }
+        if (path === "/api/payments/access/export.csv" && method === "GET") {
+          const csv = payments.accessCsv({
+            agentId: url.searchParams.get("agentId") || "",
+            status: url.searchParams.get("status") || "",
+            mode: url.searchParams.get("mode") || "",
+            q: url.searchParams.get("q") || "",
+          });
+          res.writeHead(200, {
+            "Content-Type": "text/csv; charset=utf-8",
+            "Content-Disposition": 'attachment; filename="accessi-embed.csv"',
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+          });
+          return res.end(csv);
+        }
+        if (path === "/api/payments/access/grant" && method === "POST") {
+          const body = await readJson(req, 8192);
+          const agent = store.agent(String(body.agentId || ""));
+          if (!agent) throw new HttpError(404, "Agente non trovato.");
+          if (!embeds.config(agent.id).token) embeds.save(agent.id, {});
+          const embedToken = embeds.config(agent.id).token;
+          const granted = await payments.grantManualAccess({
+            agent,
+            email: body.email || "",
+            name: body.name || "",
+            mode: body.mode || "lifetime",
+            durationHours: Number(body.durationHours) || 24,
+            sendEmail: body.sendEmail === true,
+            origin,
+            embedToken,
+            user,
+          });
+          return send(res, 201, granted);
+        }
+        const accessAction = /^\/api\/payments\/access\/(ep_[a-f0-9]{16})\/(resend|revoke|link)$/.exec(path);
+        if (accessAction) {
+          const [, paymentId, action] = accessAction;
+          if (action === "link" && method === "GET") {
+            const row = payments.listAccess({ limit: 1000 }).find((item) => item.id === paymentId);
+            const embedToken = row ? embeds.config(row.agentId).token : "";
+            return send(res, 200, payments.accessLinkForOwner(paymentId, { origin, embedToken }));
+          }
+          if (action === "resend" && method === "POST") {
+            const row = payments.listAccess({ limit: 1000 }).find((item) => item.id === paymentId);
+            if (!row) throw new HttpError(404, "Accesso non trovato.");
+            const agent = store.agent(row.agentId);
+            const embedToken = embeds.config(row.agentId).token;
+            return send(res, 200, await payments.sendAccessEmail(paymentId, { origin, agent, embedToken }));
+          }
+          if (action === "revoke" && method === "POST") {
+            return send(res, 200, payments.revokeAccess(paymentId));
+          }
+          throw new HttpError(405, "method not allowed");
+        }
+        if (path === "/api/payments/links") {
+          if (method === "GET") {
+            const activeParam = url.searchParams.get("active");
+            const active = activeParam === "true" ? true : activeParam === "false" ? false : undefined;
+            return send(res, 200, await payments.listPaymentLinks({ active, limit: Number(url.searchParams.get("limit")) || 30 }));
+          }
+          if (method === "POST") {
+            return send(res, 201, await payments.createPaymentLink(await readJson(req, 16384), actor));
+          }
+          throw new HttpError(405, "method not allowed");
+        }
+        const linkDeact = /^\/api\/payments\/links\/(plink_[A-Za-z0-9_]+)\/deactivate$/.exec(path);
+        if (linkDeact && method === "POST") {
+          return send(res, 200, await payments.deactivatePaymentLink(linkDeact[1], actor));
+        }
+        if (path === "/api/payments/subscriptions") {
+          if (method === "GET") {
+            return send(res, 200, await payments.listSubscriptions({
+              status: url.searchParams.get("status") || "all",
+              email: url.searchParams.get("email") || "",
+              customer: url.searchParams.get("customer") || "",
+              limit: Number(url.searchParams.get("limit")) || 30,
+            }));
+          }
+          if (method === "POST") {
+            return send(res, 201, await payments.createSubscription(await readJson(req, 16384), actor, origin));
+          }
+          throw new HttpError(405, "method not allowed");
+        }
+        const subCancel = /^\/api\/payments\/subscriptions\/(sub_[A-Za-z0-9_]+)\/cancel$/.exec(path);
+        if (subCancel && method === "POST") {
+          const body = await readJson(req, 4096).catch(() => ({}));
+          return send(res, 200, await payments.cancelSubscription(subCancel[1], { immediately: body.immediately === true }, actor));
+        }
+        throw new HttpError(404, "Endpoint pagamenti non trovato.");
+      } catch (error) {
+        if (error instanceof HttpError) throw error;
+        throw new HttpError(error.status || 400, error.message);
+      }
+    }
+
     if (path === "/api/embed/conversations" || path === "/api/embed/conversations/export.csv") {
       if (method !== "GET") throw new HttpError(405, "method not allowed");
       const agentId = (url.searchParams.get("agentId") || "").trim();
@@ -2509,6 +2744,9 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
           sealedMemoriesAvailable,
           sealedMemoriesCount: sealedMemoriesAvailable ? store.memoryCount(current.id) : 0,
           sealedCorePresent: sealedMemoriesAvailable ? Boolean(String(current.core || "").trim()) : false,
+          paywallReady: Boolean(payments?.readyForPaywall()),
+          stripeMode: payments?.rawConfig?.().mode || "",
+          emailDelivery: payments ? payments.resolveEmailDelivery(current) : { ready: false, from: "", availableDomains: [] },
         };
       };
       const filters = () => ({
@@ -2524,7 +2762,10 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       }
       if (!match[2] && method === "PUT") {
         const body = await readJson(req, 16384);
-        try { embeds.save(agent.id, { enabled: body.enabled, domains: body.domains, brief: body.brief, theme: body.theme, ask: body.ask, mode: body.mode, limits: body.limits, privacyUrl: body.privacyUrl, useSealedMemories: body.useSealedMemories }); }
+        if (body.paywall?.enabled === true && !payments?.readyForPaywall()) {
+          throw new HttpError(409, "Collega prima una chiave API Stripe in salute in Impostazioni → Pagamenti.");
+        }
+        try { embeds.save(agent.id, { enabled: body.enabled, domains: body.domains, brief: body.brief, theme: body.theme, ask: body.ask, mode: body.mode, limits: body.limits, privacyUrl: body.privacyUrl, useSealedMemories: body.useSealedMemories, paywall: body.paywall }); }
         catch (error) { throw new HttpError(error.status || 400, error.message); }
         return send(res, 200, view());
       }
@@ -2848,9 +3089,10 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
         return send(res, 200, status);
       }
       if (action === "upgrade" && method === "POST") {
+        const expectedMemoryGb = normalizeDesktopMemoryGb(agent.desktopMemoryGb);
         await boxes.upgrade(agent);
         activity({ type: "box", agentId: agent.id, text: "desktop aggiornato" });
-        return send(res, 200, await boxes.inspect(agent.id));
+        return send(res, 200, await boxes.inspect(agent.id, { expectedMemoryGb }));
       }
       if (action === "screenshot" && method === "GET") {
         const state = await boxes.inspect(agent.id);
@@ -2859,11 +3101,12 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
         return send(res, 200, image, { "Content-Type": "image/jpeg" });
       }
       if (method === "POST") {
+        const expectedMemoryGb = normalizeDesktopMemoryGb(agent.desktopMemoryGb);
         if (action === "start") await boxes.ensure(agent);
         if (action === "stop") await boxes.stop(agent.id);
         if (action === "restart") await boxes.restart(agent.id);
         activity({ type: "box", agentId: agent.id, text: action });
-        return send(res, 200, await boxes.inspect(agent.id));
+        return send(res, 200, await boxes.inspect(agent.id, { expectedMemoryGb }));
       }
     }
 
@@ -3448,8 +3691,19 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       if (serverUpdates?.probation() && url.pathname !== "/healthz") {
         return send(res, 503, { error: "Verifica dell’aggiornamento in corso." }, { "Retry-After": "5" });
       }
-      const embedPath = /^\/embed\/([A-Za-z0-9_-]{24})(?:\/(state|messages|visitor|widget\.js))?$/.exec(url.pathname);
+      const embedPath = /^\/embed\/([A-Za-z0-9_-]{24})(?:\/(state|messages|visitor|widget\.js|theme\.css|paywall\/(?:checkout|verify|redeem|resend)))?$/.exec(url.pathname);
       if (embedPath) return await embedRoute(req, res, url, embedPath[1], embedPath[2] || "");
+      if (url.pathname === "/webhooks/stripe" && payments) {
+        if (req.method !== "POST") throw new HttpError(405, "method not allowed");
+        const chunks = []; let size = 0;
+        for await (const chunk of req) { size += chunk.length; if (size > 262144) throw new HttpError(413, "webhook payload too large"); chunks.push(chunk); }
+        try {
+          const result = await payments.handleStripeWebhook(Buffer.concat(chunks), req.headers["stripe-signature"], { origin: connectorOrigin(req), embeds });
+          return send(res, 200, result);
+        } catch (error) {
+          return send(res, error.status || 400, { error: error.message });
+        }
+      }
       const mailEvent = /^\/mail\/events\/(ag_[a-z0-9]+)\/([a-f0-9]{24})$/.exec(url.pathname);
       if (mailEvent && email && req.method === "POST") {
         const chunks = []; let size = 0;

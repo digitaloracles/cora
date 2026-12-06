@@ -360,6 +360,40 @@ export function slug(name) {
 }
 
 export const DESKTOP_NETWORK = "cora-desktops";
+export const DEFAULT_DESKTOP_MEMORY_GB = 2;
+export const DESKTOP_MEMORY_MIN_GB = 1;
+export const DESKTOP_MEMORY_MAX_GB = 16;
+export const DESKTOP_MEMORY_CHOICES_GB = [1, 2, 3, 4, 6, 8, 12, 16];
+const GIB = 1024 * 1024 * 1024;
+const MIB = 1024 * 1024;
+
+/** Parse an explicit desktop RAM choice in GB: empty resets to default, invalid returns null. */
+export function parseDesktopMemoryGb(value) {
+  if (value === undefined || value === null || value === "") return DEFAULT_DESKTOP_MEMORY_GB;
+  if (typeof value === "boolean") return null;
+  const parsed = typeof value === "number" ? value : typeof value === "string" && /^\s*\d+\s*$/.test(value) ? Number(value.trim()) : NaN;
+  if (!Number.isInteger(parsed) || parsed < DESKTOP_MEMORY_MIN_GB || parsed > DESKTOP_MEMORY_MAX_GB) return null;
+  return parsed;
+}
+
+/** Safe desktop RAM limit in GB for stored/optional agent records. */
+export function normalizeDesktopMemoryGb(value) {
+  return parseDesktopMemoryGb(value) ?? DEFAULT_DESKTOP_MEMORY_GB;
+}
+
+export function desktopShmBytes(memoryGb) {
+  const gb = normalizeDesktopMemoryGb(memoryGb);
+  if (gb <= 1) return 512 * MIB;
+  if (gb >= 4) return 2 * GIB;
+  return 1 * GIB;
+}
+
+export function desktopShmSize(memoryGb) {
+  const gb = normalizeDesktopMemoryGb(memoryGb);
+  if (gb <= 1) return "512m";
+  if (gb >= 4) return "2g";
+  return "1g";
+}
 
 export class Boxes {
   /** `access(agent)` gives the box's SSH port on the host and the public keys allowed in. */
@@ -400,12 +434,12 @@ export class Boxes {
     return Boolean(await this.imageId());
   }
 
-  async inspect(agentId) {
+  async inspect(agentId, { expectedMemoryGb = null } = {}) {
     const result = await runProcess(this.docker, [
-      "inspect", this.name(agentId), "--format", "{{json .State}}\t{{json .NetworkSettings.Ports}}\t{{.Image}}\t{{range .Mounts}}{{.Destination}},{{end}}\t{{.HostConfig.NetworkMode}}",
+      "inspect", this.name(agentId), "--format", "{{json .State}}\t{{json .NetworkSettings.Ports}}\t{{.Image}}\t{{range .Mounts}}{{.Destination}},{{end}}\t{{.HostConfig.NetworkMode}}\t{{.HostConfig.Memory}}\t{{.HostConfig.ShmSize}}",
     ], { timeoutMs: 20000 });
     if (result.code !== 0) return { exists: false, running: false, port: null, status: "missing" };
-    const [stateJson, desktopPorts, image = "", mounts = "", networkMode = ""] = result.stdout.toString("utf8").trim().split("\t");
+    const [stateJson, desktopPorts, image = "", mounts = "", networkMode = "", memoryRaw = "", shmRaw = ""] = result.stdout.toString("utf8").trim().split("\t");
     let portsJson = desktopPorts, guard = null;
     if (this.sealed(agentId)) {
       const checked = await runProcess(this.docker, ["inspect", this.networkGuard(agentId), "--format", "{{json .State}}\t{{json .NetworkSettings.Ports}}\t{{.Id}}\t{{index .Config.Labels \"cora.networkPolicy\"}}"], { timeoutMs: 20000 });
@@ -429,8 +463,17 @@ export class Boxes {
       ? !guard?.running || guard.policy !== SEALED_NETWORK_POLICY || ![`container:${guard.id}`, `container:${this.networkGuard(agentId)}`].includes(networkMode)
       : networkMode !== "" && networkMode !== this.network(agentId);
     const exposed = Object.values(JSON.parse(portsJson || "{}") || {}).some((bindings) => (bindings || []).some((binding) => binding.HostIp !== "127.0.0.1"));
-    const outdated = Boolean(current && image && image !== current) || !mounts.split(",").includes("/var/lib/cora") || (!agentId.startsWith("meet_") && !sshPort) || wrongNetwork || exposed;
-    return { exists: true, running: Boolean(state.Running), port, sshPort, outdated, status: state.Status || "unknown", startedAt: state.StartedAt };
+    const memoryBytes = Number(memoryRaw) || 0;
+    const shmBytes = Number(shmRaw) || 0;
+    const memoryGb = memoryBytes > 0 ? Math.round((memoryBytes / GIB) * 100) / 100 : null;
+    const expectedGb = expectedMemoryGb == null ? null : normalizeDesktopMemoryGb(expectedMemoryGb);
+    const memoryOutdated = Boolean(expectedGb && (
+      (memoryBytes > 0 && memoryBytes !== expectedGb * GIB)
+      || (shmBytes > 0 && shmBytes !== desktopShmBytes(expectedGb))
+    ));
+    const imageOutdated = Boolean(current && image && image !== current);
+    const outdated = imageOutdated || !mounts.split(",").includes("/var/lib/cora") || (!agentId.startsWith("meet_") && !sshPort) || wrongNetwork || exposed || memoryOutdated;
+    return { exists: true, running: Boolean(state.Running), port, sshPort, outdated, imageOutdated, memoryOutdated, memoryGb, status: state.Status || "unknown", startedAt: state.StartedAt };
   }
 
   /**
@@ -438,13 +481,17 @@ export class Boxes {
    * when it is not running, or always with `upgrade` (cora does that when it
    * starts, so a deploy with a new image upgrades every desktop). Volumes stay.
    */
-  ensure(agent, { upgrade = false } = {}) {
-    if (this.pending.has(agent.id)) return this.pending.get(agent.id);
-    const job = this.ensureNow(agent, { upgrade }).then(async (current) => {
+  ensure(agent, { upgrade = false, force = false } = {}) {
+    if (this.pending.has(agent.id) && !force) return this.pending.get(agent.id);
+    const previous = this.pending.get(agent.id);
+    const run = () => this.ensureNow(agent, { upgrade, force }).then(async (current) => {
       await this.ensureGitAttribution(agent, current);
       await this.ensureMailbox(agent);
       return current;
-    }).finally(() => this.pending.delete(agent.id));
+    });
+    const job = (previous ? previous.catch(() => {}).then(run) : run()).finally(() => {
+      if (this.pending.get(agent.id) === job) this.pending.delete(agent.id);
+    });
     this.pending.set(agent.id, job);
     return job;
   }
@@ -529,22 +576,23 @@ export class Boxes {
     }
   }
 
-  async ensureNow(agent, { upgrade = false } = {}) {
-    const current = await this.inspect(agent.id);
-    if (current.exists && current.running && !current.outdated) return current;
-    if (current.exists && !current.outdated) {
+  async ensureNow(agent, { upgrade = false, force = false } = {}) {
+    const expectedMemoryGb = normalizeDesktopMemoryGb(agent?.desktopMemoryGb);
+    const current = await this.inspect(agent.id, { expectedMemoryGb });
+    if (!force && current.exists && current.running && !current.outdated) return current;
+    if (!force && current.exists && !current.outdated) {
       const started = await runProcess(this.docker, ["start", this.name(agent.id)], { timeoutMs: 60000 });
       if (started.code !== 0) throw new Error(`docker start failed: ${started.stderr.trim().slice(0, 300)}`);
       await this.syncAccess(agent).catch(() => {});
-      return this.inspect(agent.id);
+      return this.inspect(agent.id, { expectedMemoryGb });
     }
     if (current.exists) await runProcess(this.docker, ["rm", "-f", this.name(agent.id)], { timeoutMs: 60000 });
     return this.create(agent);
   }
 
-  /** Recreate the box from the current image now, keeping its volumes. */
-  upgrade(agent) {
-    return this.ensure(agent, { upgrade: true });
+  /** Recreate the box from the current image/config now, keeping its volumes. */
+  upgrade(agent, { force = false } = {}) {
+    return this.ensure(agent, { upgrade: true, force });
   }
 
   /**
@@ -596,14 +644,15 @@ export class Boxes {
       "image", "inspect", this.image, "--format", '{{index .Config.Labels "cora.desktop-cache.image"}}',
     ], { timeoutMs: 15000 });
     const supervisedCache = cacheImage?.code === 0 && cacheImage.stdout.toString().trim() === "1";
+    const memoryGb = normalizeDesktopMemoryGb(agent?.desktopMemoryGb);
     const created = await runProcess(this.docker, [
       "run", "-d",
       "--name", this.name(agent.id),
       ...(!isolated ? ["--hostname", slug(agent.name)] : []),
       "--restart", "unless-stopped",
       "--security-opt", `seccomp=${BROWSER_SECCOMP}`,
-      "--shm-size", "1g",
-      "--memory", "2g",
+      "--shm-size", desktopShmSize(memoryGb),
+      "--memory", `${memoryGb}g`,
       "--cpus", "2",
       ...(!isolated ? ["-p", "127.0.0.1::6080"] : ["--cap-drop", "NET_RAW"]),
       "-e", `TZ=${this.timezone}`,
@@ -620,7 +669,7 @@ export class Boxes {
     ], { timeoutMs: 120000 });
     if (created.code !== 0) throw new Error(`docker run failed: ${created.stderr.trim().slice(0, 300)}`);
     await this.syncAccess(agent).catch(() => {});
-    return this.inspect(agent.id);
+    return this.inspect(agent.id, { expectedMemoryGb: memoryGb });
   }
 
   /** Write the allowed SSH keys and keep Tailscale SSH on when the box is on the tailnet. */

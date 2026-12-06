@@ -1,5 +1,6 @@
 import { createECDH, createHash, createCipheriv, createPrivateKey, hkdfSync, randomBytes, sign } from "node:crypto";
 import { goneToken } from "./apns.js";
+import { goneFcmToken } from "./fcm.js";
 import { isWebRoom, roomAgentId } from "./rooms.js";
 
 const RECORD_SIZE = 4096;
@@ -81,28 +82,42 @@ export function noticeTarget(url = "/", data = {}, origin = "") {
 }
 
 export class Push {
-  constructor({ store, secret = "", subject = "https://github.com/digitaloracles/cora", log, apns = null }) {
+  constructor({ store, secret = "", subject = "https://github.com/digitaloracles/cora", log, apns = null, fcm = null }) {
     this.store = store;
     this.keys = secret ? vapidKeys(secret) : null;
-    /** The iOS app's devices, through APNs: set when a key is configured; the web wires the paired devices. */
+    /** Mobile app devices through APNs (iOS) and FCM (Android): set when credentials are configured; the web wires paired devices. */
     this.apns = apns;
+    this.fcm = fcm;
     this.appTargets = () => [];
     this.dropAppToken = () => {};
-    /** Reads the APNs key again (from the vault, when it changes there); at most once a minute. */
+    /** Reads the APNs / FCM credentials again (from the vault, when they change there); at most once a minute. */
     this.loadApns = null;
     this.apnsCheckedAt = 0;
+    this.loadFcm = null;
+    this.fcmCheckedAt = 0;
     this.subject = subject;
     this.log = log;
     this.sentByAgent = new Map();
   }
 
   get enabled() {
-    if (this.loadApns && Date.now() - this.apnsCheckedAt > 60000) { this.apnsCheckedAt = Date.now(); try { this.loadApns(); } catch {} }
-    return Boolean(this.keys || this.apns);
+    const now = Date.now();
+    if (this.loadApns && now - this.apnsCheckedAt > 60000) { this.apnsCheckedAt = now; try { this.loadApns(); } catch {} }
+    if (this.loadFcm && now - this.fcmCheckedAt > 60000) { this.fcmCheckedAt = now; try { this.loadFcm(); } catch {} }
+    return Boolean(this.keys || this.apns || this.fcm);
+  }
+
+  providerEnabled(provider = "apns") {
+    void this.enabled;
+    return provider === "fcm" ? Boolean(this.fcm) : Boolean(this.apns);
   }
 
   targets(userId = "") {
-    return (this.apns ? this.appTargets() : []).filter((target) => !userId || target.userId === userId);
+    return this.appTargets().filter((target) => {
+      if (userId && target.userId !== userId) return false;
+      const provider = target.provider || "apns";
+      return provider === "fcm" ? Boolean(this.fcm) : Boolean(this.apns);
+    });
   }
 
   status(userId = "") {
@@ -139,14 +154,22 @@ export class Push {
     return { sent: sent + await apps };
   }
 
-  /** The same notice to the iOS app's devices; a token APNs drops is forgotten, the device stays paired. */
+  /** The same notice to the mobile apps' devices (APNs for iOS, FCM for Android); a dropped token is forgotten, the device stays paired. */
   async sendApps({ title, body, url, tag, userId, data }) {
     if (!this.enabled) return 0;
     const targets = this.targets(userId);
     if (!targets.length) return 0;
+    const noticeData = noticeTarget(url, data, this.subject);
     const results = await Promise.all(targets.map(async (target) => {
-      const result = await this.apns.send(target.token, { title, body, tag, data: noticeTarget(url, data, this.subject) }, { environment: target.environment }).catch((error) => ({ status: 0, reason: error.message }));
-      if (goneToken(result)) this.dropAppToken(target.token);
+      const provider = target.provider || "apns";
+      if (provider === "fcm") {
+        const result = await this.fcm.send(target.token, { title, body, tag, data: noticeData }).catch((error) => ({ status: 0, reason: error.message }));
+        if (goneFcmToken(result)) this.dropAppToken(target.token, "fcm");
+        else if (result.status !== 200) this.log?.({ type: "warning", text: `notifica Android: FCM risponde ${result.status || "senza risposta"}${result.reason ? ` (${result.reason})` : ""}` });
+        return result.status === 200 ? 1 : 0;
+      }
+      const result = await this.apns.send(target.token, { title, body, tag, data: noticeData }, { environment: target.environment }).catch((error) => ({ status: 0, reason: error.message }));
+      if (goneToken(result)) this.dropAppToken(target.token, "apns");
       else if (result.status !== 200) this.log?.({ type: "warning", text: `notifica iOS: APNs risponde ${result.status || "senza risposta"}${result.reason ? ` (${result.reason})` : ""}` });
       return result.status === 200 ? 1 : 0;
     }));
