@@ -589,7 +589,10 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
     const agent = id && store.agent(id);
     return agent ? knowledge.ownerId(agent) : "";
   };
+  const canManageEmbed = (agent, viewer) => Boolean(agent && (knowledge ? knowledge.canManage(agent, viewer) : viewer?.role === "owner"));
+  const manageableEmbedAgents = (viewer) => byAgentName(knowledge?.agentsFor(viewer) || store.agents()).filter((agent) => canManageEmbed(agent, viewer));
   const ownsEntry = (entry, viewer) => {
+    if (entry.type === "embed") return canManageEmbed(store.agent(entry.agentId), viewer);
     // A thread in app is its person's in every space, shared or not.
     if (appThreadOf(entry)) return orchestrator.appThreads.canUse(orchestrator.appThreads.get(appThreadOf(entry)), viewer, { ownerMemory: Boolean(knowledge?.ownerMemory) });
     const candidateId = entry.agentId || entry.trace?.agentId || (entry.room?.startsWith("web-ag_") ? entry.room.slice(4) : "") || (entry.channelId?.startsWith("web-ag_") ? entry.channelId.slice(4) : "");
@@ -1651,6 +1654,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
         boxImage: { name: config.boxImage, ready: imageReady },
         timezone: config.timezone,
         artifacts: artifacts ? { reviews: artifacts.reviewsFor(user).length, ...(user.role === "owner" ? { space: artifacts.space() } : {}) } : null,
+        externalConversations: embeds.summaryForAgents(manageableEmbedAgents(user).map((agent) => agent.id)),
       });
     }
     if (path === "/api/server-updates") {
@@ -2445,6 +2449,45 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
         if (!store.deleteDiary(agent.id, itemId)) throw new HttpError(404, "pagina non trovata");
         return send(res, 200, { ok: true });
       }
+    }
+
+    if (path === "/api/embed/conversations" || path === "/api/embed/conversations/export.csv") {
+      if (method !== "GET") throw new HttpError(405, "method not allowed");
+      const agentId = (url.searchParams.get("agentId") || "").trim();
+      let selectedAgent = null;
+      if (agentId) {
+        selectedAgent = store.agent(agentId);
+        if (!selectedAgent) throw new HttpError(404, "agente non trovato");
+        if (!canManageEmbed(selectedAgent, user)) throw new HttpError(403, "Solo chi gestisce l'agente apre le sue conversazioni esterne.");
+      }
+      const manageable = manageableEmbedAgents(user);
+      const filters = {
+        agentId,
+        q: url.searchParams.get("q") || "",
+        status: url.searchParams.get("status") || "",
+        hasContact: url.searchParams.get("hasContact") === "1" || url.searchParams.get("hasContact") === "true",
+        tag: url.searchParams.get("tag") || "",
+        limit: Number(url.searchParams.get("limit")) || 200,
+      };
+      if (path.endsWith("/export.csv")) {
+        const result = embeds.allConversations(manageable, { ...filters, limit: 1000 });
+        const csv = embedConversationsCsv(result.conversations, { includeAgent: true });
+        const slug = selectedAgent
+          ? (String(selectedAgent.name || selectedAgent.id).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || selectedAgent.id)
+          : "";
+        const fileName = slug ? `crm-${slug}.csv` : "conversazioni-esterne.csv";
+        res.writeHead(200, {
+          "Content-Type": "text/csv; charset=utf-8",
+          "Content-Disposition": `attachment; filename="${fileName}"`,
+          "Cache-Control": "no-store",
+          "X-Content-Type-Options": "nosniff",
+        });
+        return res.end(csv);
+      }
+      return send(res, 200, {
+        encryptionRequired: encryptionRequired(store),
+        ...embeds.allConversations(manageable, filters),
+      });
     }
 
     match = /^\/api\/agents\/([\w-]+)\/embed(?:\/(token|conversations)(?:\/(export\.csv|[0-9a-f]{32}))?)?$/.exec(path);

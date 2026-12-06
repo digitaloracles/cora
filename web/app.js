@@ -896,6 +896,21 @@ function connectEvents() {
       if (S.quotaPanel?.node.isConnected) void S.quotaPanel.refresh();
       return;
     }
+    if (entry.type === "embed") {
+      S.live?.(entry);
+      if (route()[0] !== "conversazioni") {
+        clearTimeout(S.extBadgeTimer);
+        S.extBadgeTimer = setTimeout(async () => {
+          try {
+            const fresh = await api("/api/embed/conversations?limit=1");
+            const newCount = fresh?.byStatus?.new || 0;
+            if (S.data) S.data.externalConversations = { ...(S.data.externalConversations || {}), total: fresh?.totalVisitors || 0, new: newCount };
+            syncNavCount("conversazioni", newCount, tr("{count} nuove", { count: newCount }));
+          } catch {}
+        }, 700);
+      }
+      return;
+    }
     if (["web-message", "web-typing", "trace"].includes(entry.type)) {
       pingSideThreads(entry);
       S.live?.(entry);
@@ -978,6 +993,20 @@ function agentDot(agent) {
   return h("i", { class: `dot${agent.enabled ? " on" : ""}`, title: agent.enabled ? "In onda" : "Muto" });
 }
 
+function syncNavCount(key, count, label) {
+  for (const link of document.querySelectorAll(`.side-nav a[href="#/${key}"], .tabbar a[href="#/${key}"]`)) {
+    const existing = link.querySelector(".nav-count");
+    if (!count) { existing?.remove(); continue; }
+    if (existing) {
+      existing.textContent = String(count);
+      if (link.closest(".side-nav")) existing.title = label;
+      else existing.setAttribute("aria-label", label);
+    } else {
+      link.append(h("i", { class: "nav-count", ...(link.closest(".side-nav") ? { title: label } : { "aria-label": label }) }, raw(String(count))));
+    }
+  }
+}
+
 function shell(content, { title = "Cora", back = "", mode = "" } = {}) {
   const viewKey = route().join("/");
   const previous = app.querySelector(".content");
@@ -986,6 +1015,8 @@ function shell(content, { title = "Cora", back = "", mode = "" } = {}) {
   S.viewKey = viewKey;
   clearTimers();
   const [section, current] = route();
+  const extNew = S.data?.externalConversations?.new || 0;
+  const artRev = S.data?.artifacts?.reviews || 0;
   const nav = [
     ["agenti", "Agenti", "users", ["agenti", "agent", "new", "importa"].includes(section)],
     // The salotto opens from the Banco: it is one of the desk's rooms, not a section of its own.
@@ -993,7 +1024,8 @@ function shell(content, { title = "Cora", back = "", mode = "" } = {}) {
     // Contesto lives in the Brain: what every agent reads sits next to what the team knows.
     ["brain", "Brain", "bulb", section === "brain" || section === "contesto"],
     ["thread", "Thread", "hash", section === "thread" || section === "chat"],
-    ["artefatti", "Artefatti", "archive", section === "artefatti", S.data?.artifacts?.reviews || 0],
+    ["conversazioni", "Conversazioni", "chat", section === "conversazioni", extNew, tr("{count} nuove", { count: extNew })],
+    ["artefatti", "Artefatti", "archive", section === "artefatti", artRev, tr("{count} da rivedere", { count: artRev })],
     ["settings", "Impostazioni", "sliders", section === "settings" || section === "domini"],
   ];
   const info = S.data ? transportInfo() : { icon: "radio", label: "Cora", where: tr("Caricamento…") };
@@ -1003,14 +1035,14 @@ function shell(content, { title = "Cora", back = "", mode = "" } = {}) {
         h("a", { class: "brand", href: "#/" }, brandMark(), h("span", {}, h("b", {}, raw(S.data?.appearance?.name || "Cora")), h("small", {}, S.data?.appearance?.name ? "su Cora" : "agenti residenti"))),
         h("a", { class: "side-lamp", href: "#/settings", title: S.data ? `${platformsOn().map((kind) => TRANSPORTS[kind].label).join(" · ")} · ${info.where}` : info.label, "aria-label": tr("Canali") }, lamp())),
       S.data ? sideThreads() : h("div", { class: "side-threads" }, skeleton("rows")),
-      h("nav", { class: "side-nav" }, nav.map(([key, label, name, active, count]) => h("a", { href: `#/${key}`, class: active ? "active" : "" }, icon(name), h("span", {}, label), count ? h("i", { class: "nav-count", title: tr("{count} da rivedere", { count }) }, raw(String(count))) : null))),
+      h("nav", { class: "side-nav" }, nav.map(([key, label, name, active, count, countLabel]) => h("a", { href: `#/${key}`, class: active ? "active" : "" }, icon(name), h("span", {}, label), count ? h("i", { class: "nav-count", title: countLabel || String(count) }, raw(String(count))) : null))),
       h("div", { class: "side-account" }, accountButton("side"))),
     h("header", { class: "appbar" },
       back ? h("a", { class: "icon-btn", href: back, "aria-label": "Indietro" }, icon("back")) : h("a", { class: "appbar-brand", href: "#/", "aria-label": S.data?.appearance?.name || "Cora" }, brandMark()),
       h("h1", {}, title),
       accountButton("bar")),
     h("main", { class: "content" }, h("div", { class: "wrap" }, S.data?.preview ? h("div", { class: "banners" }, previewBanner(S.data.preview)) : null, S.data?.encryptionRequired && (["brain", "thread", "salotto", "contesto"].includes(section) || section === "agent" && ["chat", "memoria", "ragionamento"].includes(route()[2])) ? encryptionWarning("Lo storico precedente all’attivazione può contenere dati in chiaro e resta accessibile.") : null, content)),
-    h("nav", { class: "tabbar" }, nav.map(([key, label, name, active, count]) => h("a", { href: `#/${key}`, class: active ? "active" : "" }, icon(name), h("span", {}, label), count ? h("i", { class: "nav-count", "aria-label": tr("{count} da rivedere", { count }) }, raw(String(count))) : null)))));
+    h("nav", { class: "tabbar" }, nav.map(([key, label, name, active, count, countLabel]) => h("a", { href: `#/${key}`, class: active ? "active" : "" }, icon(name), h("span", {}, label), count ? h("i", { class: "nav-count", "aria-label": countLabel || String(count) }, raw(String(count))) : null)))));
   updateLamp();
   if (scroll?.top || scroll?.left) restoreScroll(scroll);
 }
@@ -6268,8 +6300,14 @@ function agentChatWidget(agent) {
 }
 
 async function renderAgent() {
-  const [, legacyAgent, legacyTab, legacyChat] = route();
-  if (legacyTab === "chat" && legacyChat === "cifrata") history.replaceState(null, "", `#/agent/${legacyAgent}/chat`);
+  const [, legacyAgent, legacyTab, legacySub, legacyVisitor] = route();
+  if (legacyTab === "chat" && legacySub === "cifrata") history.replaceState(null, "", `#/agent/${legacyAgent}/chat`);
+  if (legacyTab === "embed" && legacySub === "conversazioni") {
+    const cleanVisitor = /^[0-9a-f]{32}$/.test(legacyVisitor || "") ? legacyVisitor : "";
+    history.replaceState(null, "", cleanVisitor ? `#/conversazioni/${legacyAgent}/${cleanVisitor}` : `#/conversazioni/agente/${legacyAgent}`);
+    await renderExternalConversations();
+    return;
+  }
   S.live = null;
   // A chat may glue the sentence's full stop or bracket to a link Cora sent: it is not part of the address.
   const [, id, asked = "impostazioni", askedSub] = route().map((part) => part.replace(/[.,;:!)\]]+$/, ""));
@@ -6368,6 +6406,863 @@ async function downloadCsv(path, fileName) {
   } catch (error) { toast(error.message, true); }
 }
 
+/* ---------- external conversations CRM (NOT-215 / NOT-236) ---------- */
+function plainSnippet(text) {
+  return String(text || "")
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, "$1")
+    .replace(/[*_`~]+/g, "")
+    .replace(/^#+\s+/gm, "")
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function compactPricedCost(items) {
+  const full = costLabel(items);
+  if (!full || full === tr("Costo non disponibile")) return { compact: "", full };
+  const compact = full.replace(/^(?:Costo stimato|Costo|Estimated cost|Cost):\s*/i, "");
+  return { compact, full };
+}
+
+async function renderExternalConversations() {
+  S.live = null;
+  const parts = route();
+  const hashQuery = new URLSearchParams(location.hash.split("?")[1] || "");
+  const queryAgent = /^[w-]+$/.test(hashQuery.get("agent") || "") ? hashQuery.get("agent") : "";
+  const isAgentFilterPath = parts[1] === "agente" && /^[\w-]+$/.test(parts[2] || "");
+  const hasVisitorPath = !isAgentFilterPath && /^[\w-]+$/.test(parts[1] || "") && /^[0-9a-f]{32}$/.test(parts[2] || "");
+  const initialAgentId = isAgentFilterPath ? parts[2] : hasVisitorPath ? queryAgent : (/^[\w-]+$/.test(parts[1] || "") ? parts[1] : queryAgent);
+  const initialSelected = hasVisitorPath ? { agentId: parts[1], visitor: parts[2] } : null;
+  const isMobile = () => window.matchMedia("(max-width: 899px)").matches;
+  const isWide = () => window.matchMedia("(min-width: 1320px)").matches;
+
+  const desk = h("section", { class: "ext-desk", "aria-label": tr("Conversazioni esterne") });
+  const barSlot = h("header", { class: "ext-bar" });
+  const bodyEl = h("div", { class: "ext-body" });
+  const inboxEl = h("aside", { class: "ext-inbox", "aria-label": tr("Elenco conversazioni esterne") });
+  const inboxHead = h("div", { class: "ext-inbox-head" });
+  const listSlot = h("div", { class: "ext-list" });
+  const stageSlot = h("div", { class: "ext-stage" });
+  const inspectorWrap = h("div", { class: "ext-inspector-wrap" });
+  const inspectorScrim = h("button", { type: "button", class: "ext-inspector-scrim", "aria-label": tr("Chiudi scheda") });
+  const inspectorSlot = h("aside", { class: "ext-inspector", "aria-label": tr("Scheda contatto") });
+  inboxEl.append(inboxHead, listSlot);
+  inspectorWrap.append(inspectorScrim, inspectorSlot);
+  bodyEl.append(inboxEl, stageSlot, inspectorWrap);
+  desk.append(barSlot, bodyEl);
+
+  shell([desk], { title: "Conversazioni", mode: "conversations" });
+  const isCurrent = () => desk.isConnected && route()[0] === "conversazioni";
+  const copy = (text) => navigator.clipboard?.writeText(text).then(() => toast("Copiato"), () => toast("Non riesco a copiare: selezionalo a mano", true));
+  const messagesCount = (count) => count === 1 ? tr("1 messaggio") : tr("{count} messaggi", { count });
+
+  const state = {
+    agentId: initialAgentId,
+    q: "",
+    status: "all",
+    hasContact: false,
+    data: null,
+    items: [],
+    selected: initialSelected,
+    detail: null,
+    loadingList: true,
+    loadingDetail: false,
+    expandReasoning: false,
+    inspectorOpen: isWide(),
+    mobileTab: "thread", // "thread" | "contact"
+  };
+
+  let searchTimer = 0, liveTimer = 0, detailSeq = 0, listSeq = 0;
+
+  const sameSelection = (a, b) => Boolean(a && b && a.agentId === b.agentId && a.visitor === b.visitor);
+  const agentInfo = (agentId) => (state.data?.agents || []).find((a) => a.id === agentId)
+    || (S.data?.agents || []).find((a) => a.id === agentId)
+    || { id: agentId, name: agentId };
+
+  const syncLayoutClasses = () => {
+    const hasSel = Boolean(state.selected);
+    desk.classList.toggle("has-selection", hasSel);
+    desk.classList.toggle("inspector-open", hasSel && state.inspectorOpen);
+    desk.classList.toggle("mobile-contact", hasSel && state.mobileTab === "contact");
+  };
+
+  inspectorScrim.addEventListener("click", () => {
+    state.inspectorOpen = false;
+    syncLayoutClasses();
+    renderThreadHeaderButtons();
+  });
+
+  const onKeyDown = (event) => {
+    if (!isCurrent()) { document.removeEventListener("keydown", onKeyDown); return; }
+    if (event.key === "Escape" && state.inspectorOpen && !isWide() && !isMobile()) {
+      state.inspectorOpen = false;
+      syncLayoutClasses();
+      renderThreadHeaderButtons();
+    }
+  };
+  document.addEventListener("keydown", onKeyDown);
+
+  const buildQuery = ({ includeAgent = true } = {}) => {
+    const params = new URLSearchParams();
+    if (includeAgent && state.agentId) params.set("agentId", state.agentId);
+    if (state.q.trim()) params.set("q", state.q.trim());
+    if (state.status && state.status !== "all") params.set("status", state.status);
+    if (state.hasContact) params.set("hasContact", "1");
+    const qs = params.toString();
+    return qs ? `?${qs}` : "";
+  };
+
+  const syncUrl = () => {
+    const target = state.selected
+      ? `#/conversazioni/${state.selected.agentId}/${state.selected.visitor}${state.agentId ? `?agent=${encodeURIComponent(state.agentId)}` : ""}`
+      : state.agentId
+        ? `#/conversazioni/agente/${state.agentId}`
+        : "#/conversazioni";
+    if (location.hash !== target) history.replaceState(null, "", target);
+  };
+
+  const syncSidebarBadge = () => {
+    if (!state.data) return;
+    const newCount = state.agentId
+      ? (state.data.agents || []).reduce((sum, ag) => sum + (ag.newVisitors || 0), 0)
+      : (state.data.byStatus?.new || 0);
+    const totalCount = state.agentId
+      ? (state.data.agents || []).reduce((sum, ag) => sum + (ag.totalVisitors || 0), 0)
+      : (state.data.totalVisitors || 0);
+    if (S.data) S.data.externalConversations = { ...(S.data.externalConversations || {}), total: totalCount, new: newCount };
+    syncNavCount("conversazioni", newCount, tr("{count} nuove", { count: newCount }));
+  };
+
+  // Persistent inbox search + stage filter bar (never loses focus on debounced refresh)
+  const searchInput = h("input", {
+    type: "search",
+    class: "ext-search",
+    value: "",
+    placeholder: tr("Cerca nome, email, telefono, tag, note o testo…"),
+    "aria-label": tr("Cerca conversazioni esterne"),
+  });
+  searchInput.addEventListener("input", () => {
+    state.q = searchInput.value;
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => void loadList({ quiet: true, keepSelection: true }), 220);
+  });
+  const stageBar = h("div", { class: "ext-filters", role: "group", "aria-label": tr("Filtra per stato") });
+  const inboxNote = h("div", { class: "ext-inbox-note" });
+  inboxHead.append(h("div", { class: "ext-search-wrap" }, icon("search"), searchInput), stageBar, inboxNote);
+
+  const renderFilters = () => {
+    const byStatus = state.data?.byStatus || {};
+    const total = state.data?.totalVisitors ?? state.items.length;
+    const chip = (id, label, count, dot) => h("button", {
+      type: "button",
+      class: `crm-chip${state.status === id ? " on" : ""}`,
+      "aria-pressed": String(state.status === id),
+      onclick: () => {
+        if (state.status === id) return;
+        state.status = id;
+        void loadList({ quiet: true, keepSelection: true });
+      },
+    },
+      dot ? h("i", { class: `crm-dot stage-${id}` }) : null,
+      h("span", {}, tr(label)),
+      count ? h("span", { class: "crm-chip-n" }, raw(String(count))) : null);
+
+    stageBar.replaceChildren(
+      chip("all", "Tutti", total, false),
+      ...EMBED_CRM_STAGES.map(([id, label]) => chip(id, label, byStatus[id] || 0, true)),
+      h("button", {
+        type: "button",
+        class: `crm-chip${state.hasContact ? " on" : ""}`,
+        "aria-pressed": String(state.hasContact),
+        onclick: () => { state.hasContact = !state.hasContact; void loadList({ quiet: true, keepSelection: true }); },
+      }, icon("user"), h("span", {}, "Solo con contatti")),
+    );
+
+    const v24 = state.data?.visitorsToday || 0;
+    const m24 = state.data?.messagesToday || 0;
+    inboxNote.replaceChildren(
+      h("span", {}, raw(tr("Ultime 24 ore: {visitors}, {messages}.", {
+        visitors: v24 === 1 ? tr("1 visitatore") : tr("{count} visitatori", { count: v24 }),
+        messages: messagesCount(m24),
+      }))),
+    );
+  };
+
+  const renderBar = () => {
+    const data = state.data || {};
+    const agents = data.agents || [];
+    const totalTokens = (data.tokensIn || 0) + (data.tokensOut || 0);
+    const { compact: pricedCost, full: fullCost } = compactPricedCost(data.meter ? [{ meter: data.meter, model: "" }] : []);
+
+    let agentControl = null;
+    if (agents.length > 0) {
+      if (agents.length <= 4) {
+        agentControl = h("div", { class: "ext-agent-pills", role: "group", "aria-label": tr("Filtra per agente") },
+          h("button", {
+            type: "button",
+            class: `ext-agent-pill${!state.agentId ? " on" : ""}`,
+            "aria-pressed": String(!state.agentId),
+            onclick: () => {
+              if (!state.agentId) return;
+              state.agentId = "";
+              syncUrl();
+              void loadList({ quiet: false, keepSelection: true });
+            },
+          }, h("span", {}, "Tutti")),
+          ...agents.map((ag) => h("button", {
+            type: "button",
+            class: `ext-agent-pill${state.agentId === ag.id ? " on" : ""}`,
+            "aria-pressed": String(state.agentId === ag.id),
+            onclick: () => {
+              if (state.agentId === ag.id) return;
+              state.agentId = ag.id;
+              if (state.selected && state.selected.agentId !== ag.id) { state.selected = null; state.detail = null; }
+              syncUrl();
+              void loadList({ quiet: false, keepSelection: false });
+            },
+          },
+            avatar(ag, "xs"),
+            h("span", { class: "ext-agent-pill-name" }, raw(ag.name)),
+            ag.totalVisitors ? h("span", { class: "ext-agent-pill-n" }, raw(String(ag.totalVisitors))) : null)));
+      } else {
+        const sel = h("select", { class: "ext-agent-select", "aria-label": tr("Filtra per agente") },
+          h("option", { value: "" }, tr("Tutti gli agenti ({count})", { count: agents.length })),
+          ...agents.map((ag) => h("option", { value: ag.id, selected: state.agentId === ag.id || undefined }, raw(`${ag.name} (${ag.totalVisitors})`))));
+        sel.addEventListener("change", () => {
+          state.agentId = sel.value;
+          if (state.selected && state.agentId && state.selected.agentId !== state.agentId) { state.selected = null; state.detail = null; }
+          syncUrl();
+          void loadList({ quiet: false, keepSelection: false });
+        });
+        agentControl = sel;
+      }
+    }
+
+    const kpis = h("div", { class: "ext-kpis", "aria-label": tr("Riepilogo conversazioni esterne") },
+      h("span", { class: "ext-kpi" }, h("b", {}, raw(String(data.totalVisitors ?? state.items.length))), h("small", {}, "Conversazioni")),
+      h("span", { class: "ext-kpi" }, h("b", {}, raw(String(data.totalContacts ?? 0))), h("small", {}, "Con contatti")),
+      h("span", { class: "ext-kpi" }, h("b", {}, raw(String(data.totalMessages ?? 0))), h("small", {}, "Messaggi")),
+      totalTokens ? h("span", { class: "ext-kpi", title: fullCost || undefined },
+        h("b", {}, raw(shortTokens(totalTokens))),
+        pricedCost ? h("span", { class: "usage-cost" }, raw(pricedCost)) : null,
+        h("small", {}, "Token")) : null,
+      data.totalErrors ? h("span", { class: "ext-kpi err" }, h("b", {}, raw(String(data.totalErrors))), h("small", {}, "Errori")) : null,
+    );
+
+    const selectedAgent = state.agentId ? agents.find((a) => a.id === state.agentId) : null;
+    const csvSlug = selectedAgent ? (String(selectedAgent.name || selectedAgent.id).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || selectedAgent.id) : "";
+    const csvFile = csvSlug ? `crm-${csvSlug}.csv` : "conversazioni-esterne.csv";
+
+    barSlot.replaceChildren(
+      h("div", { class: "ext-bar-left" },
+        h("div", { class: "ext-brand-title" },
+          h("h1", {}, "Conversazioni"),
+          h("span", { class: "ext-scope-tag" }, "Esterne")),
+        agentControl),
+      h("div", { class: "ext-bar-right" },
+        kpis,
+        h("div", { class: "ext-bar-actions" },
+          btn("", { icon: "refresh", cls: "sm ghost only-icon", title: "Aggiorna", onclick: () => void loadList({ quiet: false, keepSelection: true, refreshDetail: true }) }),
+          btn("Esporta CSV", { icon: "download", cls: "sm ghost", disabled: !state.items.length, onclick: () => void downloadCsv(`/api/embed/conversations/export.csv${buildQuery()}`, csvFile) }))),
+    );
+  };
+
+  const renderList = () => {
+    if (state.loadingList && !state.data) {
+      listSlot.replaceChildren(h("div", { class: "ext-list-pad" }, skeleton("rows", 6)));
+      return;
+    }
+    const items = state.items || [];
+    const hasFilter = Boolean(state.q.trim() || state.status !== "all" || state.hasContact || state.agentId);
+    if (!items.length) {
+      if (hasFilter) {
+        listSlot.replaceChildren(h("div", { class: "ext-empty" },
+          empty("search", "Nessuna conversazione corrisponde ai filtri.",
+            btn("Azzera filtri", {
+              cls: "sm ghost",
+              onclick: () => {
+                state.q = ""; state.status = "all"; state.hasContact = false; state.agentId = "";
+                searchInput.value = "";
+                syncUrl();
+                void loadList({ quiet: false, keepSelection: false });
+              },
+            }))));
+      } else {
+        listSlot.replaceChildren(h("div", { class: "ext-empty" },
+          empty("chat", "Nessuna conversazione esterna.",
+            h("p", { class: "ext-empty-hint" }, "Qui arrivano le chat pubbliche degli agenti con Embed attivo. Le conversazioni interne restano in Thread."),
+            btn("Vai agli agenti", { icon: "users", cls: "sm ghost", href: "#/agenti" }))));
+      }
+      return;
+    }
+
+    const showAgentChip = !state.agentId;
+    listSlot.replaceChildren(...items.map((item) => {
+      const active = sameSelection(state.selected, { agentId: item.agentId, visitor: item.visitor });
+      const title = embedVisitorTitle(item);
+      const anon = !(item.name || item.email || item.phone);
+      const contactBits = [item.name ? item.email : "", item.name || item.email ? item.phone : "", embedHostLabel(item.sourceUrl)].filter(Boolean);
+      const snippet = plainSnippet(item.lastMessage || item.opener) || (item.count ? "" : tr("Solo modulo contatti inviato"));
+      const stageLabel = EMBED_CRM_STAGE_LABEL[item.status] || item.status;
+      const tokens = (item.tokensIn || 0) + (item.tokensOut || 0);
+      const ag = agentInfo(item.agentId);
+
+      return h("button", {
+        type: "button",
+        class: `ext-item${active ? " active" : ""}`,
+        "aria-current": active ? "true" : undefined,
+        onclick: () => void openConversation(item.agentId, item.visitor, { updateHash: true, fromClick: true }),
+      },
+        h("div", { class: "ext-item-top" },
+          h("i", { class: `crm-dot stage-${item.status}`, title: tr(stageLabel) }),
+          h("b", { class: anon ? "crm-anon" : "" }, raw(title)),
+          item.running ? tag("Sta scrivendo", "warn") : null,
+          item.errorCount ? tag(item.errorCount === 1 ? "1 errore" : tr("{count} errori", { count: item.errorCount }), "err") : null,
+          h("time", {}, raw(item.last ? fmtTime(item.last, true) : ""))),
+        h("div", { class: "ext-item-meta" },
+          showAgentChip ? h("span", { class: "ext-item-agent" }, avatar(ag, "xs"), h("span", {}, raw(item.agentName || ag.name))) : null,
+          ...contactBits.map((bit) => h("span", { class: "ext-item-bit" }, raw(bit))),
+          item.consentAt ? h("span", { class: "crm-consent-mark", title: tr("Consenso privacy") }, icon("shield"), "consenso") : null),
+        snippet ? h("div", { class: "ext-item-snippet" }, raw(snippet)) : null,
+        h("div", { class: "ext-item-foot" },
+          h("span", { class: `crm-stage stage-${item.status}` }, tr(stageLabel)),
+          ...(item.tags || []).slice(0, 3).map((t) => h("span", { class: "crm-tag static" }, raw(t))),
+          h("span", { class: "ext-item-counts" }, raw([messagesCount(item.count), tokens ? `${shortTokens(tokens)} tok` : ""].filter(Boolean).join(" · ")))));
+    }));
+  };
+
+  const renderThreadHeaderButtons = () => {
+    const toggleBtn = stageSlot.querySelector(".ext-inspector-toggle");
+    if (toggleBtn) {
+      toggleBtn.classList.toggle("on", state.inspectorOpen);
+      toggleBtn.setAttribute("aria-pressed", String(state.inspectorOpen));
+    }
+  };
+
+  const patchDossier = async (agentId, visitor, patch, saveTarget) => {
+    try {
+      const updated = await api(`/api/agents/${agentId}/embed/conversations/${visitor}`, { method: "PATCH", body: patch });
+      if (!isCurrent()) return false;
+      if (sameSelection(state.selected, { agentId, visitor })) state.detail = updated;
+      if (saveTarget) flashSaved(saveTarget);
+      void loadList({ quiet: true, keepSelection: true });
+      return true;
+    } catch (error) {
+      toast(tr(error.message), true);
+      return false;
+    }
+  };
+
+  let threadTitleEl = null;
+
+  const renderThread = () => {
+    if (!state.selected) {
+      stageSlot.replaceChildren(h("div", { class: "ext-stage-empty" },
+        empty("chat", state.items.length ? "Seleziona una conversazione esterna." : "Nessuna conversazione aperta.")));
+      return;
+    }
+    if (state.loadingDetail && !state.detail) {
+      stageSlot.replaceChildren(h("div", { class: "ext-stage-loading" }, skeleton("chat", 5)));
+      return;
+    }
+    const detail = state.detail;
+    if (!detail) {
+      stageSlot.replaceChildren(h("div", { class: "ext-stage-empty" },
+        empty("alert", "Conversazione non trovata.", btn("Riprova", { icon: "refresh", cls: "sm ghost", onclick: () => void openConversation(state.selected.agentId, state.selected.visitor, { updateHash: false }) }))));
+      return;
+    }
+    const { agentId } = state.selected;
+    const ag = agentInfo(agentId);
+    const profile = detail.profile || {};
+    const stats = detail.stats || {};
+    const title = embedVisitorTitle(profile, detail.visitor);
+    const stageLabel = EMBED_CRM_STAGE_LABEL[profile.status || "new"] || profile.status || "new";
+    const host = embedHostLabel(profile.sourceUrl);
+    const hasSteps = (detail.traces || []).some((t) => t.steps?.length);
+
+    threadTitleEl = h("h2", {}, raw(title));
+    const backBtn = btn("", {
+      icon: "back",
+      cls: "sm ghost only-icon ext-mobile-back",
+      title: "Tutte le conversazioni",
+      onclick: () => {
+        state.selected = null;
+        state.detail = null;
+        state.mobileTab = "thread";
+        syncLayoutClasses();
+        syncUrl();
+        renderList();
+        renderThread();
+        renderInspector();
+      },
+    });
+
+    const mobileTabs = h("div", { class: "segmented ext-mobile-switch", role: "tablist" },
+      h("button", {
+        type: "button", role: "tab", class: state.mobileTab === "thread" ? "on" : "", "aria-selected": String(state.mobileTab === "thread"),
+        onclick: () => { state.mobileTab = "thread"; syncLayoutClasses(); renderThread(); },
+      }, "Conversazione"),
+      h("button", {
+        type: "button", role: "tab", class: state.mobileTab === "contact" ? "on" : "", "aria-selected": String(state.mobileTab === "contact"),
+        onclick: () => { state.mobileTab = "contact"; syncLayoutClasses(); renderThread(); },
+      }, "Scheda"));
+
+    const inspectorBtn = h("button", {
+      type: "button",
+      class: `btn sm ghost ext-inspector-toggle${state.inspectorOpen ? " on" : ""}`,
+      "aria-pressed": String(state.inspectorOpen),
+      onclick: () => {
+        state.inspectorOpen = !state.inspectorOpen;
+        syncLayoutClasses();
+        renderThreadHeaderButtons();
+      },
+    }, icon("user"), h("span", {}, "Scheda"));
+
+    const head = h("header", { class: "ext-thread-head" },
+      h("div", { class: "ext-thread-who" },
+        backBtn,
+        h("div", { class: "ext-thread-ident" },
+          h("div", { class: "ext-thread-title-row" },
+            h("i", { class: `crm-dot stage-${profile.status || "new"}`, title: tr(stageLabel) }),
+            threadTitleEl,
+            h("span", { class: `crm-stage stage-${profile.status || "new"}` }, tr(stageLabel))),
+          h("div", { class: "ext-thread-sub" },
+            h("a", { class: "ext-agent-link", href: `#/agent/${agentId}/embed` }, avatar(ag, "xs"), raw(ag.name)),
+            host ? h("span", { class: "ext-sub-sep" }, raw("·")) : null,
+            host ? (profile.sourceUrl ? h("a", { class: "crm-link", href: profile.sourceUrl, target: "_blank", rel: "noopener noreferrer" }, raw(host)) : h("span", {}, raw(host))) : null,
+            h("span", { class: "ext-sub-sep" }, raw("·")),
+            h("span", {}, raw(detail.running ? tr("{name} sta rispondendo adesso…", { name: ag.name }) : messagesCount(stats.count || 0)))))),
+      h("div", { class: "ext-thread-actions" },
+        hasSteps ? btn("Ragionamento", {
+          icon: "bulb",
+          cls: `sm ghost${state.expandReasoning ? " on" : ""}`,
+          title: state.expandReasoning ? "Comprimi ragionamento" : "Espandi ragionamento",
+          onclick: () => { state.expandReasoning = !state.expandReasoning; renderThread(); },
+        }) : null,
+        inspectorBtn),
+      mobileTabs);
+
+    const tracesById = new Map((detail.traces || []).map((t) => [t.id, t]));
+    const linkedTraceIds = new Set();
+    const traceFooter = (trace, isError = false) => {
+      if (!trace) return h("div", { class: "crm-turn-foot muted" }, "Turno precedente al tracciamento");
+      linkedTraceIds.add(trace.id);
+      const started = Date.parse(trace.startedAt) || 0;
+      const tokens = (trace.tokensIn || 0) + (trace.tokensOut || 0);
+      const { compact: turnCost, full: fullTurnCost } = compactPricedCost([trace]);
+      const steps = trace.steps || [];
+      const metaParts = [
+        duration(trace),
+        tokens ? tr("{in} in · {out} out", { in: shortTokens(trace.tokensIn || 0), out: shortTokens(trace.tokensOut || 0) }) : "",
+      ].filter(Boolean).join(" · ");
+      const summaryRow = h("div", { class: "crm-turn-meta" },
+        trace.model ? tag(modelLabel(trace.model, { short: true })) : null,
+        metaParts ? h("span", { class: "mono" }, raw(metaParts)) : null,
+        turnCost ? h("span", { class: "usage-cost", title: fullTurnCost || undefined }, raw(turnCost)) : null,
+        h("a", { class: "crm-trace-link", href: `#/agent/${agentId}/ragionamento/${trace.id}` },
+          icon("bulb"), isError ? "Apri errore in Ragionamento" : "Apri in Ragionamento"));
+      const reasoning = steps.length
+        ? h("details", { class: "crm-reasoning", open: state.expandReasoning || undefined },
+            h("summary", {}, icon("bulb"), raw(steps.length === 1 ? tr("Ragionamento · 1 passo") : tr("Ragionamento · {count} passi", { count: steps.length }))),
+            h("div", { class: "steps-log" }, steps.map((step) => stepEl(step, started))))
+        : null;
+      return h("div", { class: "crm-turn-foot" }, summaryRow, reasoning);
+    };
+
+    const threadNodes = [];
+    const visitorAuthor = profile.name || tr("Visitatore");
+    for (const message of detail.messages || []) {
+      const trace = message.traceId ? tracesById.get(message.traceId) : null;
+      if (message.role === "visitor") {
+        threadNodes.push(h("article", { class: "crm-msg visitor" },
+          h("header", { class: "crm-msg-head" }, h("b", {}, raw(visitorAuthor)), h("time", {}, raw(fmtTime(message.at, true)))),
+          h("div", { class: "crm-msg-body" }, raw(message.content))));
+      } else if (message.role === "agent") {
+        threadNodes.push(h("article", { class: "crm-msg agent" },
+          h("header", { class: "crm-msg-head" }, avatar(ag, "xs"), h("b", {}, raw(ag.name)), h("time", {}, raw(fmtTime(message.at, true)))),
+          h("div", { class: "crm-msg-body md" }, markdown(message.content)),
+          traceFooter(trace, false)));
+      } else {
+        const errText = trace?.error || message.content || tr("L'agente non è riuscito a rispondere.");
+        threadNodes.push(h("article", { class: "crm-msg error" },
+          h("header", { class: "crm-msg-head" }, h("b", {}, "Errore risposta"), h("time", {}, raw(fmtTime(message.at, true)))),
+          h("div", { class: "crm-msg-body err-text" }, raw(errText)),
+          traceFooter(trace, true)));
+      }
+    }
+    const extraTraces = (detail.traces || []).filter((t) => !linkedTraceIds.has(t.id));
+    for (const trace of extraTraces) {
+      const [statusLabel, statusCls] = TRACE_STATUS[trace.status] || [trace.status, ""];
+      threadNodes.push(h("article", { class: `crm-msg trace-only ${trace.status}` },
+        h("header", { class: "crm-msg-head" },
+          avatar(ag, "xs"),
+          h("b", {}, raw(ag.name)),
+          tag(statusLabel, statusCls),
+          h("time", {}, raw(fmtTime(trace.startedAt, true)))),
+        trace.error ? h("div", { class: "crm-msg-body err-text" }, raw(trace.error)) : null,
+        traceFooter(trace, trace.status === "error")));
+    }
+
+    const body = h("div", { class: "ext-thread-body" },
+      h("div", { class: "ext-thread-stream" },
+        threadNodes.length
+          ? threadNodes
+          : empty("chat", "Ha lasciato i contatti nel modulo ma non ha ancora inviato messaggi."),
+        detail.running ? h("p", { class: "ext-typing" }, icon("spark"), raw(tr("{name} sta rispondendo adesso…", { name: ag.name }))) : null));
+
+    stageSlot.replaceChildren(head, body);
+  };
+
+  const renderInspector = () => {
+    if (!state.selected || !state.detail) {
+      inspectorSlot.replaceChildren();
+      return;
+    }
+    const { agentId } = state.selected;
+    const detail = state.detail;
+    const ag = agentInfo(agentId);
+    const profile = detail.profile || {};
+    const stats = detail.stats || {};
+    const savedHost = h("span", { class: "ext-inspector-saved" }, h("span", { class: "set-saved", "aria-live": "polite" }));
+
+    const mobileBackRow = h("div", { class: "ext-mobile-inspector-bar" },
+      btn("Conversazione", { icon: "back", cls: "sm ghost", onclick: () => { state.mobileTab = "thread"; syncLayoutClasses(); renderThread(); } }),
+      h("span", { class: "ext-inspector-kicker" }, "Scheda contatto"));
+
+    const header = h("header", { class: "ext-inspector-head" },
+      h("div", { class: "ext-inspector-title" },
+        h("h3", {}, "Scheda contatto"),
+        h("small", {}, raw(profile.updatedAt ? tr("Aggiornato {when}", { when: fmtTime(profile.updatedAt, true) }) : tr("Scheda contatto esterna")))),
+      savedHost,
+      btn("", {
+        icon: "close",
+        cls: "sm ghost only-icon ext-inspector-close",
+        title: "Chiudi scheda",
+        onclick: () => { state.inspectorOpen = false; syncLayoutClasses(); renderThreadHeaderButtons(); },
+      }));
+
+    let currentStage = profile.status || "new";
+    const stageButtons = [];
+    const stageBar = h("div", { class: "ext-stage-grid", role: "radiogroup", "aria-label": tr("Stato contatto") },
+      EMBED_CRM_STAGES.map(([id, label]) => {
+        const b = h("button", {
+          type: "button",
+          role: "radio",
+          class: `ext-stage-btn${currentStage === id ? " on" : ""}`,
+          "aria-checked": String(currentStage === id),
+          onclick: async () => {
+            if (currentStage === id) return;
+            if (await patchDossier(agentId, detail.visitor, { status: id }, savedHost)) {
+              currentStage = id;
+              for (const [sid, el] of stageButtons) { el.classList.toggle("on", sid === id); el.setAttribute("aria-checked", String(sid === id)); }
+              renderThread();
+            }
+          },
+        }, h("i", { class: `crm-dot stage-${id}` }), h("span", {}, tr(label)));
+        stageButtons.push([id, b]);
+        return b;
+      }));
+
+    const fieldRow = (key, label, type, placeholder, makeQuick = null) => {
+      const box = h("label", { class: "crm-field" },
+        h("span", { class: "crm-field-label" }, label, h("span", { class: "set-saved", "aria-live": "polite" })));
+      const input = h("input", { type, value: profile[key] || "", placeholder });
+      const quickSlot = h("span", { class: "crm-quick" });
+      const drawQuick = (val) => { quickSlot.replaceChildren(...(makeQuick ? makeQuick(val).filter(Boolean) : [])); };
+      drawQuick(input.value);
+      let lastSaved = input.value;
+      const save = async () => {
+        const value = input.value.trim();
+        if (value === lastSaved) return;
+        if (await patchDossier(agentId, detail.visitor, { [key]: value }, box)) {
+          const latest = state.detail?.profile || {};
+          lastSaved = latest[key] || "";
+          input.value = lastSaved;
+          drawQuick(lastSaved);
+          if (threadTitleEl) threadTitleEl.textContent = embedVisitorTitle(latest, detail.visitor);
+        } else {
+          input.value = lastSaved;
+        }
+      };
+      input.addEventListener("change", () => void save());
+      box.append(h("div", { class: "crm-field-control" }, input, quickSlot));
+      return box;
+    };
+
+    const makeEmailQuick = (val) => val ? [
+      btn("", { icon: "mail", cls: "sm ghost only-icon", title: "Scrivi email", href: `mailto:${val}` }),
+      btn("", { icon: "copy", cls: "sm ghost only-icon", title: "Copia email", onclick: () => copy(val) }),
+    ] : [];
+    const makePhoneQuick = (val) => val ? [
+      btn("", { icon: "phone", cls: "sm ghost only-icon", title: "Chiama", href: `tel:${val.replace(/[^\d+]/g, "")}` }),
+      btn("", { icon: "copy", cls: "sm ghost only-icon", title: "Copia telefono", onclick: () => copy(val) }),
+    ] : [];
+
+    const tagBox = h("div", { class: "crm-tags-block" },
+      h("span", { class: "crm-field-label" }, "Tag", h("span", { class: "set-saved", "aria-live": "polite" })));
+    const tagInput = h("input", { type: "text", class: "crm-tag-input", placeholder: tr("Aggiungi tag…"), "aria-label": tr("Aggiungi tag") });
+    const tagAddWrap = h("span", { class: "crm-tag-add" }, tagInput, btn("", { icon: "plus", cls: "sm ghost only-icon", title: "Aggiungi tag", onclick: () => void addTag() }));
+    const tagsRow = h("div", { class: "crm-tags-row" });
+    let currentTags = [...(profile.tags || [])];
+    const renderTags = () => {
+      const chips = currentTags.map((t) => h("span", { class: "crm-tag" },
+        raw(t),
+        h("button", {
+          type: "button",
+          class: "crm-tag-x",
+          "aria-label": tr("Rimuovi tag {tag}", { tag: t }),
+          onclick: async () => {
+            const next = currentTags.filter((item) => item !== t);
+            if (await patchDossier(agentId, detail.visitor, { tags: next }, tagBox)) {
+              currentTags = [...(state.detail?.profile?.tags || next)];
+              renderTags();
+            }
+          },
+        }, icon("close"))));
+      tagsRow.replaceChildren(...chips, tagAddWrap);
+    };
+    const addTag = async () => {
+      const nextTag = tagInput.value.trim();
+      if (!nextTag) return;
+      const next = [...currentTags, nextTag];
+      if (await patchDossier(agentId, detail.visitor, { tags: next }, tagBox)) {
+        currentTags = [...(state.detail?.profile?.tags || next)];
+        tagInput.value = "";
+        renderTags();
+        tagInput.focus();
+      }
+    };
+    tagInput.addEventListener("keydown", (event) => { if (event.key === "Enter") { event.preventDefault(); void addTag(); } });
+    renderTags();
+    tagBox.append(tagsRow);
+
+    const notesBox = h("label", { class: "crm-field crm-notes-field" },
+      h("span", { class: "crm-field-label" }, "Note", h("span", { class: "set-saved", "aria-live": "polite" })));
+    const notesInput = h("textarea", { rows: 3, value: profile.notes || "", placeholder: tr("Appunti sul contatto, esito, prossimi passi…") });
+    let lastNotes = notesInput.value, notesTimer = 0;
+    const saveNotes = async () => {
+      clearTimeout(notesTimer);
+      const value = notesInput.value.trim();
+      if (value === lastNotes) return;
+      if (await patchDossier(agentId, detail.visitor, { notes: value }, notesBox)) lastNotes = value;
+    };
+    notesInput.addEventListener("input", () => { clearTimeout(notesTimer); notesTimer = setTimeout(() => void saveNotes(), 800); });
+    notesInput.addEventListener("change", () => void saveNotes());
+    notesBox.append(notesInput);
+
+    const totalTokens = (stats.tokensIn || 0) + (stats.tokensOut || 0);
+    const totalCost = costLabel(stats.meter ? [{ meter: stats.meter, model: "" }] : []);
+    const facts = h("dl", { class: "ext-facts" },
+      h("div", { class: "crm-fact" },
+        h("dt", {}, "Agente"),
+        h("dd", {}, h("a", { class: "ext-agent-link", href: `#/agent/${agentId}/embed` }, avatar(ag, "xs"), raw(ag.name)))),
+      h("div", { class: "crm-fact" },
+        h("dt", {}, "ID visitatore"),
+        h("dd", { class: "mono" }, raw(detail.visitor.slice(0, 12)), " ", btn("", { icon: "copy", cls: "sm ghost only-icon", title: "Copia ID visitatore", onclick: () => copy(detail.visitor) }))),
+      h("div", { class: "crm-fact" },
+        h("dt", {}, "Origine"),
+        h("dd", {},
+          profile.sourceUrl ? h("a", { href: profile.sourceUrl, target: "_blank", rel: "noopener noreferrer", class: "crm-link" }, raw(profile.sourceUrl)) : "Non rilevata",
+          profile.sourceMode ? [" ", tag(EMBED_SOURCE_MODE[profile.sourceMode] || profile.sourceMode)] : null)),
+      h("div", { class: "crm-fact" },
+        h("dt", {}, "Lingua e dispositivo"),
+        h("dd", {}, raw([profile.language, profile.userAgent].filter(Boolean).join(" · ") || "—"))),
+      h("div", { class: "crm-fact" },
+        h("dt", {}, "Consenso privacy"),
+        h("dd", {}, profile.consentAt
+          ? [raw(fmtTime(profile.consentAt, true)), profile.consentUrl ? [" · ", h("a", { href: profile.consentUrl, target: "_blank", rel: "noopener noreferrer", class: "crm-link" }, "Informativa")] : null]
+          : "Nessun consenso registrato")),
+      h("div", { class: "crm-fact" },
+        h("dt", {}, "Attività"),
+        h("dd", {}, raw([
+          stats.first ? tr("prima {when}", { when: fmtTime(stats.first, true) }) : "",
+          stats.last ? tr("ultima {when}", { when: fmtTime(stats.last, true) }) : "",
+          tr("{v} visitatore · {a} agente", { v: stats.visitorMessages || 0, a: stats.agentMessages || 0 }),
+          stats.errorCount ? (stats.errorCount === 1 ? tr("1 errore") : tr("{count} errori", { count: stats.errorCount })) : "",
+        ].filter(Boolean).join(" · ")))),
+      h("div", { class: "crm-fact" },
+        h("dt", {}, "Ragionamento e costi"),
+        h("dd", {},
+          raw(stats.traceCount
+            ? [
+                stats.traceCount === 1 ? tr("1 turno") : tr("{count} turni", { count: stats.traceCount }),
+                totalTokens ? tr("{in} in · {out} out", { in: shortTokens(stats.tokensIn || 0), out: shortTokens(stats.tokensOut || 0) }) : "",
+              ].filter(Boolean).join(" · ")
+            : tr("Nessun turno registrato")),
+          totalCost ? h("span", { class: "usage-cost" }, raw(totalCost)) : null)));
+
+    let deleteArmed = false, deleteTimer = 0;
+    const deleteBtn = btn("Elimina conversazione", { icon: "trash", cls: "sm danger ghost" });
+    deleteBtn.addEventListener("click", async () => {
+      if (!deleteArmed) {
+        deleteArmed = true;
+        deleteBtn.classList.remove("ghost");
+        deleteBtn.lastChild.textContent = tr("Conferma elimina");
+        clearTimeout(deleteTimer);
+        deleteTimer = setTimeout(() => {
+          deleteArmed = false;
+          deleteBtn.classList.add("ghost");
+          deleteBtn.lastChild.textContent = tr("Elimina conversazione");
+        }, 4000);
+        return;
+      }
+      clearTimeout(deleteTimer);
+      deleteBtn.disabled = true;
+      try {
+        await api(`/api/agents/${agentId}/embed/conversations/${detail.visitor}`, { method: "DELETE" });
+        toast("Conversazione eliminata");
+        state.selected = null;
+        state.detail = null;
+        state.mobileTab = "thread";
+        syncLayoutClasses();
+        await loadList({ quiet: true, keepSelection: false });
+      } catch (error) {
+        toast(tr(error.message), true);
+        deleteBtn.disabled = false;
+      }
+    });
+
+    inspectorSlot.replaceChildren(
+      mobileBackRow,
+      header,
+      h("div", { class: "ext-inspector-body" },
+        h("div", { class: "ext-inspector-section" },
+          h("span", { class: "crm-field-label" }, "Stato"),
+          stageBar),
+        h("div", { class: "ext-inspector-fields" },
+          fieldRow("name", "Nome", "text", tr("Nome del contatto")),
+          fieldRow("email", "Email", "email", "nome@azienda.it", makeEmailQuick),
+          fieldRow("phone", "Cellulare", "tel", "+39 …", makePhoneQuick)),
+        tagBox,
+        notesBox,
+        facts,
+        h("div", { class: "ext-inspector-danger" }, deleteBtn)));
+  };
+
+  const openConversation = async (agentId, visitor, { updateHash = true, quiet = false, fromClick = false, preserveInspectorFocus = false } = {}) => {
+    const seq = ++detailSeq;
+    const changed = !sameSelection(state.selected, { agentId, visitor });
+    state.selected = { agentId, visitor };
+    if (fromClick && isMobile()) state.mobileTab = "thread";
+    if (updateHash) syncUrl();
+    syncLayoutClasses();
+    if (changed) renderList();
+    if (!quiet) {
+      state.loadingDetail = true;
+      if (changed) state.detail = null;
+      renderThread();
+      if (changed) renderInspector();
+    }
+    try {
+      const detail = await api(`/api/agents/${agentId}/embed/conversations/${visitor}`);
+      if (!isCurrent() || seq !== detailSeq) return;
+      state.detail = detail;
+      state.loadingDetail = false;
+      renderThread();
+      const editingInspector = preserveInspectorFocus && inspectorSlot.contains(document.activeElement) && document.activeElement.matches("input, textarea");
+      if (!editingInspector) renderInspector();
+    } catch (error) {
+      if (!isCurrent() || seq !== detailSeq) return;
+      state.loadingDetail = false;
+      if (error.status === 404) {
+        state.selected = null;
+        state.detail = null;
+        syncLayoutClasses();
+        syncUrl();
+        renderList();
+        renderThread();
+        renderInspector();
+        if (!quiet) toast("Conversazione non trovata", true);
+        return;
+      }
+      if (!quiet) toast(tr(error.message), true);
+      renderThread();
+    }
+  };
+
+  const loadList = async ({ quiet = false, keepSelection = true, refreshDetail = false } = {}) => {
+    const seq = ++listSeq;
+    if (!quiet) { state.loadingList = true; renderList(); }
+    try {
+      const fresh = await api(`/api/embed/conversations${buildQuery()}`);
+      if (!isCurrent() || seq !== listSeq) return;
+      state.data = fresh;
+      state.items = fresh.conversations || [];
+      state.loadingList = false;
+
+      if (fresh.encryptionRequired) {
+        barSlot.replaceChildren(h("div", { class: "ext-bar-left" }, h("div", { class: "ext-brand-title" }, h("h1", {}, "Conversazioni"), h("span", { class: "ext-scope-tag" }, "Esterne"))));
+        bodyEl.replaceChildren(h("div", { class: "ext-encrypted" }, panel({ icon: "lock", title: "Conversazioni esterne non disponibili", hint: "Lo spazio è cifrato: le conversazioni dei visitatori non possono restare in chiaro." })));
+        return;
+      }
+
+      syncSidebarBadge();
+      renderBar();
+      renderFilters();
+
+      if (!keepSelection && !isMobile() && state.items.length) {
+        const first = state.items[0];
+        if (!sameSelection(state.selected, { agentId: first.agentId, visitor: first.visitor })) {
+          state.selected = { agentId: first.agentId, visitor: first.visitor };
+          syncUrl();
+          syncLayoutClasses();
+          renderList();
+          void openConversation(first.agentId, first.visitor, { updateHash: false, quiet: false });
+          return;
+        }
+      } else if (!state.selected && !isMobile() && state.items.length) {
+        const first = state.items[0];
+        state.selected = { agentId: first.agentId, visitor: first.visitor };
+        syncUrl();
+        syncLayoutClasses();
+        renderList();
+        void openConversation(first.agentId, first.visitor, { updateHash: false, quiet: false });
+        return;
+      }
+
+      syncLayoutClasses();
+      renderList();
+      if (state.selected && (refreshDetail || !state.detail)) {
+        void openConversation(state.selected.agentId, state.selected.visitor, { updateHash: false, quiet: Boolean(state.detail), preserveInspectorFocus: true });
+      } else if (!state.selected) {
+        renderThread();
+        renderInspector();
+      }
+    } catch (error) {
+      if (!isCurrent() || seq !== listSeq) return;
+      state.loadingList = false;
+      if (error.status === 404 || error.status === 403) {
+        if (state.agentId) {
+          state.agentId = "";
+          state.selected = null;
+          state.detail = null;
+          syncUrl();
+          void loadList({ quiet: false, keepSelection: false });
+          return;
+        }
+      }
+      if (!quiet) toast(tr(error.message), true);
+      renderList();
+    }
+  };
+
+  S.live = (entry) => {
+    const isEmbed = entry.type === "embed";
+    const isEmbedTrace = entry.type === "trace" && entry.event !== "step" && entry.trace?.kind === "embed";
+    if (!isEmbed && !isEmbedTrace) return;
+    clearTimeout(liveTimer);
+    liveTimer = setTimeout(() => {
+      if (!isCurrent()) return;
+      const shouldRefreshDetail = Boolean(state.selected && (!entry.agentId || entry.agentId === state.selected.agentId) && (!entry.visitor || entry.visitor === state.selected.visitor));
+      void loadList({ quiet: true, keepSelection: true, refreshDetail: shouldRefreshDetail });
+    }, 500);
+  };
+
+  renderBar();
+  renderFilters();
+  syncLayoutClasses();
+  await loadList({ quiet: false, keepSelection: Boolean(state.selected) });
+}
+
 /* ---------- embed agent (NOT-117) ---------- */
 function embedSnippet(agent, path, mode = "inline") {
   if (mode === "floating") return `<script src="${location.origin}${path}/widget.js" async></script>`;
@@ -6405,486 +7300,8 @@ async function embedTab(agent, isCurrent) {
     visitatore: ASK.some(([key]) => data.ask[key] !== "off") ? ASK.filter(([key]) => data.ask[key] !== "off").map(([, label]) => tr(label)).join(", ") : tr("Non chiede niente"),
     limiti: tr("{perVisitor} a visitatore · {perAgent} all'agente", { perVisitor: unlimited(data.limits.perVisitorDay), perAgent: unlimited(data.limits.perAgentDay) }),
     aspetto: tr("Come la vedono i visitatori"),
-    conversazioni: data.totalVisitors
-      ? [
-          data.totalVisitors === 1 ? tr("1 contatto") : tr("{count} contatti", { count: data.totalVisitors }),
-          data.byStatus?.new ? tr("{count} nuovi", { count: data.byStatus.new }) : "",
-        ].filter(Boolean).join(" · ")
-      : today(),
   });
   const railHints = () => { for (const [id, text] of Object.entries(hints())) { const small = root.querySelector(`#section-tab-${id} .rail-name small`); if (small) small.textContent = text; } };
-  const initialVisitor = route()[3] === "conversazioni" && /^[0-9a-f]{32}$/.test(route()[4] || "") ? route()[4] : "";
-  const crm = {
-    q: "",
-    status: "all",
-    hasContact: false,
-    selected: initialVisitor,
-    detail: null,
-    loadingDetail: false,
-    expandReasoning: false,
-    items: data.conversations || [],
-    root: h("div", { class: "crm-root" }),
-  };
-  let crmSearchTimer = 0, crmLiveTimer = 0;
-
-  const crmQuery = () => {
-    const params = new URLSearchParams();
-    if (crm.q.trim()) params.set("q", crm.q.trim());
-    if (crm.status && crm.status !== "all") params.set("status", crm.status);
-    if (crm.hasContact) params.set("hasContact", "1");
-    const qs = params.toString();
-    return qs ? `?${qs}` : "";
-  };
-
-  const refreshCrmList = async ({ quiet = false } = {}) => {
-    try {
-      const fresh = await api(`${url}/conversations${crmQuery()}`);
-      if (!isCurrent()) return;
-      data = { ...data, ...fresh, conversations: fresh.conversations };
-      crm.items = fresh.conversations || [];
-      railHints();
-      if (!crm.selected) renderCrm();
-    } catch (error) {
-      if (!quiet) toast(tr(error.message), true);
-    }
-  };
-
-  const openDossier = async (visitor, { updateHash = true, quiet = false } = {}) => {
-    crm.selected = visitor;
-    if (updateHash) history.replaceState(null, "", `#/agent/${agent.id}/embed/conversazioni/${visitor}`);
-    if (!quiet) { crm.loadingDetail = true; crm.detail = null; renderCrm(); }
-    try {
-      const detail = await api(`${url}/conversations/${visitor}`);
-      if (!isCurrent() || crm.selected !== visitor) return;
-      crm.detail = detail;
-      crm.loadingDetail = false;
-      renderCrm();
-    } catch (error) {
-      if (!isCurrent()) return;
-      crm.loadingDetail = false;
-      if (!quiet) {
-        toast(tr(error.message), true);
-        if (error.status === 404) { crm.selected = ""; history.replaceState(null, "", `#/agent/${agent.id}/embed/conversazioni`); }
-        renderCrm();
-      }
-    }
-  };
-
-  const closeDossier = () => {
-    crm.selected = "";
-    crm.detail = null;
-    history.replaceState(null, "", `#/agent/${agent.id}/embed/conversazioni`);
-    renderCrm();
-    void refreshCrmList({ quiet: true });
-  };
-
-  const patchDossier = async (visitor, patch, savedEl = null) => {
-    try {
-      const updated = await api(`${url}/conversations/${visitor}`, { method: "PATCH", body: patch });
-      if (!isCurrent()) return false;
-      crm.detail = updated;
-      if (savedEl) flashSaved(savedEl);
-      void refreshCrmList({ quiet: true });
-      return true;
-    } catch (error) {
-      toast(tr(error.message), true);
-      return false;
-    }
-  };
-
-  const renderCrmList = () => {
-    const totalTokens = (data.tokensIn || 0) + (data.tokensOut || 0);
-    const totalCost = costLabel(data.meter ? [{ meter: data.meter, model: "" }] : []);
-    const summary = h("div", { class: "crm-summary" },
-      h("div", { class: "crm-stat" }, h("b", {}, raw(String(data.totalVisitors ?? crm.items.length))), h("small", {}, "Conversazioni")),
-      h("div", { class: "crm-stat" }, h("b", {}, raw(String(data.totalContacts ?? 0))), h("small", {}, "Con contatti")),
-      h("div", { class: "crm-stat" }, h("b", {}, raw(String(data.totalMessages ?? 0))), h("small", {}, "Messaggi")),
-      h("div", { class: "crm-stat" },
-        h("b", {}, raw(totalTokens ? shortTokens(totalTokens) : "—"), totalCost ? h("span", { class: "usage-cost" }, raw(totalCost)) : null),
-        h("small", {}, "Token")),
-      data.totalErrors ? h("div", { class: "crm-stat err" }, h("b", {}, raw(String(data.totalErrors))), h("small", {}, "Errori")) : null);
-
-    const searchInput = h("input", {
-      type: "search",
-      class: "crm-search",
-      value: crm.q,
-      placeholder: "Cerca nome, email, telefono, tag, note o testo…",
-      "aria-label": "Cerca conversazioni esterne",
-    });
-    searchInput.addEventListener("input", () => {
-      crm.q = searchInput.value;
-      clearTimeout(crmSearchTimer);
-      crmSearchTimer = setTimeout(() => void refreshCrmList({ quiet: true }), 220);
-    });
-
-    const stageCounts = data.byStatus || {};
-    const stagesBar = h("div", { class: "crm-filters", role: "group", "aria-label": "Filtra per stato" },
-      h("button", {
-        type: "button",
-        class: `crm-chip${crm.status === "all" ? " on" : ""}`,
-        "aria-pressed": String(crm.status === "all"),
-        onclick: () => { crm.status = "all"; void refreshCrmList(); },
-      }, "Tutti", h("span", { class: "crm-chip-n" }, raw(String(data.totalVisitors ?? crm.items.length)))),
-      ...EMBED_CRM_STAGES.map(([code, label]) => {
-        const count = stageCounts[code] || 0;
-        return h("button", {
-          type: "button",
-          class: `crm-chip stage-${code}${crm.status === code ? " on" : ""}`,
-          "aria-pressed": String(crm.status === code),
-          onclick: () => { crm.status = code; void refreshCrmList(); },
-        }, h("i", { class: `crm-dot stage-${code}`, "aria-hidden": "true" }), label, count ? h("span", { class: "crm-chip-n" }, raw(String(count))) : null);
-      }),
-      h("button", {
-        type: "button",
-        class: `crm-chip${crm.hasContact ? " on" : ""}`,
-        "aria-pressed": String(crm.hasContact),
-        onclick: () => { crm.hasContact = !crm.hasContact; void refreshCrmList(); },
-      }, icon("user"), "Solo con contatti"));
-
-    const toolbar = h("div", { class: "crm-toolbar" },
-      h("div", { class: "crm-search-wrap" }, icon("search"), searchInput),
-      stagesBar);
-
-    const hasFilters = Boolean(crm.q.trim() || crm.status !== "all" || crm.hasContact);
-    const listEl = crm.items.length
-      ? h("div", { class: "crm-list" }, crm.items.map((item) => {
-          const title = embedVisitorTitle(item);
-          const anonymous = !item.name && !item.email && !item.phone;
-          const contacts = [item.name ? item.email : "", item.name || item.email ? item.phone : "", embedHostLabel(item.sourceUrl)].filter(Boolean);
-          const tokens = (item.tokensIn || 0) + (item.tokensOut || 0);
-          const previewText = item.count ? (item.lastMessage || item.opener || "…") : tr("Solo modulo contatti inviato");
-          return h("button", { type: "button", class: "crm-row", onclick: () => void openDossier(item.visitor) },
-            h("span", { class: "crm-row-main" },
-              h("span", { class: "crm-row-head" },
-                h("i", { class: `crm-dot stage-${item.status || "new"}`, "aria-hidden": "true" }),
-                h("b", { class: anonymous ? "crm-anon" : "" }, raw(title)),
-                h("span", { class: `crm-stage stage-${item.status || "new"}` }, EMBED_CRM_STAGE_LABEL[item.status] || item.status || "Nuovo"),
-                item.running ? tag("in corso", "agent") : null,
-                item.errorCount ? tag(raw(item.errorCount === 1 ? tr("1 errore") : tr("{count} errori", { count: item.errorCount })), "err") : null),
-              contacts.length || item.consentAt ? h("span", { class: "crm-row-sub" },
-                ...contacts.map((value) => h("span", {}, raw(value))),
-                item.consentAt ? h("span", { class: "crm-consent-mark" }, icon("shield"), "consenso") : null) : null,
-              h("span", { class: "crm-row-snippet" }, raw(previewText)),
-              (item.tags?.length || item.notes) ? h("span", { class: "crm-row-tags" },
-                ...(item.tags || []).slice(0, 4).map((t) => h("span", { class: "crm-tag static" }, raw(t))),
-                item.notes ? h("span", { class: "crm-note-mark" }, icon("edit"), raw(item.notes.slice(0, 60))) : null) : null),
-            h("span", { class: "crm-row-meta" },
-              h("time", {}, raw(item.last ? fmtTime(item.last, true) : "—")),
-              h("small", {}, raw([messages(item.count), tokens ? `${shortTokens(tokens)} tok` : ""].filter(Boolean).join(" · ")))),
-            icon("next", "chev"));
-        }))
-      : hasFilters
-        ? empty("search", "Nessuna conversazione corrisponde ai filtri.", btn("Azzera filtri", { cls: "sm ghost", onclick: () => { crm.q = ""; crm.status = "all"; crm.hasContact = false; void refreshCrmList(); } }))
-        : empty("users", "Nessun visitatore ha ancora scritto.");
-
-    const slug = String(agent.name || agent.id).toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || agent.id;
-    const actions = h("div", { class: "row crm-head-actions" },
-      btn("Aggiorna", { icon: "refresh", cls: "sm ghost", onclick: () => void refreshCrmList() }),
-      btn("Esporta CSV", { icon: "download", cls: "sm ghost", disabled: !crm.items.length, onclick: () => void downloadCsv(`${url}/conversations/export.csv${crmQuery()}`, `crm-${slug}.csv`) }));
-
-    return [panel({ icon: "users", title: "CRM conversazioni esterne", hint: today(), actions }, summary, toolbar, listEl)];
-  };
-
-  const renderCrmDossier = () => {
-    const bar = h("div", { class: "crm-dossier-bar" },
-      btn("Tutte le conversazioni", { icon: "back", cls: "sm ghost", onclick: closeDossier }),
-      h("div", { class: "row" },
-        btn("Aggiorna", { icon: "refresh", cls: "sm ghost", onclick: () => void openDossier(crm.selected, { updateHash: false }) }),
-        armedButton("Elimina", "Conferma elimina", {
-          icon: "trash",
-          cls: "sm ghost",
-          onconfirm: async () => {
-            if (await guard(api(`${url}/conversations/${crm.selected}`, { method: "DELETE" }), "Conversazione eliminata")) {
-              closeDossier();
-            }
-          },
-        })));
-
-    if (crm.loadingDetail || !crm.detail) {
-      return [bar, panel({ icon: "user", title: "Caricamento…" }, skeleton("rows", 3))];
-    }
-
-    const detail = crm.detail;
-    const profile = detail.profile || {};
-    const stats = detail.stats || {};
-    const title = embedVisitorTitle(profile, detail.visitor);
-    const savedContact = h("span", { class: "set-saved", "aria-live": "polite" });
-    let activeStatus = profile.status || "new";
-    const stageButtons = new Map();
-    const syncStageButtons = (nextStatus) => {
-      activeStatus = nextStatus;
-      for (const [code, button] of stageButtons) {
-        button.classList.toggle("on", code === nextStatus);
-        button.setAttribute("aria-checked", String(code === nextStatus));
-      }
-    };
-    const stageBar = h("div", { class: "segmented crm-stage-picker", role: "radiogroup", "aria-label": "Stato contatto" },
-      EMBED_CRM_STAGES.map(([code, label]) => {
-        const button = h("button", {
-          type: "button",
-          role: "radio",
-          class: `stage-${code}${activeStatus === code ? " on" : ""}`,
-          "aria-checked": String(activeStatus === code),
-          onclick: async () => {
-            if (activeStatus === code) return;
-            const prev = activeStatus;
-            syncStageButtons(code);
-            if (!(await patchDossier(detail.visitor, { status: code }, savedContact.parentElement))) syncStageButtons(prev);
-          },
-        }, h("i", { class: `crm-dot stage-${code}`, "aria-hidden": "true" }), label);
-        stageButtons.set(code, button);
-        return button;
-      }));
-
-    let contactTitleEl = null;
-    const makeEmailQuick = (email) => email ? h("span", { class: "crm-quick" },
-      btn("", { icon: "mail", cls: "sm ghost only-icon", href: `mailto:${encodeURIComponent(email)}`, title: "Scrivi email" }),
-      btn("", { icon: "copy", cls: "sm ghost only-icon", title: "Copia email", onclick: () => copy(email) })) : null;
-    const makePhoneQuick = (phone) => phone ? h("span", { class: "crm-quick" },
-      btn("", { icon: "phone", cls: "sm ghost only-icon", href: `tel:${phone.replace(/[^+0-9]/g, "")}`, title: "Chiama" }),
-      btn("", { icon: "copy", cls: "sm ghost only-icon", title: "Copia telefono", onclick: () => copy(phone) })) : null;
-
-    const fieldRow = (key, label, type, placeholder, makeQuick = null) => {
-      const box = h("label", { class: "crm-field" },
-        h("span", { class: "crm-field-label" }, label, h("span", { class: "set-saved", "aria-live": "polite" })));
-      const input = h("input", { type, value: profile[key] || "", placeholder, autocomplete: "off" });
-      const quickSlot = h("span", { class: "crm-quick-slot" }, makeQuick ? makeQuick(profile[key] || "") : null);
-      let lastSent = input.value;
-      const saveField = async () => {
-        const value = input.value.trim();
-        if (value === lastSent) return;
-        if (await patchDossier(detail.visitor, { [key]: value }, box)) {
-          lastSent = value;
-          const latest = crm.detail?.profile || profile;
-          if (makeQuick) quickSlot.replaceChildren(...[makeQuick(latest[key] || "")].filter(Boolean));
-          if (contactTitleEl) contactTitleEl.textContent = embedVisitorTitle(latest, detail.visitor);
-        } else {
-          input.value = lastSent;
-        }
-      };
-      input.addEventListener("change", () => void saveField());
-      input.addEventListener("keydown", (event) => { if (event.key === "Enter") { event.preventDefault(); input.blur(); } });
-      const wrap = h("div", { class: "crm-field-control" }, input, quickSlot);
-      box.append(wrap);
-      return box;
-    };
-
-    const tagBox = h("div", { class: "crm-tags-block" },
-      h("span", { class: "crm-field-label" }, "Tag", h("span", { class: "set-saved", "aria-live": "polite" })));
-    const tagInput = h("input", { type: "text", class: "crm-tag-input", placeholder: "Aggiungi tag…", maxLength: 40, "aria-label": "Aggiungi tag" });
-    const tagAddWrap = h("span", { class: "crm-tag-add" }, tagInput, btn("", { icon: "plus", cls: "sm ghost only-icon", title: "Aggiungi tag", onclick: () => void addTag() }));
-    const tagsRow = h("div", { class: "crm-tags-row" });
-    let currentTags = [...(profile.tags || [])];
-    const renderTags = () => {
-      const chips = currentTags.map((t) => h("span", { class: "crm-tag" },
-        raw(t),
-        h("button", {
-          type: "button",
-          class: "crm-tag-x",
-          "aria-label": tr("Rimuovi tag {tag}", { tag: t }),
-          onclick: async () => {
-            const next = currentTags.filter((item) => item !== t);
-            if (await patchDossier(detail.visitor, { tags: next }, tagBox)) {
-              currentTags = [...(crm.detail?.profile?.tags || next)];
-              renderTags();
-            }
-          },
-        }, icon("close"))));
-      tagsRow.replaceChildren(...chips, tagAddWrap);
-    };
-    const addTag = async () => {
-      const nextTag = tagInput.value.trim();
-      if (!nextTag) return;
-      const next = [...currentTags, nextTag];
-      if (await patchDossier(detail.visitor, { tags: next }, tagBox)) {
-        currentTags = [...(crm.detail?.profile?.tags || next)];
-        tagInput.value = "";
-        renderTags();
-        tagInput.focus();
-      }
-    };
-    tagInput.addEventListener("keydown", (event) => { if (event.key === "Enter") { event.preventDefault(); void addTag(); } });
-    renderTags();
-    tagBox.append(tagsRow);
-
-    const notesBox = h("label", { class: "crm-field crm-notes-field" },
-      h("span", { class: "crm-field-label" }, "Note", h("span", { class: "set-saved", "aria-live": "polite" })));
-    const notesInput = h("textarea", { rows: 3, value: profile.notes || "", placeholder: "Appunti sul contatto, esito, prossimi passi…" });
-    let lastNotes = notesInput.value, notesTimer = 0;
-    const saveNotes = async () => {
-      clearTimeout(notesTimer);
-      const value = notesInput.value.trim();
-      if (value === lastNotes) return;
-      if (await patchDossier(detail.visitor, { notes: value }, notesBox)) lastNotes = value;
-    };
-    notesInput.addEventListener("input", () => { clearTimeout(notesTimer); notesTimer = setTimeout(() => void saveNotes(), 800); });
-    notesInput.addEventListener("change", () => void saveNotes());
-    notesBox.append(notesInput);
-
-    const totalTokens = (stats.tokensIn || 0) + (stats.tokensOut || 0);
-    const totalCost = costLabel(stats.meter ? [{ meter: stats.meter, model: "" }] : []);
-    const facts = h("dl", { class: "crm-facts" },
-      h("div", { class: "crm-fact" },
-        h("dt", {}, "ID visitatore"),
-        h("dd", { class: "mono" }, raw(detail.visitor.slice(0, 12)), " ", btn("", { icon: "copy", cls: "sm ghost only-icon", title: "Copia ID visitatore", onclick: () => copy(detail.visitor) }))),
-      h("div", { class: "crm-fact" },
-        h("dt", {}, "Origine"),
-        h("dd", {},
-          profile.sourceUrl ? h("a", { href: profile.sourceUrl, target: "_blank", rel: "noopener noreferrer", class: "crm-link" }, raw(profile.sourceUrl)) : "Non rilevata",
-          profile.sourceMode ? [" ", tag(EMBED_SOURCE_MODE[profile.sourceMode] || profile.sourceMode)] : null)),
-      h("div", { class: "crm-fact" },
-        h("dt", {}, "Lingua e dispositivo"),
-        h("dd", {}, raw([profile.language, profile.userAgent].filter(Boolean).join(" · ") || "—"))),
-      h("div", { class: "crm-fact" },
-        h("dt", {}, "Consenso privacy"),
-        h("dd", {}, profile.consentAt
-          ? [raw(fmtTime(profile.consentAt, true)), profile.consentUrl ? [" · ", h("a", { href: profile.consentUrl, target: "_blank", rel: "noopener noreferrer", class: "crm-link" }, "Informativa")] : null]
-          : "Nessun consenso registrato")),
-      h("div", { class: "crm-fact" },
-        h("dt", {}, "Attività"),
-        h("dd", {}, raw([
-          stats.first ? tr("prima {when}", { when: fmtTime(stats.first, true) }) : "",
-          stats.last ? tr("ultima {when}", { when: fmtTime(stats.last, true) }) : "",
-          tr("{v} visitatore · {a} agente", { v: stats.visitorMessages || 0, a: stats.agentMessages || 0 }),
-          stats.errorCount ? (stats.errorCount === 1 ? tr("1 errore") : tr("{count} errori", { count: stats.errorCount })) : "",
-        ].filter(Boolean).join(" · ")))),
-      h("div", { class: "crm-fact" },
-        h("dt", {}, "Ragionamento e costi"),
-        h("dd", {},
-          raw(stats.traceCount
-            ? [
-                stats.traceCount === 1 ? tr("1 turno") : tr("{count} turni", { count: stats.traceCount }),
-                totalTokens ? tr("{in} in · {out} out", { in: shortTokens(stats.tokensIn || 0), out: shortTokens(stats.tokensOut || 0) }) : "",
-              ].filter(Boolean).join(" · ")
-            : tr("Nessun turno registrato")),
-          totalCost ? [" ", h("span", { class: "usage-cost" }, raw(totalCost))] : null)));
-
-    const contactPanel = panel({
-      icon: "user",
-      title: raw(title),
-      hint: h("span", { class: "crm-saved-host" }, raw(profile.updatedAt ? tr("Aggiornato {when}", { when: fmtTime(profile.updatedAt, true) }) : tr("Scheda contatto esterna")), savedContact),
-    },
-      stageBar,
-      h("div", { class: "crm-fields" },
-        fieldRow("name", "Nome", "text", "Nome del contatto"),
-        fieldRow("email", "Email", "email", "nome@azienda.it", makeEmailQuick),
-        fieldRow("phone", "Cellulare", "tel", "+39 …", makePhoneQuick)),
-      tagBox,
-      notesBox,
-      facts);
-    contactTitleEl = contactPanel.querySelector(".panel-title h2");
-
-    const tracesById = new Map((detail.traces || []).map((t) => [t.id, t]));
-    const linkedTraceIds = new Set();
-    const traceFooter = (trace, isError = false) => {
-      if (!trace) return h("div", { class: "crm-turn-foot muted" }, "Turno precedente al tracciamento");
-      linkedTraceIds.add(trace.id);
-      const started = Date.parse(trace.startedAt) || 0;
-      const tokens = (trace.tokensIn || 0) + (trace.tokensOut || 0);
-      const turnCost = costLabel([trace]);
-      const steps = trace.steps || [];
-      const metaParts = [
-        duration(trace),
-        tokens ? tr("{in} in · {out} out", { in: shortTokens(trace.tokensIn || 0), out: shortTokens(trace.tokensOut || 0) }) : "",
-      ].filter(Boolean).join(" · ");
-      const summaryRow = h("div", { class: "crm-turn-meta" },
-        trace.model ? tag(modelLabel(trace.model, { short: true })) : null,
-        metaParts ? h("span", { class: "mono" }, raw(metaParts)) : null,
-        turnCost ? h("span", { class: "usage-cost" }, raw(turnCost)) : null,
-        h("a", { class: "crm-trace-link", href: `#/agent/${agent.id}/ragionamento/${trace.id}` },
-          icon("bulb"), isError ? "Apri errore in Ragionamento" : "Apri in Ragionamento"));
-      const reasoning = steps.length
-        ? h("details", { class: "crm-reasoning", open: crm.expandReasoning || undefined },
-            h("summary", {}, icon("bulb"), raw(steps.length === 1 ? tr("Ragionamento · 1 passo") : tr("Ragionamento · {count} passi", { count: steps.length }))),
-            h("div", { class: "steps-log" }, steps.map((step) => stepEl(step, started))))
-        : null;
-      return h("div", { class: "crm-turn-foot" }, summaryRow, reasoning);
-    };
-
-    const threadNodes = [];
-    const visitorAuthor = profile.name || tr("Visitatore");
-    for (const message of detail.messages || []) {
-      const trace = message.traceId ? tracesById.get(message.traceId) : null;
-      if (message.role === "visitor") {
-        threadNodes.push(h("article", { class: "crm-msg visitor" },
-          h("header", { class: "crm-msg-head" }, h("b", {}, raw(visitorAuthor)), h("time", {}, raw(fmtTime(message.at, true)))),
-          h("div", { class: "crm-msg-body" }, raw(message.content))));
-      } else if (message.role === "agent") {
-        threadNodes.push(h("article", { class: "crm-msg agent" },
-          h("header", { class: "crm-msg-head" }, h("b", {}, raw(agent.name)), h("time", {}, raw(fmtTime(message.at, true)))),
-          h("div", { class: "crm-msg-body md" }, markdown(message.content)),
-          traceFooter(trace, false)));
-      } else {
-        const errText = trace?.error || message.content || tr("L'agente non è riuscito a rispondere.");
-        threadNodes.push(h("article", { class: "crm-msg error" },
-          h("header", { class: "crm-msg-head" }, h("b", {}, "Errore risposta"), h("time", {}, raw(fmtTime(message.at, true)))),
-          h("div", { class: "crm-msg-body err-text" }, raw(errText)),
-          traceFooter(trace, true)));
-      }
-    }
-    const extraTraces = (detail.traces || []).filter((t) => !linkedTraceIds.has(t.id));
-    for (const trace of extraTraces) {
-      const [statusLabel, statusCls] = TRACE_STATUS[trace.status] || [trace.status, ""];
-      threadNodes.push(h("article", { class: `crm-msg trace-only ${trace.status}` },
-        h("header", { class: "crm-msg-head" },
-          h("b", {}, raw(agent.name)),
-          tag(statusLabel, statusCls),
-          h("time", {}, raw(fmtTime(trace.startedAt, true)))),
-        trace.error ? h("div", { class: "crm-msg-body err-text" }, raw(trace.error)) : null,
-        traceFooter(trace, trace.status === "error")));
-    }
-
-    const hasSteps = (detail.traces || []).some((t) => t.steps?.length);
-    const threadActions = hasSteps
-      ? btn(crm.expandReasoning ? "Comprimi ragionamento" : "Espandi ragionamento", {
-          icon: "bulb",
-          cls: "sm ghost",
-          onclick: () => { crm.expandReasoning = !crm.expandReasoning; renderCrm(); },
-        })
-      : null;
-
-    const threadPanel = panel({
-      icon: "chat",
-      title: "Conversazione e ragionamento",
-      hint: raw(detail.running ? tr("{name} sta rispondendo adesso…", { name: agent.name }) : messages(stats.count || 0)),
-      actions: threadActions,
-    }, threadNodes.length
-      ? h("div", { class: "crm-thread" }, threadNodes)
-      : empty("chat", "Ha lasciato i contatti nel modulo ma non ha ancora inviato messaggi."));
-
-    return [bar, contactPanel, threadPanel];
-  };
-
-  const renderCrm = () => {
-    if (!isCurrent()) return;
-    const searching = document.activeElement?.classList?.contains("crm-search") && crm.root.contains(document.activeElement);
-    const selStart = searching ? document.activeElement.selectionStart : null;
-    const selEnd = searching ? document.activeElement.selectionEnd : null;
-    crm.root.replaceChildren(...(crm.selected ? renderCrmDossier() : renderCrmList()));
-    if (searching) {
-      const nextSearch = crm.root.querySelector(".crm-search");
-      if (nextSearch) {
-        nextSearch.focus({ preventScroll: true });
-        if (selStart !== null && selEnd !== null) try { nextSearch.setSelectionRange(selStart, selEnd); } catch {}
-      }
-    }
-  };
-
-  S.live = (entry) => {
-    const isEmbed = entry.type === "embed" && entry.agentId === agent.id;
-    const isEmbedTrace = entry.type === "trace" && entry.event !== "step" && entry.trace?.kind === "embed" && entry.trace?.agentId === agent.id;
-    if (!isEmbed && !isEmbedTrace) return;
-    clearTimeout(crmLiveTimer);
-    crmLiveTimer = setTimeout(() => {
-      if (!isCurrent()) return;
-      const focused = crm.root.contains(document.activeElement) && document.activeElement.matches("input, textarea");
-      if (crm.selected) {
-        if (!focused) void openDossier(crm.selected, { updateHash: false, quiet: true });
-      } else {
-        void refreshCrmList({ quiet: true });
-      }
-    }, 600);
-  };
   // Text saves a moment after the last keystroke, and at once when the field is left.
   const autosave = (control, key, body, { delay = 700, after = () => {}, ready = () => true } = {}) => {
     // While typing a half-written value is not an error: only leaving the field reports a refusal.
@@ -6914,145 +7331,168 @@ async function embedTab(agent, isCurrent) {
     });
     const code = h("textarea", { class: "embed-code", readonly: true, rows: 4, spellcheck: "false", "aria-label": tr("Codice da incollare"), onfocus: (event) => event.target.select() });
     code.value = snippet;
-    const domains = h("textarea", { rows: 4, placeholder: "esempio.it\n*.esempio.it", spellcheck: "false", "aria-label": tr("Siti ammessi") });
-    domains.value = data.domains.join("\n");
-    autosave(domains, "domains", (value) => ({ domains: value.split(/[\s,]+/).filter(Boolean) }), {
-      ready: (value) => value.split(/[\s,]+/).filter(Boolean).every((host) => /^(https?:\/\/)?((\*\.)?([a-z0-9-]+\.)+[a-z]{2,}|localhost)(:\d+)?\/?$/i.test(host)),
-      after: () => { if (document.activeElement !== domains) domains.value = data.domains.join("\n"); } });
-    const brief = h("textarea", { rows: 10, maxlength: 6000, placeholder: tr("Chi siamo, cosa offriamo, orari, prezzi, come contattarci, che tono usare."), "aria-label": tr("Cosa sa per i visitatori") });
-    brief.value = data.brief;
-    autosave(brief, "brief", (value) => ({ brief: value }));
-    const sealedReady = Boolean(data.sealedMemoriesAvailable);
-    const sealedActive = Boolean(data.useSealedMemories && sealedReady);
-    const sealedPaused = Boolean(data.useSealedMemories && !sealedReady);
+    const domains = autosave(h("textarea", { rows: 4, value: data.domains.join("\n"), placeholder: "esempio.it\napp.esempio.it", "aria-label": tr("Siti ammessi") }),
+      "domains", (value) => ({ domains: value.split(/[\n,]+/).map((line) => line.trim()).filter(Boolean) }));
+    const brief = autosave(h("textarea", { rows: 6, value: data.brief, placeholder: tr("Orari, prezzi, servizi, tono di voce…"), "aria-label": tr("Cosa sa per i visitatori") }),
+      "brief", (value) => ({ brief: value }));
+    const sealedAvailable = Boolean(data.sealedMemoriesAvailable);
+    const sealedActive = Boolean(data.useSealedMemories && sealedAvailable);
+    const sealedPaused = Boolean(data.useSealedMemories && !sealedAvailable);
+    const sealedScope = [
+      data.sealedCorePresent ? tr("scheda") : "",
+      data.sealedMemoriesCount === 1 ? tr("1 ricordo") : data.sealedMemoriesCount ? tr("{count} ricordi", { count: data.sealedMemoriesCount }) : "",
+    ].filter(Boolean).join(" e ");
+    const sealedHint = sealedAvailable
+      ? (sealedActive
+          ? (sealedScope
+              ? tr("L'agente risponde anche con i suoi ricordi ({scope}), in sola lettura. Brain aziendale, diario, strumenti e altri agenti restano esclusi.", { scope: sealedScope })
+              : tr("Attivo in sola lettura sui ricordi dell'agente sigillato (ancora vuoti). Brain aziendale, diario, strumenti e altri agenti restano esclusi."))
+          : tr("Se attivo, la chat pubblica legge anche i ricordi propri e la scheda di questo agente sigillato, in sola lettura. Brain aziendale, diario e strumenti restano esclusi."))
+      : tr("Disponibile solo per gli agenti sigillati con memoria propria.");
     const sealedMemories = switchInput("embed-sealed-memories", "", Boolean(data.useSealedMemories));
     const sealedInput = sealedMemories.querySelector("input");
-    sealedInput.setAttribute("aria-label", tr("Usa i ricordi dell'agente sigillato"));
-    sealedInput.disabled = !sealedReady && !data.useSealedMemories;
-    sealedInput.addEventListener("change", async () => {
-      if (!(await put({ useSealedMemories: sealedInput.checked }, "sealedMemories", { redraw: true }))) {
-        sealedInput.checked = Boolean(data.useSealedMemories);
-      }
+    sealedInput.disabled = !sealedAvailable && !data.useSealedMemories;
+    sealedInput.addEventListener("change", async (event) => {
+      if (!(await put({ useSealedMemories: event.target.checked }, "sealedMemories", { redraw: true }))) event.target.checked = Boolean(data.useSealedMemories);
     });
-    const sealedFacts = data.sealedMemoriesCount === 1 ? tr("1 ricordo") : tr("{count} ricordi", { count: data.sealedMemoriesCount || 0 });
-    const sealedScope = data.sealedCorePresent && data.sealedMemoriesCount
-      ? tr("la scheda e {facts} propri", { facts: sealedFacts })
-      : data.sealedCorePresent ? tr("la scheda propria")
-      : data.sealedMemoriesCount ? tr("{facts} propri", { facts: sealedFacts }) : "";
-    const sealedHint = sealedActive
-      ? sealedScope
-        ? tr("Attivo in sola lettura: usa {scope}. Brain aziendale, diario, strumenti e altri agenti restano esclusi.", { scope: sealedScope })
-        : tr("Attivo in sola lettura, ma l'agente non ha ancora una scheda o ricordi salvati. Brain aziendale, diario, strumenti e altri agenti restano esclusi.")
-      : sealedPaused
-        ? tr("Sospeso: l'agente non è più sigillato, quindi la chat pubblica non legge i suoi ricordi finché non rimetti il sigillo.")
-        : sealedReady
-          ? tr("Consente alla chat pubblica di leggere in sola lettura la scheda e i ricordi propri di questo agente sigillato (mai il Brain aziendale o altri agenti).")
-          : tr("Disponibile solo per agenti sigillati: evita di esporre il Brain aziendale o ricordi condivisi nella chat pubblica.");
-    const privacy = h("input", { type: "url", inputmode: "url", placeholder: "https://esempio.it/privacy", spellcheck: "false", autocomplete: "off", value: data.privacyUrl || "", "aria-label": tr("Informativa privacy") });
-    autosave(privacy, "privacy", (value) => ({ privacyUrl: value.trim() }), { delay: 1200, ready: (value) => !value.trim() || /^https?:\/\/[^\s/]+\.[^\s/]+/i.test(value.trim()) });
-    const rotate = btn("Rigenera il link", { icon: "refresh", cls: "sm ghost", onclick: async () => {
-      if (!confirm(tr("Il codice già incollato nei siti smetterà di funzionare. Rigenerare il link?"))) return;
-      const next = await guard(api(`${url}/token`, { method: "POST" }), "Nuovo link pronto");
-      if (next) { data = next; draw(); }
-    } });
-    let theme = { ...data.theme };
-    const preview = data.enabled ? h("iframe", { src: data.path, title: tr("Chat con {name}", { name: agent.name }), loading: "lazy" }) : null;
+    const privacy = autosave(h("input", { type: "url", value: data.privacyUrl || "", placeholder: "https://esempio.it/privacy", "aria-label": tr("Informativa privacy") }),
+      "privacy", (value) => ({ privacyUrl: value.trim() }), { ready: (value) => !value.trim() || /^https?:\/\/[^\s]+\.[^\s]+/i.test(value.trim()) });
+    const rotate = btn("Cambia link", { icon: "refresh", cls: "sm ghost" });
+    let armed = false, armTimer = 0;
+    rotate.addEventListener("click", async () => {
+      if (!armed) {
+        armed = true; rotate.classList.add("danger"); rotate.lastChild.textContent = tr("Conferma: il vecchio link smette");
+        armTimer = setTimeout(() => { armed = false; rotate.classList.remove("danger"); rotate.lastChild.textContent = tr("Cambia link"); }, 4000);
+        return;
+      }
+      clearTimeout(armTimer); rotate.disabled = true;
+      try { data = await api(`${url}/token`, { method: "POST" }); toast("Link cambiato"); draw(); }
+      catch (error) { toast(tr(error.message), true); rotate.disabled = false; }
+    });
+    // Colours, fonts and header visibility: every pick repaints the preview at once and saves together.
+    const COLORS = [["accent", "Accento", "Pulsante di invio e messaggi del visitatore"], ["surface", "Sfondo", "La finestra della chat"], ["bubble", "Risposte", "Lo sfondo dei messaggi dell'agente"]];
+    const PRESETS = [
+      ["Cora", { accent: "#264cd6", surface: "#fbfaf6", bubble: "#ffffff" }],
+      ["Notte", { accent: "#8fa6ff", surface: "#0b1027", bubble: "#121a3a" }],
+      ["Studio", { accent: "#f2a93b", surface: "#0a0a0a", bubble: "#141414" }],
+      ["Bosco", { accent: "#24764a", surface: "#f5f7f3", bubble: "#ffffff" }],
+    ];
+    const FONT_CHOICES = [
+      ["", "Predefinito Cora"],
+      ["system", "Sistema (sans)"],
+      ["serif", "Sistema (serif)"],
+      ["mono", "Sistema (mono)"],
+      ["Unbounded", "Unbounded"],
+      ["Schibsted Grotesk", "Schibsted Grotesk"],
+      ["Inter", "Inter"],
+      ["Plus Jakarta Sans", "Plus Jakarta Sans"],
+      ["DM Sans", "DM Sans"],
+      ["Manrope", "Manrope"],
+      ["Space Grotesk", "Space Grotesk"],
+      ["Work Sans", "Work Sans"],
+      ["Outfit", "Outfit"],
+      ["Sora", "Sora"],
+      ["Poppins", "Poppins"],
+      ["Montserrat", "Montserrat"],
+      ["Nunito", "Nunito"],
+      ["Lato", "Lato"],
+      ["Roboto", "Roboto"],
+      ["Open Sans", "Open Sans"],
+      ["Playfair Display", "Playfair Display"],
+      ["Fraunces", "Fraunces"],
+      ["Instrument Serif", "Instrument Serif"],
+      ["Lora", "Lora"],
+      ["Merriweather", "Merriweather"],
+      ["Libre Baskerville", "Libre Baskerville"],
+      ["IBM Plex Mono", "IBM Plex Mono"],
+      ["JetBrains Mono", "JetBrains Mono"],
+      ["__custom__", "Altro Google Font…"],
+    ];
+    const FONT_KNOWN = new Set(FONT_CHOICES.map(([v]) => v).filter((v) => v && v !== "__custom__"));
+    const theme = { ...data.theme, showHeader: data.theme?.showHeader !== false };
+    const preview = data.enabled ? h("iframe", { src: `${data.path}?preview=1`, title: tr("Anteprima della chat di {name}", { name: agent.name }) }) : null;
     const paint = () => preview?.contentWindow?.postMessage({ type: "cora-embed-theme", theme }, location.origin);
     preview?.addEventListener("load", paint);
-    const COLORS = [["accent", "Accento", "Pulsante e messaggi del visitatore"], ["background", "Sfondo", "Dietro la conversazione"], ["card", "Fumetti", "Messaggi dell'agente e campo di scrittura"], ["text", "Testo", "Scritte e titoli"]];
-    const pickers = Object.fromEntries(COLORS.map(([key, label]) => [key, h("input", { type: "color", value: theme[key], "aria-label": tr(label) })]));
     let themeTimer = 0;
-    const saveTheme = (delay) => { clearTimeout(themeTimer); themeTimer = setTimeout(() => put({ theme }, "theme"), delay); };
-    const setTheme = (next, delay = 500) => { theme = { ...theme, ...next }; for (const [key, input] of Object.entries(pickers)) input.value = theme[key]; paint(); saveTheme(delay); };
-    for (const [key, input] of Object.entries(pickers)) {
-      input.addEventListener("input", () => setTheme({ [key]: input.value }));
-      input.addEventListener("change", () => setTheme({ [key]: input.value }, 0));
+    const saveTheme = (delay = 350) => {
+      paint();
+      clearTimeout(themeTimer);
+      themeTimer = setTimeout(() => put({ theme }, "theme"), delay);
+    };
+    const pickers = {};
+    const setTheme = (colors, delay = 350) => {
+      Object.assign(theme, colors);
+      for (const [key, value] of Object.entries(colors)) if (pickers[key]) pickers[key].value = value;
+      saveTheme(delay);
+    };
+    for (const [key, label] of COLORS) {
+      pickers[key] = h("input", { type: "color", value: theme[key], "aria-label": tr(label) });
+      pickers[key].addEventListener("input", () => setTheme({ [key]: pickers[key].value }, 350));
+      pickers[key].addEventListener("change", () => setTheme({ [key]: pickers[key].value }, 0));
     }
-    const agentAccent = /^#[0-9a-f]{6}$/i.test(agent.color || "") ? agent.color.toLowerCase() : "#264cd6";
-    const PRESETS = [
-      ["Chiaro", { accent: "#264cd6", background: "#f5f3ec", card: "#ffffff", text: "#0f1a3d" }],
-      ["Scuro", { accent: "#7c9bff", background: "#0f1420", card: "#1b2232", text: "#eef1f8" }],
-      ["Colore dell'agente", { accent: agentAccent, background: "#f5f3ec", card: "#ffffff", text: "#0f1a3d" }],
-    ];
-    const GOOGLE_FONT_CHOICES = [
-      "Inter", "DM Sans", "Plus Jakarta Sans", "Space Grotesk", "Chakra Petch",
-      "IBM Plex Mono", "JetBrains Mono", "Space Mono", "Newsreader", "Playfair Display",
-      "Syne", "Bricolage Grotesque", "Silkscreen", "Press Start 2P",
-    ];
-    const SYSTEM_FONT_CHOICES = [
-      ["system-ui", "Sistema"],
-      ["monospace", "Monospace di sistema"],
-      ["serif", "Serif di sistema"],
-    ];
-    const KNOWN_FONT_VALUES = new Set(["", ...SYSTEM_FONT_CHOICES.map(([v]) => v), ...GOOGLE_FONT_CHOICES]);
-    const CUSTOM_FONT = "__custom__";
-    const VALID_CUSTOM_FONT = /^[A-Za-z0-9]+(?: [A-Za-z0-9]+)*$/;
-    const fontControl = (key, label, defaultLabel) => {
+    const fontControl = (key, label, defLabel) => {
       const current = theme[key] || "";
-      const isCustom = Boolean(current) && !KNOWN_FONT_VALUES.has(current);
-      const select = h("select", { "aria-label": tr(label) },
-        h("option", { value: "" }, tr(defaultLabel)),
-        ...SYSTEM_FONT_CHOICES.map(([value, text]) => h("option", { value }, tr(text))),
-        h("optgroup", { label: "Google Fonts" }, ...GOOGLE_FONT_CHOICES.map((name) => h("option", { value: name }, raw(name)))),
-        h("option", { value: CUSTOM_FONT }, tr("Altro Google Font…")));
-      select.value = isCustom ? CUSTOM_FONT : current;
+      const isCustom = Boolean(current && !FONT_KNOWN.has(current));
+      const select = h("select", { "aria-label": tr(label) }, FONT_CHOICES.map(([val, text]) =>
+        h("option", { value: val, selected: (isCustom ? val === "__custom__" : val === current) || undefined },
+          val === "" ? tr(defLabel) : val === "__custom__" || val === "system" || val === "serif" || val === "mono" ? tr(text) : raw(text))));
       const custom = h("input", {
         type: "text",
         class: "embed-font-custom",
         value: isCustom ? current : "",
-        maxlength: "50",
-        placeholder: tr("es. Roboto, Orbitron, VT323"),
-        spellcheck: "false",
-        autocomplete: "off",
+        placeholder: tr("Nome esatto su Google Fonts, es. Syne"),
+        "aria-label": tr("{label} (Google Font personalizzato)", { label: tr(label) }),
         hidden: !isCustom,
-        "aria-label": tr("Nome Google Font ({role})", { role: tr(label) }),
       });
+      const validCustom = (val) => !val || (/^[A-Za-z0-9]+(?: [A-Za-z0-9]+)*$/.test(val) && val.length >= 2 && val.length <= 50 && /[A-Za-z]/.test(val));
       select.addEventListener("change", () => {
-        if (select.value === CUSTOM_FONT) {
+        if (select.value === "__custom__") {
           custom.hidden = false;
           custom.focus();
-          const typed = custom.value.replace(/\s+/g, " ").trim();
-          if (typed) setTheme({ [key]: typed }, 0);
+          const val = custom.value.replace(/\s+/g, " ").trim();
+          if (val && validCustom(val)) { theme[key] = val; saveTheme(0); }
+        } else {
+          custom.hidden = true;
+          theme[key] = select.value;
+          saveTheme(0);
+        }
+      });
+      const applyCustom = (immediate) => {
+        const val = custom.value.replace(/\s+/g, " ").trim();
+        if (!val) { theme[key] = ""; saveTheme(immediate ? 0 : 450); return; }
+        if (!validCustom(val)) {
+          if (immediate) toast("Nome del carattere non valido: usa solo lettere, numeri e spazi (2-50 caratteri).", true);
           return;
         }
-        custom.hidden = true;
-        setTheme({ [key]: select.value }, 0);
-      });
-      let customTimer = 0;
-      const applyCustom = (typing) => {
-        clearTimeout(customTimer);
-        const value = custom.value.replace(/\s+/g, " ").trim();
-        if (typing && value && (value.length < 2 || !VALID_CUSTOM_FONT.test(value) || !/[A-Za-z]/.test(value))) return;
-        setTheme({ [key]: value }, 0);
+        theme[key] = val;
+        saveTheme(immediate ? 0 : 450);
       };
-      custom.addEventListener("input", () => { clearTimeout(customTimer); customTimer = setTimeout(() => applyCustom(true), 700); });
-      custom.addEventListener("change", () => applyCustom(false));
+      custom.addEventListener("input", () => applyCustom(false));
+      custom.addEventListener("change", () => applyCustom(true));
       return h("div", { class: "embed-font" }, h("span", {}, tr(label)), select, custom);
     };
     const headerToggle = switchInput("embed-show-header", "Mostra nome e avatar dell'agente", theme.showHeader !== false, "Disattivala se la pagina che ospita la chat mostra già nome e avatar.");
-    const headerInput = headerToggle.querySelector("input");
-    headerInput.addEventListener("change", () => setTheme({ showHeader: headerInput.checked }, 0));
-    const MODES = [["off", "Non chiedere"], ["optional", "Facoltativo"], ["required", "Obbligatorio"]];
+    headerToggle.querySelector("input").addEventListener("change", (event) => {
+      theme.showHeader = event.target.checked;
+      saveTheme(0);
+    });
+    const MODES = [["off", "No"], ["optional", "Facoltativo"], ["required", "Obbligatorio"]];
     const askControl = (key, label) => h("div", { class: "segmented embed-ask", role: "radiogroup", "aria-label": tr(label) }, MODES.map(([mode, text]) => h("button", {
       type: "button", role: "radio", class: data.ask[key] === mode ? "on" : "", "aria-checked": String(data.ask[key] === mode),
-      onclick: () => data.ask[key] !== mode && put({ ask: { [key]: mode } }, `ask-${key}`, { redraw: true }) }, tr(text))));
-    const asked = ASK.filter(([key]) => data.ask[key] !== "off");
-    const askHint = !asked.length ? "Oggi la chat non chiede niente: il visitatore scrive subito ed è anonimo."
-      : ASK.some(([key]) => data.ask[key] === "required") ? "Prima del primo messaggio il visitatore compila il modulo: senza i dati obbligatori non può scrivere."
-        : "Prima del primo messaggio il visitatore vede il modulo e può saltarlo.";
-    const LIMITS = [["perVisitorDay", "Messaggi al giorno per visitatore", "Quanti messaggi può mandare ogni visitatore in 24 ore. 0: nessun limite."], ["perAgentDay", "Messaggi al giorno per l'agente", "Quanti messaggi riceve l'agente in 24 ore da tutti i visitatori insieme. 0: nessun limite."]];
+      onclick: () => data.ask[key] !== mode && put({ ask: { ...data.ask, [key]: mode } }, `ask-${key}`, { redraw: true }) }, tr(text))));
+    const askHint = ASK.some(([key]) => data.ask[key] === "required") ? "Prima di scrivere il primo messaggio il visitatore compila i campi obbligatori."
+      : ASK.some(([key]) => data.ask[key] === "optional") ? "Prima di scrivere il primo messaggio il visitatore può lasciare i suoi dati o saltare."
+        : "Nessun modulo: il visitatore scrive subito.";
+    const LIMITS = [["perVisitorDay", "A visitatore", "Quanti messaggi può inviare una persona in 24 ore. 0: nessun limite."], ["perAgentDay", "All'agente in totale", "Su tutti i visitatori insieme in 24 ore. 0: nessun limite."]];
     const limitInput = (key, label) => {
       const input = h("input", { type: "number", class: "num embed-limit", min: "0", max: "100000", step: "1", inputmode: "numeric", value: String(data.limits[key]), "aria-label": tr(label) });
-      // An empty box is not a number: leaving it puts back the saved limit instead of sending it.
-      input.addEventListener("change", (event) => { if (input.value.trim() === "") { event.stopImmediatePropagation(); input.value = String(data.limits[key]); } });
-      autosave(input, `limit-${key}`, (value) => ({ limits: { [key]: Number(value) } }), {
+      autosave(input, `limit-${key}`, (value) => ({ limits: { ...data.limits, [key]: Number(value) } }), {
         ready: (value) => /^\d+$/.test(value.trim()),
-        after: () => { if (document.activeElement !== input) input.value = String(data.limits[key]); } });
+        after: () => { if (document.activeElement !== input) input.value = String(data.limits[key]); },
+      });
       return input;
     };
-    const workspace = sectionWorkspace({ title: "Embed", base: `#/agent/${agent.id}/embed`, current: route()[3], onSelect: (section) => {
-      if (section !== "conversazioni") crm.selected = "";
-    }, entries: [
+    const workspace = sectionWorkspace({ title: "Embed", base: `#/agent/${agent.id}/embed`, current: route()[3], entries: [
       ["chat", "Chat pubblica", "code", hints().chat, [
         panel({ icon: "code", title: "Chat pubblica", hint: tr("La chat di {name} dentro qualsiasi sito: copia il codice e incollalo nella pagina.", { name: agent.name }) },
           setRows(
@@ -7071,7 +7511,7 @@ async function embedTab(agent, isCurrent) {
             row("sealedMemories", "Usa i ricordi dell'agente sigillato", raw(sealedHint), sealedMemories)),
           sealedPaused ? h("p", { class: "notice warn", role: "status" }, icon("alert"), h("span", {}, tr("I ricordi sigillati nella chat pubblica sono sospesi finché l'agente non è di nuovo sigillato: i visitatori leggono solo il testo sopra."))) : null)]],
       ["visitatore", "Dati e privacy", "user", hints().visitatore, [
-        panel({ icon: "user", title: "Dati del visitatore", hint: "Cosa chiedere a chi apre la chat, prima del primo messaggio. Li trovi nelle conversazioni." },
+        panel({ icon: "user", title: "Dati del visitatore", hint: "Cosa chiedere a chi apre la chat, prima del primo messaggio. Li trovi nella sezione Conversazioni." },
           setRows(...ASK.map(([key, label]) => row(`ask-${key}`, label, null, askControl(key, label)))),
           h("p", { class: "muted embed-ask-hint" }, tr(askHint))),
         panel({ icon: "shield", title: "Privacy", hint: "Chi lascia i suoi dati deve accettare l'informativa: senza la spunta il modulo non parte. Data e informativa accettata restano con la conversazione." },
@@ -7094,13 +7534,10 @@ async function embedTab(agent, isCurrent) {
                 h("b", {}, tr("Intestazione")),
                 headerToggle)),
             preview ? h("div", { class: "embed-preview" }, preview) : h("p", { class: "muted embed-preview-off" }, "Attiva la chat pubblica per vederla qui.")))]],
-      ["conversazioni", "Conversazioni", "users", hints().conversazioni, [crm.root]],
     ] });
     root.replaceChildren(workspace);
-    renderCrm();
   };
   draw();
-  if (crm.selected) void openDossier(crm.selected, { updateHash: false });
   return root;
 }
 
@@ -8973,7 +9410,7 @@ async function traceDetail(agent, traceId, isCurrent = () => true) {
   const embedVisitor = trace.kind === "embed" ? (trace.visitor || (trace.channelId?.startsWith("embed:") ? trace.channelId.slice(6) : "")) : "";
   const nav = h("div", { class: "trace-nav" },
     btn("Tutti i turni", { icon: "back", href: `#/agent/${agent.id}/ragionamento`, cls: "ghost sm back-link" }),
-    embedVisitor ? btn("Apri nel CRM", { icon: "users", href: `#/agent/${agent.id}/embed/conversazioni/${embedVisitor}`, cls: "ghost sm" }) : null);
+    embedVisitor ? btn("Apri in Conversazioni", { icon: "chat", href: `#/conversazioni/${agent.id}/${embedVisitor}`, cls: "ghost sm" }) : null);
   const originHint = trace.requestOrigin?.sourceUrl ? tr("Pagina di origine: {url}", { url: trace.requestOrigin.sourceUrl }) : "";
   return [
     nav,
@@ -15341,6 +15778,7 @@ async function render() {
   else if (page === "archivio") renderRoutineArchive();
   else if (page === "brain") renderBrain();
   else if (page === "thread") await renderThreads();
+  else if (page === "conversazioni") await renderExternalConversations();
   else if (page === "artefatti") renderArtifacts();
   else if (page === "settings") renderSettings();
   else if (page === "salotto") renderSalotto();
@@ -15357,7 +15795,7 @@ document.documentElement.lang = LANG;
 document.title = "Cora · Computer-Operating Resident Agents";
 
 /** While the state loads, the page being opened in outline: its own name, not always the agents page. */
-const BOOT_TITLES = { thread: "Thread", agenti: "Agenti", agent: "Agente", new: "Nuovo agente", importa: "Importa agente", salotto: "Salotto", banco: "Banco", contesto: "Contesto", brain: "Brain", artefatti: "Artefatti", domini: "Impostazioni", settings: "Impostazioni", archivio: "Archivio" };
+const BOOT_TITLES = { thread: "Thread", conversazioni: "Conversazioni", agenti: "Agenti", agent: "Agente", new: "Nuovo agente", importa: "Importa agente", salotto: "Salotto", banco: "Banco", contesto: "Contesto", brain: "Brain", artefatti: "Artefatti", domini: "Impostazioni", settings: "Impostazioni", archivio: "Archivio" };
 
 function bootSkeleton() {
   const [section] = route();
