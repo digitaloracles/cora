@@ -364,6 +364,7 @@ export function startCora(overrides = {}) {
   orchestrator.callVoice = voiceCalls;
   brain.voiceCalls = voiceCalls;
   voiceCalls.dispatch = (work) => orchestrator.fromCall(work);
+  meet.voiceCalls = voiceCalls;
   brain.allowedGuild = (guildId) => orchestrator.allowedGuild(guildId);
   // Each agent's own GitHub App: made from the panel, its hour-long tokens written on the agent's desktop.
   const github = new GithubApps({

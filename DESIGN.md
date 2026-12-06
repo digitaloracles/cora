@@ -187,6 +187,10 @@ Keep routines and one-time reminders together in the agent’s **Routines and re
 
 The archive uses a compact filter bar and a vertical ledger of restrained black document cards: task name, type, agent, exact timestamp including year/timezone, explicit outcome, and verification reason. Task/output disclosures and reasoning/verification links sit below. Execution history and archived definitions are separate filter modes; search, type and agent filters are persistent while paginating. Verified success is green; blocked/unverified states remain explicit. Historical records state that verification is unavailable. On phones the mode selector spans the width, search has its own row, card metadata wraps, and the five main navigation items remain unchanged. The global archive is reached from Desk, with a clear back link.
 
+## Agent Google Meet studio controls
+
+In **Agent Settings → Google Meet**, the camera preview and controls sit in a two-column `.meet-camera-deck` (stacks to one column below 760 px): a 16:9 `.meet-monitor` on `--screen` (`#0b1027`) previewing `off`, `rings` (subtle concentric rings respecting `prefers-reduced-motion`), `avatar` (agent picture with reactive halo), or `custom` (looping MP4/WebM or PNG/JPEG/WebP with `cover`/`contain`) beside a 2×2 `.meet-mode-grid` of radio cards and upload/remove actions. Live voice, mid-call operations (`LAVORO:`) and optional allowed speakers use standard `setRows()`; an active call adds a single `.meet-live-bar` strip at the top with status LED, device summary and `Leave meeting`, and recent calls sit in a flush hairline `.meet-recent-list`.
+
 ## Motion
 
 - Page load: strips rise in with staggered `animation-delay` (60ms steps).

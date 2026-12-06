@@ -839,6 +839,51 @@ export class Boxes {
     }
   }
 
+  /** Writes session camera media (avatar or custom image/video) into the Meet seat container. */
+  async meetWriteMedia(agentId, sessionId, kind, mime, bytes) {
+    if (!/^ms_[a-f0-9]{12}$/.test(String(sessionId))) throw new Error("invalid Meet session id");
+    if (!["avatar", "custom"].includes(kind)) throw new Error("invalid Meet media kind");
+    if (!/^(image|video)\/[a-z0-9.+-]+$/i.test(String(mime || ""))) throw new Error("invalid Meet media mime");
+    const data = Buffer.from(bytes);
+    if (!data.length || data.length > 30 * 1024 * 1024) throw new Error("Meet media exceeds 30 MB");
+    const script = `import json,os,pathlib,sys
+sid,kind,mime=sys.argv[1],sys.argv[2],sys.argv[3]
+root=pathlib.Path("/home/agent/.cora-meet/sessions")
+root.mkdir(parents=True,exist_ok=True,mode=0o700)
+base=root.resolve(strict=True)
+target=(base/sid)
+target.mkdir(parents=True,exist_ok=True,mode=0o700)
+resolved=target.resolve(strict=True)
+if not resolved.is_relative_to(base): sys.exit("invalid session path")
+data=sys.stdin.buffer.read()
+for name,payload in ((kind+".bin",data),(kind+".json",json.dumps({"mime":mime}).encode("utf-8"))):
+  p=resolved/name
+  if p.is_symlink(): sys.exit("symlink refused")
+  tmp=resolved/(".tmp-"+os.urandom(6).hex())
+  with open(tmp,"wb") as f: f.write(payload)
+  os.replace(tmp,p)
+print(len(data))`;
+    const result = await runProcess(this.docker, this.execArgs(agentId, ["python3", "-c", script, String(sessionId), kind, String(mime)]), { input: data, timeoutMs: 60000, maxBytes: 4096 });
+    if (result.code !== 0) throw new Error(lastLine(result.stderr, "impossibile copiare il media Meet sul desktop"));
+    return { bytes: Number(result.stdout.toString("utf8").trim()) };
+  }
+
+  /** Opens a full-duplex binary bridge to a live Google Meet session running on the seat desktop. */
+  meetBridge(agentId, sessionId) {
+    if (!/^ms_[a-f0-9]{12}$/.test(String(sessionId))) throw new Error("invalid Meet session id");
+    const child = spawn(this.docker, this.execArgs(agentId, ["node", "/home/agent/.cora-meet/seat.mjs", "bridge", String(sessionId)]), { stdio: ["pipe", "pipe", "pipe"] });
+    return {
+      child,
+      stdin: child.stdin,
+      stdout: child.stdout,
+      stderr: child.stderr,
+      close() {
+        try { child.stdin.end(); } catch {}
+        try { child.kill("SIGTERM"); } catch {}
+      },
+    };
+  }
+
   async screenshot(agentId) {
     const result = await runProcess(this.docker, this.execArgs(agentId, ["import", "-silent", "-window", "root", "-quality", "70", "jpg:-"]), { timeoutMs: 30000 });
     if (result.code !== 0 || !result.stdout.length) throw new Error(`screenshot failed: ${result.stderr.trim().slice(0, 200) || "no output"}`);

@@ -1309,7 +1309,18 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
       appPages: this.appPages, artifacts: this.artifacts, functions: this.functions, artifactUserId: transportOf(channel.id) === "web" ? replyTo?.authorId || requester?.id || "" : "", vault: this.vault, connectors: this.connectors, payments: this.payments, requester, mailAuthorized: Boolean(computer || requestAuthorized), email: this.email, emailInvocation: channel.emailInvocation || null, traceId: trace.id, messageOwner: this.knowledge?.ownerMemory ? (text) => this.messagePersonFor?.(agent, text) || Promise.resolve(false) : this.messageOwner,
       openThread: this.openThread ? (options) => this.openThread(agent, channel.id, options) : null,
       // A voice call joins where the person asking is, unless a channel is named.
-      meetJoin: canUseMeet ? ({ link, folder }) => this.meet.join(agent, { link, folder, by: requester, channelId: channel.id, memberUserId: isWebRoom(channel.id) ? requester.id : "" }) : null,
+      meetJoin: canUseMeet ? ({ link, folder, language, speak, work, allowed_speakers, video_mode, video_fit }) => this.meet.join(agent, {
+        link, folder, language, speak, work,
+        ...(allowed_speakers !== undefined ? { allowedSpeakers: allowed_speakers } : {}),
+        ...(video_mode !== undefined || video_fit !== undefined ? { video: { ...(video_mode !== undefined ? { mode: video_mode } : {}), ...(video_fit !== undefined ? { fit: video_fit } : {}) } } : {}),
+        live: true, by: requester, channelId: channel.id, memberUserId: isWebRoom(channel.id) ? requester.id : "",
+      }) : null,
+      meetControl: canUseMeet ? ({ speak, work, allowed_speakers, video_mode, video_fit }) => this.meet.updateLive(agent, {
+        ...(speak !== undefined ? { speak } : {}),
+        ...(work !== undefined ? { work } : {}),
+        ...(allowed_speakers !== undefined ? { allowedSpeakers: allowed_speakers } : {}),
+        ...(video_mode !== undefined || video_fit !== undefined ? { video: { ...(video_mode !== undefined ? { mode: video_mode } : {}), ...(video_fit !== undefined ? { fit: video_fit } : {}) } } : {}),
+      }, requester) : null,
       meetLeave: canUseMeet ? () => this.meet.leave(agent) : null,
       voiceJoin: this.voiceCalls?.enabled ? ({ channelId }) => this.voiceCalls.join(agent, { channelId, requesterId: transportOf(channel.id) === "discord" ? replyTo?.authorId || "" : "", allowedGuild: this.allowedGuild || (() => true), origin: channel.id }) : null,
       voiceLeave: this.voiceCalls ? () => this.voiceCalls.leave(agent) : null,

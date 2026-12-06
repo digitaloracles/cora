@@ -3699,6 +3699,80 @@ img.ico.brand-logo { object-fit: contain; stroke: none; -webkit-user-drag: none;
   .meet-cal-list li { grid-template-columns: minmax(0, 1fr); gap: 2px; }
 }
 
+/* Agent › Google Meet: studio camera monitor, live controls and call list */
+.meet-live-bar { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 12px 14px; border: 1px solid var(--amber-line); border-radius: var(--r-md); background: var(--amber-wash); }
+.meet-live-info { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
+.meet-live-status { display: inline-flex; align-items: center; gap: 8px; }
+.meet-live-status > .led { width: 8px; height: 8px; border-radius: 50%; background: var(--led-off); flex: none; }
+.meet-live-status > .led.on { background: var(--green); box-shadow: 0 0 8px color-mix(in srgb, var(--green) 55%, transparent); }
+.meet-live-status > .led.warn { background: var(--amber); box-shadow: 0 0 8px var(--amber-glow); }
+.meet-live-status > .led.err { background: var(--red); }
+.meet-live-link { font: 12px "DM Mono", monospace; color: var(--text-soft); overflow-wrap: anywhere; }
+
+.meet-camera-deck { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 16px; align-items: start; padding: 14px; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--panel-2); }
+.meet-camera-preview { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.meet-monitor { position: relative; aspect-ratio: 16 / 9; width: 100%; border-radius: var(--r-md); background: var(--screen); border: 1px solid color-mix(in srgb, var(--line-strong) 80%, transparent); overflow: hidden; display: flex; align-items: center; justify-content: center; color: #fbfaf6; }
+.meet-monitor-caption { font-size: 12px; }
+.meet-monitor-off { display: flex; flex-direction: column; align-items: center; gap: 8px; color: rgba(220, 228, 255, 0.72); font-size: 13px; text-align: center; padding: 12px; }
+.meet-monitor-off .ico { width: 22px; height: 22px; opacity: 0.75; }
+
+.meet-rings { position: relative; width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; background: radial-gradient(circle at center, color-mix(in srgb, var(--meet-accent, #264cd6) 30%, #0b1027) 0%, #0b1027 72%); }
+.meet-ring { position: absolute; border-radius: 50%; border: 1.5px solid color-mix(in srgb, #8fa6ff 65%, transparent); }
+.meet-ring.r1 { width: 78px; height: 78px; border-width: 2px; border-color: rgba(191, 206, 255, 0.75); animation: meet-pulse 3.2s ease-in-out infinite; }
+.meet-ring.r2 { width: 126px; height: 126px; border-color: rgba(143, 166, 255, 0.45); animation: meet-pulse 3.2s ease-in-out 0.6s infinite; }
+.meet-ring.r3 { width: 176px; height: 176px; border-color: color-mix(in srgb, var(--meet-accent, #264cd6) 55%, transparent); animation: meet-pulse 3.2s ease-in-out 1.2s infinite; }
+.meet-ring-core { width: 34px; height: 34px; border-radius: 50%; background: radial-gradient(circle, #fbfaf6 0%, #8fa6ff 55%, transparent 100%); box-shadow: 0 0 24px rgba(143, 166, 255, 0.5); }
+@keyframes meet-pulse { 0%, 100% { transform: scale(1); opacity: 0.85; } 50% { transform: scale(1.06); opacity: 1; } }
+
+.meet-avatar-stage { width: 100%; height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; padding: 12px; background: radial-gradient(circle at center, color-mix(in srgb, var(--meet-accent, #264cd6) 24%, #0b1027) 0%, #0b1027 74%); }
+.meet-avatar-halo { width: 76px; height: 76px; border-radius: 50%; padding: 4px; border: 2px solid rgba(143, 166, 255, 0.7); box-shadow: 0 0 0 8px rgba(143, 166, 255, 0.14); }
+.meet-avatar-halo img { width: 100%; height: 100%; border-radius: 50%; object-fit: cover; display: block; }
+.meet-avatar-stage strong { font-size: 14px; color: #fbfaf6; line-height: 1.2; }
+.meet-avatar-stage span { font-size: 11px; color: rgba(220, 228, 255, 0.75); }
+
+.meet-custom-el { width: 100%; height: 100%; display: block; background: #0b1027; }
+.meet-custom-el.fit-cover { object-fit: cover; }
+.meet-custom-el.fit-contain { object-fit: contain; }
+
+.meet-plate { position: absolute; left: 10px; bottom: 10px; display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px; border-radius: 999px; background: rgba(11, 16, 39, 0.74); border: 1px solid rgba(255, 255, 255, 0.14); font-size: 11px; color: #fbfaf6; max-width: calc(100% - 20px); }
+.meet-plate strong { font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.meet-plate span:not(.led) { color: rgba(220, 228, 255, 0.8); white-space: nowrap; }
+.meet-plate > .led { width: 6px; height: 6px; border-radius: 50%; background: #8fa6ff; flex: none; }
+.meet-plate > .led.on { background: var(--green); }
+
+.meet-mode-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.meet-mode-card { display: flex; flex-direction: column; align-items: flex-start; gap: 2px; padding: 9px 11px; border: 1px solid var(--line); border-radius: var(--r-sm); background: var(--panel); color: var(--text); text-align: left; cursor: pointer; font: inherit; transition: border-color 0.15s ease, background-color 0.15s ease; }
+.meet-mode-card strong { font-size: 13px; font-weight: 600; }
+.meet-mode-card small { font-size: 11px; color: var(--muted); }
+.meet-mode-card:hover:not(:disabled) { border-color: var(--line-strong); }
+.meet-mode-card.active { border-color: var(--amber); background: var(--amber-wash); box-shadow: inset 0 0 0 1px var(--amber-line); }
+.meet-mode-card:disabled { opacity: 0.55; cursor: not-allowed; }
+
+.meet-media-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.meet-media-meta { font-size: 12px; overflow-wrap: anywhere; }
+.meet-speakers-control { display: flex; gap: 8px; align-items: center; width: 100%; }
+.meet-speakers-control input { flex: 1 1 auto; min-width: 0; }
+.meet-join-form { padding-top: 12px; border-top: 1px solid var(--line); }
+.meet-join-row { display: grid; grid-template-columns: minmax(0, 180px) minmax(0, 1fr); gap: 12px; }
+.meet-join-footer { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
+
+.meet-recent-list { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: var(--r-md); background: var(--panel); overflow: hidden; }
+.meet-recent-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 10px 14px; border-top: 1px solid var(--line); }
+.meet-recent-row:first-child { border-top: 0; }
+.meet-recent-info { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.meet-recent-info span { font: 12px "DM Mono", monospace; color: var(--text-soft); overflow-wrap: anywhere; }
+.meet-recent-actions { display: flex; flex-wrap: wrap; gap: 8px; flex: none; }
+
+@media (max-width: 760px) {
+  .meet-camera-deck { grid-template-columns: minmax(0, 1fr); }
+  .meet-join-row { grid-template-columns: minmax(0, 1fr); }
+  .meet-live-bar, .meet-recent-row { flex-direction: column; align-items: stretch; }
+  .meet-speakers-control { flex-direction: column; align-items: stretch; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .meet-ring { animation: none !important; }
+}
+
 /* The agent's model chain (Cervello › Modello e account): one line per link, open to edit. */
 .model-chain { display: grid; gap: 8px; min-width: 0; }
 .chain-hint { margin: 0; font-size: 13px; line-height: 1.5; }

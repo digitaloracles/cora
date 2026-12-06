@@ -1,6 +1,9 @@
 import { encryptedOnly, encryptedFolder } from "./encrypted-space.js";
 import { privateRoom } from "./rooms.js";
 import { createHash, randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { MeetVoiceLink, MEET_VIDEO_MODES, MEET_VIDEO_FITS, MEET_IMAGE_MAX_BYTES, MEET_VIDEO_MAX_BYTES, detectMeetMediaMime } from "./meet-voice.js";
 
 /** Track meetings and deliver transcripts per agent. Agents of the same owner use
  * one authenticated browser, with exclusive access to its audio during each call.
@@ -136,14 +139,37 @@ export function captionTurns(captions) {
   return turns.filter((turn) => turn.text);
 }
 
+export function cleanSpeakers(input) {
+  const raw = Array.isArray(input) ? input : typeof input === "string" ? input.split(/[,\n]+/) : [];
+  return [...new Set(raw.map((entry) => String(entry || "").replace(/[\x00-\x1f\x7f]/g, "").trim().slice(0, 80)).filter(Boolean))].slice(0, 20);
+}
+
+export function mergeSpokenTurns(turns = [], spokenTurns = [], recordingAt = 0) {
+  const base = (turns || []).map((turn, idx) => ({ ...turn, _order: idx }));
+  const extra = (spokenTurns || []).filter((item) => item?.text).map((item, idx) => ({
+    name: item.name || "Agent",
+    start: recordingAt ? Math.max(0, (Number(item.at) - recordingAt) / 1000) : 0,
+    end: recordingAt ? Math.max(0, (Number(item.at) - recordingAt) / 1000) : 0,
+    text: String(item.text).trim(),
+    _order: base.length + idx,
+  }));
+  if (!extra.length) return turns || [];
+  return [...base, ...extra]
+    .sort((a, b) => (Number(a.start) || 0) - (Number(b.start) || 0) || a._order - b._order)
+    .map(({ _order, ...turn }) => turn);
+}
+
 export class Meet {
-  constructor({ store, boxes, googleConnector, voice = null, artifacts = null, log = () => {}, emit = () => {}, notice = null, thread = null, instanceUrl = "", timezone = "Europe/Rome", pollMs = 4000, calendarMs = 60000, limits = {} }) {
+  constructor({ store, boxes, googleConnector, voice = null, voiceCalls = null, artifacts = null, log = () => {}, emit = () => {}, notice = null, thread = null, instanceUrl = "", timezone = "Europe/Rome", pollMs = 4000, calendarMs = 60000, limits = {} }) {
     this.store = store;
     this.boxes = boxes;
     this.google = googleConnector;
     this.seatsStarting = new Set();
     this.voice = voice;
+    this.voiceCalls = voiceCalls;
     this.artifacts = artifacts;
+    this.links = new Map();
+    this.mediaDir = store?.home ? join(store.home, "meet-media") : "";
     this.log = log;
     this.emit = emit;
     this.notice = notice;
@@ -163,7 +189,20 @@ export class Meet {
   get language() { return this.store.settings.language === "it" ? "it" : this.store.settings.language ? "en" : "it"; }
 
   config(agentId) {
-    return { enabled: false, account: null, ...(this.store.value(`meet:${agentId}`) || {}) };
+    const raw = this.store.value(`meet:${agentId}`) || {};
+    const mode = MEET_VIDEO_MODES.includes(raw.video?.mode) ? raw.video.mode : "off";
+    const fit = MEET_VIDEO_FITS.includes(raw.video?.fit) ? raw.video.fit : "cover";
+    return {
+      enabled: false,
+      account: null,
+      speak: false,
+      work: false,
+      allowedSpeakers: [],
+      media: null,
+      ...raw,
+      allowedSpeakers: cleanSpeakers(raw.allowedSpeakers),
+      video: { mode, fit },
+    };
   }
 
   save(agentId, change) {
@@ -351,7 +390,87 @@ export class Meet {
       id: session.id, phase: session.phase, reason: session.reason || "", why: session.reason ? text.reasons[session.reason] || session.reason : "",
       link: session.link, folder: session.folder, by: session.by?.name || "", startedAt: session.startedAt, joinedAt: session.joinedAt || 0, endedAt: session.endedAt || 0,
       people: session.people || 0, names: session.names || [], heard: Boolean(session.audioBytes > 4000), transcript: session.transcript || null, error: session.error || "",
+      live: Boolean(session.live), speak: Boolean(session.speak), work: Boolean(session.work),
+      allowedSpeakers: cleanSpeakers(session.allowedSpeakers),
+      video: { mode: session.video?.mode || "off", fit: session.video?.fit || "cover" },
+      micOn: Boolean(session.micOn), camOn: Boolean(session.camOn),
     };
+  }
+
+  mediaMeta(agentId, config = this.config(agentId)) {
+    const media = config.media;
+    if (!media?.hash || !media?.mime) return null;
+    const file = this.mediaFilePath(agentId, media.hash);
+    if (!file || !existsSync(file)) return null;
+    return {
+      hash: media.hash, mime: media.mime, filename: media.filename || "", size: media.size || 0, version: media.version || 1,
+      kind: media.mime.startsWith("video/") ? "video" : "image",
+      url: `/api/agents/${agentId}/meet/media?v=${media.hash}`,
+    };
+  }
+
+  mediaFilePath(agentId, hash) {
+    if (!this.mediaDir || !/^[a-f0-9]{16}$/.test(String(hash || ""))) return "";
+    return join(this.mediaDir, `${agentId}-${hash}.bin`);
+  }
+
+  readMedia(agent) {
+    const config = this.config(agent.id);
+    const meta = this.mediaMeta(agent.id, config);
+    if (!meta) return null;
+    const file = this.mediaFilePath(agent.id, meta.hash);
+    if (!file || !existsSync(file)) return null;
+    return { ...meta, bytes: readFileSync(file) };
+  }
+
+  async saveMedia(agent, bytes, filename = "") {
+    if (!this.mediaDir) throw new MeetError("Archivio media non disponibile.", 500);
+    const data = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes || []);
+    if (!data.length) throw new MeetError("File vuoto.");
+    const mime = detectMeetMediaMime(data);
+    if (!mime) throw new MeetError("Formato non supportato: usa MP4 o WebM (max 25 MB) oppure PNG, JPEG o WebP (max 5 MB).");
+    const isVideo = mime.startsWith("video/");
+    const limit = isVideo ? MEET_VIDEO_MAX_BYTES : MEET_IMAGE_MAX_BYTES;
+    if (data.length > limit) throw new MeetError(isVideo ? "Il video supera il limite di 25 MB." : "L'immagine supera il limite di 5 MB.");
+    mkdirSync(this.mediaDir, { recursive: true, mode: 0o700 });
+    const prev = this.config(agent.id);
+    const hash = createHash("sha256").update(data).digest("hex").slice(0, 16);
+    const target = this.mediaFilePath(agent.id, hash);
+    const tmp = `${target}.tmp-${randomBytes(4).toString("hex")}`;
+    writeFileSync(tmp, data);
+    renameSync(tmp, target);
+    if (prev.media?.hash && prev.media.hash !== hash) {
+      const oldPath = this.mediaFilePath(agent.id, prev.media.hash);
+      if (oldPath) rmSync(oldPath, { force: true });
+    }
+    const cleanName = String(filename || "").replace(/[^\w.-]/g, "_").slice(0, 120);
+    const version = (Number(prev.media?.version) || 0) + 1;
+    const media = { hash, mime, filename: cleanName, size: data.length, version };
+    this.save(agent.id, { media });
+    this.log({ type: "meet", agentId: agent.id, text: `Media videocamera Meet aggiornato per ${agent.name} (${mime}, ${Math.round(data.length / 1024)} KB)` });
+    const active = this.session(agent.id);
+    if (active?.live && this.links.has(active.id)) {
+      await this.pushSessionMedia(agent, active, "custom", mime, data).catch(() => {});
+      if (active.video?.mode === "custom") {
+        this.links.get(active.id)?.setVideo({ mode: "custom", fit: active.video.fit || "cover", label: agent.name, accent: agent.color || "#264cd6", hasMedia: true, mediaMime: mime, mediaVersion: version });
+      }
+    }
+    return this.view(agent);
+  }
+
+  async removeMedia(agent) {
+    const prev = this.config(agent.id);
+    if (prev.media?.hash) {
+      const oldPath = this.mediaFilePath(agent.id, prev.media.hash);
+      if (oldPath) rmSync(oldPath, { force: true });
+    }
+    const nextVideo = prev.video.mode === "custom" ? { ...prev.video, mode: "off" } : prev.video;
+    this.save(agent.id, { media: null, video: nextVideo });
+    const active = this.session(agent.id);
+    if (active?.live && active.video?.mode === "custom") {
+      await this.updateLive(agent, { video: { mode: "off" } }).catch(() => {});
+    }
+    return this.view(agent);
   }
 
   view(agent, user = null) {
@@ -360,6 +479,12 @@ export class Meet {
     const seat = this.sharedSeat(agent.brainOwnerId);
     return {
       enabled: config.enabled,
+      speak: Boolean(config.speak),
+      work: Boolean(config.work),
+      allowedSpeakers: config.allowedSpeakers,
+      video: config.video,
+      media: this.mediaMeta(agent.id, config),
+      liveVoice: Boolean(this.voiceCalls?.enabled),
       language: MEETING_LANGUAGES.includes(agent.voiceLanguage) ? agent.voiceLanguage : this.language,
       account: seat ? { email: seat.email, name: seat.displayName } : null,
       alias: seat ? this.inviteAlias(agent, seat.email) : null,
@@ -374,10 +499,44 @@ export class Meet {
   }
 
   setEnabled(agent, enabled) {
-    if (this.session(agent.id) || this.starting.has(agent.id)) throw new MeetError("Esci prima dalla riunione attiva.", 409);
-    if (enabled && !agent.tools) throw new MeetError("Per entrare in una riunione l'agente usa il suo computer: accendi «Usa il suo computer» nel Cervello.", 409);
-    this.save(agent.id, { enabled: Boolean(enabled) });
-    this.log({ type: "meet", agentId: agent.id, text: `Google Meet ${enabled ? "acceso" : "spento"} per ${agent.name}` });
+    return this.updateSettings(agent, { enabled });
+  }
+
+  updateSettings(agent, patch = {}) {
+    const current = this.config(agent.id);
+    const next = { ...current };
+    if (patch.enabled !== undefined) {
+      if (typeof patch.enabled !== "boolean") throw new MeetError("Serve un valore booleano per enabled.");
+      if (patch.enabled !== current.enabled && (this.session(agent.id) || this.starting.has(agent.id))) throw new MeetError("Esci prima dalla riunione attiva.", 409);
+      if (patch.enabled && !agent.tools) throw new MeetError("Per entrare in una riunione l'agente usa il suo computer: accendi «Usa il suo computer» nel Cervello.", 409);
+      next.enabled = patch.enabled;
+    }
+    if (patch.speak !== undefined) {
+      if (typeof patch.speak !== "boolean") throw new MeetError("Serve un valore booleano per speak.");
+      next.speak = patch.speak;
+      if (!patch.speak) next.work = false;
+    }
+    if (patch.work !== undefined) {
+      if (typeof patch.work !== "boolean") throw new MeetError("Serve un valore booleano per work.");
+      if (patch.work && !next.speak) throw new MeetError("Attiva prima la voce dal vivo per abilitare le operazioni in riunione.");
+      next.work = patch.work;
+    }
+    if (patch.allowedSpeakers !== undefined) {
+      next.allowedSpeakers = cleanSpeakers(patch.allowedSpeakers);
+    }
+    if (patch.video !== undefined) {
+      if (!patch.video || typeof patch.video !== "object") throw new MeetError("Impostazioni video non valide.");
+      const mode = patch.video.mode !== undefined ? String(patch.video.mode) : current.video.mode;
+      const fit = patch.video.fit !== undefined ? String(patch.video.fit) : current.video.fit;
+      if (!MEET_VIDEO_MODES.includes(mode)) throw new MeetError("Modalità videocamera non valida: off, rings, avatar o custom.");
+      if (!MEET_VIDEO_FITS.includes(fit)) throw new MeetError("Adattamento video non valido: cover o contain.");
+      if (mode === "custom" && !this.mediaMeta(agent.id, current)) throw new MeetError("Carica prima un video o un'immagine personalizzata.");
+      next.video = { mode, fit };
+    }
+    this.save(agent.id, next);
+    if (patch.enabled !== undefined && patch.enabled !== current.enabled) {
+      this.log({ type: "meet", agentId: agent.id, text: `Google Meet ${next.enabled ? "acceso" : "spento"} per ${agent.name}` });
+    }
     return this.view(agent);
   }
 
@@ -395,11 +554,28 @@ export class Meet {
     finally { this.starting.delete(agent.id); }
   }
 
-  async startCall(agent, { link, folder, language = "", by = null, channelId = "", memberUserId = "", panelOrigin = "" } = {}) {
+  async startCall(agent, { link, folder, language = "", speak, work, allowedSpeakers, video, live, by = null, channelId = "", memberUserId = "", panelOrigin = "" } = {}) {
+    const cfg = this.config(agent.id);
     const spokenLanguage = language || (MEETING_LANGUAGES.includes(agent.voiceLanguage) ? agent.voiceLanguage : this.language);
     if (!MEETING_LANGUAGES.includes(spokenLanguage)) throw new MeetError("Lingua della riunione non supportata.");
     const url = String(link || "").trim();
     if (!MEET_LINK.test(url)) throw new MeetError("Serve un link di Google Meet, come https://meet.google.com/abc-defg-hij.");
+    const wantSpeak = typeof speak === "boolean" ? speak : Boolean(cfg.speak);
+    // Calendar auto-joins never turn on mid-call work automatically; an authorized person can flip it live.
+    const wantWork = typeof work === "boolean" ? work : (by?.kind === "calendar" ? false : Boolean(cfg.work));
+    if (wantWork && !wantSpeak) throw new MeetError("Attiva la voce dal vivo per consentire le operazioni in riunione.");
+    const speakers = allowedSpeakers !== undefined ? cleanSpeakers(allowedSpeakers) : cfg.allowedSpeakers;
+    const videoMode = video?.mode !== undefined ? String(video.mode) : cfg.video.mode;
+    const videoFit = video?.fit !== undefined ? String(video.fit) : cfg.video.fit;
+    if (!MEET_VIDEO_MODES.includes(videoMode)) throw new MeetError("Modalità videocamera non valida: off, rings, avatar o custom.");
+    if (!MEET_VIDEO_FITS.includes(videoFit)) throw new MeetError("Adattamento video non valido: cover o contain.");
+    const customMedia = this.readMedia(agent);
+    if (videoMode === "custom" && !customMedia) throw new MeetError("Carica prima un video o un'immagine personalizzata.");
+    if (wantSpeak) {
+      if (!this.voiceCalls?.enabled) this.voiceCalls?.refreshKey?.();
+      if (!this.voiceCalls?.enabled) throw new MeetError("Per parlare dal vivo in Google Meet collega Fish Audio in Impostazioni → Connettori.", 409);
+    }
+    const wantLive = Boolean(live === true || wantSpeak || videoMode !== "off");
     await this.desk(agent);
     if (!this.artifacts) throw new MeetError("Gli artefatti non sono attivi su questo spazio.", 409);
     if (this.session(agent.id)) throw new MeetError("L'agente è già in una riunione: fallo uscire prima di mandarlo in un'altra.", 409);
@@ -417,17 +593,184 @@ export class Meet {
       const who = await this.boxes.meet(seat.id, ["account"], { timeoutMs: 90000 });
       if (who.email?.toLowerCase() !== seat.email || this.sharedSeat(agent.brainOwnerId)?.id !== seat.id)
         throw new MeetError("Verifica l’accesso del browser condiviso in Impostazioni → Google Meet.", 409);
+      const sessionId = `ms_${randomBytes(6).toString("hex")}`;
+      const workAuthor = { userId: String(memberUserId || by?.id || "owner"), name: String(by?.name || "Owner"), isOwner: Boolean(by?.kind !== "calendar") };
       const session = {
-        id: `ms_${randomBytes(6).toString("hex")}`, agentId: agent.id, seatId: seat.id, memberUserId, panelOrigin, language: spokenLanguage, link: url.split(/[?#]/)[0], folder: path, folderId: target.id, by, channelId: String(channelId || ""),
+        id: sessionId, agentId: agent.id, seatId: seat.id, memberUserId, panelOrigin, language: spokenLanguage, link: url.split(/[?#]/)[0], folder: path, folderId: target.id, by, channelId: String(channelId || ""),
         phase: "starting", reason: "", startedAt: Date.now(), joinedAt: 0, endedAt: 0, people: 0, names: [], audioBytes: 0, account: seat.email, self: who.name || seat.displayName,
+        live: wantLive, speak: wantSpeak, work: wantWork, allowedSpeakers: speakers, workAuthor,
+        video: { mode: videoMode, fit: videoFit }, micOn: false, camOn: false, spokenTurns: [],
       };
-      const settings = { url: session.link, account: seat.email, language: spokenLanguage, ...this.limits };
+      let hasAvatar = false;
+      let hasMedia = false;
+      if (wantLive && typeof this.boxes.meetWriteMedia === "function") {
+        const avatarBytes = this.store.avatar?.(agent.id);
+        if (avatarBytes?.length) {
+          await this.boxes.meetWriteMedia(seat.id, sessionId, "avatar", "image/png", avatarBytes).then(() => { hasAvatar = true; }).catch(() => {});
+        }
+        if (customMedia?.bytes?.length) {
+          await this.boxes.meetWriteMedia(seat.id, sessionId, "custom", customMedia.mime, customMedia.bytes).then(() => { hasMedia = true; }).catch(() => {});
+        }
+      }
+      const settings = {
+        url: session.link, account: seat.email, language: spokenLanguage, agentName: agent.name,
+        live: wantLive, speak: wantSpeak,
+        video: {
+          mode: videoMode, fit: videoFit, label: agent.name, accent: agent.color || "#264cd6",
+          hasAvatar, hasMedia, mediaMime: customMedia?.mime || "", mediaVersion: customMedia?.version || 0,
+        },
+        ...this.limits,
+      };
       this.write(session);
       try { await this.boxes.meet(seat.id, ["start", session.id, Buffer.from(JSON.stringify(settings)).toString("base64")]); }
       finally { this.start(); }
-      this.log({ type: "meet", agentId: agent.id, text: `${agent.name} entra in ${session.link}` });
+      this.log({ type: "meet", agentId: agent.id, text: `${agent.name} entra in ${session.link}${wantSpeak ? " (voce live)" : ""}${videoMode !== "off" ? ` [video: ${videoMode}]` : ""}` });
       return this.sessionView(session);
     } finally { this.seatsStarting.delete(seat.id); }
+  }
+
+  async pushSessionMedia(agent, session, kind, mime, bytes) {
+    if (typeof this.boxes.meetWriteMedia !== "function" || !bytes?.length) return false;
+    await this.boxes.meetWriteMedia(session.seatId || agent.id, session.id, kind, mime, bytes);
+    return true;
+  }
+
+  recordSpoken(agentId, sessionId, turn) {
+    const current = this.sessions(agentId).find((item) => item.id === sessionId);
+    if (!current || !turn?.text) return;
+    const spokenTurns = [...(current.spokenTurns || []), { at: Number(turn.at) || Date.now(), name: turn.name || "Agent", text: String(turn.text).trim() }].slice(-2000);
+    this.store.setValue(`meetSessions:${agentId}`, this.sessions(agentId).map((item) => item.id === sessionId ? { ...item, spokenTurns } : item));
+  }
+
+  async attachLive(agent, session) {
+    if (!session.live || this.links.has(session.id) || typeof this.boxes.meetBridge !== "function") return;
+    const link = new MeetVoiceLink({
+      boxes: this.boxes, seatId: session.seatId || agent.id, sessionId: session.id, agentId: agent.id,
+      selfName: session.self, language: session.language, muted: !session.speak,
+      log: (text) => this.log({ type: "meet", agentId: agent.id, text }),
+    });
+    this.links.set(session.id, link);
+    link.on("state", (ev) => {
+      const cur = this.sessions(agent.id).find((item) => item.id === session.id);
+      if (!cur || !ACTIVE.has(cur.phase)) return;
+      const micOn = typeof ev.micOn === "boolean" ? ev.micOn : cur.micOn;
+      const camOn = typeof ev.camOn === "boolean" ? ev.camOn : cur.camOn;
+      if (micOn !== cur.micOn || camOn !== cur.camOn) {
+        this.write({ ...cur, micOn, camOn });
+      }
+    });
+    link.on("closed", () => {
+      if (this.links.get(session.id) === link) this.links.delete(session.id);
+    });
+    try {
+      await link.open();
+      if (session.speak && this.voiceCalls?.enabled) {
+        await this.voiceCalls.joinMeet(agent, {
+          sessionId: session.id, link, name: session.link, origin: session.channelId,
+          work: session.work, allowedSpeakers: session.allowedSpeakers, workAuthor: session.workAuthor,
+          onVisualState: (state) => link.setVisualState(state),
+          onSpoken: (turn) => this.recordSpoken(agent.id, session.id, turn),
+          onLeaveRequest: () => { void this.leave(agent).catch(() => {}); },
+        });
+      }
+    } catch (error) {
+      link.close("attach-failed");
+      this.links.delete(session.id);
+      this.log({ type: "error", agentId: agent.id, text: `Meet live: ${error.message}` });
+    }
+  }
+
+  detachLive(session) {
+    if (!session) return;
+    try { this.voiceCalls?.leaveMeet?.(session.id, session.agentId, { closeLink: false }); } catch {}
+    const link = this.links.get(session.id);
+    if (link) {
+      this.links.delete(session.id);
+      link.close("ended");
+    }
+  }
+
+  /** Hot-update live voice, mid-call LAVORO: toggle/allowlist, or camera video without restarting Chromium. */
+  async updateLive(agent, patch = {}, actor = null) {
+    const session = this.session(agent.id);
+    if (!session || session.phase === "transcribing") throw new MeetError("Nessuna riunione attiva da modificare.", 409);
+    if (!session.live) throw new MeetError("Questa riunione è stata avviata in solo ascolto: esci e rientra con i controlli live attivi.", 409);
+    const next = { ...session, video: { ...(session.video || { mode: "off", fit: "cover" }) } };
+    let speakChanged = false;
+    let workChanged = false;
+    let videoChanged = false;
+
+    if (patch.speak !== undefined) {
+      if (typeof patch.speak !== "boolean") throw new MeetError("Serve un valore booleano per speak.");
+      if (patch.speak) {
+        if (!this.voiceCalls?.enabled) this.voiceCalls?.refreshKey?.();
+        if (!this.voiceCalls?.enabled) throw new MeetError("Per parlare dal vivo in Google Meet collega Fish Audio in Impostazioni → Connettori.", 409);
+      }
+      next.speak = patch.speak;
+      if (!next.speak) { next.work = false; workChanged = true; }
+      speakChanged = true;
+    }
+    if (patch.work !== undefined) {
+      if (typeof patch.work !== "boolean") throw new MeetError("Serve un valore booleano per work.");
+      if (patch.work && !next.speak) throw new MeetError("Attiva prima la voce dal vivo per abilitare le operazioni in riunione.");
+      next.work = patch.work;
+      if (actor) next.workAuthor = { userId: String(actor.id || "owner"), name: String(actor.name || "Owner"), isOwner: true };
+      workChanged = true;
+    }
+    if (patch.allowedSpeakers !== undefined) {
+      next.allowedSpeakers = cleanSpeakers(patch.allowedSpeakers);
+      workChanged = true;
+    }
+    if (patch.video !== undefined) {
+      if (!patch.video || typeof patch.video !== "object") throw new MeetError("Impostazioni video non valide.");
+      const mode = patch.video.mode !== undefined ? String(patch.video.mode) : next.video.mode;
+      const fit = patch.video.fit !== undefined ? String(patch.video.fit) : next.video.fit;
+      if (!MEET_VIDEO_MODES.includes(mode)) throw new MeetError("Modalità videocamera non valida: off, rings, avatar o custom.");
+      if (!MEET_VIDEO_FITS.includes(fit)) throw new MeetError("Adattamento video non valido: cover o contain.");
+      if (mode === "custom" && !this.readMedia(agent)) throw new MeetError("Carica prima un video o un'immagine personalizzata.");
+      next.video = { mode, fit };
+      videoChanged = true;
+    }
+
+    this.write(next);
+    if (next.phase === "joined" && !this.links.has(next.id)) await this.attachLive(agent, next);
+    const link = this.links.get(next.id);
+    if (link) {
+      if (speakChanged) {
+        link.setMic(next.speak);
+        if (next.speak && this.voiceCalls?.enabled) {
+          await this.voiceCalls.joinMeet(agent, {
+            sessionId: next.id, link, name: next.link, origin: next.channelId,
+            work: next.work, allowedSpeakers: next.allowedSpeakers, workAuthor: next.workAuthor,
+            onVisualState: (state) => link.setVisualState(state),
+            onSpoken: (turn) => this.recordSpoken(agent.id, next.id, turn),
+            onLeaveRequest: () => { void this.leave(agent).catch(() => {}); },
+          });
+        } else if (!next.speak) {
+          this.voiceCalls?.leaveMeet?.(next.id, agent.id, { closeLink: false });
+          link.setVisualState("idle");
+        }
+      } else if (workChanged) {
+        this.voiceCalls?.updateMeet?.(next.id, { work: next.work, allowedSpeakers: next.allowedSpeakers, workAuthor: next.workAuthor });
+      }
+      if (videoChanged) {
+        const customMedia = next.video.mode === "custom" ? this.readMedia(agent) : null;
+        let hasAvatar = false;
+        let hasMedia = false;
+        if (next.video.mode === "avatar") {
+          const avatarBytes = this.store.avatar?.(agent.id);
+          if (avatarBytes?.length) hasAvatar = await this.pushSessionMedia(agent, next, "avatar", "image/png", avatarBytes).catch(() => false);
+        }
+        if (customMedia?.bytes?.length) {
+          hasMedia = await this.pushSessionMedia(agent, next, "custom", customMedia.mime, customMedia.bytes).catch(() => false);
+        }
+        link.setVideo({
+          mode: next.video.mode, fit: next.video.fit, label: agent.name, accent: agent.color || "#264cd6",
+          hasAvatar, hasMedia, mediaMime: customMedia?.mime || "", mediaVersion: customMedia?.version || 0,
+        });
+      }
+    }
+    return this.view(agent, actor);
   }
 
   async leave(agent) {
@@ -446,6 +789,8 @@ export class Meet {
   stop() {
     clearInterval(this.timer);
     this.timer = null;
+    for (const link of this.links.values()) link.close("stopped");
+    this.links.clear();
   }
 
   /** Calls that were going when Cora stopped are followed again; one caught mid-transcript starts over. */
@@ -492,17 +837,26 @@ export class Meet {
     const next = {
       ...session, seenAt: Date.now(), audioFile: state.audioFile === "audio.flac" ? "audio.flac" : session.audioFile, joinedAt: state.joinedAt || session.joinedAt, people: state.people ?? session.people,
       names: state.names?.length ? state.names : session.names, audioBytes: state.audioBytes ?? session.audioBytes, recordingAt: state.recordingAt || session.recordingAt || 0,
+      micOn: typeof state.micOn === "boolean" ? state.micOn : session.micOn,
+      camOn: typeof state.camOn === "boolean" ? state.camOn : session.camOn,
     };
     if (dead) return this.finish(agent, { ...next, endedAt: Date.now() }, "crashed");
     if (state.phase === "ended" || state.phase === "failed") return this.finish(agent, { ...next, endedAt: state.endedAt || Date.now() }, state.reason || "call-over");
-    if (["starting", "waiting", "joined"].includes(state.phase) && (state.phase !== session.phase || next.people !== session.people || next.names.length !== session.names.length || next.joinedAt !== session.joinedAt)) {
+    const changed = state.phase !== session.phase || next.people !== session.people || next.names.length !== session.names.length || next.joinedAt !== session.joinedAt || next.micOn !== session.micOn || next.camOn !== session.camOn;
+    if (["starting", "waiting", "joined"].includes(state.phase) && changed) {
       if (state.phase === "joined" && session.phase !== "joined") this.log({ type: "meet", agentId: agent.id, text: `${agent.name} è nella riunione ${session.link}` });
       this.write({ ...next, phase: state.phase });
     } else this.store.setValue(`meetSessions:${agent.id}`, this.sessions(agent.id).map((item) => item.id === next.id ? { ...next, phase: session.phase } : item));
+    if (state.phase === "joined" && next.live && !this.links.has(next.id)) {
+      await this.attachLive(agent, { ...next, phase: "joined" });
+    }
   }
 
   /** After the call: the transcript in Artifacts when anyone was heard, and a word in the conversation that asked. */
   async finish(agent, session, reason) {
+    this.detachLive(session);
+    const fresh = this.sessions(agent.id).find((item) => item.id === session.id);
+    if (fresh?.spokenTurns?.length && !session.spokenTurns?.length) session = { ...session, spokenTurns: fresh.spokenTurns };
     const text = words(this.language);
     if (!session.joinedAt || !session.recordingAt) {
       const done = this.write({ ...session, phase: session.joinedAt ? "ended" : "failed", reason });
@@ -531,8 +885,9 @@ export class Meet {
         if (!named.length && captions.length) named = captionTurns(captions);
       } else {
         named = captionTurns(captions);
-        if (!named.length) throw new MeetError("Meet non ha restituito sottotitoli. Per trascrivere dalla registrazione, collega Soniox e riprova.");
+        if (!named.length && !(session.spokenTurns || []).length) throw new MeetError("Meet non ha restituito sottotitoli. Per trascrivere dalla registrazione, collega Soniox e riprova.");
       }
+      named = mergeSpokenTurns(named, session.spokenTurns || [], session.recordingAt);
       const markdown = transcriptMarkdown({ language: this.language, timezone: this.timezone, agentName: agent.name, link: session.link, startedAt: session.recordingAt, endedAt: session.endedAt, people: others, turns: named });
       const stamp = new Intl.DateTimeFormat("sv-SE", { timeZone: this.timezone, dateStyle: "short", timeStyle: "short" }).format(new Date(session.recordingAt)).replace(" ", "-").replace(":", "");
       const name = `${stamp}-${session.id}`;

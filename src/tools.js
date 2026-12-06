@@ -178,7 +178,38 @@ export const TOOL_DEFS = [
     description: "Tell the librarian something the whole company should know: a decision, a client's preference, who does what, a deadline. It queues immediate consolidation into the company brain, with you as its source. Your own memory stays remember.",
     parameters: { type: "object", properties: { text: { type: "string", description: "the fact, short and specific, with who decided and when if you know" } }, required: ["text"] },
   },
-  { name: "meet_join", description: "When the person asks you to attend and transcribe a Google Meet, join with the shared account in Settings → Google Meet. Use their selected meetings/project folder.", parameters: { type: "object", properties: { link: { type: "string" }, folder: { type: "string" } }, required: ["link", "folder"] } },
+  {
+    name: "meet_join",
+    description: "When the person asks you to attend a Google Meet, join with the shared account in Settings → Google Meet using their meetings/project folder. Optionally enable live speaking, toggle mid-call LAVORO: operations (with optional speaker allowlist), and pick the virtual camera mode (off, rings, avatar, custom).",
+    parameters: {
+      type: "object",
+      properties: {
+        link: { type: "string" },
+        folder: { type: "string" },
+        language: { type: "string" },
+        speak: { type: "boolean" },
+        work: { type: "boolean" },
+        allowed_speakers: { type: "array", items: { type: "string" } },
+        video_mode: { type: "string", enum: ["off", "rings", "avatar", "custom"] },
+        video_fit: { type: "string", enum: ["cover", "contain"] },
+      },
+      required: ["link", "folder"],
+    },
+  },
+  {
+    name: "meet_control",
+    description: "Change live settings of your current Google Meet call without restarting Chromium: toggle microphone/live voice, toggle mid-call LAVORO: operations or speaker allowlist, or switch camera video mode (off, rings, avatar, custom) and fit (cover, contain).",
+    parameters: {
+      type: "object",
+      properties: {
+        speak: { type: "boolean" },
+        work: { type: "boolean" },
+        allowed_speakers: { type: "array", items: { type: "string" } },
+        video_mode: { type: "string", enum: ["off", "rings", "avatar", "custom"] },
+        video_fit: { type: "string", enum: ["cover", "contain"] },
+      },
+    },
+  },
   { name: "meet_leave", description: "Leave the Google Meet call you are attending when asked and finish the transcript.", parameters: { type: "object", properties: {} } },
   {
     name: "voice_join",
@@ -989,8 +1020,9 @@ export async function executeTool(call, ctx) {
         return { text: `${status}\nCora delivery receipt: ${JSON.stringify(receipt)}` };
       }
       case "meet_join":
+      case "meet_control":
       case "meet_leave": {
-        const action = call.name === "meet_join" ? ctx.meetJoin : ctx.meetLeave;
+        const action = call.name === "meet_join" ? ctx.meetJoin : call.name === "meet_control" ? ctx.meetControl : ctx.meetLeave;
         if (!action) return { text: "error: Google Meet is unavailable for this request" };
         return { text: JSON.stringify(await action(args)) };
       }
