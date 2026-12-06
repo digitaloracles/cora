@@ -2,6 +2,28 @@
 
 Release entries are copied into GitHub Releases. See the [public changelog](https://usecora.space/docs/changelog).
 
+## 0.17.0
+
+All changes since 0.16.0: [v0.16.0...v0.17.0](https://github.com/digitaloracles/cora/compare/v0.16.0...v0.17.0).
+
+### New
+
+- **Stripe payments, Embed paywalls, Payments dashboard and `stripe_*` agent tools (NOT-248).** Configure Stripe under **Settings → Payments** (server-signed API key and optional webhook secret, TEST and LIVE clearly separated), gate any public Embed behind a **One-time (email)** or **Timed (hours)** paywall enforced server-side (`402`) with automatic personal access links by email, manage passes, manual grants, link resends and revocations from the top-level **Payments** section, and enable 16 server-signed `stripe_*` agent tools plus the built-in `stripe` skill without exposing the Stripe key. See [Stripe payments and Embed paywalls](https://usecora.space/docs/payments).
+- **Google Meet live voice, fail-closed `LAVORO:` mid-call work and customizable camera video (NOT-237).** Agents join Google Meet calls with real-time two-way voice, reply only when addressed in multi-person meetings, can customize their 720p camera stream (avatar, photo or overlay), and execute mid-call work via `LAVORO:` with fail-closed allowed speakers: callers run at standard human tier by default (preserved across server restarts) unless the owner enables live owner-tier tasks. Includes Panel MCP Meet controls. See [Google Meet](https://usecora.space/docs/google-meet).
+- **Autonomous function secret binding and redesigned Function tab (NOT-250).** Agents with push access can bind and unbind permitted vault secrets on a folder's function on their own via `artifact_function_secrets` during authorized requests and routines (never on an email's or unauthorized person's word, restricted to the folder owner's secrets and the agent's permissions, and requiring owner/reviewer rights from panel chat). The **Function** tab now uses the left section rail (**Status**, **Secrets**, **Artifacts**, **Embed**, **Requests**, **Output**) with a phone-friendly section list, secret search by name or description, sticky Save/Cancel bar and **Reload** action. See [Functions](https://usecora.space/docs/functions).
+- **Per-agent desktop RAM limit (NOT-242).** Configure each agent's Linux desktop memory limit (1–16 GB, default 2 GB) under **Brain → Computer** and via Panel MCP, showing active vs. configured RAM and applying on the next desktop start or restart. See [Computers](https://usecora.space/docs/computers).
+- **Android push notifications (FCM HTTP v1) and platform-neutral `app_browser` (NOT-244).** `/app/v1/push` now delivers notifications to Android devices via Firebase Cloud Messaging HTTP v1 using `CORA_FCM_SERVICE_ACCOUNT` (in hush or the panel's vault) alongside Apple APNs for iOS, and `app_browser` copy is platform-neutral across IT/EN/ES/DE. See [Questions, approvals and notifications](https://usecora.space/docs/requests-and-notifications).
+
+### Improved
+
+- **Instant themed Embed loading and retry recovery (NOT-249).** Public embeds serve a hashed `/embed/:token/theme.css` stylesheet before scripts run (preventing light/blue flashes on dark or custom themes), render an immediate localized loading indicator while `/state` and `/messages` load in parallel, add retry recovery for transient load failures, and apply the agent's theme inside the floating widget. See [Public chat on your website](https://usecora.space/docs/embed#appearance-and-preview).
+
+### Fixed
+
+- **Unbound function secrets stay masked everywhere (NOT-250).** Values of secrets ever bound to a function remain masked across saved output, status, `content-type` headers, request logs and errors even after unbinding, reading full per-folder vault history without the 1,000-event window cap.
+- **DeepSeek Harness (`dsh`) `reasoning_details` replay and nightly `sleep` resilience (NOT-238).** Fixed OpenAI-compatible `reasoning_details` replay errors and aborted proxy drain waits on client disconnect in `dsh`, and hardened JSON parsing and retry handling in the nightly `sleep` consolidation job.
+- **Complete prompt translations (EN/ES/DE).** Added missing English, Spanish and German translations for Stripe and Google Meet agent system instructions so non-Italian agents receive fully localized prompts.
+
 ## 0.16.0
 
 All changes since 0.15.0: [v0.15.0...v0.16.0](https://github.com/digitaloracles/cora/compare/v0.15.0...v0.16.0).
