@@ -1,5 +1,5 @@
 import { keyHint } from "./key-hint.js";
-import { EmbedChats, EMBED_LIMITS, canUseSealedEmbedMemories, embedConversationsCsv, embedFontHref, embedShowHeader, frameAncestors } from "./embed.js";
+import { EmbedChats, EMBED_CHROME_TEXT, EMBED_LIMITS, canUseSealedEmbedMemories, embedConversationsCsv, embedFontHref, embedLocale, embedShowHeader, embedThemeCss, embedThemeHash, frameAncestors } from "./embed.js";
 import { panelAssets } from "./panel-assets.js";
 import { VERSION } from "./version.js";
 import { encryptedSpaceFor, encryptedFolder, encryptedOnly, encryptionRequired } from "./encrypted-space.js";
@@ -484,21 +484,29 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
     if (!part) {
       if (!["GET", "HEAD"].includes(req.method)) throw new HttpError(405, "method not allowed");
       const page = assets.resolve("/embed");
-      let body = page.body;
+      const lang = embedLocale(req.headers["accept-language"], found?.agent?.language);
+      const chrome = EMBED_CHROME_TEXT[lang] || EMBED_CHROME_TEXT.en;
+      let html = page.body.toString("utf8")
+        .replace('<html lang="en">', `<html lang="${lang}">`)
+        .replace('<span class="em-loader-text" id="em-loader-text">Loading chat…</span>', `<span class="em-loader-text" id="em-loader-text">${chrome.loading}</span>`)
+        .replace('<label class="sr" for="pv-input" id="pv-label">Message</label>', `<label class="sr" for="pv-input" id="pv-label">${chrome.message}</label>`)
+        .replace('<button type="submit" id="pv-send" disabled>Send</button>', `<button type="submit" id="pv-send" disabled>${chrome.send}</button>`)
+        .replace('<a href="https://usecora.space" target="_blank" rel="noopener" id="em-mark">Agent on Cora</a>', `<a href="https://usecora.space" target="_blank" rel="noopener" id="em-mark">${chrome.mark}</a>`);
       if (found) {
         const fontHref = embedFontHref(found.config.theme);
-        let html = page.body.toString("utf8");
         if (fontHref) {
           html = html.replace(/<link id="em-fonts"[^>]*>/, `<link id="em-fonts" rel="stylesheet" href="${fontHref}">`);
         } else {
           html = html.replace(/<link id="em-fonts-preconnect"[^>]*>\n?/, "").replace(/<link id="em-fonts"[^>]*>\n?/, "");
         }
+        const themeVersion = embedThemeHash(found.config.theme);
+        html = html.replace(/(<link rel="stylesheet" href="[^"]*embed\.css">)/, `$1\n<link id="em-theme" rel="stylesheet" href="/embed/${token}/theme.css?v=${themeVersion}">`);
         const showHeader = embedShowHeader(found.config.theme, url.searchParams.get("header"));
         const floating = url.searchParams.get("floating") === "1";
-        const rootClasses = ["pv", "em", ...(floating ? ["em-floating"] : []), ...(showHeader ? [] : ["em-no-header"])];
-        html = html.replace('<div class="pv em" id="pv">', `<div class="${rootClasses.join(" ")}" id="pv">`);
-        body = Buffer.from(html);
+        const rootClasses = ["pv", "em", "em-loading", ...(floating ? ["em-floating"] : []), ...(showHeader ? [] : ["em-no-header"])];
+        html = html.replace('<div class="pv em em-loading" id="pv" aria-busy="true">', `<div class="${rootClasses.join(" ")}" id="pv" aria-busy="true">`);
       }
+      const body = Buffer.from(html);
       res.writeHead(found ? 200 : 404, {
         "Content-Type": page.type,
         "Cache-Control": "no-store",
@@ -508,12 +516,29 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       });
       return res.end(req.method === "HEAD" ? undefined : body);
     }
+    if (part === "theme.css") {
+      if (!["GET", "HEAD"].includes(req.method)) throw new HttpError(405, "method not allowed");
+      const baseHead = {
+        "Content-Type": "text/css; charset=utf-8",
+        "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "no-referrer",
+        "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
+      };
+      if (!found) {
+        res.writeHead(404, { ...baseHead, "Cache-Control": "no-store" });
+        return res.end(req.method === "HEAD" ? undefined : "/* unavailable */\n");
+      }
+      const css = embedThemeCss(found.config.theme);
+      const current = url.searchParams.get("v") === embedThemeHash(found.config.theme);
+      res.writeHead(200, { ...baseHead, "Cache-Control": current ? "public, max-age=31536000, immutable" : "no-store" });
+      return res.end(req.method === "HEAD" ? undefined : css);
+    }
     if (part === "widget.js") {
       if (!["GET", "HEAD"].includes(req.method)) throw new HttpError(405, "method not allowed");
       const head = { "Content-Type": "text/javascript; charset=utf-8", "X-Content-Type-Options": "nosniff", "Cache-Control": "public, max-age=300" };
       if (!found) { res.writeHead(404, head); return res.end(req.method === "HEAD" ? undefined : "/* This chat is not available. */\n"); }
       const { agent, config: chat } = found;
-      const settings = { path: `/embed/${token}`, name: agent.name, accent: chat.theme.accent, domains: chat.domains, avatar: `/avatars/${agent.id}.png?v=${encodeURIComponent(agent.avatarVersion || "")}` };
+      const settings = { path: `/embed/${token}`, name: agent.name, accent: chat.theme.accent, background: chat.theme.background, text: chat.theme.text, domains: chat.domains, avatar: `/avatars/${agent.id}.png?v=${encodeURIComponent(agent.avatarVersion || "")}` };
       const body = readFileSync(join(WEB_DIR, "embed-widget.js.in"), "utf8").replace("/*CONFIG*/{}", () => JSON.stringify(settings).replace(/</g, "\\u003c"));
       res.writeHead(200, head);
       return res.end(req.method === "HEAD" ? undefined : body);
@@ -3666,7 +3691,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       if (serverUpdates?.probation() && url.pathname !== "/healthz") {
         return send(res, 503, { error: "Verifica dell’aggiornamento in corso." }, { "Retry-After": "5" });
       }
-      const embedPath = /^\/embed\/([A-Za-z0-9_-]{24})(?:\/(state|messages|visitor|widget\.js|paywall\/(?:checkout|verify|redeem|resend)))?$/.exec(url.pathname);
+      const embedPath = /^\/embed\/([A-Za-z0-9_-]{24})(?:\/(state|messages|visitor|widget\.js|theme\.css|paywall\/(?:checkout|verify|redeem|resend)))?$/.exec(url.pathname);
       if (embedPath) return await embedRoute(req, res, url, embedPath[1], embedPath[2] || "");
       if (url.pathname === "/webhooks/stripe" && payments) {
         if (req.method !== "POST") throw new HttpError(405, "method not allowed");

@@ -1,7 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { startCora } from "../src/main.js";
-import { EMBED_DAILY, EMBED_LIMITS, EMBED_STATUSES, canUseSealedEmbedMemories, embedConversationsCsv, embedDomain, embedFieldProblem, embedFont, embedFontHref, embedFontStack, embedShowHeader, embedSourceUrl, frameAncestors, normalizeTags, summarizeUserAgent } from "../src/embed.js";
+import { EMBED_DAILY, EMBED_LIMITS, EMBED_STATUSES, canUseSealedEmbedMemories, embedConversationsCsv, embedDomain, embedFieldProblem, embedFont, embedFontHref, embedFontStack, embedLocale,
+  embedShowHeader,
+  embedThemeCss,
+  embedThemeHash, embedSourceUrl, frameAncestors, normalizeTags, summarizeUserAgent } from "../src/embed.js";
 import { encodePng } from "../src/png.js";
 import { passKeys, signPass } from "../src/pass.js";
 import { fakeDocker, fakeOllama, tempHome, waitFor } from "./helpers.js";
@@ -102,9 +105,9 @@ test("an agent's public chat: one conversation per visitor, no private context, 
   const keepFonts = (await call(owner, `/api/agents/${agent.id}/embed`, { method: "PUT", body: { theme: { card: "#141414" } } })).data;
   assert.deepEqual(keepFonts.theme, { accent: "#e4572e", background: "#0f1420", card: "#141414", text: "#0f1a3d", displayFont: "IBM Plex Mono", bodyFont: "Chakra Petch", showHeader: false }, "updating colours preserves chosen fonts and header visibility");
   const hiddenHtml = await (await fetch(`${base}${on.path}`)).text();
-  assert.match(hiddenHtml, /<div class="pv em em-no-header" id="pv">/, "server-renders em-no-header when theme.showHeader is false");
+  assert.match(hiddenHtml, /<div class="pv em em-loading em-no-header" id="pv" aria-busy="true">/, "server-renders em-loading and em-no-header when theme.showHeader is false");
   const forceShowHtml = await (await fetch(`${base}${on.path}?header=1`)).text();
-  assert.match(forceShowHtml, /<div class="pv em" id="pv">/, "?header=1 overrides saved showHeader: false");
+  assert.match(forceShowHtml, /<div class="pv em em-loading" id="pv" aria-busy="true">/, "?header=1 overrides saved showHeader: false");
   await call(owner, `/api/agents/${agent.id}/embed`, { method: "PUT", body: { theme: { card: "#ffffff", showHeader: true } } });
 
   const page = await fetch(`${base}${on.path}`);
@@ -112,13 +115,13 @@ test("an agent's public chat: one conversation per visitor, no private context, 
   assert.match(page.headers.get("content-security-policy"), /frame-ancestors 'self' https:\/\/shop\.example\.com https:\/\/\*\.example\.it$/);
   assert.equal(page.headers.get("x-frame-options"), null, "frame-ancestors decides who frames it");
   const pageHtml = await page.text();
-  assert.match(pageHtml, /<div class="pv em" id="pv">/, "default HTML shows the agent header");
+  assert.match(pageHtml, /<div class="pv em em-loading" id="pv" aria-busy="true">/, "default HTML shows the agent header and starts in em-loading");
   assert.match(pageHtml, /\/assets\/v\/[^/]+\/embed\.js/);
   assert.match(pageHtml, /id="em-fonts" rel="stylesheet" href="https:\/\/fonts\.googleapis\.com\/css2\?family=Chakra\+Petch:wght@400;500;600;700&family=IBM\+Plex\+Mono:wght@400;500;600;700&display=swap"/, "server renders the configured Google Fonts stylesheet");
   const queryHiddenHtml = await (await fetch(`${base}${on.path}?header=0`)).text();
-  assert.match(queryHiddenHtml, /<div class="pv em em-no-header" id="pv">/, "?header=0 hides the agent header per iframe");
+  assert.match(queryHiddenHtml, /<div class="pv em em-loading em-no-header" id="pv" aria-busy="true">/, "?header=0 hides the agent header per iframe");
   const floatingHiddenHtml = await (await fetch(`${base}${on.path}?floating=1&header=0`)).text();
-  assert.match(floatingHiddenHtml, /<div class="pv em em-floating em-no-header" id="pv">/, "floating + header=0 keeps floating class alongside em-no-header");
+  assert.match(floatingHiddenHtml, /<div class="pv em em-loading em-floating em-no-header" id="pv" aria-busy="true">/, "floating + header=0 keeps floating class alongside em-loading and em-no-header");
 
   await call(owner, `/api/agents/${agent.id}/embed`, { method: "PUT", body: { theme: { displayFont: "system-ui", bodyFont: "monospace" } } });
   const systemHtml = await (await fetch(`${base}${on.path}`)).text();
@@ -243,7 +246,7 @@ test("an agent's public chat: one conversation per visitor, no private context, 
   assert.equal(widget.status, 200);
   assert.match(widget.headers.get("content-type"), /^text\/javascript/);
   const widgetCode = await widget.text();
-  assert.ok(widgetCode.includes(JSON.stringify({ path: on.path, name: "Lumen", accent: "#e4572e", domains: ["shop.example.com", "*.example.it"], avatar: state.agent.avatar })), "the button carries the chat's name, colour, sites and face");
+  assert.ok(widgetCode.includes(JSON.stringify({ path: on.path, name: "Lumen", accent: "#e4572e", background: "#0f1420", text: "#0f1a3d", domains: ["shop.example.com", "*.example.it"], avatar: state.agent.avatar })), "the button carries the chat's name, theme colours, sites and face");
   const shown = (page) => widgetShows(widgetCode, `${base}${on.path}/widget.js`, page);
   assert.equal(shown("https://shop.example.com/prodotti"), true);
   assert.equal(shown("https://blog.example.it/"), true);
@@ -774,4 +777,78 @@ test("cross-agent external conversations API, state badge summary, CSV export, a
   assert.match(csvText, /Sarah Connor/);
   assert.match(csvText, /Davide/);
   assert.doesNotMatch(csvText, /Elena|BOB_SECRET_EXTERNAL_MESSAGE/);
+});
+
+test("embed initial loading markup, server-served theme.css, locale selection, and floating widget theme (NOT-249)", async (t) => {
+  // Pure helpers: dark vs light theme CSS, deterministic hash, and locale resolution
+  const darkTheme = { accent: "#ff6a38", background: "#080808", card: "#141414", text: "#ebebeb", displayFont: "IBM Plex Mono", bodyFont: "system-ui" };
+  const darkCss = embedThemeCss(darkTheme);
+  assert.match(darkCss, /--cobalt:#ff6a38/);
+  assert.match(darkCss, /--paper:#080808/);
+  assert.match(darkCss, /--card:#141414/);
+  assert.match(darkCss, /--ink:#ebebeb/);
+  assert.match(darkCss, /--red:#ff9b8f/);
+  assert.match(darkCss, /color-scheme:dark/);
+  assert.match(darkCss, /--display:"IBM Plex Mono", monospace/);
+
+  const lightCss = embedThemeCss({ accent: "#264cd6", background: "#f5f3ec", card: "#ffffff", text: "#0f1a3d" });
+  assert.match(lightCss, /--red:#b42318/);
+  assert.match(lightCss, /color-scheme:light/);
+  assert.notEqual(embedThemeHash(darkTheme), embedThemeHash({ ...darkTheme, accent: "#264cd6" }));
+
+  assert.equal(embedLocale("it-IT,it;q=0.9,en;q=0.8", "en"), "it");
+  assert.equal(embedLocale("fr-FR,fr;q=0.9", "de"), "de");
+  assert.equal(embedLocale("", ""), "en");
+
+  const f = await knowledgeWorld({ embedMailDomain: async () => true });
+  t.after(f.close);
+  f.app.boxes.inspect = async () => ({ exists: false });
+  const agent = (await f.request(f.alice, "/api/agents", { method: "POST", body: { name: "Sarah Connor", model: "ollama/test-model", tools: false, language: "it" } })).data;
+  const saved = await f.request(f.alice, `/api/agents/${agent.id}/embed`, {
+    method: "PUT",
+    body: { enabled: true, domains: ["example.com"], theme: darkTheme },
+  });
+  assert.equal(saved.status, 200);
+  const token = saved.data.token;
+  const expectedHash = embedThemeHash(saved.data.theme);
+
+  // Initial HTML includes em-loading, aria-busy, localized loader/composer text, disabled controls, and hashed theme.css link
+  const pageRes = await fetch(`${f.base}/embed/${token}?header=0`, { headers: { "Accept-Language": "it-IT,it;q=0.9" } });
+  assert.equal(pageRes.status, 200);
+  const csp = pageRes.headers.get("content-security-policy") || "";
+  assert.match(csp, /style-src 'self' https:\/\/fonts\.googleapis\.com/);
+  assert.doesNotMatch(csp, /unsafe-inline/);
+  const html = await pageRes.text();
+  assert.match(html, /class="pv em em-loading em-no-header" id="pv" aria-busy="true"/);
+  assert.match(html, /<html lang="it">/);
+  assert.match(html, /id="em-loader"[^>]*role="status"/);
+  assert.match(html, /Caricamento della chat…/);
+  assert.match(html, /<textarea id="pv-input"[^>]*disabled>/);
+  assert.match(html, /<button type="submit" id="pv-send" disabled>Invia<\/button>/);
+  assert.ok(html.includes(`<link id="em-theme" rel="stylesheet" href="/embed/${token}/theme.css?v=${expectedHash}">`));
+
+  // Hashed theme.css is immutable; unversioned theme.css is no-store; unknown token is 404; POST is 405
+  const cssVersioned = await fetch(`${f.base}/embed/${token}/theme.css?v=${expectedHash}`);
+  assert.equal(cssVersioned.status, 200);
+  assert.match(cssVersioned.headers.get("content-type") || "", /^text\/css/);
+  assert.match(cssVersioned.headers.get("cache-control") || "", /immutable/);
+  assert.equal(await cssVersioned.text(), embedThemeCss(saved.data.theme));
+
+  const cssUnversioned = await fetch(`${f.base}/embed/${token}/theme.css`);
+  assert.equal(cssUnversioned.status, 200);
+  assert.equal(cssUnversioned.headers.get("cache-control"), "no-store");
+
+  const cssPost = await fetch(`${f.base}/embed/${token}/theme.css`, { method: "POST" });
+  assert.equal(cssPost.status, 405);
+
+  const cssMissing = await fetch(`${f.base}/embed/aaaaaaaaaaaaaaaaaaaaaaaa/theme.css`);
+  assert.equal(cssMissing.status, 404);
+
+  // Floating widget includes theme background/text and loading overlay markup
+  const widgetRes = await fetch(`${f.base}/embed/${token}/widget.js`);
+  assert.equal(widgetRes.status, 200);
+  const widgetJs = await widgetRes.text();
+  assert.match(widgetJs, /"background":"#080808"/);
+  assert.match(widgetJs, /"text":"#ebebeb"/);
+  assert.match(widgetJs, /frame-loading/);
 });
