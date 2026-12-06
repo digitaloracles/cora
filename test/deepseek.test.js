@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { DSH_OFF, DSH_ROUTES, dshPatch } from "../src/cli.js";
+import { DSH_OFF, DSH_ROUTES, dshPatch, runDeepSeek, startDshRouteProxy, stripReasoningDetails } from "../src/cli.js";
 import { dshPlace, modelKeyBackend } from "../src/hermes-keys.js";
 import { Credentials } from "../src/credentials.js";
 import { LLM } from "../src/llm.js";
@@ -374,4 +374,137 @@ test("on Mistral, Hermes's 64K floor stays Hermes's own: DeepSeek Harness offers
   assert.ok(!byId.has("hermes/mistral/mistral-saba-latest"), "Hermes still turns it away");
   assert.deepEqual((await llm.listHermesKeyModels("mistral", "sk-mistral-SPACE")).map((model) => model.name), ["deepseek-v4-1-flash-1017"],
     "a key's list for Hermes keeps the floor");
+});
+
+test("stripReasoningDetails removes messages[].reasoning_details without touching normal fields", () => {
+  const clean = { model: "deepseek/deepseek-v4-1-flash-1017-uncensored", messages: [{ role: "user", content: "hi" }] };
+  assert.equal(stripReasoningDetails(clean), clean, "payload without reasoning_details is returned untouched");
+
+  const withReplay = {
+    model: "deepseek/deepseek-v4-1-flash-1017-uncensored",
+    stream: true,
+    messages: [
+      { role: "system", content: "sys" },
+      { role: "user", content: "u" },
+      { role: "assistant", content: "a", tool_calls: [{ id: "tc_1", type: "function", function: { name: "shell", arguments: "{}" } }] },
+      { role: "assistant", content: "next", reasoning_content: "keep", reasoning_details: [{ type: "reasoning.text", text: "opaque" }] },
+    ],
+  };
+  const stripped = stripReasoningDetails(withReplay);
+  assert.notEqual(stripped, withReplay);
+  assert.equal("reasoning_details" in stripped.messages[3], false);
+  assert.equal(stripped.messages[3].content, "next");
+  assert.equal(stripped.messages[3].reasoning_content, "keep");
+  assert.deepEqual(stripped.messages[2], withReplay.messages[2]);
+});
+
+test("dsh OpenAI-compatible route proxy strips messages[].reasoning_details, streams SSE, preserves auth, and closes after runDeepSeek (NOT-238)", async (t) => {
+  const received = [];
+  const upstream = http.createServer(async (req, res) => {
+    const chunks = [];
+    for await (const chunk of req) chunks.push(chunk);
+    const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    received.push({ url: req.url, auth: req.headers.authorization, body });
+    if (req.headers.authorization !== "Bearer sk-martllm-TEST") {
+      res.writeHead(401, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: { message: "Unauthorized" } }));
+      return;
+    }
+    const badIndex = (body.messages || []).findIndex((msg) => Object.prototype.hasOwnProperty.call(msg, "reasoning_details"));
+    if (badIndex >= 0) {
+      res.writeHead(400, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: { message: `Unsupported parameter: messages.${badIndex}.reasoning_details.` } }));
+      return;
+    }
+    res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" });
+    res.write('data: {"choices":[{"delta":{"content":"hello "}}]}\n\n');
+    res.write('data: {"choices":[{"delta":{"content":"world"}}]}\n\n');
+    res.end("data: [DONE]\n\n");
+  });
+  await new Promise((resolve) => upstream.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => upstream.close(resolve)));
+  const upstreamBase = `http://127.0.0.1:${upstream.address().port}/v1`;
+
+  const payload = {
+    model: "deepseek/deepseek-v4-1-flash-1017-uncensored",
+    stream: true,
+    messages: [
+      { role: "system", content: "sys" },
+      { role: "user", content: "go" },
+      { role: "assistant", content: "step 1" },
+      { role: "assistant", content: "step 2", reasoning_details: [{ type: "reasoning.encrypted", data: "abc" }] },
+    ],
+  };
+
+  // Direct call reproduces MartLLM's 400 rejection.
+  const direct = await fetch(`${upstreamBase}/chat/completions`, {
+    method: "POST",
+    headers: { Authorization: "Bearer sk-martllm-TEST", "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  assert.equal(direct.status, 400);
+  assert.match(await direct.text(), /Unsupported parameter: messages\.3\.reasoning_details\./);
+
+  // Through startDshRouteProxy, reasoning_details is stripped and SSE streams back cleanly.
+  const proxy = await startDshRouteProxy(upstreamBase);
+  try {
+    const proxied = await fetch(`${proxy.url}/chat/completions`, {
+      method: "POST",
+      headers: { Authorization: "Bearer sk-martllm-TEST", "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    assert.equal(proxied.status, 200);
+    assert.match(proxied.headers.get("content-type") || "", /text\/event-stream/);
+    const sse = await proxied.text();
+    assert.match(sse, /hello /);
+    assert.match(sse, /world/);
+    assert.match(sse, /\[DONE\]/);
+    assert.equal(received.at(-1).url, "/v1/chat/completions");
+    assert.equal(received.at(-1).auth, "Bearer sk-martllm-TEST");
+    assert.equal("reasoning_details" in received.at(-1).body.messages[3], false);
+  } finally {
+    await proxy.close();
+  }
+
+  // End-to-end through runDeepSeek: patch points at loopback proxy, request succeeds, and proxy closes in finally.
+  const dir = mkdtempSync(join(tmpdir(), "cora-dsh-proxy-"));
+  const fakeDsh = join(dir, "fake-dsh.mjs");
+  const seenBaseUrlFile = join(dir, "seen-base-url.txt");
+  writeFileSync(fakeDsh, `
+    import { readFileSync, writeFileSync } from "node:fs";
+    const patchPath = process.argv[process.argv.indexOf("--patch") + 1];
+    const patch = readFileSync(patchPath, "utf8");
+    const baseUrl = JSON.parse(patch.match(/baseURL: (.*)/)[1]);
+    writeFileSync(${JSON.stringify(seenBaseUrlFile)}, baseUrl, "utf8");
+    const res = await fetch(\`\${baseUrl}/chat/completions\`, {
+      method: "POST",
+      headers: { Authorization: \`Bearer \${process.env.CORA_DSH_KEY}\`, "Content-Type": "application/json" },
+      body: JSON.stringify(${JSON.stringify(payload)}),
+    });
+    const text = await res.text();
+    if (!res.ok) {
+      console.log(JSON.stringify({ type: "error", message: text }));
+      process.exit(1);
+    }
+    console.log(JSON.stringify({ type: "final", text: "ok via proxy" }));
+  `);
+  const result = await runDeepSeek({
+    bin: fakeDsh,
+    model: "martllm/deepseek/deepseek-v4-1-flash-1017-uncensored",
+    system: "sys",
+    prompt: "hi",
+    mcp: null,
+    toolNames: [],
+    workDir: dir,
+    timeoutMs: 15000,
+    home: join(dir, "dsh-home"),
+    apiKey: "sk-martllm-TEST",
+    route: { place: "martllm", label: "MartLLM", baseUrl: upstreamBase, model: "deepseek/deepseek-v4-1-flash-1017-uncensored", vision: false, context: 131072 },
+  });
+  assert.equal(result.text, "ok via proxy");
+  const proxyBase = readFileSync(seenBaseUrlFile, "utf8");
+  assert.notEqual(proxyBase, upstreamBase, "runDeepSeek rewrites OpenAI-compatible route baseURL to loopback proxy");
+  assert.match(proxyBase, /^http:\/\/127\.0\.0\.1:\d+\/v1$/);
+  assert.equal("reasoning_details" in received.at(-1).body.messages[3], false);
+  await assert.rejects(fetch(`${proxyBase}/chat/completions`), "loopback proxy is closed once runDeepSeek finishes");
 });
