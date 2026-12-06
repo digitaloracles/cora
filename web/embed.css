@@ -57,3 +57,9 @@
 .em-close[hidden] { display: none; }
 .em-close:hover { background: color-mix(in srgb, var(--ink) 7%, transparent); color: var(--ink); }
 .em-close:focus-visible { outline: 3px solid color-mix(in srgb, var(--cobalt) 40%, transparent); outline-offset: 1px; }
+/* Hidden agent header (theme.showHeader = false or ?header=0): keep only the close button in floating mode. */
+.em.em-no-header:not(.em-floating) .em-top { display: none; }
+.em.em-no-header.em-floating .em-top { padding: 8px 10px 0; border-bottom: 0; background: transparent; justify-content: flex-end; }
+.em.em-no-header.em-floating .em-who { display: none; }
+.em.em-no-header .pv-intro h1 { display: none; }
+.em.em-no-header .pv-intro p { margin-bottom: 0; }

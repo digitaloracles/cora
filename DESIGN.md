@@ -441,6 +441,14 @@ A site folder whose published version has a `function.json` gets a **Funzione** 
 
 The hints say what Cora fixes and what `function.json` chooses; the state labels are full sentences («In pausa: si riattiva alla prossima richiesta», «Risponde la versione precedente mentre parte la nuova»), never codes.
 
+## Embed › Appearance and preview (agent header visibility)
+
+Under **Embed › Aspetto e anteprima**, below **Caratteri** inside `.embed-colors`, a hairline-separated `.embed-header-opt` block carries a `switchInput` rocker — *Mostra nome e avatar dell'agente* (`theme.showHeader`, default `true`) — that repaints the live preview iframe immediately via `postMessage` and autosaves to `theme`:
+
+- **Inline and direct embeds** with header hidden (`theme.showHeader: false` or `?header=0` / `?header=false` query override): server-renders `em-no-header` on `#pv` (zero layout shift), hiding `<header class="em-top">` and the duplicate `.pv-intro h1` greeting name while keeping `.pv-intro p` and any pre-chat details form cleanly framed from the top of `.pv-thread`.
+- **Floating widget** (`?floating=1`) with header hidden: hides `.em-who` while keeping `#em-close` in a transparent right-aligned strip so the dialog stays dismissible.
+- **Per-frame override**: `?header=0` hides the header inside a framed host page that already renders agent chrome while leaving standalone `/embed/<token>` links with the header intact (and `?header=1` forces it visible when the saved theme hides it).
+
 ## Embed › Sites and answers (sealed-agent memories)
 
 Under **Embed › Siti e risposte**, after *Siti ammessi* and *Cosa sa per i visitatori*, a third setting row — *Usa i ricordi dell'agente sigillato* — carries a `switchInput` rocker saved on toggle:

@@ -1,5 +1,5 @@
 import { keyHint } from "./key-hint.js";
-import { EmbedChats, EMBED_LIMITS, canUseSealedEmbedMemories, embedConversationsCsv, embedFontHref, frameAncestors } from "./embed.js";
+import { EmbedChats, EMBED_LIMITS, canUseSealedEmbedMemories, embedConversationsCsv, embedFontHref, embedShowHeader, frameAncestors } from "./embed.js";
 import { panelAssets } from "./panel-assets.js";
 import { VERSION } from "./version.js";
 import { encryptedSpaceFor, encryptedFolder, encryptedOnly, encryptionRequired } from "./encrypted-space.js";
@@ -491,6 +491,10 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
         } else {
           html = html.replace(/<link id="em-fonts-preconnect"[^>]*>\n?/, "").replace(/<link id="em-fonts"[^>]*>\n?/, "");
         }
+        const showHeader = embedShowHeader(found.config.theme, url.searchParams.get("header"));
+        const floating = url.searchParams.get("floating") === "1";
+        const rootClasses = ["pv", "em", ...(floating ? ["em-floating"] : []), ...(showHeader ? [] : ["em-no-header"])];
+        html = html.replace('<div class="pv em" id="pv">', `<div class="${rootClasses.join(" ")}" id="pv">`);
         body = Buffer.from(html);
       }
       res.writeHead(found ? 200 : 404, {

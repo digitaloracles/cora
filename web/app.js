@@ -7029,6 +7029,9 @@ async function embedTab(agent, isCurrent) {
       custom.addEventListener("change", () => applyCustom(false));
       return h("div", { class: "embed-font" }, h("span", {}, tr(label)), select, custom);
     };
+    const headerToggle = switchInput("embed-show-header", "Mostra nome e avatar dell'agente", theme.showHeader !== false, "Disattivala se la pagina che ospita la chat mostra già nome e avatar.");
+    const headerInput = headerToggle.querySelector("input");
+    headerInput.addEventListener("change", () => setTheme({ showHeader: headerInput.checked }, 0));
     const MODES = [["off", "Non chiedere"], ["optional", "Facoltativo"], ["required", "Obbligatorio"]];
     const askControl = (key, label) => h("div", { class: "segmented embed-ask", role: "radiogroup", "aria-label": tr(label) }, MODES.map(([mode, text]) => h("button", {
       type: "button", role: "radio", class: data.ask[key] === mode ? "on" : "", "aria-checked": String(data.ask[key] === mode),
@@ -7077,7 +7080,7 @@ async function embedTab(agent, isCurrent) {
         panel({ icon: "clock", title: "Limiti giornalieri", hint: tr("Quanti messaggi accetta la chat pubblica in 24 ore. Oltre il limite il visitatore legge che ha finito i messaggi di oggi. {today}", { today: today() }) },
           setRows(...LIMITS.map(([key, label, hint]) => row(`limit-${key}`, label, hint, limitInput(key, label)))))]],
       ["aspetto", "Aspetto e anteprima", "eye", hints().aspetto, [
-        panel({ icon: "eye", title: "Aspetto e anteprima", hint: "Scegli colori e caratteri della chat: l'anteprima cambia subito e i siti li ricevono appena salvati." },
+        panel({ icon: "eye", title: "Aspetto e anteprima", hint: "Scegli colori, caratteri e intestazione della chat: l'anteprima cambia subito e i siti li ricevono appena salvati." },
           rows.theme = h("div", { class: "embed-look" },
             h("div", { class: "embed-colors" },
               h("div", { class: "set-text embed-theme-saved" }, h("b", {}, tr("Colori"), h("span", { class: "set-saved", "aria-live": "polite" }))),
@@ -7086,7 +7089,10 @@ async function embedTab(agent, isCurrent) {
               h("div", { class: "embed-fonts" },
                 h("b", {}, tr("Caratteri")),
                 fontControl("displayFont", "Titoli", "Predefinito Cora (Unbounded)"),
-                fontControl("bodyFont", "Testo", "Predefinito Cora (Schibsted Grotesk)"))),
+                fontControl("bodyFont", "Testo", "Predefinito Cora (Schibsted Grotesk)")),
+              h("div", { class: "embed-header-opt" },
+                h("b", {}, tr("Intestazione")),
+                headerToggle)),
             preview ? h("div", { class: "embed-preview" }, preview) : h("p", { class: "muted embed-preview-off" }, "Attiva la chat pubblica per vederla qui.")))]],
       ["conversazioni", "Conversazioni", "users", hints().conversazioni, [crm.root]],
     ] });

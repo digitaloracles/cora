@@ -3476,6 +3476,8 @@ a.skill-source:hover { color: var(--amber); }
 .embed-font { display: flex; flex-direction: column; gap: 5px; }
 .embed-font > span { font-size: 13px; font-weight: 500; color: var(--text-soft); }
 .embed-font-custom[hidden] { display: none; }
+.embed-header-opt { display: flex; flex-direction: column; gap: 8px; padding-top: 14px; margin-top: 4px; border-top: 1px solid var(--line); }
+.embed-header-opt > b { font-size: 14px; }
 .embed-ask { flex-wrap: wrap; }
 .embed-ask-hint { margin: 10px 0 0; font-size: 13px; }
 .embed-who { display: flex; flex-wrap: wrap; gap: 4px 12px; max-width: 100%; color: var(--text); font-size: 13px; font-weight: 600; }
