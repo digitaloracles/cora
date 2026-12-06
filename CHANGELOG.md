@@ -2,6 +2,15 @@
 
 Release entries are copied into GitHub Releases. See the [public changelog](https://usecora.space/docs/changelog).
 
+## 0.16.0
+
+All changes since 0.15.0: [v0.15.0...v0.16.0](https://github.com/digitaloracles/cora/compare/v0.15.0...v0.16.0).
+
+### New
+
+- **Full-screen top-level Conversations CRM in the left sidebar.** External (embed) visitor conversations now live outside the individual agent page in their own full-viewport **Conversations** section (`#/conversazioni`), separate from internal **Threads**, with a live badge for new external conversations. Filter across all embedded agents you manage, search contacts/notes/tags/origin URLs/agent names/message bodies, inspect full chronological transcripts with inline reasoning and theme-safe error cards, edit CRM stages/contacts/tags/notes in a collapsible right inspector (or mobile `Conversation / Card` view), and export formula-safe cross-agent CSVs. Legacy `#/agent/:id/embed/conversazioni[/:visitor]` URLs redirect automatically, and **Reasoning** links straight to **Open in Conversations**. See [Public chat on your website](https://usecora.space/docs/embed#conversations) and [The panel](https://usecora.space/docs/panel#the-sidebar).
+- **Cross-agent external conversations API and Panel MCP tools.** Added `GET /api/embed/conversations` and `GET /api/embed/conversations/export.csv` (scoped strictly to agents the caller can manage), `externalConversations` counts in `GET /api/state`, and specific Panel MCP tools (`cora_embed_conversations_list`, `cora_agent_embed_conversation_get`, `cora_agent_embed_conversation_update`, `cora_agent_embed_conversation_delete`).
+
 ## 0.15.0
 
 All changes since 0.14.1: [v0.14.1...v0.15.0](https://github.com/digitaloracles/cora/compare/v0.14.1...v0.15.0).
