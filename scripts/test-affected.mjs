@@ -43,6 +43,7 @@ const AREAS = [
   { name: "Firecrawl connector", paths: [/^src\/connectors\/firecrawl\//, /^src\/connectors\/remote-mcp\.js$/, /^test\/firecrawl-fixtures\.js$/, /^test\/connector-firecrawl\.test\.js$/], files: ["connector-firecrawl", "connector-lovable", "key-connectors"], cora: ["Firecrawl connector"] },
   { name: "Monid connector", paths: [/^src\/connectors\/monid\.js$/, /^test\/monid-fixtures\.js$/, /^test\/connector-monid\.test\.js$/], files: ["connector-monid", "key-connectors"], cora: [] },
   { name: "tool budget", paths: [/^src\/tool-budget\.js$/, /^test\/tool-budget\.test\.js$/], files: ["tool-budget"], cora: ["a Gemini subscription"] },
+  { name: "app access", paths: [/^src\/(app-access|version)\.js$/, /^test\/app-access\.test\.js$/], files: ["app-access"], cora: [] },
   { name: "appearance", paths: [/^src\/appearance\.js$/, /^test\/appearance\.test\.js$/], files: ["appearance"], cora: [] },
   { name: "panel assets", paths: [/^src\/panel-assets\.js$/], files: [], cora: ["panel auth", "agents in Discord"] },
   { name: "agent progress", paths: [/^src\/agent-progress\.js$/], files: ["agent-progress", "model-health"], cora: ["talking with the agents"] },
