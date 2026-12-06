@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { Brain } from "../src/brain.js";
 import { startCora } from "../src/main.js";
+import { Memory, parseJsonObject } from "../src/memory.js";
+import { ModelHealth } from "../src/model-health.js";
 import { DEFAULT_SLEEP_CONCURRENCY, Scheduler } from "../src/scheduler.js";
 import { Store } from "../src/store.js";
+import { Traces } from "../src/traces.js";
 import { fakeDocker, fakeOllama, tempHome, waitFor } from "./helpers.js";
 
 test("disabling an agent or turning off its desktop stops its running container via PUT /api/agents/:id", async (t) => {
@@ -170,4 +174,121 @@ test("nightly sleep runs with bounded concurrency (default 2), handles errors wi
   scheduler.tick(new Date("2026-12-04T04:00:45Z"));
   assert.equal(started.length, 4, "idempotent within the same day");
   scheduler.stop();
+});
+
+test("parseJsonObject tolerates trailing commas, fenced JSON blocks, and raw control chars without altering string contents (NOT-238)", () => {
+  const trailingObjectComma = `{
+  "core": "keep ,} and ,] literally",
+  "diary": "Done.",
+}`;
+  assert.throws(() => JSON.parse(trailingObjectComma), /Expected double-quoted property name in JSON/);
+  assert.equal(parseJsonObject(trailingObjectComma).diary, "Done.");
+
+  const trailingComma = `{
+  "core": "keep ,} and ,] literally",
+  "add": [
+    {"text": "fact one", "shared": false},
+  ],
+  "update": [],
+  "remove": ["mem_1",],
+  "diary": "Done.",
+}`;
+  assert.throws(() => JSON.parse(trailingComma), /Unexpected token/);
+  const parsed = parseJsonObject(trailingComma);
+  assert.equal(parsed.core, "keep ,} and ,] literally");
+  assert.deepEqual(parsed.add, [{ text: "fact one", shared: false }]);
+  assert.deepEqual(parsed.remove, ["mem_1"]);
+  assert.equal(parsed.diary, "Done.");
+
+  const fencedWithExtraBraces = `Here is the consolidation:\n\`\`\`json\n{"core": "line1\nline2", "add": [], "update": [], "remove": [], "diary": "ok",}\n\`\`\`\nNote: {ignore this}`;
+  const fromFence = parseJsonObject(fencedWithExtraBraces);
+  assert.equal(fromFence.core, "line1\nline2");
+  assert.equal(fromFence.diary, "ok");
+
+  assert.throws(() => parseJsonObject("plain text without object"), /no JSON object/);
+  assert.throws(() => parseJsonObject('{"core": "broken" "diary": "nope"}'));
+});
+
+test("brain.sleep repairs trailing-comma JSON, retries once on broken JSON, falls back to brainBackups, and keeps output on error traces (NOT-238)", async (t) => {
+  const makeFixture = (responses, { backups = [] } = {}) => {
+    const store = new Store(tempHome());
+    t.after(() => store.close());
+    store.updateSettings({ brainBackups: backups });
+    const agent = store.createAgent({ name: "Neo", model: "deepseek/martllm/deepseek/deepseek-v4-1-flash-1017-uncensored", enabled: true });
+    const traces = new Traces({ store });
+    const memory = new Memory(store);
+    const modelHealth = new ModelHealth();
+    const calls = [];
+    const logs = [];
+    const llm = {
+      isAgentic: () => true,
+      runAgent: async ({ model, prompt }) => {
+        calls.push({ model, prompt });
+        const next = responses.shift();
+        if (!next) throw new Error("unexpected call");
+        if (next instanceof Error) throw next;
+        return typeof next === "string" ? { text: next } : next;
+      },
+    };
+    const brain = new Brain({ store, llm, memory, traces, modelHealth, timezone: "Europe/Rome", log: (entry) => logs.push(entry) });
+    return { store, agent, traces, modelHealth, calls, logs, brain };
+  };
+
+  // A. Trailing comma (the exact Neo failure) parses cleanly on the first attempt without retry.
+  {
+    const f = makeFixture([`{"core": "Nuova scheda", "add": [{"text": "Fatto A", "shared": false},], "update": [], "remove": [], "diary": "Notte ok.",}`]);
+    const out = await f.brain.sleep(f.agent, { force: true });
+    assert.equal(out.status, "done");
+    assert.equal(out.added, 1);
+    assert.equal(out.core, true);
+    assert.equal(f.calls.length, 1);
+    assert.equal(f.store.agent(f.agent.id).core, "Nuova scheda");
+  }
+
+  // B. Unrecoverable JSON on first answer triggers one repair retry on the same model and succeeds.
+  {
+    const f = makeFixture([
+      '{"core": "broken "quote" here", "diary": "bad"}',
+      '{"core": "Scheda riparata", "add": [], "update": [], "remove": [], "diary": "Riparata."}',
+    ]);
+    const out = await f.brain.sleep(f.agent, { force: true });
+    assert.equal(out.status, "done");
+    assert.equal(out.core, true);
+    assert.equal(f.calls.length, 2);
+    assert.match(f.calls[1].prompt, /La tua risposta precedente non era JSON valido/);
+    assert.equal(f.store.agent(f.agent.id).core, "Scheda riparata");
+    const summary = f.store.traces(f.agent.id, 10).find((tr) => tr.kind === "sleep");
+    const saved = f.store.trace(summary.id);
+    assert.equal(saved.status, "done");
+    assert.ok(saved.steps.some((step) => step.type === "note" && /JSON valido/.test(step.text)));
+  }
+
+  // C. Persistent invalid JSON saves output on the error trace, does not cool the primary model, and falls back to brainBackups.
+  {
+    const broken1 = '{"core": "bad "1""}';
+    const broken2 = '{"core": "still bad "2""}';
+    const f = makeFixture(
+      [
+        broken1,
+        broken2,
+        '{"core": "Scheda da riserva", "add": [{"text": "Salvato dal backup", "shared": false}], "update": [], "remove": [], "diary": "Riserva ok."}',
+      ],
+      { backups: [{ model: "deepseek/deepseek-flash", subscriptionId: "", credentialId: "" }] },
+    );
+    const out = await f.brain.sleep(f.agent, { force: true });
+    assert.equal(out.status, "done");
+    assert.equal(out.added, 1);
+    assert.equal(f.calls.map((c) => c.model).length, 3);
+    assert.deepEqual(f.calls.map((c) => c.model), [
+      "deepseek/martllm/deepseek/deepseek-v4-1-flash-1017-uncensored",
+      "deepseek/martllm/deepseek/deepseek-v4-1-flash-1017-uncensored",
+      "deepseek/deepseek-flash",
+    ]);
+    assert.equal(f.modelHealth.isCooling({ model: f.agent.model, subscriptionId: "", credentialId: "" }), false, "invalid JSON does not trigger quota/auth cooldown");
+    const sleepTraces = f.store.traces(f.agent.id, 10).filter((tr) => tr.kind === "sleep");
+    const errTrace = sleepTraces.find((tr) => tr.status === "error");
+    assert.ok(errTrace, "failed primary sleep trace is stored");
+    assert.equal(errTrace.output, broken2, "failed sleep trace preserves raw output for debugging");
+    assert.ok(f.logs.some((entry) => entry.type === "sleep" && /modello di riserva deepseek\/deepseek-flash/.test(entry.text)));
+  }
 });

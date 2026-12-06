@@ -2049,15 +2049,19 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
       const chain = [own, ...(this.store.settings.brainBackups || []).filter((backup) => backup.model !== own.model || (backup.subscriptionId || "") !== (own.subscriptionId || "") || (backup.credentialId || "") !== own.credentialId)];
       const health = this.modelHealth || defaultModelHealth;
       let summary;
+      const ask = (entry, activePrompt, trace) => {
+        const { model, subscriptionId, credentialId = "", host = "", effort = "" } = entry;
+        return this.llm.isAgentic(model)
+          ? this.llm.runAgent({ model, subscriptionId: subscriptionId || undefined, credentialId, system, prompt: activePrompt, tools: [], execute: null, timeoutMs: 5 * 60 * 1000, onStep: (step) => trace.add(step), effort, host })
+          : this.llm.chat({ model, subscriptionId: subscriptionId || undefined, credentialId, messages: [{ role: "system", content: system }, { role: "user", content: activePrompt }], tools: [], effort });
+      };
       const failures = [];
       for (const entry of health.order(chain)) {
-        const { model, subscriptionId, credentialId = "", host = "", effort = "" } = entry;
+        const { model } = entry;
         const trace = this.startTrace({ agentId: agent.id, kind: "sleep", model, system, prompt });
         let result;
         try {
-          result = this.llm.isAgentic(model)
-            ? await this.llm.runAgent({ model, subscriptionId: subscriptionId || undefined, credentialId, system, prompt, tools: [], execute: null, timeoutMs: 5 * 60 * 1000, onStep: (step) => trace.add(step), effort, host })
-            : await this.llm.chat({ model, subscriptionId: subscriptionId || undefined, credentialId, messages: [{ role: "system", content: system }, { role: "user", content: prompt }], tools: [], effort });
+          result = await ask(entry, prompt, trace);
         } catch (error) {
           trace.finish({ status: "error", error: error.message });
           health.noteFailure(entry, error);
@@ -2065,12 +2069,38 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
           continue;
         }
         health.noteSuccess(entry);
+        if (result.thinking) trace.add({ type: "thinking", text: result.thinking });
+        let plan;
         try {
-          if (result.thinking) trace.add({ type: "thinking", text: result.thinking });
-          summary = this.applySleep(agent, parseJsonObject(result.text));
+          plan = parseJsonObject(result.text);
+        } catch (parseError) {
+          trace.add({ type: "note", text: `La risposta non era JSON valido, la richiedo (${parseError.message.slice(0, 120)})` });
+          const retryPrompt = `${prompt}\n\nLa tua risposta precedente non era JSON valido (${parseError.message.slice(0, 200)}). Rispondi di nuovo con lo stesso contenuto, solo JSON valido: nessuna virgola finale prima di } o ], dentro le stringhe le virgolette vanno scritte \\" e gli a capo \\n.`;
+          let retryResult;
+          try {
+            retryResult = await ask(entry, retryPrompt, trace);
+          } catch (retryError) {
+            trace.finish({ status: "error", error: retryError.message, output: result.text });
+            health.noteFailure(entry, retryError);
+            failures.push(`${model}: ${String(retryError.message).replace(/\s+/g, " ").slice(0, 160)}`);
+            continue;
+          }
+          if (retryResult.thinking) trace.add({ type: "thinking", text: retryResult.thinking });
+          const firstOutput = result.text;
+          result = retryResult;
+          try {
+            plan = parseJsonObject(result.text);
+          } catch (retryParseError) {
+            trace.finish({ status: "error", error: retryParseError.message, output: result.text || firstOutput });
+            failures.push(`${model}: ${String(retryParseError.message).replace(/\s+/g, " ").slice(0, 160)}`);
+            continue;
+          }
+        }
+        try {
+          summary = this.applySleep(agent, plan);
           trace.finish({ status: "done", output: result.text });
         } catch (error) {
-          trace.finish({ status: "error", error: error.message });
+          trace.finish({ status: "error", error: error.message, output: result.text });
           throw error;
         }
         if (model !== own.model || failures.length) {
