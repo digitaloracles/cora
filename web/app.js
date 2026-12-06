@@ -4762,11 +4762,20 @@ function agentMeetPane(agent) {
   const body = h("div", { class: "stack" });
   const message = h("p", { class: "muted", role: "status", "aria-live": "polite" });
   const node = panel({ icon: "mic", title: "Google Meet" }, body, message);
-  let busy = false, pollInFlight = false, afterPoll, timer, linkValue = "", folderValue = "", languageValue = "";
+  let busy = false, pollInFlight = false, afterPoll, timer, linkValue = "", folderValue = "", languageValue = "", speakersDraft = null, speakersFocused = false;
   const phases = { starting: "Ingresso in corso", waiting: "In attesa di ammissione", joined: "In riunione", transcribing: "Trascrizione in corso", ended: "Riunione conclusa", failed: "Ingresso non riuscito" };
-  async function request(action = "", payload, method = "POST") {
+  const videoModes = [
+    { id: "off", label: "Spenta", note: "Solo audio o ascolto" },
+    { id: "rings", label: "Cerchi Cora", note: "Reattivi alla voce" },
+    { id: "avatar", label: "Avatar", note: "Con alone vocale" },
+    { id: "custom", label: "Personalizzato", note: "Video o immagine" },
+  ];
+  const videoModeName = (id) => videoModes.find((item) => item.id === id)?.label || "Spenta";
+  const formatSize = (bytes) => bytes >= 1024 * 1024 ? `${(bytes / (1024 * 1024)).toFixed(1)} MB` : `${Math.max(1, Math.round(bytes / 1024))} KB`;
+
+  async function request(action = "", payload, method = "POST", okNote = "") {
     if (busy) {
-      if (pollInFlight && method !== "GET") afterPoll = () => request(action, payload, method);
+      if (pollInFlight && method !== "GET") afterPoll = () => request(action, payload, method, okNote);
       return;
     }
     busy = true;
@@ -4777,8 +4786,11 @@ function agentMeetPane(agent) {
     try {
       const data = await api(endpoint + action, { method, body: payload });
       if (action === "/join") linkValue = "";
-      render(data);
+      if (method !== "GET") speakersDraft = null;
+      if (!refresh || !speakersFocused) render(data);
+      else poll();
       message.textContent = "";
+      if (okNote) toast(okNote);
     } catch (error) {
       message.textContent = error.message;
       if (!body.childElementCount || method === "GET") message.append(" ", btn("Riprova", { onclick: node.load }));
@@ -4790,27 +4802,257 @@ function agentMeetPane(agent) {
       if (next && node.isConnected) void next();
     }
   }
+
+  async function uploadMedia(file, switchToCustom = true) {
+    if (!file || busy) return;
+    busy = true;
+    clearTimeout(timer);
+    body.inert = true;
+    message.textContent = tr("Caricamento media…");
+    try {
+      const response = await fetch(`${endpoint}/media`, {
+        method: "PUT",
+        headers: { "X-Cora": "1", "X-Filename": file.name || "media" },
+        body: file,
+        credentials: "same-origin",
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw new Error(data.error || response.statusText);
+      if (switchToCustom) {
+        const target = data.active?.live && data.active.phase !== "transcribing" ? { action: "/live", method: "PATCH" } : { action: "", method: "PUT" };
+        const updated = await api(endpoint + target.action, { method: target.method, body: { video: { mode: "custom", fit: (data.active?.video || data.video)?.fit || "cover" } } });
+        render(updated);
+      } else {
+        render(data);
+      }
+      message.textContent = "";
+      toast("Media videocamera salvato");
+    } catch (error) {
+      message.textContent = error.message;
+    } finally {
+      busy = false;
+      body.inert = false;
+    }
+  }
+
   function poll() {
     timer = setTimeout(() => { if (node.isConnected && route()[3] === "meet") void node.load(); }, 4000);
   }
+
+  function cameraPreview(mode, fit, media, active) {
+    const accent = agent.color || "#264cd6";
+    const screen = h("div", { class: `meet-monitor mode-${mode}`, vars: { "--meet-accent": accent } });
+    if (mode === "off") {
+      screen.append(h("div", { class: "meet-monitor-off" }, icon("monitor"), h("span", {}, "Videocamera spenta")));
+    } else if (mode === "rings") {
+      screen.append(
+        h("div", { class: "meet-rings", "aria-hidden": "true" },
+          h("span", { class: "meet-ring r3" }),
+          h("span", { class: "meet-ring r2" }),
+          h("span", { class: "meet-ring r1" }),
+          h("span", { class: "meet-ring-core" })),
+        h("div", { class: "meet-plate" },
+          h("span", { class: `led ${active?.phase === "joined" ? "on" : ""}`, "aria-hidden": "true" }),
+          h("strong", {}, raw(agent.name)),
+          h("span", {}, active?.phase === "joined" ? "In riunione" : "Anteprima")));
+    } else if (mode === "avatar") {
+      screen.append(
+        h("div", { class: "meet-avatar-stage" },
+          h("div", { class: "meet-avatar-halo" }, h("img", { src: avatarSrc(agent), alt: agent.name })),
+          h("strong", {}, raw(agent.name)),
+          h("span", {}, active?.phase === "joined" ? "In riunione" : "Con alone vocale")));
+    } else if (mode === "custom" && media?.url) {
+      const cls = `meet-custom-el fit-${fit === "contain" ? "contain" : "cover"}`;
+      if (media.kind === "video") {
+        screen.append(h("video", { class: cls, src: media.url, muted: true, loop: true, autoplay: true, playsinline: true }));
+      } else {
+        screen.append(h("img", { class: cls, src: media.url, alt: media.filename || "Video personalizzato" }));
+      }
+      screen.append(h("div", { class: "meet-plate minimal" },
+        h("span", { class: `led ${active?.phase === "joined" ? "on" : ""}`, "aria-hidden": "true" }),
+        h("span", {}, fit === "contain" ? "Intero" : "Riempi")));
+    } else {
+      screen.append(h("div", { class: "meet-monitor-off" }, icon("upload"), h("span", {}, "Carica un video o un’immagine")));
+    }
+    return screen;
+  }
+
   function render(data) {
-    const enable = switchInput("meet-enabled", "Attiva Google Meet", data.enabled, "L’agente entra con microfono e videocamera spenti.");
+    const active = data.active;
+    const isLiveEditable = Boolean(active?.live && active.phase !== "transcribing");
+    const lockedCall = Boolean(active && !isLiveEditable);
+    const currentSpeak = active ? Boolean(active.speak) : Boolean(data.speak);
+    const currentWork = active ? Boolean(active.work) : Boolean(data.work);
+    const currentSpeakers = active ? (active.allowedSpeakers || []) : (data.allowedSpeakers || []);
+    const currentVideo = active ? (active.video || { mode: "off", fit: "cover" }) : (data.video || { mode: "off", fit: "cover" });
+
+    const applyPatch = (patch, note = "") => {
+      if (isLiveEditable) return request("/live", patch, "PATCH", note || "Aggiornato in diretta");
+      return request("", patch, "PUT", note);
+    };
+
+    const enable = switchInput("meet-enabled", "Attiva Google Meet", data.enabled, "Consente all’agente di entrare in riunione, parlare dal vivo e usare una videocamera personalizzata.");
     const toggle = enable.querySelector("input");
-    toggle.disabled = Boolean(data.active) || !data.desktop || !data.onAir;
+    toggle.disabled = Boolean(active) || !data.desktop || !data.onAir;
     toggle.onchange = () => { const enabled = toggle.checked; toggle.checked = !enabled; void request("", { enabled }, "PUT"); };
     body.replaceChildren(enable);
     if (!data.desktop || !data.onAir) body.append(h("p", { class: "muted" }, "Accendi l’agente e il suo computer per usare Google Meet."));
     if (!data.enabled) return;
+
     const account = data.account?.email;
     body.append(setRows(
       setRow("Account condiviso", account ? raw([data.account.name, account].filter(Boolean).join(" · ")) : "Scegli il Gmail da usare per le riunioni.",
         btn("Impostazioni Google Meet", { cls: "sm", href: "#/settings/google-meet" })),
       data.alias ? setRow("Indirizzo per gli inviti", raw(data.alias), null) : null));
-    if (data.active) {
-      body.append(h("strong", { role: "status" }, phases[data.active.phase]), h("span", {}, data.active.link));
-      if (data.active.phase !== "transcribing") body.append(btn("Esci dalla riunione", { onclick: () => request("/leave", {}) }));
+
+    if (active) {
+      const ledCls = active.phase === "joined" ? "on" : active.phase === "failed" ? "err" : "warn";
+      const metaParts = [
+        active.people > 0 ? tr(active.people === 1 ? "{n} partecipante" : "{n} partecipanti", { n: active.people }) : "",
+        active.live ? tr(active.micOn ? "Microfono attivo" : "Microfono spento") : tr("Solo ascolto"),
+        active.live ? (active.camOn ? tr("Videocamera: {mode}", { mode: tr(videoModeName(currentVideo.mode)) }) : tr("Videocamera spenta")) : "",
+      ].filter(Boolean);
+      const bar = h("div", { class: "meet-live-bar" },
+        h("div", { class: "meet-live-info" },
+          h("div", { class: "meet-live-status" },
+            h("span", { class: `led ${ledCls}`, "aria-hidden": "true" }),
+            h("strong", { role: "status" }, phases[active.phase] || active.phase)),
+          h("span", { class: "meet-live-link" }, raw(active.link)),
+          metaParts.length ? h("small", { class: "muted" }, raw(metaParts.join(" · "))) : null),
+        active.phase !== "transcribing" ? btn("Esci dalla riunione", { cls: "danger sm", onclick: () => request("/leave", {}) }) : null);
+      body.append(bar);
+      if (!active.live && active.phase !== "transcribing") {
+        body.append(h("p", { class: "muted small" }, "Riunione avviata in solo ascolto: esci e rientra per cambiare voce o videocamera in diretta."));
+      }
       poll();
-    } else if (account) {
+    }
+
+    // Studio camera deck (live preview + mode picker + media upload)
+    const fileInput = h("input", {
+      type: "file", hidden: true,
+      accept: "video/mp4,video/webm,image/png,image/jpeg,image/webp",
+      onchange: (event) => {
+        const picked = event.target.files?.[0];
+        event.target.value = "";
+        if (picked) void uploadMedia(picked, true);
+      },
+    });
+
+    const modeGrid = h("div", { class: "meet-mode-grid", role: "radiogroup", "aria-label": tr("Modalità videocamera") },
+      videoModes.map((item) => {
+        const selected = currentVideo.mode === item.id;
+        return h("button", {
+          type: "button",
+          class: `meet-mode-card${selected ? " active" : ""}`,
+          role: "radio",
+          "aria-checked": String(selected),
+          disabled: lockedCall,
+          onclick: () => {
+            if (item.id === "custom" && !data.media) { fileInput.click(); return; }
+            if (selected) return;
+            void applyPatch({ video: { mode: item.id, fit: currentVideo.fit } });
+          },
+        }, h("strong", {}, item.label), h("small", {}, item.note));
+      }));
+
+    const mediaActions = h("div", { class: "meet-media-actions" },
+      fileInput,
+      btn(data.media ? "Cambia video o immagine" : "Carica video o immagine", {
+        cls: "sm", icon: "upload", disabled: lockedCall,
+        onclick: () => fileInput.click(),
+      }),
+      data.media ? btn("Rimuovi", {
+        cls: "sm ghost", icon: "trash", disabled: lockedCall,
+        onclick: () => request("/media", undefined, "DELETE", "Media rimosso"),
+      }) : null);
+
+    const mediaMeta = data.media
+      ? h("small", { class: "muted meet-media-meta" }, raw(`${data.media.filename || (data.media.kind === "video" ? "Video personalizzato" : "Immagine personalizzata")} · ${formatSize(data.media.size)}`))
+      : h("small", { class: "muted meet-media-meta" }, "MP4 o WebM in loop (max 25 MB), oppure PNG, JPEG o WebP (max 5 MB).");
+
+    let fitRow = null;
+    if (currentVideo.mode === "custom" && data.media) {
+      const fitSelect = h("select", {
+        disabled: lockedCall,
+        onchange: (event) => void applyPatch({ video: { mode: "custom", fit: event.target.value } }),
+      },
+        h("option", { value: "cover", selected: currentVideo.fit !== "contain" }, "Riempi fotogramma"),
+        h("option", { value: "contain", selected: currentVideo.fit === "contain" }, "Mostra intero (slide o 16:9)"));
+      fitRow = field("Adattamento", fitSelect);
+    }
+
+    const cameraDeck = h("section", { class: "meet-camera-deck", "aria-label": tr("Videocamera in riunione") },
+      h("div", { class: "meet-camera-preview" },
+        cameraPreview(currentVideo.mode, currentVideo.fit, data.media, active),
+        h("small", { class: "muted meet-monitor-caption" }, isLiveEditable ? "Modificabile a caldo senza riavviare Chromium." : "Riquadro 1280×720 mostrato agli altri partecipanti.")),
+      h("div", { class: "meet-camera-controls stack-sm" },
+        h("b", {}, isLiveEditable ? "Videocamera in diretta" : "Videocamera in riunione"),
+        modeGrid,
+        fitRow,
+        mediaActions,
+        mediaMeta));
+    body.append(cameraDeck);
+
+    // Live voice & toggle-protected LAVORO: rows
+    const speakSwitch = switchInput("meet-speak", "", currentSpeak);
+    const speakInput = speakSwitch.querySelector("input");
+    speakInput.disabled = lockedCall || (!currentSpeak && !data.liveVoice);
+    speakInput.onchange = () => {
+      const next = speakInput.checked;
+      speakInput.checked = !next;
+      void applyPatch({ speak: next });
+    };
+
+    const workSwitch = switchInput("meet-work", "", currentWork);
+    const workInput = workSwitch.querySelector("input");
+    workInput.disabled = lockedCall || !currentSpeak;
+    workInput.onchange = () => {
+      const next = workInput.checked;
+      workInput.checked = !next;
+      void applyPatch({ work: next });
+    };
+
+    const workNote = active
+      ? (active.work
+        ? (active.workAuthority === "owner"
+          ? "Attivo dal vivo dal proprietario: i nomi autorizzati possono avviare compiti con computer e delega. I sottotitoli di Meet non sono autenticati: usalo solo in riunioni fidate."
+          : "Attivo in fascia standard (human): niente computer né delega. Per l’autorità del proprietario spegni e riaccendi questo toggle dal vivo qui nel pannello.")
+        : "Spento. Accendilo dal vivo qui nel pannello (con almeno un nome autorizzato) per consentire compiti con autorità del proprietario.")
+      : "Lista vuota = nessuno. I compiti da Meet partono in fascia standard (human, senza computer né delega) e ottengono l’autorità del proprietario solo quando accendi il toggle dal vivo nel pannello.";
+
+    const speakersRow = (currentSpeak || currentWork) ? (() => {
+      const initial = speakersDraft !== null ? speakersDraft : currentSpeakers.join(", ");
+      const input = h("input", {
+        type: "text", value: initial, disabled: lockedCall,
+        placeholder: "Es. Sebastiano, Giovanni",
+        onfocus: () => { speakersFocused = true; },
+        onblur: () => { speakersFocused = false; },
+        oninput: (event) => { speakersDraft = event.target.value; },
+      });
+      const saveBtn = btn("Applica", {
+        cls: "sm", disabled: lockedCall,
+        onclick: () => {
+          const list = input.value.split(/[,\n]+/).map((s) => s.trim()).filter(Boolean);
+          void applyPatch({ allowedSpeakers: list }, "Nomi autorizzati aggiornati");
+        },
+      });
+      const speakersNote = currentSpeakers.length
+        ? "Solo chi compare nei sottotitoli con questi nomi può avviare operazioni."
+        : "Obbligatorio per le operazioni: con lista vuota nessuno può avviarle.";
+      return setRow("Nomi autorizzati", speakersNote,
+        h("div", { class: "meet-speakers-control" }, input, saveBtn), { stack: true });
+    })() : null;
+
+    body.append(setRows(
+      setRow("Parla dal vivo",
+        data.liveVoice
+          ? "Ascolta i partecipanti e risponde a voce in tempo reale, con interruzione (barge-in) e contesto completo."
+          : "Per parlare dal vivo collega Fish Audio in Impostazioni → Connettori.",
+        speakSwitch),
+      setRow("Operazioni nel mezzo (LAVORO:)", workNote, workSwitch),
+      speakersRow));
+
+    if (!active && account) {
       const link = h("input", { type: "url", required: true, value: linkValue, placeholder: "https://meet.google.com/abc-defg-hij", oninput: (event) => { linkValue = event.target.value; } });
       const folder = h("select", { required: true, onchange: (event) => { folderValue = event.target.value; } }, h("option", { value: "" }, "Scegli una cartella"),
         data.folders.map((item) => h("option", { value: item.path }, item.path)));
@@ -4818,18 +5060,44 @@ function agentMeetPane(agent) {
       const language = h("select", { onchange: (event) => { languageValue = event.target.value; } },
         Object.entries(VOICE_LANGUAGE_NAMES).map(([value, label]) => h("option", { value }, label)));
       language.value = languageValue || data.language;
-      body.append(h("form", { class: "stack", onsubmit: (event) => { event.preventDefault(); void request("/join", { link: link.value, folder: folder.value, language: language.value }); } },
+      const joinSummary = [
+        tr(currentSpeak ? "Voce live attiva" : "Solo ascolto"),
+        tr(!currentWork ? "Operazioni spente" : currentSpeakers.length ? "Operazioni standard (human)" : "Operazioni bloccate (nessun nome)"),
+        tr("Videocamera: {mode}", { mode: tr(videoModeName(currentVideo.mode)) }),
+      ].join(" · ");
+      body.append(h("form", {
+        class: "stack meet-join-form",
+        onsubmit: (event) => {
+          event.preventDefault();
+          void request("/join", {
+            link: link.value, folder: folder.value, language: language.value,
+            speak: currentSpeak, work: currentWork, allowedSpeakers: currentSpeakers, video: currentVideo, live: true,
+          });
+        },
+      },
         field("Link della riunione", link, "Il partecipante appare con il nome dell’account condiviso."),
-        field("Lingua parlata", language),
-        field("Cartella della trascrizione", folder, data.folders.length ? "Riceverai il link nella chat dell’agente." : "Crea una cartella meetings/progetto negli Artefatti e concedi all’agente il permesso di caricare."),
-        btn("Entra in riunione", { type: "submit", cls: "primary", disabled: !data.folders.length })));
+        h("div", { class: "meet-join-row" },
+          field("Lingua parlata", language),
+          field("Cartella della trascrizione", folder, data.folders.length ? "Riceverai il link nella chat dell’agente." : "Crea una cartella meetings/progetto negli Artefatti e concedi all’agente il permesso di caricare.")),
+        h("div", { class: "meet-join-footer" },
+          btn("Entra in riunione", { type: "submit", cls: "primary", disabled: !data.folders.length }),
+          h("small", { class: "muted" }, raw(joinSummary)))));
     }
-    for (const call of data.recent) {
-      const row = h("div", { class: "stack" }, h("strong", {}, phases[call.phase]), h("span", {}, call.link));
-      if (call.transcript?.url) row.append(btn("Apri trascrizione", { href: call.transcript.url, cls: "sm" }));
-      if (call.error) row.append(h("p", { class: "err-text" }, call.error), btn("Riprova trascrizione", { disabled: Boolean(data.active), onclick: () => request("/retry", { id: call.id }) }));
-      else if (call.why) row.append(h("small", {}, call.why));
-      body.append(row);
+
+    if (data.recent.length) {
+      const list = h("div", { class: "meet-recent-list" },
+        data.recent.map((call) => {
+          const row = h("div", { class: "meet-recent-row" },
+            h("div", { class: "meet-recent-info" },
+              h("strong", {}, phases[call.phase] || call.phase),
+              h("span", {}, raw(call.link)),
+              call.error ? h("small", { class: "err-text" }, call.error) : call.why ? h("small", { class: "muted" }, call.why) : null),
+            h("div", { class: "meet-recent-actions" },
+              call.transcript?.url ? btn("Apri trascrizione", { href: call.transcript.url, cls: "sm" }) : null,
+              call.error ? btn("Riprova trascrizione", { cls: "sm", disabled: Boolean(active), onclick: () => request("/retry", { id: call.id }) }) : null));
+          return row;
+        }));
+      body.append(h("section", { class: "stack-sm" }, h("b", {}, "Riunioni recenti"), list));
     }
   }
   node.load = () => request("", undefined, "GET");

@@ -2400,7 +2400,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       }
     }
 
-    match = /^\/api\/agents\/([\w-]+)\/meet(?:\/(join|leave|retry))?$/.exec(path);
+    match = /^\/api\/agents\/([\w-]+)\/meet(?:\/(join|leave|retry|live|media))?$/.exec(path);
     if (match && meet) {
       const agent = store.agent(match[1]);
       if (!agent) throw new HttpError(404, "Agente non trovato.");
@@ -2408,12 +2408,61 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       const action = match[2];
       if (!action && method === "GET") return send(res, 200, meet.view(agent, user));
       if (!action && method === "PUT") {
-        const { enabled } = await readJson(req, 1024);
-        if (typeof enabled !== "boolean") throw new HttpError(400, "Serve un valore booleano.");
-        meet.setEnabled(agent, enabled);
-      } else if (method === "POST" && action) {
-        const body = await readJson(req, 4096);
-        if (action === "join") await meet.join(agent, { link: body.link, folder: body.folder, language: body.language, by: { kind: "user", id: user.id, name: user.name }, memberUserId: user.id, channelId: privateRoom(agent.id), panelOrigin: connectorOrigin(req) });
+        const body = await readJson(req, 8192);
+        if (!body || typeof body !== "object" || Array.isArray(body) || !Object.keys(body).length) throw new HttpError(400, "Serve almeno un campo da aggiornare.");
+        meet.updateSettings(agent, body);
+      } else if (action === "live" && (method === "PATCH" || method === "POST")) {
+        const body = await readJson(req, 8192);
+        const ownerPanel = !actingUser && (user.role === "owner" || Boolean(knowledge?.ownerMemory && knowledge.canManage(agent, user)));
+        await meet.updateLive(agent, body, user, { ownerPanel });
+      } else if (action === "media" && (method === "GET" || method === "HEAD")) {
+        const media = meet.readMedia(agent);
+        if (!media) throw new HttpError(404, "Nessun media personalizzato caricato.");
+        const headers = {
+          "Content-Type": media.mime,
+          "Content-Security-Policy": "default-src 'none'; sandbox",
+          "Cross-Origin-Resource-Policy": "same-origin",
+          "X-Content-Type-Options": "nosniff",
+          "Cache-Control": "private, max-age=300",
+          "Accept-Ranges": "bytes",
+          "Referrer-Policy": "no-referrer",
+        };
+        const size = media.bytes.length;
+        const range = /^bytes=(\d*)-(\d*)$/.exec(String(req.headers.range || ""));
+        if (range && (range[1] || range[2])) {
+          const start = range[1] ? Number(range[1]) : Math.max(0, size - Number(range[2]));
+          const end = range[1] && range[2] ? Math.min(Number(range[2]), size - 1) : size - 1;
+          if (start >= size || start > end) {
+            res.writeHead(416, { ...headers, "Content-Range": `bytes */${size}` });
+            return res.end();
+          }
+          res.writeHead(206, { ...headers, "Content-Range": `bytes ${start}-${end}/${size}`, "Content-Length": end - start + 1 });
+          if (method === "HEAD") return res.end();
+          return res.end(media.bytes.subarray(start, end + 1));
+        }
+        res.writeHead(200, { ...headers, "Content-Length": size });
+        return method === "HEAD" ? res.end() : res.end(media.bytes);
+      } else if (action === "media" && method === "PUT") {
+        const contentType = String(req.headers["content-type"] || "").toLowerCase();
+        let bytes, filename = String(req.headers["x-filename"] || "");
+        if (contentType.includes("application/json")) {
+          const body = await readJson(req, 36 * 1024 * 1024);
+          if (typeof body.data !== "string" || !body.data) throw new HttpError(400, "Manca il file media in base64.");
+          bytes = Buffer.from(body.data.replace(/^data:[^,]*,/, ""), "base64");
+          if (body.filename) filename = String(body.filename);
+        } else {
+          bytes = await readBody(req, 26 * 1024 * 1024);
+        }
+        await meet.saveMedia(agent, bytes, filename);
+      } else if (action === "media" && method === "DELETE") {
+        await meet.removeMedia(agent);
+      } else if (method === "POST" && ["join", "leave", "retry"].includes(action)) {
+        const body = await readJson(req, 8192);
+        if (action === "join") await meet.join(agent, {
+          link: body.link, folder: body.folder, language: body.language,
+          speak: body.speak, work: body.work, allowedSpeakers: body.allowedSpeakers, video: body.video, live: body.live,
+          by: { kind: "user", id: user.id, name: user.name }, memberUserId: user.id, channelId: privateRoom(agent.id), panelOrigin: connectorOrigin(req),
+        });
         if (action === "leave") await meet.leave(agent);
         if (action === "retry") await meet.retry(agent, body.id);
       } else throw new HttpError(405, "Metodo non consentito.");

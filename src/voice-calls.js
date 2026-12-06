@@ -243,10 +243,20 @@ export function spokenReply(text, agentName = "") {
 }
 
 class Call {
-  constructor({ guildId, channelId, name, now = Date.now }) {
+  constructor({ guildId = "", channelId, name, now = Date.now, platform = "discord", workEnabled = true, allowedSpeakers = [], workAuthor = null, onVisualState = null, onSpoken = null, onLeaveRequest = null }) {
     this.guildId = guildId;
     this.channelId = channelId;
     this.name = name;
+    this.platform = platform;
+    this.workEnabled = Boolean(workEnabled);
+    this.allowedSpeakers = Array.isArray(allowedSpeakers) ? allowedSpeakers.map((entry) => String(entry || "").trim()).filter(Boolean) : [];
+    this.workAuthor = workAuthor;
+    this.onVisualState = onVisualState;
+    this.onSpoken = onSpoken;
+    this.onLeaveRequest = onLeaveRequest;
+    this.pendingWorks = new Set();
+    this.announcements = [];
+    this.drainingAnnouncements = false;
     this.members = new Map();
     this.speakers = new Map();
     this.history = [];
@@ -384,6 +394,144 @@ export class VoiceCalls {
     const own = new Set([...call.members.values()].map((member) => member.userId));
     const any = call.members.values().next().value;
     return (any?.link.client.voiceMembers(call.channelId) || []).filter((person) => !own.has(person.userId));
+  }
+
+  /** Attach an active Google Meet session to the live voice pipeline (STT, LLM, TTS, barge-in, LAVORO:). */
+  async joinMeet(agent, { sessionId, link, name = "Google Meet", origin = "", work = false, allowedSpeakers = [], workAuthor = null, onVisualState = null, onSpoken = null, onLeaveRequest = null } = {}) {
+    if (!this.enabled) this.refreshKey?.();
+    if (!this.enabled) throw new Error("Fish Audio is not connected: the owner adds its key (FISH_AUDIO_API_KEY or the vault secret FISH_AUDIO_CORA)");
+    const channelId = `meet:${sessionId}`;
+    const existing = this.calls.get(channelId);
+    if (existing?.members.has(agent.id)) {
+      this.updateMeet(sessionId, { work, allowedSpeakers, workAuthor });
+      return { channel_id: channelId, channel_name: existing.name, joined: true };
+    }
+    const call = existing || new Call({
+      channelId, name, now: () => this.now(), platform: "meet",
+      workEnabled: Boolean(work), allowedSpeakers, workAuthor, onVisualState, onSpoken, onLeaveRequest,
+    });
+    // Meet writes its own full transcript artifact and voice thread at call end.
+    call.transcript.closed = true;
+    if (!existing) this.calls.set(channelId, call);
+    const member = { agent, link, userId: link.userId || `meet-agent:${agent.id}`, voice: await this.voiceOf(agent), joinedAt: Date.now(), origin: String(origin || "") };
+    call.members.set(agent.id, member);
+    if (member.origin) call.origins.add(member.origin);
+    try {
+      await link.open();
+    } catch (error) {
+      call.members.delete(agent.id);
+      if (!call.members.size) this.calls.delete(channelId);
+      throw error;
+    }
+    const onAudio = (userId, pcm) => this.heard(call, member, userId, pcm);
+    const onSpeaking = (userId) => this.markSignal(call, member, userId, "speaking");
+    const onQuiet = (userId) => this.quiet(call, member, userId);
+    const onClosed = (reason) => {
+      if (call.members.get(agent.id)?.link === link) this.drop(call, agent.id, reason);
+    };
+    member.meetListeners = [["audio", onAudio], ["speaking", onSpeaking], ["quiet", onQuiet], ["closed", onClosed]];
+    for (const [ev, fn] of member.meetListeners) link.on(ev, fn);
+    this.log({ type: "voice", agentId: agent.id, channelId, text: `${agent.name} parla dal vivo in Google Meet («${call.name}»)` });
+    this.refreshContext(call, member);
+    this.syncVisualState(call);
+    this.changed();
+    return { channel_id: channelId, channel_name: call.name, joined: true };
+  }
+
+  updateMeet(sessionId, { work, allowedSpeakers, workAuthor } = {}) {
+    const call = this.calls.get(`meet:${sessionId}`);
+    if (!call) return false;
+    if (typeof work === "boolean") call.workEnabled = work;
+    if (Array.isArray(allowedSpeakers)) call.allowedSpeakers = allowedSpeakers.map((entry) => String(entry || "").trim()).filter(Boolean);
+    if (workAuthor !== undefined) call.workAuthor = workAuthor;
+    return true;
+  }
+
+  leaveMeet(sessionId, agentId, { closeLink = false } = {}) {
+    const call = this.calls.get(`meet:${sessionId}`);
+    if (!call) return false;
+    const member = call.members.get(agentId);
+    if (!member) return false;
+    if (member.meetListeners) {
+      for (const [ev, fn] of member.meetListeners) member.link.off?.(ev, fn);
+      member.meetListeners = null;
+    }
+    if (closeLink) member.link.close("left");
+    this.drop(call, agentId, "left");
+    return true;
+  }
+
+  syncVisualState(call) {
+    if (!call?.onVisualState) return;
+    const state = call.speaking
+      ? "speaking"
+      : (call.thinking || call.pendingWorks.size > 0)
+        ? "working"
+        : [...call.speakers.values()].some((speaker) => speaker.inTurn)
+          ? "listening"
+          : "idle";
+    try { call.onVisualState(state); } catch {}
+  }
+
+  speakerAllowed(call, speakerName) {
+    if (!call.workEnabled) return false;
+    if (!call.allowedSpeakers.length) return false;
+    const candidate = fold(speakerName).trim();
+    if (!candidate) return false;
+    const tokens = candidate.split(/\s+/).filter(Boolean);
+    return call.allowedSpeakers.some((allowed) => {
+      const target = fold(allowed).trim();
+      return Boolean(target) && (candidate === target || tokens.includes(target) || candidate.includes(target));
+    });
+  }
+
+  async workCompleted({ callChannelId, agentId, workId = "", task = "", summary = "" } = {}) {
+    const call = this.calls.get(callChannelId);
+    if (!call) return;
+    if (workId) call.pendingWorks.delete(workId);
+    this.syncVisualState(call);
+    const member = call.members.get(agentId);
+    if (!member || call.platform !== "meet") return;
+    const clean = speakable(summary).trim();
+    if (!clean) return;
+    let line = clean;
+    if (line.length > 160) {
+      try {
+        const lang = this.language(member.agent) === "en" ? "English" : "Italian";
+        const brief = await this.think(member.agent, {
+          system: `You are ${member.agent.name} in a live Google Meet call. Summarize the completed task result in ONE short natural spoken sentence in ${lang} (max 22 words), plain speech only, no markdown or links.`,
+          prompt: `Task: ${String(task || "").slice(0, 200)}\nResult: ${clean.slice(0, 1200)}\nOne short spoken update:`,
+        });
+        line = spokenReply(brief, member.agent.name) || clean;
+      } catch {
+        line = clean;
+      }
+    }
+    const spoken = spokenReply(line, member.agent.name);
+    if (!spoken) return;
+    call.announcements.push({ agentId, text: spoken, at: Date.now() });
+    this.drainAnnouncements(call);
+  }
+
+  drainAnnouncements(call) {
+    if (!call || call.drainingAnnouncements || !call.announcements.length) return;
+    if (!this.calls.has(call.channelId)) { call.announcements.length = 0; return; }
+    if (call.speaking || call.thinking) {
+      const retry = setTimeout(() => this.drainAnnouncements(call), 500);
+      retry.unref?.();
+      return;
+    }
+    const next = call.announcements.shift();
+    if (!next || Date.now() - next.at > 60000) return void this.drainAnnouncements(call);
+    const member = call.members.get(next.agentId);
+    if (!member) return void this.drainAnnouncements(call);
+    call.drainingAnnouncements = true;
+    this.speak(call, member, next.text, 0, null, { announcement: true })
+      .catch((error) => this.log({ type: "error", agentId: next.agentId, channelId: call.channelId, text: `voice announce: ${error.message}` }))
+      .finally(() => {
+        call.drainingAnnouncements = false;
+        this.drainAnnouncements(call);
+      });
   }
 
   async leave(agent) {
@@ -536,6 +684,7 @@ export class VoiceCalls {
 
   personName(call, userId) {
     const any = call.members.values().next().value;
+    if (call.platform === "meet" && typeof any?.link?.speakerName === "function") return any.link.speakerName();
     const person = any?.link.client.voiceMembers(call.channelId).find((entry) => entry.userId === userId);
     return person?.name || "";
   }
@@ -551,22 +700,26 @@ export class VoiceCalls {
     }
     const speaker = { userId, name, ear: member.agent.id, channelId: call.channelId, stt, ready: false, open: true, queued: [], inTurn: false, lastAt: Date.now(), fedAt: 0, pump: null, lastSoundAt: 0, finalizer: null, bargeTimer: null, bargeAt: 0, early: null };
     call.speakers.set(userId, speaker);
-    stt.on("speech_start", () => { speaker.inTurn = true; this.pendingBarge(call, speaker); });
+    stt.on("speech_start", () => { speaker.inTurn = true; this.syncVisualState(call); this.pendingBarge(call, speaker); });
     stt.on("user_turn_taken", () => this.pendingBarge(call, speaker));
     // The recogniser expects the turn to be over: the answer starts now, and is kept only if the words stay the same.
-    stt.on("eager_end_of_turn", (event) => this.prepare(call, speaker, String(event.text || "").trim()));
+    stt.on("eager_end_of_turn", (event) => {
+      if (call.platform === "meet") speaker.name = this.personName(call, userId) || speaker.name;
+      this.prepare(call, speaker, String(event.text || "").trim());
+    });
     stt.on("turn_resumed", () => this.dropEarly(speaker));
     stt.on("committed", (event) => {
       speaker.inTurn = false;
+      this.syncVisualState(call);
       speaker.bargeAt = 0;
       clearTimeout(speaker.bargeTimer);
       speaker.bargeTimer = null;
       clearTimeout(speaker.finalizer);
-      clearTimeout(speaker.bargeTimer);
       const text = String(event.text || "").trim();
       const early = speaker.early;
       speaker.early = null;
       if (event.user_turn === false || !text) return void early?.controller.abort();
+      if (call.platform === "meet") speaker.name = this.personName(call, userId) || speaker.name;
       this.turn(call, { userId, name: speaker.name, text, agent: null }, early);
     });
     stt.on("providerError", (error) => this.log({ type: "error", channelId: call.channelId, text: `voice: speech to text for ${name} reported ${error.code || "an error"}${error.recoverable ? " (recoverable)" : ""}` }));
@@ -702,6 +855,7 @@ export class VoiceCalls {
     speaking.tts?.abort();
     speaking.speech?.stop();
     this.setAgentSpeaking(call, false);
+    this.syncVisualState(call);
   }
 
   setAgentSpeaking(call, value) {
@@ -808,10 +962,15 @@ export class VoiceCalls {
   }
 
   promptIn(call, agent, extra = null, { insist = false, farewell = null } = {}) {
-    // A person spoke last and this agent was picked to answer: they get words, never silence.
-    const toMe = Boolean((extra || call.history.at(-1)) && !(extra || call.history.at(-1)).agent);
+    const latest = extra || call.history.at(-1);
     const others = [...call.members.values()].filter((member) => member.agent.id !== agent.id).map((member) => member.agent.name);
     const people = this.people(call).map((person) => person.name).filter(Boolean);
+    const isMeet = call.platform === "meet";
+    const groupMeet = Boolean(isMeet && latest && !latest.agent && people.length > 1 && !namedAgent(latest.text, [agent]) && !this.askedQuestion(call));
+    // A person spoke last and this agent was picked to answer: they get words, never silence (unless multi-person Meet not addressing the agent).
+    const toMe = Boolean(latest && !latest.agent && !groupMeet);
+    const canWork = Boolean(this.dispatch && call.workEnabled && (!isMeet || (call.allowedSpeakers.length > 0 && (!latest || latest.agent || this.speakerAllowed(call, latest.name)))));
+    const canDelegate = !isMeet || Boolean(call.workAuthor?.isOwner);
     const language = this.language(agent);
     const cut = this.pendingCut(call, agent);
     const known = String(call.members.get(agent.id)?.context?.text || "").trim().slice(0, CONTEXT_CHARS);
@@ -824,22 +983,28 @@ export class VoiceCalls {
       known ? L`## Cosa sai e cosa stai facendo\nUn estratto della tua memoria, dei tuoi thread e dei tuoi piani, gli stessi che hai quando lavori per scritto:\n${known}` : "",
       [
         L`## Ora`,
-        L`Sei in una chiamata vocale dal vivo su Discord, nel canale «${call.name}».`,
+        isMeet
+          ? L`Sei in una chiamata Google Meet dal vivo («${call.name}»).`
+          : L`Sei in una chiamata vocale dal vivo su Discord, nel canale «${call.name}».`,
         L`Nella chiamata: ${[...people, ...others].join(", ") || L`nessun altro per ora`}${others.length ? L` (${others.join(", ")} ${others.length === 1 ? L`è un agente` : L`sono agenti`} come te)` : ""}.`,
         L`Quello che scrivi viene detto subito ad alta voce dalla tua voce: rispondi con parole parlate, in ${{ en: L`inglese`, es: L`spagnolo`, de: L`tedesco`, fr: L`francese`, pt: L`portoghese` }[language] || L`italiano`} se non ti parlano in un'altra lingua, una o due frasi brevi, al massimo una ventina di parole.`,
         L`Niente elenchi, markdown, link, emoji o didascalie: solo quello che diresti a voce. Non scrivere il tuo nome davanti alla risposta.`,
         L`Parli solo per te.`,
         toMe
           ? L`Una persona ti sta parlando: rispondi sempre a voce, anche solo «sì, ci sono» o una frase breve. Qui PASS non è ammesso.`
-          : L`Non riempire i silenzi e non confermare la tua presenza a un collega. Se non c'è niente da dire, PASS.`,
+          : groupMeet
+            ? L`Ci sono più persone in riunione: rispondi a voce solo se parlano con te, ti chiamano per nome o è utile il tuo intervento; se parlano tra loro, rispondi esattamente PASS.`
+            : L`Non riempire i silenzi e non confermare la tua presenza a un collega. Se non c'è niente da dire, PASS.`,
         cut
           ? L`La persona ti ha interrotto mentre ${cut.said ? `dicevi «${cut.said.slice(0, 280)}»` : L`preparavi la risposta`}: la sua richiesta è rimasta senza risposta. Se adesso non cambia discorso e non ti chiede di fermarti o di stare zitto, riprendi in breve da dove eri rimasto, senza ricominciare e senza chiedere di ripetere; se cambia discorso, rispondi alle parole nuove.`
           : L`Rispondi all'ultima richiesta e basta: non ripetere quello che hai già detto.`,
-        L`A voce dai numeri, cifre, importi, date e fatti solo se sono scritti ${origin ? L`nel thread da cui ti hanno chiamato o ` : ""}in quello che sai qui, con le stesse parole: non stimarli, non calcolarli e non ricordarli a memoria. Se non li trovi scritti, di' «lo verifico e te lo scrivo»${this.dispatch ? L` e aggiungi la riga «LAVORO:» con la domanda` : ""}.`,
+        L`A voce dai numeri, cifre, importi, date e fatti solo se sono scritti ${origin ? L`nel thread da cui ti hanno chiamato o ` : ""}in quello che sai qui, con le stesse parole: non stimarli, non calcolarli e non ricordarli a memoria. Se non li trovi scritti, di' «lo verifico e te lo scrivo»${canWork ? L` e aggiungi la riga «LAVORO:» con la domanda` : ""}.`,
         L`Parla poco: niente riassunti, niente spiegazioni non richieste, niente aggiornamenti a voce sui lavori in corso (i risultati vanno per scritto).`,
-        ...(this.dispatch ? [
+        ...(canWork ? [
           L`In chiamata coordini il lavoro: parli e intanto lavori. Se una persona ti chiede un lavoro (cercare, controllare, scrivere, aggiustare, rilasciare…), non farlo a voce e non inventare risultati: di' solo «ci lavoro» o poche parole, poi aggiungi in fondo una riga a parte che comincia con «LAVORO:» seguita dal compito completo e comprensibile da solo, come lo scriverebbe chi te lo chiede, con il nome del progetto. ${origin ? L`Il lavoro resta nel thread da cui ti hanno chiamato: metti la sigla di una issue (es. NOT-43, REF-73) solo se la persona l'ha detta a voce, e solo allora Cora lo porta nel thread di quella issue.` : L`Metti la sigla della issue a cui si riferisce, se ne ha una (es. NOT-43, REF-73): Cora lo porta nel thread di quella issue; se quella issue o quel progetto non ha un thread, gliene apre uno, e non lo scrive mai nel thread di un altro argomento.`} Quella riga non viene detta: diventa il compito che svolgi con tutti i tuoi strumenti mentre la chiamata continua, e lì scrivi i risultati.`,
-          L`Se il lavoro è per un collega, in chiamata o fuori, scrivi «LAVORO per Nome:» e il compito va a lui.`,
+          ...(canDelegate
+            ? [L`Se il lavoro è per un collega, in chiamata o fuori, scrivi «LAVORO per Nome:» e il compito va a lui.`]
+            : [L`In questa chiamata i compiti partono in fascia standard (senza computer né delega a colleghi): non assegnare lavori a colleghi.`]),
           L`Non creare un lavoro se nessuno te l'ha chiesto o se è già tra quelli avviati: una richiesta uguale a una già avviata non si riapre.`,
           L`Una domanda su cosa stai facendo, su come va o su chi c'è non è un lavoro: rispondi a voce in una frase con quello che trovi in «Cosa sai e cosa stai facendo», senza riga LAVORO.`,
           L`Quello che sai qui è solo un estratto. Se ti chiedono di un lavoro, di un tema o di un fatto che non trovi qui, non dire mai che non esiste, che non lo conosci o che non hai niente di aperto: di' che controlli per scritto e aggiungi la riga «LAVORO:» con la domanda, così la risposta la dai per scritto con i tuoi strumenti.`,
@@ -979,6 +1144,7 @@ Hai risposto PASS, ma la persona ha parlato a te: rispondi a voce con parole ver
     const controller = early?.controller || new AbortController();
     const thinking = { agentId: agent.id, controller };
     call.thinking = thinking;
+    this.syncVisualState(call);
     const started = Date.now();
     const ahead = early ? started - early.at : null;
     // A job, or leaving, comes only from a person: what was asked, by whom, in the last human words.
@@ -987,6 +1153,7 @@ Hai risposto PASS, ma la persona ha parlato a te: rispondi a voce con parole ver
     // Leaving comes only from a person: their last words, or a colleague's goodbye to them.
     const mayLeave = lastIsHuman || Boolean(farewell);
     const resumed = Boolean(this.pendingCut(call, agent));
+    const groupMeet = Boolean(call.platform === "meet" && lastIsHuman && this.people(call).length > 1 && !namedAgent(asker?.text, [agent]) && !this.askedQuestion(call));
     let text;
     let reply;
     let leaving = false;
@@ -999,30 +1166,46 @@ Hai risposto PASS, ma la persona ha parlato a te: rispondi a voce con parole ver
       reply = splitWork(raw.replace(new RegExp(LEAVE_LINE.source, "gim"), ""));
       text = spokenReply(reply.said, agent.name);
       // A person spoke to this agent and got PASS: it is asked once more, plainly, to answer.
-      if (!text && !reply.task && !leaving && lastIsHuman && !controller.signal.aborted) {
+      if (!text && !reply.task && !leaving && lastIsHuman && !groupMeet && !controller.signal.aborted) {
         const again = String(await this.think(agent, this.prompt(call, agent, null, { insist: true }), controller.signal) || "");
         leaving = LEAVE_LINE.test(again);
         reply = splitWork(again.replace(new RegExp(LEAVE_LINE.source, "gim"), ""));
         text = spokenReply(reply.said, agent.name);
       }
     } finally {
-      if (call.thinking === thinking) call.thinking = null;
+      if (call.thinking === thinking) {
+        call.thinking = null;
+        this.syncVisualState(call);
+      }
     }
     if (controller.signal.aborted) return;
     if (reply.task && this.dispatch && lastIsHuman && asker) {
-      this.startWork(call, agent, asker, reply.task, reply.for);
-      if (!text) text = this.language(agent) === "en" ? "On it." : "Ci lavoro.";
+      if (call.platform === "meet" && !this.speakerAllowed(call, asker.name)) {
+        const why = !call.workEnabled
+          ? "toggle operazioni spento"
+          : !call.allowedSpeakers.length
+            ? "nessun nome autorizzato configurato"
+            : `speaker "${asker.name}" non autorizzato`;
+        this.log({ type: "voice", agentId: agent.id, channelId: call.channelId, text: `Meet: operazione bloccata (${why}): ${reply.task.slice(0, 160)}` });
+      } else {
+        this.startWork(call, agent, asker, reply.task, reply.for);
+        if (!text) text = this.language(agent) === "en" ? "On it." : "Ci lavoro.";
+      }
     }
     const member = call.members.get(agent.id);
+    const exitCall = async () => {
+      if (call.platform === "meet" && call.onLeaveRequest) return void await call.onLeaveRequest();
+      await this.leave(agent);
+    };
     if (!text) {
-      if (leaving && member) return void await this.leave(agent);
+      if (leaving && member) return void await exitCall();
       this.log({ type: "voice", agentId: agent.id, channelId: call.channelId, text: `${agent.name} non risponde (PASS, pensato in ${((Date.now() - started) / 1000).toFixed(1)} s)` });
       return;
     }
     if (!member || !this.calls.has(call.channelId)) return;
     await this.speak(call, member, text, Date.now() - started, ahead, { leaving, resumed });
     // Asked by a person to leave: it says goodbye, then goes.
-    if (leaving && call.members.get(agent.id) === member) await this.leave(agent);
+    if (leaving && call.members.get(agent.id) === member) await exitCall();
   }
 
 
@@ -1030,7 +1213,9 @@ Hai risposto PASS, ma la persona ha parlato a te: rispondi a voce con parole ver
   startWork(call, agent, asker, task, workerName = "") {
     const member = call.members.get(agent.id);
     if (!member) return;
-    const wanted = fold(workerName).trim();
+    const isMeetCall = call.platform === "meet";
+    const ownerLive = Boolean(call.workAuthor?.isOwner);
+    const wanted = isMeetCall && !ownerLive ? "" : fold(workerName).trim();
     const worker = (wanted && (this.store.agents?.() || []).find((entry) => entry.enabled !== false && fold(entry.name) === wanted)) || agent;
     const key = workKey(task);
     // The same job is opened once per call, whoever took it first: a colleague does not take it again.
@@ -1040,14 +1225,28 @@ Hai risposto PASS, ma la persona ha parlato a te: rispondi a voce con parole ver
       this.log({ type: "voice", agentId: worker.id, channelId: call.channelId, text: `${holder}, aperto ${Math.round((Date.now() - again.at) / 1000)} s fa: non lo riapro (${task.slice(0, 200)})` });
       return;
     }
-    const work = { key, agentId: worker.id, agentName: worker.name, by: asker.name, byId: asker.userId, task, said: asker.text, at: Date.now(), channelId: member.origin || call.channelId };
+    const workId = `w_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const work = { id: workId, key, agentId: worker.id, agentName: worker.name, by: asker.name, byId: asker.userId, task, said: asker.text, at: Date.now(), channelId: member.origin || call.channelId };
     call.works.push(work);
     if (call.works.length > 20) call.works.shift();
+    const isMeet = call.platform === "meet";
+    if (isMeet) {
+      call.pendingWorks.add(workId);
+      this.syncVisualState(call);
+    }
     const who = worker === agent ? `${agent.name} prende` : `${agent.name} passa a ${worker.name}`;
     this.log({ type: "voice", agentId: worker.id, channelId: call.channelId, text: `${who} un lavoro dalla chiamata per ${asker.name}: ${task.slice(0, 300)}` });
     Promise.resolve()
-      .then(() => this.dispatch({ agent: worker, from: agent, channelId: work.channelId, fromOrigin: Boolean(member.origin), speakerId: asker.userId, speakerName: asker.name, said: asker.text, task, callName: call.name, callChannelId: call.channelId }))
-      .catch((error) => this.log({ type: "error", agentId: agent.id, channelId: call.channelId, text: `voice: work not started (${error.message})` }));
+      .then(() => this.dispatch({
+        agent: worker, from: agent, channelId: work.channelId, fromOrigin: Boolean(member.origin),
+        speakerId: isMeet ? (ownerLive ? (call.workAuthor?.userId || asker.userId) : asker.userId) : asker.userId,
+        speakerName: asker.name, said: asker.text, task, callName: call.name, callChannelId: call.channelId,
+        platform: call.platform, announce: isMeet, workId, ownerAuthorized: isMeet ? ownerLive : undefined,
+      }))
+      .catch((error) => {
+        if (isMeet) { call.pendingWorks.delete(workId); this.syncVisualState(call); }
+        this.log({ type: "error", agentId: agent.id, channelId: call.channelId, text: `voice: work not started (${error.message})` });
+      });
   }
 
   /** Who makes the agents' voice: Soniox when its key is there, else Fish. */
@@ -1109,13 +1308,14 @@ Hai risposto PASS, ma la persona ha parlato a te: rispondi a voce con parole ver
     return Number.isFinite(wanted) && wanted >= 0.5 && wanted <= 2 ? wanted : fallback;
   }
 
-  async speak(call, member, text, thoughtMs = 0, aheadMs = null, { leaving = false, resumed = false } = {}) {
+  async speak(call, member, text, thoughtMs = 0, aheadMs = null, { leaving = false, resumed = false, announcement = false } = {}) {
     this.stopSpeaking(call);
     const { agent, link } = member;
     const tts = this.openSpeech(agent, member.voice, { latency: "balanced" });
     const speaking = { agentId: agent.id, name: agent.name, tts, speech: null, text };
     call.speaking = speaking;
     this.setAgentSpeaking(call, true);
+    this.syncVisualState(call);
     const started = Date.now();
     let firstAudio = 0;
     try {
@@ -1135,15 +1335,24 @@ Hai risposto PASS, ma la persona ha parlato a te: rispondi a voce con parole ver
       if (call.speaking !== speaking) return;
       call.speaking = null;
       this.setAgentSpeaking(call, false);
+      this.syncVisualState(call);
       if (how === "played" && call.cut?.agentId === agent.id) call.cut = null;
       this.log({ type: "voice", agentId: agent.id, channelId: call.channelId, text: `${agent.name} ha parlato (pensato in ${(thoughtMs / 1000).toFixed(1)} s${aheadMs !== null ? `, iniziato ${(aheadMs / 1000).toFixed(1)} s prima della fine del turno` : ""}${resumed ? ", dopo un'interruzione" : ""}, prima voce dopo ${(firstAudio / 1000).toFixed(1)} s, ${how})` });
-      // Words that were fully said become a turn the others hear.
-      if (how === "played") this.turn(call, { userId: member.userId, name: agent.name, text, agent, ...(leaving ? { leaving: true } : {}) });
+      if (how === "played") {
+        try { call.onSpoken?.({ at: Date.now(), agentId: agent.id, name: agent.name, text }); } catch {}
+        if (!announcement) this.turn(call, { userId: member.userId, name: agent.name, text, agent, ...(leaving ? { leaving: true } : {}) });
+        else {
+          call.history.push({ userId: member.userId, name: agent.name, text, agent, at: Date.now() });
+          if (call.history.length > HISTORY) call.history.splice(0, call.history.length - HISTORY);
+        }
+      }
+      if (!announcement && call.announcements.length) this.drainAnnouncements(call);
     } catch (error) {
       if (call.speaking === speaking) {
         call.speaking = null;
         speaking.speech?.stop();
         this.setAgentSpeaking(call, false);
+        this.syncVisualState(call);
       }
       if (error.code !== "aborted") throw new Error(`${agent.name} could not speak: ${error.status || error.code || error.message}`);
     }

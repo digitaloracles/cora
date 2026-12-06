@@ -36,7 +36,7 @@ const PANEL = {
 
 // Each area: the paths it owns, the test files that cover it and the cora.test.js groups (name prefixes).
 const AREAS = [
-  { name: "Google Meet", paths: [/^src\/(meet\.js|desktop-meet\.mjs)$/], files: ["meet", "reminders"], cora: ["Meet setup stops"] },
+  { name: "Google Meet", paths: [/^src\/(meet\.js|meet-voice\.js|desktop-meet\.mjs)$/, /^test\/meet-voice\.test\.js$/], files: ["meet", "meet-voice", "reminders"], cora: ["Meet setup stops"] },
   { name: "storage maintenance", paths: [/^src\/storage-(maintenance|backups|backup-worker|grok|measure|leftovers|leftovers-worker)\.(js|py)$/, /^src\/desktop-cache\.(js|py)$/], files: ["storage-maintenance", "storage-leftovers", "desktop-cache", "artifacts", "brain", "panel-mcp-tools"], cora: [] },
   { name: "panel MCP tools", paths: [/^src\/panel-mcp-tools\.js$/], files: ["panel-mcp-tools"], cora: [] },
   { name: "local models", paths: [/^src\/ollama-(library|setup)\.js$/, /^test\/(ollama-library|ollama-setup|local-inference)\.test\.js$/], files: ["ollama-library", "ollama-setup", "local-inference"], cora: ["what runs the models"] },

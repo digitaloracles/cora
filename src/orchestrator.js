@@ -421,6 +421,7 @@ export class Orchestrator {
    * its computer, as if they had asked themselves (Settings → Permissions).
    */
   authorized(item, agent, state) {
+    if (item?.meetUnauthenticated) return false;
     if (item?.kind !== "human" || !item.authorId) return false;
     const transport = transportOf(state.id);
     if (transport === "web") return false;
@@ -432,6 +433,7 @@ export class Orchestrator {
 
   /** Whether this message comes from the person the agent belongs to (not the owner of the space). */
   ownsAgent(item, agent, state) {
+    if (item?.meetUnauthenticated) return false;
     if (!item?.authorId || !agent) return false;
     return this.store.agentOwnerChats(agent).includes(`${transportOf(state.id)}:${item.authorId}`);
   }
@@ -1529,15 +1531,18 @@ export class Orchestrator {
       const planOrigin = queued?.planReady ? this.readyPlanOrigin(state, queued, agent) : null;
       const mayUseComputer = queued?.planReady ? Boolean(planOrigin) : queued ? queued.kind === "owner" || authorized || queued.delegated : state.ownerOrigin;
       // The invocation authority must outlive the in-memory queue and reply steering.
-      const origin = mayUseComputer ? queued || snapshot.findLast((item) => item.kind === "owner") : null;
+      const origin = mayUseComputer ? queued || snapshot.findLast((item) => item.kind === "owner") : (queued?.meetUnauthenticated ? queued : null);
       const requestOrigin = planOrigin || this.requestOrigin(origin);
       const computer = Boolean(agent.tools && mayUseComputer && !this.threadWork.has(state.id, agent.id));
       this.acknowledge(state, agent.id, [...state.humanQueue.values()].filter((item) => item.id === queued?.id || (!queued?.planReady && snapshot.includes(item))).map((item) => item.id));
       const delegationAuthorized = queued?.planReady ? planOrigin?.kind === "owner" : queued ? queued.kind === "owner" || Boolean(queued.delegated) : state.ownerOrigin;
       const started = Date.now();
       if (computer) this.threadWork.set(state.id, agent.id);
-      const say = (text, target = state.id, { voice = false, endConversation = false, replyTo = queued, traceId } = {}) =>
-        this.postDirect(agent, state, target, text, { voice, endConversation, traceId, ...(target === state.id ? this.replyDelivery(replyTo) : {}), delegationAuthorized });
+      let lastCallSaid = "";
+      const say = (text, target = state.id, { voice = false, endConversation = false, replyTo = queued, traceId } = {}) => {
+        if (queued?.callWork && text) lastCallSaid = String(text);
+        return this.postDirect(agent, state, target, text, { voice, endConversation, traceId, ...(target === state.id ? this.replyDelivery(replyTo) : {}), delegationAuthorized });
+      };
       // An agent at work shows it the way a person does: the typing indicator, kept alive
       // for as long as the turn lasts. Where the platform has none — Slack gives bots
       // nothing — it marks the message it took instead. No line in the channel either way.
@@ -1574,6 +1579,9 @@ export class Orchestrator {
       }
       if (!result.text) {
         this.returnSpokenResult(state, agent, queued, result, started);
+        if (queued?.callWork && !result.stopped) {
+          this.callVoice?.workCompleted?.({ ...queued.callWork, summary: lastCallSaid }).catch(() => {});
+        }
         this.acknowledge(state, agent.id, result.handledMessageIds || []);
         this.log({ type: "pass", agentId: agent.id, channelId: state.id, ms: Date.now() - started, traceId: result.traceId });
         return;
@@ -1585,6 +1593,9 @@ export class Orchestrator {
         try {
           await this.postAs(agent, state, result.text, undefined, result.traceId, { ...this.replyDelivery(result.replyTo || queued), delegationAuthorized, returnToAgentId: !result.stopped && !result.asked ? this.colleagueRequester(queued, state) : "" });
           posted += 1;
+          if (queued?.callWork && !result.stopped) {
+            this.callVoice?.workCompleted?.({ ...queued.callWork, summary: result.text }).catch(() => {});
+          }
         } catch (error) {
           this.log({ type: "error", agentId: agent.id, channelId: state.id, text: `post: ${error.message}` });
         } finally {
@@ -1613,45 +1624,52 @@ export class Orchestrator {
    * work belongs, while the call goes on. The thread of the issue it names, when the agent works there,
    * otherwise the conversation the agent was called into the call from. Returns where it went.
    */
-  async fromCall({ agent, from = null, channelId, fromOrigin = false, callChannelId = "", speakerId, speakerName, said = "", task, callName = "" }) {
+  async fromCall({ agent, from = null, channelId, fromOrigin = false, callChannelId = "", speakerId, speakerName, said = "", task, callName = "", platform = "discord", announce = false, workId = "", ownerAuthorized = undefined }) {
     if (!agent?.id || !task || !speakerId) throw new Error("nothing to hand over");
     const listens = (id) => this.agentsFor(id).some((candidate) => candidate.id === agent.id);
-    // Where the agent was called from, else the voice channel's own chat when the agent works there.
-    let target = [channelId, callChannelId].find((id) => id && transportOf(id) === "discord" && listens(id)) || "";
+    // Where the agent was called from, else the voice channel's own chat (or the agent's private chat for Meet).
+    let target = platform === "meet"
+      ? [channelId, privateRoom(agent.id)].find((id) => id && !String(id).startsWith("meet:") && listens(id)) || ""
+      : [channelId, callChannelId].find((id) => id && transportOf(id) === "discord" && listens(id)) || "";
     if (!target) throw new Error(`${agent.name} does not work in the conversation of this call`);
-    const words = `${task} ${said}`;
-    const map = this.brain.threadMap ? this.brain.threadMap(agent, target) : { topic: [], others: new Map() };
-    // Called from a thread, the job stays there: only an issue key the person said aloud sends it elsewhere,
-    // never one the voice model wrote into the task by itself (Seb, 1/12).
-    const called = Boolean(fromOrigin && target === channelId);
-    const keys = called ? spokenKeys(said, map) : issueKeys(words);
-    // A thread keeps only its own topic: its issue, or without a key a word of its title. A channel keeps a job no thread claims.
-    // An exact issue key goes to that issue's thread anywhere; a guess from words stays inside the same channel.
-    const belongs = keys.length ? keys.some((key) => map.topic.includes(key)) : called || !map.current || sharesTopic(words, map.current.name);
-    if (!belongs || !map.current) {
-      const here = this.channelMeta(target);
-      const thread = keys.flatMap((key) => (map.owners || map.others).get(key) || []).find((candidate) => listens(candidate.id))
-        || (keys.length ? null : topicPlace(this.channels.listFor(agent).filter((place) => listens(place.id)), here, words));
-      if (thread) target = thread.id;
-      // Never in another topic's thread: the job gets a thread of its own, beside it.
-      else if (!belongs) target = await this.callThread(agent, target, keys[0] && !task.includes(keys[0]) ? `${keys[0]} · ${task}` : task, listens);
+    if (transportOf(target) === "discord") {
+      const words = `${task} ${said}`;
+      const map = this.brain.threadMap ? this.brain.threadMap(agent, target) : { topic: [], others: new Map() };
+      // Called from a thread, the job stays there: only an issue key the person said aloud sends it elsewhere,
+      // never one the voice model wrote into the task by itself (Seb, 1/12).
+      const called = Boolean(fromOrigin && target === channelId);
+      const keys = called ? spokenKeys(said, map) : issueKeys(words);
+      // A thread keeps only its own topic: its issue, or without a key a word of its title. A channel keeps a job no thread claims.
+      // An exact issue key goes to that issue's thread anywhere; a guess from words stays inside the same channel.
+      const belongs = keys.length ? keys.some((key) => map.topic.includes(key)) : called || !map.current || sharesTopic(words, map.current.name);
+      if (!belongs || !map.current) {
+        const here = this.channelMeta(target);
+        const thread = keys.flatMap((key) => (map.owners || map.others).get(key) || []).find((candidate) => listens(candidate.id))
+          || (keys.length ? null : topicPlace(this.channels.listFor(agent).filter((place) => listens(place.id)), here, words));
+        if (thread) target = thread.id;
+        // Never in another topic's thread: the job gets a thread of its own, beside it.
+        else if (!belongs) target = await this.callThread(agent, target, keys[0] && !task.includes(keys[0]) ? `${keys[0]} · ${task}` : task, listens);
+      }
+      const channel = this.channelMeta(target);
+      if (channel.guildId && !this.allowedGuild(channel.guildId)) throw new Error("that server is not one this Cora works in");
     }
-    const channel = this.channelMeta(target);
-    if (channel.guildId && !this.allowedGuild(channel.guildId)) throw new Error("that server is not one this Cora works in");
     const state = this.state(target);
     await this.ensureHistory(state);
-    const place = callName ? `«${callName}»` : "vocale";
+    const place = callName ? `«${callName}»` : platform === "meet" ? "Google Meet" : "vocale";
     const via = from && from.id !== agent.id ? `, passato da ${from.name}` : "";
     await this.notice(target, `🎙️ Dalla chiamata ${place}${via}: ${speakerName} chiede a ${agent.name}: ${task}`.slice(0, 1500)).catch(() => {});
+    const isOwnerKind = platform === "meet" ? Boolean(ownerAuthorized) : this.isOwner(speakerId);
     const item = {
       id: `call_${randomBytes(8).toString("hex")}`,
       at: Date.now(),
       authorId: speakerId,
       authorName: speakerName,
-      kind: this.isOwner(speakerId) ? "owner" : "human",
+      kind: isOwnerKind ? "owner" : "human",
       agentId: null,
       content: `@${agent.name} ${task}\n[chiesto a voce nella chiamata ${place}${via}${said ? `: «${String(said).slice(0, 600)}»` : ""}]`,
       others: [],
+      ...(platform === "meet" && !isOwnerKind ? { meetUnauthenticated: true } : {}),
+      ...(announce && callChannelId ? { callWork: { callChannelId, agentId: agent.id, workId, task, platform } } : {}),
     };
     await this.ingest(state, item);
     return target;
@@ -2079,10 +2097,15 @@ export class Orchestrator {
 
   requestOrigin(item) {
     if (!item) return {};
-    return { id: item.id, kind: item.kind, authorId: item.authorId, delegated: Boolean(item.delegated) };
+    return {
+      id: item.id, kind: item.kind, authorId: item.authorId, delegated: Boolean(item.delegated),
+      ...(item.meetUnauthenticated ? { meetUnauthenticated: true } : {}),
+    };
   }
 
   recoveredRequestAuthorized(origin, agent, state) {
+    if (!origin || origin.meetUnauthenticated) return false;
+    if (origin.id && this.store.archivedMessage(state.id, origin.id)?.meetUnauthenticated) return false;
     if (origin.kind === "agent") return Boolean(origin.delegated);
     if (origin.kind === "owner" && origin.authorId) {
       switch (transportOf(state.id)) {
@@ -2136,20 +2159,31 @@ export class Orchestrator {
       const matchingRequest = new Set(matches.map((item) => `${item.kind}:${item.authorId || ""}`)).size === 1 ? matches[0] : null;
       const requestOrigin = trace.requestOrigin ?? this.requestOrigin(legacy || matchingRequest);
       replyTo = delivery ? { ...archived(delivery.id), ...delivery } : original || matchingRequest || recent;
-      const requestAuthorized = this.recoveredRequestAuthorized(requestOrigin, agent, state);
+      const meetUnauthenticated = Boolean(requestOrigin?.meetUnauthenticated || replyTo?.meetUnauthenticated || original?.meetUnauthenticated);
+      const requestAuthorized = !meetUnauthenticated && this.recoveredRequestAuthorized(requestOrigin, agent, state);
       const delegationAuthorized = requestAuthorized && (requestOrigin.kind === "owner" || requestOrigin.delegated);
+      const computer = Boolean(agent.tools && requestAuthorized);
+      let lastCallSaid = "";
       await this.postAs(agent, state, withPromptLanguage(this.brain.agentLanguage(agent), () => L`Cora si è riavviata mentre lavoravo: riprendo da dove ero.`), undefined, undefined, { ...this.replyDelivery(replyTo), delegationAuthorized });
       const occupied = await this.withSession(agent, state.id, trace.kind || "chat", () => this.brain.resumeTurn({
-        agent, trace, channel: this.turnChannel(state.id), replyTo, requestAuthorized, requestOrigin,
+        agent, trace, channel: this.turnChannel(state.id), replyTo, computer, requestAuthorized, requestOrigin,
         postFile: (file, caption, options = {}) => this.postAs(agent, state, caption, file, options.traceId, { ...this.replyDelivery(options.replyTo || replyTo), delegationAuthorized }),
-        say: (text, target = state.id, options = {}) => this.postDirect(agent, state, target, text, { ...options, delegationAuthorized, ...(target === state.id ? this.replyDelivery(options.replyTo || replyTo) : {}) }),
+        say: (text, target = state.id, options = {}) => {
+          if (replyTo?.callWork && text) lastCallSaid = String(text);
+          return this.postDirect(agent, state, target, text, { ...options, delegationAuthorized, ...(target === state.id ? this.replyDelivery(options.replyTo || replyTo) : {}) });
+        },
         inbox: this.inbox(state, state.history, agent.id), routine,
         onMessageHandled: (ids) => { this.acknowledge(state, agent.id, ids); },
       }));
       if (occupied.busy) return;
       const result = occupied.value;
-      if (result.text) await this.postAs(agent, state, result.text, undefined, result.traceId, { ...this.replyDelivery(result.replyTo || replyTo), returnToAgentId: !result.stopped && !result.asked ? this.colleagueRequester(replyTo, state) : "", delegationAuthorized });
-      else this.returnSpokenResult(state, agent, replyTo, result, Date.parse(trace.startedAt));
+      if (result.text) {
+        await this.postAs(agent, state, result.text, undefined, result.traceId, { ...this.replyDelivery(result.replyTo || replyTo), returnToAgentId: !result.stopped && !result.asked ? this.colleagueRequester(replyTo, state) : "", delegationAuthorized });
+        if (replyTo?.callWork && !result.stopped) this.callVoice?.workCompleted?.({ ...replyTo.callWork, summary: result.text }).catch(() => {});
+      } else {
+        this.returnSpokenResult(state, agent, replyTo, result, Date.parse(trace.startedAt));
+        if (replyTo?.callWork && !result.stopped) this.callVoice?.workCompleted?.({ ...replyTo.callWork, summary: lastCallSaid }).catch(() => {});
+      }
       this.acknowledge(state, agent.id, result.handledMessageIds || []);
     } catch (error) {
       if (error.handledMessageIds?.length) this.acknowledge(state, agent.id, error.handledMessageIds);
@@ -2711,6 +2745,7 @@ export class Orchestrator {
     const id = item.planReady.requestId;
     if (!id) return null;
     const request = state.history.find((entry) => entry.id === id) || this.store.archivedMessage(state.id, id);
+    if (request?.meetUnauthenticated) return null;
     const person = this.requestPerson(request, state.id);
     if (!person?.messageId || person.channelId !== state.id) return null;
     if (isWebRoom(state.id) && this.store.panelUser(person.id)?.blocked !== false) return null;
@@ -2915,7 +2950,7 @@ export class Orchestrator {
   requestPerson(item, channelId, hops = 0) {
     if (!item || hops > 5) return null;
     const person = item.kind === "owner" || item.kind === "human" || (!item.kind && !item.agentId);
-    if (person) return item.authorId ? { id: String(item.authorId), name: String(item.authorName || ""), kind: item.kind || "human", messageId: item.id, channelId } : null;
+    if (person) return item.authorId ? { id: String(item.authorId), name: String(item.authorName || ""), kind: item.kind || "human", messageId: item.id, channelId, ...(item.meetUnauthenticated ? { meetUnauthenticated: true } : {}) } : null;
     if (item.kind !== "agent" || !item.traceId) return null;
     const trace = this.brain?.traces?.get?.(item.traceId) || this.store.trace(item.traceId);
     const origin = trace?.requestOrigin;
@@ -2938,7 +2973,7 @@ export class Orchestrator {
     const here = new Map();
     for (const [id, name] of this.presentPeople(state)) if (!here.has(id)) here.set(id, name);
     const origin = this.requestPerson(replyTo, state.id);
-    if (origin && here.has(origin.id)) {
+    if (origin && !origin.meetUnauthenticated && here.has(origin.id)) {
       const decides = origin.kind === "owner" || spaceOwners.includes(origin.id) || this.ownsAgent({ authorId: origin.id }, agent, state) || this.authorized({ kind: "human", authorId: origin.id }, agent, state);
       if (decides) return { id: origin.id, name: origin.name || here.get(origin.id) || "" };
     }

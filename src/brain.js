@@ -848,7 +848,7 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
    * steps the agent had taken, and the request to check where things stand
    * and finish.
    */
-  async resumeTurn({ agent, trace, channel, postFile, say, inbox, routine = null, onTrace, onMessageHandled, replyTo = null, requestAuthorized = false, requestOrigin = null }) {
+  async resumeTurn({ agent, trace, channel, postFile, say, inbox, routine = null, onTrace, onMessageHandled, replyTo = null, computer = undefined, requestAuthorized = false, requestOrigin = null }) {
     const steps = (trace.steps || []).filter((step) => step.type === "tool" || step.type === "text").slice(-20).map((step) => step.type === "tool"
       ? `- ${step.name} ${JSON.stringify(step.args || {}).slice(0, 300)} → ${String(step.result || "").replace(/\s+/g, " ").slice(0, 300)}`
       : L`- (scritto) ${String(step.text || "").replace(/\s+/g, " ").slice(0, 300)}`).join("\n");
@@ -864,7 +864,7 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
       L`Riprendi da dove eri: controlla com'è la situazione adesso (qualcosa potrebbe essere già fatto), poi porta a termine il compito e scrivi il risultato.`,
     ].join("\n\n");
     return this.loop({
-      agent, mode: routine?.kind === "reminder" ? "reminder" : trace.kind === "routine" ? "routine" : "chat", channel, user, computer: agent.tools, postFile, say, inbox, onTrace, onMessageHandled, replyTo, requestAuthorized, requestOrigin, resumed: resumedPlan, topics,
+      agent, mode: routine?.kind === "reminder" ? "reminder" : trace.kind === "routine" ? "routine" : "chat", channel, user, computer: computer !== undefined ? Boolean(computer) : Boolean(agent.tools && (routine || requestAuthorized)), postFile, say, inbox, onTrace, onMessageHandled, replyTo, requestAuthorized, requestOrigin, resumed: resumedPlan, topics,
       maxSteps: TASK_STEPS, deadline: Date.now() + TASK_DEADLINE_MS, images: [], task: true,
       goalRequest: routine ? this.routineGoal(routine) : original.split("<chat>\n").pop().split("\n</chat>")[0].split("\n").filter((line) => line.includes(" ★:")).slice(-1).join("\n"), routine,
       goalContext: routine ? "" : original.split("<chat>\n").pop().split("\n</chat>")[0].slice(-6000),
@@ -1309,7 +1309,18 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
       appPages: this.appPages, artifacts: this.artifacts, functions: this.functions, artifactUserId: transportOf(channel.id) === "web" ? replyTo?.authorId || requester?.id || "" : "", vault: this.vault, connectors: this.connectors, payments: this.payments, requester, mailAuthorized: Boolean(computer || requestAuthorized), email: this.email, emailInvocation: channel.emailInvocation || null, traceId: trace.id, messageOwner: this.knowledge?.ownerMemory ? (text) => this.messagePersonFor?.(agent, text) || Promise.resolve(false) : this.messageOwner,
       openThread: this.openThread ? (options) => this.openThread(agent, channel.id, options) : null,
       // A voice call joins where the person asking is, unless a channel is named.
-      meetJoin: canUseMeet ? ({ link, folder }) => this.meet.join(agent, { link, folder, by: requester, channelId: channel.id, memberUserId: isWebRoom(channel.id) ? requester.id : "" }) : null,
+      meetJoin: canUseMeet ? ({ link, folder, language, speak, work, allowed_speakers, video_mode, video_fit }) => this.meet.join(agent, {
+        link, folder, language, speak, work,
+        ...(allowed_speakers !== undefined ? { allowedSpeakers: allowed_speakers } : {}),
+        ...(video_mode !== undefined || video_fit !== undefined ? { video: { ...(video_mode !== undefined ? { mode: video_mode } : {}), ...(video_fit !== undefined ? { fit: video_fit } : {}) } } : {}),
+        live: true, by: requester, channelId: channel.id, memberUserId: isWebRoom(channel.id) ? requester.id : "",
+      }) : null,
+      meetControl: canUseMeet ? ({ speak, work, allowed_speakers, video_mode, video_fit }) => this.meet.updateLive(agent, {
+        ...(speak !== undefined ? { speak } : {}),
+        ...(work !== undefined ? { work } : {}),
+        ...(allowed_speakers !== undefined ? { allowedSpeakers: allowed_speakers } : {}),
+        ...(video_mode !== undefined || video_fit !== undefined ? { video: { ...(video_mode !== undefined ? { mode: video_mode } : {}), ...(video_fit !== undefined ? { fit: video_fit } : {}) } } : {}),
+      }, requester) : null,
       meetLeave: canUseMeet ? () => this.meet.leave(agent) : null,
       voiceJoin: this.voiceCalls?.enabled ? ({ channelId }) => this.voiceCalls.join(agent, { channelId, requesterId: transportOf(channel.id) === "discord" ? replyTo?.authorId || "" : "", allowedGuild: this.allowedGuild || (() => true), origin: channel.id }) : null,
       voiceLeave: this.voiceCalls ? () => this.voiceCalls.leave(agent) : null,
