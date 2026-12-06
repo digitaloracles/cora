@@ -302,6 +302,7 @@ const ICONS = {
   arrowUp: '<path d="M12 19V5M6 11l6-6 6 6"/>',
   bell: '<path d="M6 9.5a6 6 0 0 1 12 0c0 6 2.5 7.5 2.5 7.5h-17S6 15.5 6 9.5z"/><path d="M10 20.5a2.2 2.2 0 0 0 4 0"/>',
   ask: '<circle cx="12" cy="12" r="9"/><path d="M9.6 9.3a2.5 2.5 0 0 1 4.8.9c0 1.7-2.4 2.3-2.4 3.8M12 17.2v.01"/>',
+  card: '<rect x="2.5" y="5" width="19" height="14" rx="2.5"/><path d="M2.5 10h19M6.5 15h4"/>',
 };
 
 const app = document.getElementById("app");
@@ -1025,6 +1026,7 @@ function shell(content, { title = "Cora", back = "", mode = "" } = {}) {
     ["brain", "Brain", "bulb", section === "brain" || section === "contesto"],
     ["thread", "Thread", "hash", section === "thread" || section === "chat"],
     ["conversazioni", "Conversazioni", "chat", section === "conversazioni", extNew, tr("{count} nuove", { count: extNew })],
+    ...(S.data?.currentUser?.role === "owner" ? [["pagamenti", "Pagamenti", "card", section === "pagamenti", S.data?.payments?.status === "error" ? "!" : 0, tr("Errore chiave Stripe")]] : []),
     ["artefatti", "Artefatti", "archive", section === "artefatti", artRev, tr("{count} da rivedere", { count: artRev })],
     ["settings", "Impostazioni", "sliders", section === "settings" || section === "domini"],
   ];
@@ -7298,7 +7300,10 @@ async function embedTab(agent, isCurrent) {
     chat: data.enabled ? tr("Attiva · {mode}", { mode: tr(data.mode === "floating" ? "Flottante" : "Sempre aperta") }) : tr("Spenta"),
     siti: [data.domains.length === 1 ? tr("1 sito ammesso") : data.domains.length ? tr("{count} siti ammessi", { count: data.domains.length }) : tr("Qualsiasi sito"), data.useSealedMemories && data.sealedMemoriesAvailable ? tr("Ricordi sigillati") : ""].filter(Boolean).join(" · "),
     visitatore: ASK.some(([key]) => data.ask[key] !== "off") ? ASK.filter(([key]) => data.ask[key] !== "off").map(([, label]) => tr(label)).join(", ") : tr("Non chiede niente"),
-    limiti: tr("{perVisitor} a visitatore · {perAgent} all'agente", { perVisitor: unlimited(data.limits.perVisitorDay), perAgent: unlimited(data.limits.perAgentDay) }),
+    paywall: data.paywall?.enabled
+      ? `${fmtMoney(data.paywall.amountCents, data.paywall.currency)} · ${data.paywall.mode === "timed" ? tr("{hours} ore", { hours: data.paywall.durationHours }) : tr("Una tantum")}`
+      : tr("Spento"),
+        limiti: tr("{perVisitor} a visitatore · {perAgent} all'agente", { perVisitor: unlimited(data.limits.perVisitorDay), perAgent: unlimited(data.limits.perAgentDay) }),
     aspetto: tr("Come la vedono i visitatori"),
   });
   const railHints = () => { for (const [id, text] of Object.entries(hints())) { const small = root.querySelector(`#section-tab-${id} .rail-name small`); if (small) small.textContent = text; } };
@@ -7516,6 +7521,63 @@ async function embedTab(agent, isCurrent) {
           h("p", { class: "muted embed-ask-hint" }, tr(askHint))),
         panel({ icon: "shield", title: "Privacy", hint: "Chi lascia i suoi dati deve accettare l'informativa: senza la spunta il modulo non parte. Data e informativa accettata restano con la conversazione." },
           setRows(row("privacy", "Informativa privacy", "Il link della tua informativa, che il modulo apre accanto alla casella del consenso.", privacy, { stack: true })))]],
+      ["paywall", "Paywall", "card", hints().paywall, [
+        panel({ icon: "card", title: "Paywall", hint: "Sblocca la chat pubblica solo dopo il pagamento su Stripe: una tantum con email di accesso oppure a tempo in ore." },
+          ...(() => {
+            const pw = data.paywall || { enabled: false, mode: "lifetime", durationHours: 24, amountCents: 900, currency: "eur", title: "", description: "", sendAccessEmail: true };
+            const ready = Boolean(data.paywallReady);
+            const savePw = (patch, key, opts = {}) => put({ paywall: { ...pw, ...patch } }, key, opts);
+            const pwSwitch = switchInput("embed-paywall-enabled", "", Boolean(pw.enabled));
+            const pwSwitchInput = pwSwitch.querySelector("input");
+            pwSwitchInput.disabled = !ready && !pw.enabled;
+            pwSwitchInput.addEventListener("change", async (event) => {
+              if (!(await savePw({ enabled: event.target.checked }, "pw-enabled", { redraw: true }))) event.target.checked = Boolean(pw.enabled);
+            });
+            const pwModes = h("div", { class: "segmented", role: "radiogroup", "aria-label": tr("Tipo di accesso") },
+              [["lifetime", "Una tantum (email)"], ["timed", "A tempo (ore)"]].map(([mode, label]) => h("button", {
+                type: "button", role: "radio", class: pw.mode === mode ? "on" : "", "aria-checked": String(pw.mode === mode),
+                onclick: () => pw.mode !== mode && savePw({ mode }, "pw-mode", { redraw: true }),
+              }, tr(label))));
+            const priceInput = h("input", { type: "number", class: "num embed-limit", min: "0.50", max: "999999", step: "0.01", inputmode: "decimal", value: (Number(pw.amountCents || 900) / 100).toFixed(2), "aria-label": tr("Prezzo") });
+            const currencySelect = h("select", { "aria-label": tr("Valuta") }, ["eur", "usd", "gbp", "chf"].map((cur) => h("option", { value: cur, selected: pw.currency === cur }, raw(cur.toUpperCase()))));
+            const commitPrice = () => {
+              const cents = Math.round(Number(priceInput.value) * 100);
+              if (Number.isInteger(cents) && cents >= 50 && cents !== pw.amountCents) savePw({ amountCents: cents }, "pw-price");
+            };
+            priceInput.addEventListener("change", commitPrice);
+            currencySelect.addEventListener("change", () => savePw({ currency: currencySelect.value }, "pw-price"));
+            const hoursInput = h("input", { type: "number", class: "num embed-limit", min: "1", max: "8760", step: "1", inputmode: "numeric", value: String(pw.durationHours || 24), "aria-label": tr("Durata in ore") });
+            hoursInput.addEventListener("change", () => {
+              const hrs = Math.round(Number(hoursInput.value));
+              if (Number.isInteger(hrs) && hrs >= 1 && hrs <= 8760 && hrs !== pw.durationHours) savePw({ durationHours: hrs }, "pw-hours", { redraw: true });
+            });
+            const hourChips = h("div", { class: "pay-chips" }, [[1, "1h"], [6, "6h"], [24, "24h"], [72, "72h"], [168, "7g"]].map(([hrs, lbl]) => h("button", {
+              type: "button", class: `pay-chip${pw.durationHours === hrs ? " on" : ""}`,
+              onclick: () => savePw({ durationHours: hrs }, "pw-hours", { redraw: true }),
+            }, raw(lbl))));
+            const titleInput = autosave(h("input", { type: "text", maxlength: 120, value: pw.title || "", placeholder: tr("Sblocca la chat con {name}", { name: agent.name }), "aria-label": tr("Titolo paywall") }),
+              "pw-title", (value) => ({ paywall: { ...pw, title: value } }));
+            const descInput = autosave(h("textarea", { rows: 2, maxlength: 400, value: pw.description || "", placeholder: tr("Cosa ottiene chi sblocca questa chat."), "aria-label": tr("Descrizione paywall") }),
+              "pw-desc", (value) => ({ paywall: { ...pw, description: value } }));
+            const delivery = data.emailDelivery || {};
+            const emailNotice = pw.mode === "lifetime"
+              ? (delivery.ready
+                ? h("p", { class: "notice", role: "status" }, icon("mail"), h("span", {}, tr("Le email di accesso partiranno da {from}.", { from: delivery.from })))
+                : h("p", { class: "notice warn", role: "status" }, icon("alert"), h("span", {}, tr("Nessun mittente email configurato per l'invio automatico del link: il visitatore vedrà comunque link e codice a schermo. "), h("a", { href: "#/settings/pagamenti" }, tr("Configura in Impostazioni → Pagamenti")))))
+              : null;
+            return [
+              !ready ? h("p", { class: "notice warn", role: "alert" }, icon("alert"), h("span", {}, tr("Per attivare il paywall collega prima una chiave API Stripe in salute. "), h("a", { href: "#/settings/pagamenti" }, tr("Apri Impostazioni → Pagamenti")))) : null,
+              setRows(
+                row("pw-enabled", "Paywall attivo", pw.enabled ? tr("I visitatori devono pagare su Stripe prima di inviare messaggi ({mode}).", { mode: data.stripeMode === "live" ? "LIVE" : "TEST" }) : "Chi apre l'embed chatta liberamente senza pagare.", pwSwitch),
+                row("pw-mode", "Tipo di accesso", pw.mode === "lifetime" ? "Paga una volta sola e riceve un'email con il link personale per rientrare anche da altri dispositivi." : "Sblocca la chat per il numero di ore scelto; alla scadenza può rinnovare.", pwModes),
+                pw.mode === "timed" ? row("pw-hours", "Durata accesso (ore)", "Predefinito 24 ore. Valori da 1 a 8760.", h("div", { class: "pay-hours-ctrl" }, hoursInput, hourChips)) : null,
+                row("pw-price", "Prezzo", "Importo addebitato su Stripe Checkout (minimo 0,50).", h("div", { class: "pay-price-ctrl" }, priceInput, currencySelect)),
+                row("pw-title", "Titolo (facoltativo)", "Mostrato nella card di sblocco dell'embed.", titleInput, { stack: true }),
+                row("pw-desc", "Descrizione (facoltativa)", "Spiega brevemente cosa include l'accesso.", descInput, { stack: true })),
+              emailNotice,
+              h("div", { class: "row pay-mt" }, btn("Gestisci accessi in Pagamenti", { icon: "card", cls: "ghost sm", href: "#/pagamenti/accessi" })),
+            ].filter(Boolean);
+          })())]],
       ["limiti", "Limiti", "clock", hints().limiti, [
         panel({ icon: "clock", title: "Limiti giornalieri", hint: tr("Quanti messaggi accetta la chat pubblica in 24 ore. Oltre il limite il visitatore legge che ha finito i messaggi di oggi. {today}", { today: today() }) },
           setRows(...LIMITS.map(([key, label, hint]) => row(`limit-${key}`, label, hint, limitInput(key, label)))))]],
@@ -14178,6 +14240,607 @@ function serverUpdatesPane() {
   return pane;
 }
 
+/* ---------- payments (Stripe, paywall, links, subscriptions) ---------- */
+function fmtMoney(cents, currency = "eur") {
+  const cur = String(currency || "eur").toUpperCase();
+  try { return new Intl.NumberFormat(LOCALE, { style: "currency", currency: cur }).format((Number(cents) || 0) / 100); }
+  catch { return `${((Number(cents) || 0) / 100).toFixed(2)} ${cur}`; }
+}
+
+function fmtRevenueMap(map) {
+  const entries = Object.entries(map || {}).filter(([, v]) => Number(v) > 0);
+  if (!entries.length) return fmtMoney(0, "eur");
+  return entries.map(([cur, cents]) => fmtMoney(cents, cur)).join(" + ");
+}
+
+function fmtRemainingShort(ms) {
+  const mins = Math.max(1, Math.ceil((Number(ms) || 0) / 60000));
+  const h = Math.floor(mins / 60), m = mins % 60;
+  if (h >= 24) { const d = Math.floor(h / 24), remH = h % 24; return remH ? `${d}g ${remH}h` : `${d}g`; }
+  return h > 0 ? (m ? `${h}h ${m}m` : `${h}h`) : `${m}m`;
+}
+
+const STRIPE_HEALTH_LABEL = {
+  healthy: ["In salute", "on"],
+  degraded: ["Attenzione", "warn"],
+  error: ["Errore chiave", "err"],
+  disconnected: ["Non collegato", ""],
+};
+const STRIPE_WARNING_TEXT = {
+  charges_disabled: "L'account Stripe non è ancora abilitato a ricevere incassi (charges_enabled: false).",
+  missing_checkout_permission: "La chiave non ha permesso su Checkout Sessions (necessario per il paywall degli Embed).",
+  missing_payment_links_permission: "La chiave non ha permesso su Payment Links (necessario per i link di pagamento degli agenti).",
+  missing_subscriptions_permission: "La chiave non ha permesso su Subscriptions (necessario per gli abbonamenti degli agenti).",
+  missing_balance_permission: "La chiave non ha permesso di lettura sul saldo Stripe.",
+};
+const STRIPE_CHECKS = [
+  ["account", "Account"],
+  ["balance", "Saldo"],
+  ["checkout", "Checkout"],
+  ["paymentLinks", "Link di pagamento"],
+  ["subscriptions", "Abbonamenti"],
+];
+const ACCESS_STATUS_META = {
+  active: ["Attivo", "ok"],
+  pending: ["In attesa", "warn"],
+  expired: ["Scaduto", ""],
+  revoked: ["Revocato", "err"],
+  refunded: ["Rimborsato", "err"],
+};
+const EMAIL_STATUS_META = {
+  sent: ["Email inviata", "ok"],
+  failed: ["Email fallita", "err"],
+  unconfigured: ["Email non configurata", "warn"],
+  not_sent: ["Non inviata", ""],
+};
+
+function stripeHealthState() {
+  const p = S.data?.payments;
+  if (!p?.configured) return [null, tr("Collega Stripe")];
+  const mode = p.mode === "live" ? "Live" : "Test";
+  if (p.status === "healthy") return ["on", tr("Stripe · {mode} · In salute", { mode })];
+  if (p.status === "degraded") return ["warn", tr("Stripe · {mode} · Attenzione", { mode })];
+  if (p.status === "error") return ["err", tr("Stripe · Errore chiave")];
+  return [null, `Stripe · ${mode}`];
+}
+
+function paymentsSettingsPane({ onChange = () => {} } = {}) {
+  const root = h("div", { class: "stack payments-settings" }, skeleton("rows", 4));
+  let cfg = null;
+  let busy = false;
+  let armedDisconnect = false;
+
+  const refresh = async () => {
+    cfg = await guard(api("/api/payments/stripe"));
+    if (cfg) draw();
+  };
+
+  const draw = () => {
+    if (!cfg) return;
+    const health = cfg.health || { status: "disconnected", checks: {}, warnings: [] };
+    const [healthText, healthLed] = STRIPE_HEALTH_LABEL[health.status] || STRIPE_HEALTH_LABEL.disconnected;
+
+    // Panel 1: Stripe API key & Health
+    const keyInput = h("input", { type: "password", autocomplete: "new-password", placeholder: "sk_live_… / sk_test_… / rk_…", maxlength: 300, "aria-label": tr("Chiave API Stripe") });
+    const saveKeyBtn = btn(cfg.configured ? "Aggiorna chiave" : "Collega Stripe", { icon: "check", cls: "primary", type: "submit" });
+    const checkBtn = cfg.configured ? btn("Controlla stato", { icon: "refresh", cls: "ghost sm", onclick: async () => {
+      if (busy) return; busy = true; checkBtn.disabled = true;
+      try {
+        cfg = await guard(api("/api/payments/stripe/check", { method: "POST" }), "Stato chiave Stripe verificato");
+        await loadState(); onChange();
+      } finally { busy = false; draw(); }
+    } }) : null;
+
+    const disconnectBtn = cfg.configured ? btn(armedDisconnect ? "Conferma scollega" : "Scollega", {
+      icon: armedDisconnect ? "alert" : "close",
+      cls: armedDisconnect ? "danger sm" : "ghost sm",
+      onclick: async () => {
+        if (!armedDisconnect) { armedDisconnect = true; draw(); return; }
+        armedDisconnect = false;
+        const res = await guard(api("/api/payments/stripe", { method: "DELETE" }), "Stripe scollegato");
+        if (res) { cfg = res; await loadState(); onChange(); draw(); }
+      },
+    }) : null;
+
+    const healthStrip = h("div", { class: `pay-health-strip state-${health.status || "disconnected"}` },
+      h("div", { class: "pay-health-main" },
+        h("i", { class: `led ${healthLed || "none"}`, "aria-hidden": "true" }),
+        h("strong", {}, tr(healthText)),
+        cfg.configured ? tag(cfg.mode === "live" ? "LIVE" : "TEST", cfg.mode === "live" ? "ok" : "warn") : null,
+        cfg.keyType === "restricted" ? tag("Restricted key", "") : null,
+        health.accountName ? h("span", { class: "pay-health-acct" }, raw(health.accountName), health.country ? raw(` · ${health.country}`) : null, health.defaultCurrency ? raw(` · ${health.defaultCurrency.toUpperCase()}`) : null) : null),
+      h("div", { class: "pay-health-meta" },
+        cfg.keyHint ? h("code", { class: "mono" }, raw(cfg.keyHint)) : null,
+        health.checkedAt ? h("small", { class: "muted" }, tr("Controllata {when}", { when: fmtTime(health.checkedAt, true) })) : null,
+        checkBtn, disconnectBtn));
+
+    const checksGrid = cfg.configured ? h("div", { class: "pay-checks" }, STRIPE_CHECKS.map(([id, label]) => {
+      const c = health.checks?.[id];
+      const ok = c?.ok === true;
+      return h("div", { class: `pay-check${ok ? " ok" : " warn"}`, title: c?.error || "" },
+        icon(ok ? "check" : "alert"),
+        h("span", {}, tr(label)));
+    })) : null;
+
+    const warningsEl = (health.error || health.warnings?.length) ? h("div", { class: "stack" },
+      health.error ? h("p", { class: "notice err", role: "alert" }, icon("alert"), h("span", {}, raw(health.error))) : null,
+      ...(health.warnings || []).map((code) => h("p", { class: "notice warn", role: "status" }, icon("alert"), h("span", {}, tr(STRIPE_WARNING_TEXT[code] || code))))) : null;
+
+    const keyForm = h("form", { class: "stack", onsubmit: async (event) => {
+      event.preventDefault();
+      const apiKey = keyInput.value.trim();
+      if (!apiKey) return toast("Incolla la chiave API di Stripe", true);
+      saveKeyBtn.disabled = true;
+      try {
+        const res = await guard(api("/api/payments/stripe", { method: "PUT", body: { apiKey } }), "Stripe collegato e verificato");
+        if (res) { cfg = res; await loadState(); onChange(); draw(); }
+      } finally { saveKeyBtn.disabled = false; }
+    } },
+      setRows(setRow(cfg.configured ? "Sostituisci chiave API" : "Chiave API Stripe",
+        "Chiave segreta (sk_live_… o sk_test_…) o ristretta (rk_…). Viene verificata subito su Stripe e salvata cifrata sul server.",
+        pasteField(keyInput), { stack: true })),
+      h("div", { class: "row" }, saveKeyBtn, btn("Apri Stripe API keys", { href: "https://dashboard.stripe.com/apikeys", target: "_blank", icon: "external", cls: "ghost sm" })));
+
+    const stripeCard = panel({ icon: "card", title: "Stripe", hint: "Collegamento account, verifica salute chiave e permessi per paywall Embed e strumenti agenti.", cls: "settings-always-open" },
+      healthStrip, checksGrid, warningsEl, keyForm);
+
+    // Panel 2: Webhook Stripe (optional)
+    const whInput = h("input", { type: "password", autocomplete: "new-password", placeholder: "whsec_…", maxlength: 300, "aria-label": tr("Webhook signing secret") });
+    const whSave = btn("Salva webhook secret", { icon: "check", cls: "sm primary", type: "submit" });
+    const whClear = cfg.webhookConfigured ? btn("Rimuovi", { icon: "close", cls: "sm ghost", onclick: async () => {
+      const res = await guard(api("/api/payments/stripe", { method: "PUT", body: { clearWebhook: true } }), "Webhook secret rimosso");
+      if (res) { cfg = res; draw(); }
+    } }) : null;
+    const whCard = panel({ icon: "link", title: "Webhook Stripe (facoltativo)", hint: "Aggiorna pagamenti, rimborsi e abbonamenti in tempo reale. Il paywall funziona comunque anche senza webhook tramite verifica diretta." },
+      setRows(
+        setRow("Endpoint webhook", "Incolla questo URL in Stripe → Developers → Webhooks.", h("div", { class: "embed-row" }, codeLine(cfg.webhookUrl), btn("Copia", { icon: "copy", cls: "sm ghost", onclick: () => navigator.clipboard?.writeText(cfg.webhookUrl).then(() => toast("Copiato")) })), { stack: true }),
+        setRow("Eventi consigliati", "Attiva questi eventi sull'endpoint Stripe.", h("div", { class: "badges" }, (cfg.webhookEvents || []).map((ev) => h("code", { class: "pay-ev-tag" }, raw(ev)))), { stack: true }),
+        setRow("Signing secret", cfg.webhookConfigured ? tr("Configurato ({hint}). Incolla un nuovo valore per sostituirlo.", { hint: cfg.webhookHint }) : "Opzionale. Inizia con whsec_…",
+          h("form", { class: "stack", onsubmit: async (event) => {
+            event.preventDefault();
+            const webhookSecret = whInput.value.trim();
+            if (!webhookSecret) return toast("Incolla il webhook signing secret (whsec_…)", true);
+            whSave.disabled = true;
+            try {
+              const res = await guard(api("/api/payments/stripe", { method: "PUT", body: { webhookSecret } }), "Webhook secret salvato");
+              if (res) { cfg = res; draw(); }
+            } finally { whSave.disabled = false; }
+          } }, pasteField(whInput), h("div", { class: "row" }, whSave, whClear)), { stack: true })));
+
+    // Panel 3: Access Email sender
+    const delivery = cfg.emailDelivery || { availableDomains: [] };
+    const domains = delivery.availableDomains || [];
+    const domainSelect = h("select", { "aria-label": tr("Dominio email verificato") },
+      h("option", { value: "" }, tr("— Nessuno —")),
+      ...domains.map((d) => h("option", { value: d.id, selected: cfg.accessEmail?.domainId === d.id }, raw(d.name))));
+    const localInput = h("input", { type: "text", maxlength: 64, value: cfg.accessEmail?.local || "access", placeholder: "access", "aria-label": tr("Indirizzo locale") });
+    const fromNameInput = h("input", { type: "text", maxlength: 80, value: cfg.accessEmail?.fromName || "", placeholder: "Cora", "aria-label": tr("Nome mittente") });
+    const saveEmailBtn = btn("Salva mittente", { icon: "check", cls: "sm primary", type: "submit" });
+    const emailCard = panel({ icon: "mail", title: "Email di accesso (Paywall una tantum)", hint: "Mittente usato per spedire automaticamente il link personale dopo un pagamento una tantum." },
+      !domains.length
+        ? h("p", { class: "notice warn" }, icon("alert"), h("span", {}, tr("Nessun dominio con invio verificato trovato. "), h("a", { href: "#/settings/domini" }, tr("Configura un dominio in Impostazioni → Domini"))))
+        : h("form", { class: "stack", onsubmit: async (event) => {
+          event.preventDefault();
+          saveEmailBtn.disabled = true;
+          try {
+            const res = await guard(api("/api/payments/stripe", { method: "PUT", body: { accessEmail: { domainId: domainSelect.value, local: localInput.value.trim() || "access", fromName: fromNameInput.value.trim() } } }), "Mittente email salvato");
+            if (res) { cfg = res; draw(); }
+          } finally { saveEmailBtn.disabled = false; }
+        } },
+          delivery.ready ? h("p", { class: "notice" }, icon("check"), h("span", {}, tr("Mittente attivo: {from}", { from: delivery.from }))) : null,
+          setRows(
+            setRow("Dominio verificato", "Dominio Resend verificato da Impostazioni → Domini.", domainSelect),
+            setRow("Mittente", "Parte prima di @ (es. access o noreply).", localInput),
+            setRow("Nome visualizzato (facoltativo)", "Es. il nome del tuo brand.", fromNameInput)),
+          h("div", { class: "row" }, saveEmailBtn)));
+
+    // Panel 4: Authorized agents + Stripe skill
+    const allAgents = S.data?.agents || [];
+    const selected = new Set(cfg.agents || []);
+    const isAll = selected.has("*");
+    const modeSelect = h("select", { "aria-label": tr("Chi usa Stripe") },
+      h("option", { value: "none", selected: !cfg.agents?.length }, tr("Nessun agente")),
+      h("option", { value: "all", selected: isAll }, tr("Tutti gli agenti (non sigillati)")),
+      h("option", { value: "pick", selected: !isAll && cfg.agents?.length > 0 }, tr("Agenti scelti")));
+    const checksWrap = h("div", { class: "pay-agent-picks", hidden: modeSelect.value !== "pick" });
+    const agentBoxes = allAgents.map((ag) => {
+      const cb = h("input", { type: "checkbox", checked: selected.has(ag.id) });
+      const auth = (cfg.authorizedAgents || []).find((a) => a.id === ag.id);
+      return { id: ag.id, cb, node: h("label", { class: "pay-agent-pick" }, cb, avatar(ag, "xs"), h("span", {}, raw(ag.name)), ag.sealed ? tag("Sigillato", "") : null, auth?.hasSkill ? tag("Skill stripe", "ok") : null) };
+    });
+    checksWrap.append(...agentBoxes.map((item) => item.node));
+    const agentsPickRow = setRow("Agenti", null, checksWrap, { stack: true });
+    agentsPickRow.hidden = modeSelect.value !== "pick";
+    modeSelect.addEventListener("change", () => {
+      const show = modeSelect.value === "pick";
+      checksWrap.hidden = !show;
+      agentsPickRow.hidden = !show;
+    });
+
+    const saveAgentsBtn = btn("Salva autorizzazioni", { icon: "check", cls: "sm primary", onclick: async () => {
+      let agents = [];
+      if (modeSelect.value === "all") agents = ["*"];
+      else if (modeSelect.value === "pick") agents = agentBoxes.filter((item) => item.cb.checked).map((item) => item.id);
+      saveAgentsBtn.disabled = true;
+      try {
+        const res = await guard(api("/api/payments/agents", { method: "PATCH", body: { agents, syncSkill: true } }), "Autorizzazioni Stripe salvate");
+        if (res) { cfg = res; draw(); }
+      } finally { saveAgentsBtn.disabled = false; }
+    } });
+    const syncSkillBtn = (cfg.authorizedAgents || []).length ? btn("Sincronizza skill Stripe", { icon: "spark", cls: "sm ghost", onclick: async () => {
+      syncSkillBtn.disabled = true;
+      try {
+        const res = await guard(api("/api/payments/skill/sync", { method: "POST" }), "Skill Stripe sincronizzata");
+        if (res?.stripe) { cfg = res.stripe; draw(); }
+      } finally { syncSkillBtn.disabled = false; }
+    } }) : null;
+
+    const agentsCard = panel({ icon: "users", title: "Agenti autorizzati e skill Stripe", hint: "Gli agenti scelti ricevono gli strumenti stripe_* (link di pagamento, abbonamenti, saldi) e la skill integrata stripe senza mai vedere la chiave API." },
+      setRows(
+        setRow("Accesso agenti", "Gli agenti sigillati richiedono la selezione esplicita per nome.", modeSelect),
+        agentsPickRow),
+      (cfg.authorizedAgents || []).length ? h("div", { class: "badges pay-mt" }, (cfg.authorizedAgents || []).map((ag) => h("span", { class: "badge on" }, icon("check"), raw(ag.name), ag.hasSkill ? raw(" · skill") : null))) : null,
+      h("p", { class: "muted pay-mt" }, tr("Strumenti inclusi: stripe_create_payment_link, stripe_create_subscription, stripe_create_checkout_session, stripe_list_*, stripe_status, stripe_balance, stripe_api.")),
+      h("div", { class: "row pay-mt" }, saveAgentsBtn, syncSkillBtn));
+
+    root.replaceChildren(stripeCard, whCard, emailCard, agentsCard);
+  };
+
+  refresh();
+  return root;
+}
+
+async function renderPayments() {
+  if (S.data?.currentUser?.role !== "owner") {
+    shell([pageHead("Pagamenti", "Stripe, paywall degli Embed, link di pagamento e abbonamenti."),
+      panel({ icon: "lock", title: "Solo per il proprietario", hint: "Solo il proprietario dello spazio gestisce Stripe e i pagamenti." })], { title: "Pagamenti" });
+    return;
+  }
+  const slot = h("div", { class: "stack" }, skeleton("rows", 5));
+  shell([pageHead("Pagamenti", "Stripe, paywall degli Embed, link di pagamento e abbonamenti."), slot], { title: "Pagamenti" });
+
+  let overview = await guard(api("/api/payments"));
+  if (!overview) {
+    slot.replaceChildren(panel({ icon: "alert", title: "Pagamenti non disponibili" }, btn("Riprova", { icon: "refresh", onclick: renderPayments })));
+    return;
+  }
+
+  let accessItems = null;
+  let linksData = null;
+  let subsData = null;
+  const accessFilter = { q: "", agentId: "", status: "", mode: "" };
+  let showGrantForm = false;
+  let lastGranted = null;
+  let showNewLinkForm = false;
+  let lastCreatedLink = null;
+  let showNewSubForm = false;
+  let lastCreatedSub = null;
+
+  const copyText = (text) => navigator.clipboard?.writeText(text).then(() => toast("Copiato"), () => toast("Impossibile copiare", true));
+
+  const loadAccess = async () => {
+    const qs = new URLSearchParams();
+    if (accessFilter.q) qs.set("q", accessFilter.q);
+    if (accessFilter.agentId) qs.set("agentId", accessFilter.agentId);
+    if (accessFilter.status) qs.set("status", accessFilter.status);
+    if (accessFilter.mode) qs.set("mode", accessFilter.mode);
+    const res = await guard(api(`/api/payments/access${qs.size ? `?${qs}` : ""}`));
+    if (res) accessItems = res.items || [];
+  };
+  const loadLinks = async () => {
+    const res = await guard(api("/api/payments/links?limit=40"));
+    if (res) linksData = res;
+  };
+  const loadSubs = async () => {
+    const res = await guard(api("/api/payments/subscriptions?limit=40"));
+    if (res) subsData = res;
+  };
+
+  const draw = () => {
+    const st = overview.stripe || {};
+    const health = st.health || { status: "disconnected" };
+    const [healthText, healthLed] = STRIPE_HEALTH_LABEL[health.status] || STRIPE_HEALTH_LABEL.disconnected;
+    const sum = overview.summary || {};
+
+    // 1. Panoramica
+    const statusStrip = h("div", { class: `pay-health-strip state-${health.status || "disconnected"}` },
+      h("div", { class: "pay-health-main" },
+        h("i", { class: `led ${healthLed || "none"}`, "aria-hidden": "true" }),
+        h("strong", {}, tr(healthText)),
+        st.configured ? tag(st.mode === "live" ? "LIVE" : "TEST", st.mode === "live" ? "ok" : "warn") : null,
+        health.accountName ? h("span", { class: "pay-health-acct" }, raw(health.accountName)) : null),
+      h("div", { class: "pay-health-meta" },
+        st.configured ? btn("Controlla stato", { icon: "refresh", cls: "ghost sm", onclick: async (e) => {
+          const b = e.currentTarget; b.disabled = true;
+          try {
+            const res = await guard(api("/api/payments/stripe/check", { method: "POST" }), "Stato Stripe aggiornato");
+            if (res) { overview = await guard(api("/api/payments")) || overview; await loadState(); draw(); }
+          } finally { b.disabled = false; }
+        } }) : null,
+        btn(st.configured ? "Impostazioni Stripe" : "Collega Stripe", { icon: "sliders", cls: st.configured ? "ghost sm" : "primary sm", href: "#/settings/pagamenti" })));
+
+    const kpis = h("div", { class: "pay-kpis" },
+      statCard({ icon: "card", value: raw(fmtRevenueMap(sum.revenueByCurrency)), label: "incassato embed", sub: raw(tr("Ultimi 30 gg: {val}", { val: fmtRevenueMap(sum.revenue30dByCurrency) })) }),
+      statCard({ icon: "key", value: raw(String(sum.activePasses || 0)), label: "accessi attivi", sub: raw(tr("{life} una tantum · {timed} a tempo", { life: sum.lifetimeActive || 0, timed: sum.timedActive || 0 })), href: "#/pagamenti/accessi" }),
+      statCard({ icon: "link", value: raw(String(sum.activeLinks || 0)), label: "link di pagamento", sub: tr("creati da Cora"), href: "#/pagamenti/link" }),
+      statCard({ icon: "refresh", value: raw(String(sum.trackedSubscriptions || 0)), label: "abbonamenti", sub: tr("tracciati da Cora"), href: "#/pagamenti/abbonamenti" }));
+
+    const paywalledList = (overview.paywalledAgents || []).length
+      ? h("div", { class: "pay-list" }, overview.paywalledAgents.map((item) => h("div", { class: "pay-row" },
+        h("div", { class: "pay-row-main" },
+          avatar({ id: item.agentId, name: item.name, color: item.color, avatarVersion: item.avatarVersion }, "sm"),
+          h("div", {},
+            h("b", {}, raw(item.name)),
+            h("small", { class: "muted" }, raw(`${fmtMoney(item.paywall.amountCents, item.paywall.currency)} · ${item.paywall.mode === "timed" ? tr("{hours} ore", { hours: item.paywall.durationHours }) : tr("Una tantum")}`)))),
+        h("div", { class: "pay-row-meta" },
+          tag(tr("{count} attivi", { count: item.activePasses }), item.activePasses ? "ok" : ""),
+          h("span", { class: "mono" }, raw(fmtMoney(item.revenueCents, item.paywall.currency))),
+          btn("Configura", { icon: "sliders", cls: "ghost sm", href: `#/agent/${item.agentId}/embed/paywall` })))))
+      : empty("card", "Nessun agente ha il paywall attivo. Aprilo da Agente → Embed → Paywall.", btn("Vai agli agenti", { icon: "users", cls: "ghost sm", href: "#/agenti" }));
+
+    const recentRows = (overview.recentAccess || []).slice(0, 8).map((item) => {
+      const [stLabel, stCls] = ACCESS_STATUS_META[item.status] || [item.status, ""];
+      return h("div", { class: "pay-row" },
+        h("div", { class: "pay-row-main" },
+          h("div", {},
+            h("b", {}, raw(item.email || item.name || item.id)),
+            h("small", { class: "muted" }, raw(`${item.agentName} · ${item.mode === "timed" ? tr("{hours}h", { hours: item.durationHours }) : tr("Una tantum")}`)))),
+        h("div", { class: "pay-row-meta" },
+          h("span", { class: "mono" }, raw(item.amountCents > 0 ? fmtMoney(item.amountCents, item.currency) : tr("Omaggio"))),
+          tag(tr(stLabel), stCls),
+          h("small", { class: "muted" }, raw(fmtTime(item.paidAt || item.createdAt, true)))));
+    });
+
+    const overviewPane = h("div", { class: "stack" },
+      statusStrip,
+      !st.configured ? empty("card", "Collega la chiave API di Stripe per attivare il paywall sugli Embed e permettere agli agenti di creare link di pagamento e abbonamenti.", btn("Collega Stripe", { icon: "card", cls: "primary", href: "#/settings/pagamenti" })) : null,
+      kpis,
+      panel({ icon: "users", title: "Agenti con Paywall", hint: "Embed sbloccabili sotto pagamento." }, paywalledList),
+      recentRows.length ? panel({ icon: "clock", title: "Ultimi accessi Embed", actions: btn("Vedi tutti", { icon: "next", cls: "ghost sm", href: "#/pagamenti/accessi" }) }, h("div", { class: "pay-list" }, recentRows)) : null);
+
+    // 2. Accessi Embed
+    const accessPane = h("div", { class: "stack" });
+    const renderAccessPane = () => {
+      const agents = S.data?.agents || [];
+      const searchIn = h("input", { type: "search", placeholder: tr("Cerca email, nome o ID…"), value: accessFilter.q });
+      const agSel = h("select", { "aria-label": tr("Agente") }, h("option", { value: "" }, tr("Tutti gli agenti")), ...agents.map((a) => h("option", { value: a.id, selected: accessFilter.agentId === a.id }, raw(a.name))));
+      const stSel = h("select", { "aria-label": tr("Stato") }, [["", "Tutti gli stati"], ["active", "Attivi"], ["pending", "In attesa"], ["expired", "Scaduti"], ["revoked", "Revocati"], ["refunded", "Rimborsati"]].map(([v, l]) => h("option", { value: v, selected: accessFilter.status === v }, tr(l))));
+      const modeSel = h("select", { "aria-label": tr("Modalità") }, [["", "Tutte"], ["lifetime", "Una tantum"], ["timed", "A tempo"]].map(([v, l]) => h("option", { value: v, selected: accessFilter.mode === v }, tr(l))));
+      const applyFilters = async () => { accessFilter.q = searchIn.value.trim(); accessFilter.agentId = agSel.value; accessFilter.status = stSel.value; accessFilter.mode = modeSel.value; await loadAccess(); renderAccessPane(); };
+      searchIn.addEventListener("change", applyFilters);
+      agSel.addEventListener("change", applyFilters);
+      stSel.addEventListener("change", applyFilters);
+      modeSel.addEventListener("change", applyFilters);
+
+      const grantForm = showGrantForm ? (() => {
+        const gAgent = h("select", { required: true }, agents.map((a) => h("option", { value: a.id }, raw(a.name))));
+        const gEmail = h("input", { type: "email", placeholder: "cliente@esempio.it" });
+        const gName = h("input", { type: "text", placeholder: tr("Nome (facoltativo)") });
+        const gMode = h("select", {}, h("option", { value: "lifetime" }, tr("Una tantum (permanente)")), h("option", { value: "timed" }, tr("A tempo (ore)")));
+        const gHours = h("input", { type: "number", min: "1", max: "8760", value: "24" });
+        const gSend = h("input", { type: "checkbox", checked: Boolean(st.emailDelivery?.ready) });
+        const gSubmit = btn("Crea accesso", { icon: "check", cls: "primary sm", type: "submit" });
+        return panel({ icon: "plus", title: "Concedi accesso manuale", hint: "Crea un pass omaggio una tantum o a ore per un agente." },
+          h("form", { class: "stack", onsubmit: async (e) => {
+            e.preventDefault();
+            gSubmit.disabled = true;
+            try {
+              const res = await guard(api("/api/payments/access/grant", { method: "POST", body: { agentId: gAgent.value, email: gEmail.value.trim(), name: gName.value.trim(), mode: gMode.value, durationHours: Number(gHours.value) || 24, sendEmail: gSend.checked } }), "Accesso creato");
+              if (res) { lastGranted = res; showGrantForm = false; await loadAccess(); renderAccessPane(); }
+            } finally { gSubmit.disabled = false; }
+          } },
+            h("div", { class: "grid2" }, field("Agente", gAgent), field("Modalità", gMode)),
+            h("div", { class: "grid2" }, field("Email", gEmail), field("Nome", gName)),
+            h("div", { class: "grid2" }, field("Ore (solo se a tempo)", gHours), h("label", { class: "pay-check-inline" }, gSend, h("span", {}, tr("Invia subito l'email di accesso")))),
+            h("div", { class: "row" }, gSubmit, btn("Annulla", { cls: "ghost sm", onclick: () => { showGrantForm = false; renderAccessPane(); } }))));
+      })() : null;
+
+      const grantedBox = lastGranted ? h("div", { class: "notice" }, icon("check"), h("div", { class: "stack pay-notice-body" },
+        h("b", {}, tr("Accesso manuale creato")),
+        lastGranted.accessLink ? h("div", { class: "embed-row" }, codeLine(lastGranted.accessLink), btn("Copia link", { icon: "copy", cls: "sm ghost", onclick: () => copyText(lastGranted.accessLink) })) : null,
+        lastGranted.accessCode ? h("small", { class: "mono muted" }, raw(`Codice: ${lastGranted.accessCode}`)) : null)) : null;
+
+      const rows = accessItems === null ? skeleton("rows", 4) : !accessItems.length
+        ? empty("key", "Nessun accesso Embed registrato con questi filtri.")
+        : h("div", { class: "pay-list" }, accessItems.map((item) => {
+          const [stLabel, stCls] = ACCESS_STATUS_META[item.status] || [item.status, ""];
+          const [emLabel, emCls] = EMAIL_STATUS_META[item.emailStatus] || [item.emailStatus, ""];
+          return h("div", { class: "pay-row pay-row-wide" },
+            h("div", { class: "pay-row-main" },
+              h("div", {},
+                h("div", { class: "row pay-inline-tags" },
+                  h("b", {}, raw(item.email || item.name || item.id)),
+                  tag(raw(item.agentName), "agent"),
+                  tag(item.mode === "timed" ? tr("{hours}h", { hours: item.durationHours }) : tr("Una tantum"), ""),
+                  item.source === "manual" ? tag("Manuale", "") : null),
+                h("small", { class: "muted" },
+                  raw(item.amountCents > 0 ? fmtMoney(item.amountCents, item.currency) : tr("Omaggio")),
+                  " · ",
+                  raw(fmtTime(item.paidAt || item.createdAt, true)),
+                  item.mode === "timed" && item.status === "active" && item.remainingMs ? raw(` · ${tr("scade tra {left}", { left: fmtRemainingShort(item.remainingMs) })}`) : null,
+                  item.emailError ? raw(` · ${item.emailError}`) : null))),
+            h("div", { class: "pay-row-meta" },
+              tag(tr(stLabel), stCls),
+              item.email ? tag(tr(emLabel), emCls) : null,
+              item.status === "active" ? btn("Copia link", { icon: "copy", cls: "ghost sm", onclick: async () => {
+                const res = await guard(api(`/api/payments/access/${item.id}/link`));
+                if (res?.accessLink || res?.accessCode) copyText(res.accessLink || res.accessCode);
+              } }) : null,
+              item.status === "active" && item.email ? btn("Reinvia email", { icon: "mail", cls: "ghost sm", onclick: async () => {
+                const res = await guard(api(`/api/payments/access/${item.id}/resend`, { method: "POST" }));
+                if (res) { toast(res.sent ? "Email di accesso inviata" : (res.error || "Email non inviata"), !res.sent); await loadAccess(); renderAccessPane(); }
+              } }) : null,
+              item.visitor ? btn("Chat", { icon: "chat", cls: "ghost sm", href: `#/conversazioni/${item.agentId}/${item.visitor}` }) : null,
+              item.status === "active" ? btn("Revoca", { icon: "close", cls: "ghost sm", onclick: async () => {
+                const res = await guard(api(`/api/payments/access/${item.id}/revoke`, { method: "POST" }), "Accesso revocato");
+                if (res) { await loadAccess(); renderAccessPane(); }
+              } }) : null));
+        }));
+
+      const csvQs = new URLSearchParams();
+      if (accessFilter.q) csvQs.set("q", accessFilter.q);
+      if (accessFilter.agentId) csvQs.set("agentId", accessFilter.agentId);
+      if (accessFilter.status) csvQs.set("status", accessFilter.status);
+      if (accessFilter.mode) csvQs.set("mode", accessFilter.mode);
+
+      accessPane.replaceChildren(
+        panel({ icon: "key", title: "Accessi Embed", hint: "Tutti i pass pagati e manuali con stato email e revoca istantanea.",
+          actions: [
+            btn("Concedi accesso", { icon: "plus", cls: "sm primary", onclick: () => { showGrantForm = !showGrantForm; renderAccessPane(); } }),
+            btn("Esporta CSV", { icon: "download", cls: "sm ghost", onclick: () => void downloadCsv(`/api/payments/access/export.csv${csvQs.size ? `?${csvQs}` : ""}`, "accessi-embed.csv") }),
+          ] },
+          h("div", { class: "pay-filters" }, searchIn, agSel, stSel, modeSel),
+          grantedBox,
+          grantForm,
+          rows));
+    };
+
+    // 3. Link di pagamento
+    const linksPane = h("div", { class: "stack" });
+    const renderLinksPane = () => {
+      const newForm = showNewLinkForm ? (() => {
+        const lName = h("input", { type: "text", required: true, placeholder: tr("Es. Consulenza 1h") });
+        const lAmount = h("input", { type: "number", required: true, min: "0.50", step: "0.01", value: "50.00" });
+        const lCur = h("select", {}, ["eur", "usd", "gbp", "chf"].map((c) => h("option", { value: c }, raw(c.toUpperCase()))));
+        const lInt = h("select", {}, [["", "Una tantum"], ["month", "Mensile"], ["year", "Annuale"], ["week", "Settimanale"]].map(([v, l]) => h("option", { value: v }, tr(l))));
+        const lPromo = h("input", { type: "checkbox" });
+        const lSubmit = btn("Crea link Stripe", { icon: "check", cls: "primary sm", type: "submit" });
+        return panel({ icon: "plus", title: "Nuovo link di pagamento", hint: "Crea un Payment Link Stripe pronto da condividere." },
+          h("form", { class: "stack", onsubmit: async (e) => {
+            e.preventDefault();
+            lSubmit.disabled = true;
+            try {
+              const res = await guard(api("/api/payments/links", { method: "POST", body: { name: lName.value.trim(), amount: Number(lAmount.value), currency: lCur.value, interval: lInt.value || undefined, allow_promotion_codes: lPromo.checked } }), "Link di pagamento creato");
+              if (res) { lastCreatedLink = res; showNewLinkForm = false; await loadLinks(); renderLinksPane(); }
+            } finally { lSubmit.disabled = false; }
+          } },
+            h("div", { class: "grid2" }, field("Titolo", lName), field("Frequenza", lInt)),
+            h("div", { class: "grid2" }, field("Importo", lAmount), field("Valuta", lCur)),
+            h("label", { class: "pay-check-inline" }, lPromo, h("span", {}, tr("Consenti codici promozionali"))),
+            h("div", { class: "row" }, lSubmit, btn("Annulla", { cls: "ghost sm", onclick: () => { showNewLinkForm = false; renderLinksPane(); } }))));
+      })() : null;
+
+      const createdBox = lastCreatedLink ? h("div", { class: "notice" }, icon("check"), h("div", { class: "stack pay-notice-body" },
+        h("b", {}, raw(lastCreatedLink.title)),
+        h("div", { class: "embed-row" }, codeLine(lastCreatedLink.url), btn("Copia URL", { icon: "copy", cls: "sm ghost", onclick: () => copyText(lastCreatedLink.url) })))) : null;
+
+      const list = !st.configured
+        ? empty("link", "Collega Stripe in Impostazioni → Pagamenti per gestire i link di pagamento.", btn("Collega Stripe", { icon: "card", cls: "primary sm", href: "#/settings/pagamenti" }))
+        : linksData === null ? skeleton("rows", 4)
+        : !(linksData.links || []).length ? empty("link", "Nessun link di pagamento su Stripe.")
+        : h("div", { class: "pay-list" }, linksData.links.map((item) => h("div", { class: "pay-row pay-row-wide" },
+          h("div", { class: "pay-row-main" },
+            h("div", {},
+              h("div", { class: "row pay-inline-tags" },
+                h("b", {}, raw(item.title)),
+                tag(item.active ? "Attivo" : "Disattivato", item.active ? "ok" : ""),
+                item.createdBy?.name ? tag(raw(item.createdBy.name), "agent") : null),
+              h("small", { class: "muted" }, raw(`${fmtMoney(item.amountCents, item.currency)}${item.interval ? ` / ${item.interval}` : ""}`), " · ", raw(item.id)))),
+          h("div", { class: "pay-row-meta" },
+            btn("Copia URL", { icon: "copy", cls: "ghost sm", onclick: () => copyText(item.url) }),
+            btn("Apri", { icon: "external", cls: "ghost sm", href: item.url, target: "_blank" }),
+            item.active ? btn("Disattiva", { icon: "close", cls: "ghost sm", onclick: async () => {
+              const res = await guard(api(`/api/payments/links/${item.id}/deactivate`, { method: "POST" }), "Link disattivato");
+              if (res) { await loadLinks(); renderLinksPane(); }
+            } }) : null))));
+
+      linksPane.replaceChildren(panel({ icon: "link", title: "Link di pagamento", hint: "Payment Link Stripe creati dal pannello o dagli agenti autorizzati.",
+        actions: st.configured ? [
+          btn("Nuovo link", { icon: "plus", cls: "sm primary", onclick: () => { showNewLinkForm = !showNewLinkForm; renderLinksPane(); } }),
+          btn("Aggiorna", { icon: "refresh", cls: "sm ghost", onclick: async () => { await loadLinks(); renderLinksPane(); } }),
+        ] : null }, createdBox, newForm, list));
+    };
+
+    // 4. Abbonamenti
+    const subsPane = h("div", { class: "stack" });
+    const renderSubsPane = () => {
+      const newForm = showNewSubForm ? (() => {
+        const sName = h("input", { type: "text", required: true, placeholder: tr("Es. Piano Pro") });
+        const sAmount = h("input", { type: "number", required: true, min: "0.50", step: "0.01", value: "29.00" });
+        const sCur = h("select", {}, ["eur", "usd", "gbp", "chf"].map((c) => h("option", { value: c }, raw(c.toUpperCase()))));
+        const sInt = h("select", {}, [["month", "Mensile"], ["year", "Annuale"], ["week", "Settimanale"]].map(([v, l]) => h("option", { value: v }, tr(l))));
+        const sEmail = h("input", { type: "email", placeholder: "cliente@esempio.it" });
+        const sMode = h("select", {}, [["checkout", "Link Checkout (carta)"], ["invoice", "Fattura Stripe via email"]].map(([v, l]) => h("option", { value: v }, tr(l))));
+        const sTrial = h("input", { type: "number", min: "0", max: "730", value: "0" });
+        const sSubmit = btn("Crea abbonamento", { icon: "check", cls: "primary sm", type: "submit" });
+        return panel({ icon: "plus", title: "Nuovo abbonamento", hint: "Genera un link di sottoscrizione o una fattura ricorrente Stripe." },
+          h("form", { class: "stack", onsubmit: async (e) => {
+            e.preventDefault();
+            sSubmit.disabled = true;
+            try {
+              const res = await guard(api("/api/payments/subscriptions", { method: "POST", body: { mode: sMode.value, name: sName.value.trim(), amount: Number(sAmount.value), currency: sCur.value, interval: sInt.value, customer_email: sEmail.value.trim() || undefined, trial_period_days: Number(sTrial.value) || 0 } }), "Abbonamento creato");
+              if (res) { lastCreatedSub = res; showNewSubForm = false; await loadSubs(); renderSubsPane(); }
+            } finally { sSubmit.disabled = false; }
+          } },
+            h("div", { class: "grid2" }, field("Nome piano", sName), field("Modalità", sMode)),
+            h("div", { class: "grid2" }, field("Importo", sAmount), field("Valuta", sCur)),
+            h("div", { class: "grid2" }, field("Frequenza", sInt), field("Email cliente", sEmail)),
+            field("Giorni di prova gratuita (0 = nessuno)", sTrial),
+            h("div", { class: "row" }, sSubmit, btn("Annulla", { cls: "ghost sm", onclick: () => { showNewSubForm = false; renderSubsPane(); } }))));
+      })() : null;
+
+      const createdBox = lastCreatedSub ? h("div", { class: "notice" }, icon("check"), h("div", { class: "stack pay-notice-body" },
+        h("b", {}, raw(lastCreatedSub.title || lastCreatedSub.id)),
+        (lastCreatedSub.url || lastCreatedSub.hostedInvoiceUrl) ? h("div", { class: "embed-row" }, codeLine(lastCreatedSub.url || lastCreatedSub.hostedInvoiceUrl), btn("Copia URL", { icon: "copy", cls: "sm ghost", onclick: () => copyText(lastCreatedSub.url || lastCreatedSub.hostedInvoiceUrl) })) : null)) : null;
+
+      const list = !st.configured
+        ? empty("refresh", "Collega Stripe in Impostazioni → Pagamenti per gestire gli abbonamenti.", btn("Collega Stripe", { icon: "card", cls: "primary sm", href: "#/settings/pagamenti" }))
+        : subsData === null ? skeleton("rows", 4)
+        : !(subsData.subscriptions || []).length ? empty("refresh", "Nessun abbonamento attivo su Stripe.")
+        : h("div", { class: "pay-list" }, subsData.subscriptions.map((sub) => h("div", { class: "pay-row pay-row-wide" },
+          h("div", { class: "pay-row-main" },
+            h("div", {},
+              h("div", { class: "row pay-inline-tags" },
+                h("b", {}, raw(sub.customerEmail || sub.customerName || sub.customerId || sub.id)),
+                tag(raw(sub.status), sub.status === "active" || sub.status === "trialing" ? "ok" : sub.status === "past_due" ? "warn" : ""),
+                sub.cancelAtPeriodEnd ? tag("In chiusura", "warn") : null,
+                sub.createdBy?.name ? tag(raw(sub.createdBy.name), "agent") : null),
+              h("small", { class: "muted" }, raw(`${sub.title} · ${fmtMoney(sub.amountCents, sub.currency)}${sub.interval ? `/${sub.interval}` : ""}`),
+                sub.currentPeriodEnd ? raw(` · ${tr("rinnovo {when}", { when: fmtTime(sub.currentPeriodEnd, true) })}`) : null))),
+          h("div", { class: "pay-row-meta" },
+            ["active", "trialing", "past_due"].includes(sub.status) && !sub.cancelAtPeriodEnd
+              ? btn("Annulla a fine periodo", { icon: "close", cls: "ghost sm", onclick: async () => {
+                const res = await guard(api(`/api/payments/subscriptions/${sub.id}/cancel`, { method: "POST", body: { immediately: false } }), "Abbonamento impostato in chiusura a fine periodo");
+                if (res) { await loadSubs(); renderSubsPane(); }
+              } }) : null))));
+
+      subsPane.replaceChildren(panel({ icon: "refresh", title: "Abbonamenti", hint: "Subscriptions Stripe gestite dal pannello o dagli agenti.",
+        actions: st.configured ? [
+          btn("Nuovo abbonamento", { icon: "plus", cls: "sm primary", onclick: () => { showNewSubForm = !showNewSubForm; renderSubsPane(); } }),
+          btn("Aggiorna", { icon: "refresh", cls: "sm ghost", onclick: async () => { await loadSubs(); renderSubsPane(); } }),
+        ] : null }, createdBox, newForm, list));
+    };
+
+    const currentSection = route()[1] || "panoramica";
+    const workspace = sectionWorkspace({
+      title: "Pagamenti",
+      base: "#/pagamenti",
+      current: currentSection,
+      onSelect: (id) => {
+        if (id === "accessi" && accessItems === null) loadAccess().then(renderAccessPane);
+        if (id === "link" && linksData === null && st.configured) loadLinks().then(renderLinksPane);
+        if (id === "abbonamenti" && subsData === null && st.configured) loadSubs().then(renderSubsPane);
+      },
+      entries: [
+        ["panoramica", "Panoramica", "chart", st.configured ? tr("{count} accessi attivi", { count: sum.activePasses || 0 }) : tr("Stripe non collegato"), [overviewPane]],
+        ["accessi", "Accessi Embed", "key", tr("Pass una tantum e a tempo"), [accessPane]],
+        ["link", "Link di pagamento", "link", tr("Payment Link Stripe"), [linksPane]],
+        ["abbonamenti", "Abbonamenti", "refresh", tr("Subscriptions Stripe"), [subsPane]],
+      ],
+    });
+    renderAccessPane();
+    renderLinksPane();
+    renderSubsPane();
+    slot.replaceChildren(workspace);
+
+    if (currentSection === "accessi" && accessItems === null) loadAccess().then(renderAccessPane);
+    if (currentSection === "link" && linksData === null && st.configured) loadLinks().then(renderLinksPane);
+    if (currentSection === "abbonamenti" && subsData === null && st.configured) loadSubs().then(renderSubsPane);
+  };
+
+  draw();
+}
+
 function renderSettings() {
   if (route()[1] === "permessi") { location.hash = "#/agenti"; return; }
   const settings = S.data.settings;
@@ -14204,6 +14867,7 @@ function renderSettings() {
   page("google-meet", sharedMeet);
   page("email", emailChannelPane());
   page("connettori", connectorsPane());
+  if (S.data.currentUser?.role === "owner") page("pagamenti", paymentsSettingsPane({ onChange: drawNav }));
   page("mcp", panelMcpPane());
   page("app", macAppPane());
 
@@ -14577,6 +15241,7 @@ function renderSettings() {
     { id: "google-meet", group: "Canali", label: "Google Meet", mark: "mic", state: () => [null, tr("Account condiviso")] },
     { id: "email", group: "Canali", label: "E-mail", mark: "mail", state: () => [null, tr("Ricezione e regole")] },
     { id: "connettori", group: "Connettori", label: "Connettori", mark: "link", state: () => [null, tr("Google e account esterni")] },
+    ...(S.data.currentUser?.role === "owner" ? [{ id: "pagamenti", group: "Connettori", label: "Pagamenti", mark: "card", state: stripeHealthState }] : []),
     { id: "mcp", group: "Connettori", label: "Agenti esterni (MCP)", mark: "terminal", state: () => [null, tr("Configura Cora da un altro agente")] },
     { id: "app", group: "Connettori", label: "App Cora", mark: "phone", state: () => [null, tr("Agenti e quote su Mac e iPhone")] },
     { id: "server", group: "Intelligenza", label: "Account del server", mark: "monitor", state: () => [null, settings.useResidentSubscriptions ? tr("in uso per chi non sceglie") : tr("non usati")] },
@@ -15779,6 +16444,7 @@ async function render() {
   else if (page === "brain") renderBrain();
   else if (page === "thread") await renderThreads();
   else if (page === "conversazioni") await renderExternalConversations();
+  else if (page === "pagamenti") await renderPayments();
   else if (page === "artefatti") renderArtifacts();
   else if (page === "settings") renderSettings();
   else if (page === "salotto") renderSalotto();
@@ -15795,7 +16461,7 @@ document.documentElement.lang = LANG;
 document.title = "Cora · Computer-Operating Resident Agents";
 
 /** While the state loads, the page being opened in outline: its own name, not always the agents page. */
-const BOOT_TITLES = { thread: "Thread", conversazioni: "Conversazioni", agenti: "Agenti", agent: "Agente", new: "Nuovo agente", importa: "Importa agente", salotto: "Salotto", banco: "Banco", contesto: "Contesto", brain: "Brain", artefatti: "Artefatti", domini: "Impostazioni", settings: "Impostazioni", archivio: "Archivio" };
+const BOOT_TITLES = { thread: "Thread", conversazioni: "Conversazioni", pagamenti: "Pagamenti", agenti: "Agenti", agent: "Agente", new: "Nuovo agente", importa: "Importa agente", salotto: "Salotto", banco: "Banco", contesto: "Contesto", brain: "Brain", artefatti: "Artefatti", domini: "Impostazioni", settings: "Impostazioni", archivio: "Archivio" };
 
 function bootSkeleton() {
   const [section] = route();

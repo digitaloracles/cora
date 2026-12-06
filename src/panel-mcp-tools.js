@@ -110,6 +110,7 @@ export const AREAS = [
   { id: "agents", title: "Agents", summary: "Everything about an agent: profile, model, personality, character, owners, chat permissions, avatar, duplicate, export and import, desktop, chat." },
   { id: "skills", title: "Skills", summary: "Search, discover, install, enable, disable, update, adopt, remove, check and sync each agent's skills, and read their files." },
   { id: "connectors", title: "Connectors", summary: "Connector catalog, key and OAuth connections, which agents may use each one, Google accounts." },
+  { id: "payments", title: "Payments (Stripe)", summary: "Stripe API key connection and health checks, Embed paywall access passes, payment links, subscriptions and authorized Stripe agents." },
   { id: "providers", title: "Models and providers", summary: "Models, provider keys, subscriptions and their logins, personal API keys, harness updates, hardware, voices." },
   { id: "settings", title: "Space settings", summary: "Space settings, chat permissions, panel access and invitations, context files, transports (Telegram, Slack), push, doc checks." },
   { id: "logs", title: "Logs and activity", summary: "Activity log, agent turns and full reasoning traces, usage per day, goals, routine runs and archive." },
@@ -171,6 +172,31 @@ export const TOOLS = [
   T("agents", "cora_agent_desktop_screenshot", "See the desktop", "GET", "/api/agents/{agent_id}/box/screenshot", "A screenshot of the agent's running desktop, returned as an image.", { params: AGENT }),
   T("agents", "cora_agent_traces", "The agent's turns", "GET", "/api/agents/{agent_id}/traces", "The agent's latest turns (running first) with model, status, duration, tokens and goal. Read one whole with cora_trace_get.", { params: AGENT, query: { limit: int("Turns, 1-200 (default 60).", { minimum: 1, maximum: 200 }), goal: str("Only the turns that worked toward this goal.") } }),
   T("agents", "cora_agent_goals", "The agent's goals", "GET", "/api/agents/{agent_id}/goals", "Goals the agent worked toward and the usage each took.", { params: AGENT }),
+  T("agents", "cora_agent_embed_get", "Read agent embed settings", "GET", "/api/agents/{agent_id}/embed", "Read an agent's public Embed chat configuration including domains, brief, appearance, visitor fields, daily limits, sealed memories, and Stripe paywall settings.", { params: AGENT }),
+  T("agents", "cora_agent_embed_update", "Update agent embed settings", "PUT", "/api/agents/{agent_id}/embed", "Update an agent's public Embed chat configuration, including domains, brief, theme, visitor details, daily limits, sealed memories, and paywall settings (mode, price, hours).", {
+    params: AGENT,
+    body: {
+      enabled: bool("Enable or disable the public Embed chat."),
+      domains: list("Allowed host domains for iframe framing; empty allows any site."),
+      brief: str("Instructions and business info the embedded agent uses with visitors."),
+      mode: { type: "string", enum: ["inline", "floating"], description: "Inline iframe or floating corner button." },
+      privacyUrl: str("Optional https:// privacy notice URL."),
+      useSealedMemories: bool("Allow a sealed agent to read its own memories in public embed replies."),
+      theme: obj("Embed appearance theme colors, fonts and showHeader flag.", {}, { additionalProperties: true }),
+      ask: obj("Pre-chat visitor fields (name, email, phone: off/optional/required).", {}, { additionalProperties: true }),
+      limits: obj("Daily message caps (perVisitorDay, perAgentDay).", {}, { additionalProperties: true }),
+      paywall: obj("Stripe paywall settings for this embed.", {
+        enabled: bool("Require payment before visitors can send messages."),
+        mode: { type: "string", enum: ["lifetime", "timed"], description: "One-time permanent access with email or timed access in hours." },
+        durationHours: int("Access duration in hours for timed mode (1-8760, default 24).", { minimum: 1, maximum: 8760 }),
+        amountCents: int("Price in minor currency units (e.g. 900 for 9.00, min 50).", { minimum: 50, maximum: 99999900 }),
+        currency: { type: "string", enum: ["eur", "usd", "gbp", "chf"], description: "Paywall currency." },
+        title: str("Optional paywall heading shown to visitors."),
+        description: str("Optional paywall description shown to visitors."),
+        sendAccessEmail: bool("Send the access link email automatically after checkout."),
+      }, { additionalProperties: false }),
+    },
+  }),
   T("agents", "cora_embed_conversations_list", "List external embed conversations", "GET", "/api/embed/conversations", "External visitor conversations across all embedded agents you manage, with CRM stages, contact details, filters and aggregated stats (never internal chats or threads).", { query: { agentId: str("Optional agent id (ag_…) to filter to one embedded agent."), q: str("Search contacts, notes, tags, origin URL, agent name or message body."), status: { type: "string", enum: ["new", "contacted", "qualified", "closed", "archived"], description: "Filter by CRM stage." }, hasContact: { type: "string", enum: ["1", "true"], description: "1 returns only visitors who left contact details." }, tag: str("Filter by CRM tag."), limit: int("Maximum conversations to return, 1-1000 (default 200).", { minimum: 1, maximum: 1000 }) } }),
   T("agents", "cora_agent_embed_conversation_get", "Read one external embed conversation", "GET", "/api/agents/{agent_id}/embed/conversations/{visitor}", "Full external visitor CRM card, message transcript, and linked reasoning traces for one embedded conversation.", { params: { ...AGENT, ...EMBED_VISITOR } }),
   T("agents", "cora_agent_embed_conversation_update", "Update an external visitor CRM card", "PATCH", "/api/agents/{agent_id}/embed/conversations/{visitor}", "Edit an external visitor's CRM details (name, email, phone, stage, notes, tags); fields left out stay as they are.", { params: { ...AGENT, ...EMBED_VISITOR }, body: { name: str("Visitor name (2-80 letters)."), email: str("Visitor email address."), phone: str("Visitor mobile number (8-15 digits)."), status: { type: "string", enum: ["new", "contacted", "qualified", "closed", "archived"], description: "CRM stage." }, notes: str("Owner notes, up to 4000 characters."), tags: list("CRM tags (up to 12).") } }),
@@ -392,6 +418,45 @@ export const TOOLS = [
   T("secrets", "cora_secret_send_approve", "Approve a secret send", "POST", "/api/secrets/sends/{send_id}/approve", "Turn on a secret send an agent prepared, optionally changing views, days, note and who may open it.", { params: { send_id: str("Send id (vx_…).", { pattern: "^vx_[a-f0-9]{12}$" }) }, body: { views: int("Views."), days: int("Days."), note: str("Note."), access: obj("Who may open it.", {}, { additionalProperties: true }) } }),
   T("secrets", "cora_secret_send_delete", "Close a secret send", "DELETE", "/api/secrets/sends/{send_id}", "Close a secret send link at once: the secret can no longer be revealed through it.", { params: { send_id: str("Send id (vx_…).", { pattern: "^vx_[a-f0-9]{12}$" }) } }),
   T("secrets", "cora_secret_events", "Secret log", "GET", "/api/secrets/events", "Who stored, used, requested and sent which secret.", {}),
+
+  // Payments (Stripe)
+  T("payments", "cora_payments_overview", "Payments dashboard overview", "GET", "/api/payments", "Read Stripe connection health, KPI totals, paywalled agents, recent Embed access passes, and payment records.", {}),
+  T("payments", "cora_payments_stripe_get", "Stripe settings and health", "GET", "/api/payments/stripe", "Read the Stripe connection status, live/test mode, key health checks, webhook status, access email sender and authorized agents (never returns secrets).", {}),
+  T("payments", "cora_payments_stripe_connect", "Connect or update Stripe", "PUT", "/api/payments/stripe", "Connect a Stripe secret or restricted API key (validated live before saving), configure webhook signing secret, access email sender, or authorized agents.", {
+    body: {
+      apiKey: str("Stripe secret (sk_…) or restricted (rk_…) API key."),
+      webhookSecret: str("Optional Stripe webhook signing secret (whsec_…)."),
+      clearWebhook: bool("Remove the saved Stripe webhook signing secret."),
+      accessEmail: obj("Verified Resend sender for one-time access emails.", { domainId: str("Verified mail domain ID."), local: str("Local part before @."), fromName: str("Optional sender display name.") }),
+      agents: list("Agent IDs authorized to use Stripe tools, or ['*'] for all non-sealed agents."),
+      syncSkill: bool("Install the built-in stripe skill on newly authorized agents (default true)."),
+    },
+  }),
+  T("payments", "cora_payments_stripe_check", "Check Stripe API key health", "POST", "/api/payments/stripe/check", "Run a live health check against Stripe API to verify account identity, charges readiness, and checkout/links/subscriptions permissions.", {}),
+  T("payments", "cora_payments_stripe_disconnect", "Disconnect Stripe", "DELETE", "/api/payments/stripe", "Remove the stored Stripe API key and webhook secret while keeping historical payment records.", {}),
+  T("payments", "cora_payments_agents_set", "Authorize agents for Stripe", "PATCH", "/api/payments/agents", "Choose which agents receive Stripe MCP tools (stripe_*) and sync the built-in stripe skill onto them.", {
+    body: { agents: list("Agent IDs or ['*']."), syncSkill: bool("Install built-in stripe skill automatically (default true).") },
+    required: ["agents"],
+  }),
+  T("payments", "cora_payments_access_list", "List Embed paywall passes", "GET", "/api/payments/access", "List paid and manual Embed paywall access passes with email status, expiration and search/status/agent filters.", {
+    query: { agentId: str("Optional agent ID filter."), status: { type: "string", enum: ["pending", "active", "expired", "revoked", "refunded"], description: "Access pass status filter." }, mode: { type: "string", enum: ["lifetime", "timed"], description: "Access mode filter." }, q: str("Search email, name, visitor or pass ID."), limit: int("Maximum rows (1-1000).", { minimum: 1, maximum: 1000 }) },
+  }),
+  T("payments", "cora_payments_access_grant", "Grant manual Embed access", "POST", "/api/payments/access/grant", "Create a complimentary lifetime or timed Embed access pass for a person and optionally send them the access email.", {
+    body: { agentId: str("Agent ID."), email: str("Recipient email address."), name: str("Optional recipient name."), mode: { type: "string", enum: ["lifetime", "timed"], description: "Access mode." }, durationHours: int("Duration in hours for timed passes.", { minimum: 1, maximum: 8760 }), sendEmail: bool("Send the access link via email immediately.") },
+    required: ["agentId"],
+  }),
+  T("payments", "cora_payments_access_resend", "Resend Embed access email", "POST", "/api/payments/access/{payment_id}/resend", "Resend the access link email for an active Embed paywall pass.", { params: { payment_id: str("Embed payment pass ID (ep_…).", { pattern: "^ep_[a-f0-9]{16}$" }) } }),
+  T("payments", "cora_payments_access_revoke", "Revoke Embed access pass", "POST", "/api/payments/access/{payment_id}/revoke", "Immediately revoke an Embed paywall pass so its link and code stop unlocking the chat.", { params: { payment_id: str("Embed payment pass ID (ep_…).", { pattern: "^ep_[a-f0-9]{16}$" }) } }),
+  T("payments", "cora_payments_links_list", "List Stripe payment links", "GET", "/api/payments/links", "List Stripe Payment Links enriched with who created each link in Cora.", { query: { active: { type: "string", enum: ["true", "false"], description: "Filter by active state." }, limit: int("Maximum results (1-100).", { minimum: 1, maximum: 100 }) } }),
+  T("payments", "cora_payments_link_create", "Create Stripe payment link", "POST", "/api/payments/links", "Create a new shareable one-time or recurring Stripe Payment Link from an inline price or existing price_id.", {
+    body: { name: str("Item or plan title."), description: str("Optional description."), amount: num("Amount in major currency units."), currency: str("3-letter currency code."), interval: { type: "string", enum: ["day", "week", "month", "year"], description: "Optional recurring billing interval." }, price_id: str("Optional existing Stripe price_… ID."), allow_promotion_codes: bool("Allow promo codes on checkout.") },
+  }),
+  T("payments", "cora_payments_link_deactivate", "Deactivate Stripe payment link", "POST", "/api/payments/links/{payment_link_id}/deactivate", "Deactivate an active Stripe Payment Link so it can no longer be paid.", { params: { payment_link_id: str("Stripe Payment Link ID (plink_…).", { pattern: "^plink_[A-Za-z0-9_]+$" }) } }),
+  T("payments", "cora_payments_subscriptions_list", "List Stripe subscriptions", "GET", "/api/payments/subscriptions", "List Stripe subscriptions with optional status or customer/email filter.", { query: { status: str("Subscription status filter (default all)."), email: str("Customer email filter."), limit: int("Maximum results (1-100).", { minimum: 1, maximum: 100 }) } }),
+  T("payments", "cora_payments_subscription_create", "Create Stripe subscription", "POST", "/api/payments/subscriptions", "Create a Stripe subscription via Checkout URL, invoice, or automatic charge.", {
+    body: { mode: { type: "string", enum: ["checkout", "invoice", "charge_automatically"], description: "Subscription creation mode (default checkout)." }, name: str("Plan title."), amount: num("Recurring amount in major units."), currency: str("3-letter currency code."), interval: { type: "string", enum: ["day", "week", "month", "year"], description: "Billing interval." }, customer_email: str("Customer email."), trial_period_days: int("Optional free trial days.") },
+  }),
+  T("payments", "cora_payments_subscription_cancel", "Cancel Stripe subscription", "POST", "/api/payments/subscriptions/{subscription_id}/cancel", "Cancel a Stripe subscription at period end by default, or immediately when requested.", { params: { subscription_id: str("Stripe subscription ID (sub_…).", { pattern: "^sub_[A-Za-z0-9_]+$" }) }, body: { immediately: bool("Cancel immediately instead of at period end.") } }),
 ];
 
 export function toolSchema(tool) {
