@@ -3,7 +3,7 @@ import { resolve4, resolve6, resolveMx } from "node:dns/promises";
 import { agentPersona } from "./character.js";
 import { encryptionRequired } from "./encrypted-space.js";
 import { NO_TRACE } from "./traces.js";
-import { aggregateMeters } from "./usage.js";
+import { aggregateMeters, emptyMeter, mergeMeter } from "./usage.js";
 
 /**
  * Embed agent (NOT-117 / NOT-215): an agent's public chat, served at /embed/<token> to be framed by any site its owner allows.
@@ -279,8 +279,9 @@ function csvCell(value) {
 }
 
 /** Export external CRM conversations as UTF-8 CSV with spreadsheet formula protection. */
-export function embedConversationsCsv(items = []) {
+export function embedConversationsCsv(items = [], { includeAgent = false } = {}) {
   const headers = [
+    ...(includeAgent ? ["agent_id", "agent_name"] : []),
     "visitor_id", "status", "name", "email", "phone", "tags", "notes",
     "source_url", "source_mode", "language", "device",
     "consent_at", "consent_url", "first_at", "last_at",
@@ -291,6 +292,7 @@ export function embedConversationsCsv(items = []) {
   const rows = [headers.join(",")];
   for (const item of items) {
     rows.push([
+      ...(includeAgent ? [item.agentId || "", item.agentName || ""] : []),
       item.visitor,
       item.status || "new",
       item.name || "",
@@ -933,6 +935,7 @@ export class EmbedChats {
     const first = messages[0]?.at || profile?.firstSeenAt || profile?.at || 0;
     const last = Math.max(messages.at(-1)?.at || 0, profile?.at || 0, profile?.firstSeenAt || 0);
     return {
+      agentId: aid,
       visitor: vid,
       profile: profile || {
         at: 0, firstSeenAt: first, updatedAt: 0,
@@ -985,6 +988,108 @@ export class EmbedChats {
       tokensIn: total.tokensIn,
       tokensOut: total.tokensOut,
       meter: total.meter,
+    };
+  }
+
+  /** Fast sidebar summary of external conversations across manageable agents. */
+  summaryForAgents(agentIds = []) {
+    const ids = [...new Set(agentIds.map((id) => String(id)).filter(Boolean))];
+    if (!ids.length) return { total: 0, new: 0, enabledAgents: 0 };
+    const saved = this.all();
+    const enabledAgents = ids.filter((id) => saved?.[id]?.enabled === true).length;
+    const placeholders = ids.map(() => "?").join(", ");
+    const row = this.store.db.prepare(
+      `SELECT COUNT(*) AS total,
+        COALESCE(SUM(CASE WHEN COALESCE(v.status, 'new') = 'new' THEN 1 ELSE 0 END), 0) AS new_count
+       FROM (
+         SELECT agent_id, visitor FROM embed_messages WHERE agent_id IN (${placeholders})
+         UNION
+         SELECT agent_id, visitor FROM embed_visitors WHERE agent_id IN (${placeholders})
+       ) AS u
+       LEFT JOIN embed_visitors AS v ON v.agent_id = u.agent_id AND v.visitor = u.visitor`,
+    ).get(...ids, ...ids);
+    return { total: row?.total || 0, new: row?.new_count || 0, enabledAgents };
+  }
+
+  /** Cross-agent external conversations CRM list and aggregated stats for manageable agents. */
+  allConversations(agents = [], { agentId = "", q = "", status = "", hasContact = false, tag = "", limit = 200 } = {}) {
+    const scopeId = String(agentId || "").trim();
+    const query = String(q || "").trim().toLowerCase();
+    const since = this.now() - DAY;
+    const byStatus = Object.fromEntries(EMBED_STATUSES.map((key) => [key, 0]));
+    const agentSummaries = [];
+    const items = [];
+    let visitorsToday = 0, messagesToday = 0, totalVisitors = 0, totalContacts = 0, totalMessages = 0, totalErrors = 0, runningCount = 0;
+    let traceCount = 0, tokensIn = 0, tokensOut = 0;
+    const meter = emptyMeter();
+
+    for (const agent of agents) {
+      const aid = String(agent.id);
+      const cfg = this.config(aid);
+      const fullList = this.conversations(aid, { limit: 1000 });
+      const newVisitors = fullList.reduce((sum, item) => sum + (item.status === "new" ? 1 : 0), 0);
+      if (cfg.enabled || fullList.length > 0 || aid === scopeId) {
+        agentSummaries.push({
+          id: aid,
+          name: agent.name,
+          color: agent.color || "",
+          avatarSeed: agent.avatarSeed || "",
+          avatarUpload: agent.avatarUpload || "",
+          enabled: Boolean(cfg.enabled),
+          totalVisitors: fullList.length,
+          newVisitors,
+        });
+      }
+      if (scopeId && aid !== scopeId) continue;
+
+      const today = this.store.db.prepare("SELECT COUNT(DISTINCT visitor) AS visitors, COUNT(*) AS messages FROM embed_messages WHERE agent_id = ? AND role = 'visitor' AND at > ?").get(aid, since);
+      visitorsToday += today.visitors || 0;
+      messagesToday += today.messages || 0;
+      totalVisitors += fullList.length;
+      for (const item of fullList) {
+        byStatus[item.status] = (byStatus[item.status] || 0) + 1;
+        if (item.name || item.email || item.phone) totalContacts += 1;
+        totalMessages += item.count;
+        totalErrors += item.errorCount;
+        if (item.running) runningCount += 1;
+      }
+      const { total } = this.traceAggregates(aid);
+      traceCount += total.traceCount;
+      tokensIn += total.tokensIn;
+      tokensOut += total.tokensOut;
+      if (total.traceCount > 0) mergeMeter(meter, total.meter);
+
+      const agentNameHit = Boolean(query && String(agent.name || "").toLowerCase().includes(query));
+      const filtered = this.conversations(aid, { q: agentNameHit ? "" : q, status, hasContact, tag, limit: 1000 });
+      for (const item of filtered) {
+        items.push({
+          agentId: aid,
+          agentName: agent.name,
+          agentColor: agent.color || "",
+          agentAvatarSeed: agent.avatarSeed || "",
+          agentAvatarUpload: agent.avatarUpload || "",
+          ...item,
+        });
+      }
+    }
+
+    items.sort((a, b) => (b.last - a.last) || a.agentId.localeCompare(b.agentId) || a.visitor.localeCompare(b.visitor));
+    const capped = Math.min(1000, Math.max(1, Number(limit) || 200));
+    return {
+      agents: agentSummaries,
+      visitorsToday,
+      messagesToday,
+      totalVisitors,
+      totalContacts,
+      totalMessages,
+      totalErrors,
+      runningCount,
+      byStatus,
+      traceCount,
+      tokensIn,
+      tokensOut,
+      meter,
+      conversations: items.slice(0, capped),
     };
   }
 

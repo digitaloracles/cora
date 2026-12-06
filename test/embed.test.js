@@ -287,6 +287,14 @@ test("CRM helpers normalize source URLs, user agents, tags and formula-safe CSV"
   assert.ok(csv.includes("'=CMD()"), "leading formula character neutralized");
   assert.ok(csv.includes("'+39 333 1234567"), "leading plus neutralized for spreadsheet safety");
   assert.ok(csv.includes('"Line 1\nLine 2, ""quoted"""'), "multiline and quoted notes RFC 4180 escaped");
+  const crossCsv = embedConversationsCsv([{
+    agentId: "ag_sarah", agentName: "=Sarah", visitor: "a".repeat(32), status: "new",
+    name: "Zeno", email: "", phone: "3293523356", tags: [], notes: "",
+    sourceUrl: "https://glitchsociety.dev/sarah", sourceMode: "inline", language: "it", userAgent: "Chrome · macOS",
+    consentAt: 0, consentUrl: "", first: 0, last: 0, count: 2, visitorMessages: 1, agentMessages: 1, errorCount: 0, tokensIn: 10, tokensOut: 20, opener: "Ciao",
+  }], { includeAgent: true });
+  assert.ok(crossCsv.startsWith("\uFEFFagent_id,agent_name,visitor_id,"), "cross-agent CSV includes agent columns");
+  assert.ok(crossCsv.includes("ag_sarah,'=Sarah,"), "cross-agent CSV protects agent_name formulas");
 });
 
 test("external conversations record full reasoning traces and support the CRM workflow (NOT-215)", async (t) => {
@@ -663,4 +671,107 @@ test("sealed-agent Embed memories: opt-in only for sealed agents, isolated read-
   // Turning off useSealedMemories is still allowed while unsealed, while re-enabling is rejected with 400.
   assert.equal((await f.request(f.alice, `/api/agents/${sealed.id}/embed`, { method: "PUT", body: { useSealedMemories: false } })).status, 200);
   assert.equal((await f.request(f.alice, `/api/agents/${sealed.id}/embed`, { method: "PUT", body: { useSealedMemories: true } })).status, 400);
+});
+
+test("cross-agent external conversations API, state badge summary, CSV export, and owner isolation (NOT-236)", async (t) => {
+  const f = await knowledgeWorld({ embedMailDomain: async () => true });
+  t.after(f.close);
+  f.app.boxes.inspect = async () => ({ exists: false });
+  f.state.answer = (body) => ({ content: `Risposta: ${body.messages.at(-1).content}` });
+
+  const visit = async (path, visitor, { method = "GET", body, headers = {} } = {}) => {
+    const response = await fetch(`${f.base}${path}`, {
+      method,
+      headers: { "X-Cora": "1", "X-Cora-Visitor": visitor, "Content-Type": "application/json", ...headers },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    return { status: response.status, data: await response.json().catch(() => null) };
+  };
+
+  const sarah = (await f.request(f.alice, "/api/agents", { method: "POST", body: { name: "Sarah Connor", model: "ollama/test-model", tools: false } })).data;
+  const support = (await f.request(f.alice, "/api/agents", { method: "POST", body: { name: "Support Desk", model: "ollama/test-model", tools: false } })).data;
+  const bobBot = (await f.request(f.bob, "/api/agents", { method: "POST", body: { name: "Bob Private", model: "ollama/test-model", tools: false } })).data;
+
+  const sarahEmbed = (await f.request(f.alice, `/api/agents/${sarah.id}/embed`, { method: "PUT", body: { enabled: true, ask: { name: "optional", phone: "optional", email: "off" } } })).data;
+  const supportEmbed = (await f.request(f.alice, `/api/agents/${support.id}/embed`, { method: "PUT", body: { enabled: true, ask: { name: "optional", email: "optional", phone: "off" } } })).data;
+  const bobEmbed = (await f.request(f.bob, `/api/agents/${bobBot.id}/embed`, { method: "PUT", body: { enabled: true } })).data;
+
+  // Internal chat message on Sarah must NEVER leak into /api/embed/conversations.
+  await f.request(f.alice, `/api/rooms/web-${sarah.id}/messages`, { method: "POST", body: { text: "INTERNAL_PRIVATE_CHAT_ONLY" } });
+
+  // External conversation 1 on Sarah
+  await visit(`${sarahEmbed.path}/visitor`, VISITOR_A, { method: "POST", body: { name: "Davide", phone: "+39 333 176 9430", consent: true } });
+  await visit(`${sarahEmbed.path}/messages`, VISITOR_A, { method: "POST", body: { text: "Come funziona l'evento del 12 dicembre?" } });
+  await waitFor(async () => (await visit(`${sarahEmbed.path}/messages`, VISITOR_A)).data.messages.some((m) => m.role === "agent"));
+
+  // External conversation 2 on Support Desk
+  await visit(`${supportEmbed.path}/visitor`, VISITOR_B, { method: "POST", body: { name: "Elena", email: "elena@example.com", consent: true } });
+  await visit(`${supportEmbed.path}/messages`, VISITOR_B, { method: "POST", body: { text: "Vorrei info sul piano enterprise" } });
+  await waitFor(async () => (await visit(`${supportEmbed.path}/messages`, VISITOR_B)).data.messages.some((m) => m.role === "agent"));
+
+  // External conversation 3 on Bob's private agent
+  await visit(`${bobEmbed.path}/messages`, VISITOR_C, { method: "POST", body: { text: "BOB_SECRET_EXTERNAL_MESSAGE" } });
+  await waitFor(async () => (await visit(`${bobEmbed.path}/messages`, VISITOR_C)).data.messages.some((m) => m.role === "agent"));
+
+  // /api/state exposes sidebar summary scoped strictly to manageable agents
+  const aliceState = (await f.request(f.alice, "/api/state")).data;
+  assert.deepEqual(aliceState.externalConversations, { total: 2, new: 2, enabledAgents: 2 });
+  const bobState = (await f.request(f.bob, "/api/state")).data;
+  assert.deepEqual(bobState.externalConversations, { total: 1, new: 1, enabledAgents: 1 });
+
+  // Cross-agent list for Alice: only Sarah + Support, never Bob, never internal messages
+  const allAlice = (await f.request(f.alice, "/api/embed/conversations")).data;
+  assert.equal(allAlice.totalVisitors, 2);
+  assert.equal(allAlice.totalContacts, 2);
+  assert.equal(allAlice.byStatus.new, 2);
+  assert.equal(allAlice.agents.length, 2);
+  assert.deepEqual(allAlice.agents.map((a) => a.name), ["Sarah Connor", "Support Desk"]);
+  assert.equal(allAlice.conversations.length, 2);
+  assert.doesNotMatch(JSON.stringify(allAlice), /INTERNAL_PRIVATE_CHAT_ONLY|BOB_SECRET_EXTERNAL_MESSAGE/);
+  const davideRow = allAlice.conversations.find((c) => c.name === "Davide");
+  const elenaRow = allAlice.conversations.find((c) => c.name === "Elena");
+  assert.equal(davideRow.agentId, sarah.id);
+  assert.equal(davideRow.agentName, "Sarah Connor");
+  assert.equal(elenaRow.agentId, support.id);
+  assert.equal(elenaRow.agentName, "Support Desk");
+
+  // Filter by agentId, agent name query, and message body
+  const onlySarah = (await f.request(f.alice, `/api/embed/conversations?agentId=${sarah.id}`)).data;
+  assert.equal(onlySarah.totalVisitors, 1);
+  assert.equal(onlySarah.conversations.length, 1);
+  assert.equal(onlySarah.conversations[0].name, "Davide");
+  assert.equal(onlySarah.agents.length, 2, "agent selector keeps all manageable embed agents");
+
+  const byAgentName = (await f.request(f.alice, "/api/embed/conversations?q=Support")).data;
+  assert.equal(byAgentName.conversations.length, 1);
+  assert.equal(byAgentName.conversations[0].name, "Elena");
+
+  const byBody = (await f.request(f.alice, "/api/embed/conversations?q=enterprise")).data;
+  assert.equal(byBody.conversations.length, 1);
+  assert.equal(byBody.conversations[0].name, "Elena");
+
+  // Isolation: Alice cannot filter to Bob's agent; missing agent returns 404
+  assert.equal((await f.request(f.alice, `/api/embed/conversations?agentId=${bobBot.id}`)).status, 403);
+  assert.equal((await f.request(f.alice, "/api/embed/conversations?agentId=ag_doesnotexist")).status, 404);
+  assert.equal((await f.request(f.alice, `/api/embed/conversations/export.csv?agentId=${bobBot.id}`)).status, 403);
+
+  // Stage update lowers /api/state externalConversations.new immediately
+  const patched = await f.request(f.alice, `/api/agents/${sarah.id}/embed/conversations/${davideRow.visitor}`, {
+    method: "PATCH",
+    body: { status: "qualified", tags: ["vip"] },
+  });
+  assert.equal(patched.status, 200);
+  assert.equal(patched.data.agentId, sarah.id);
+  assert.equal((await f.request(f.alice, "/api/state")).data.externalConversations.new, 1);
+
+  // Cross-agent CSV export includes agent columns, respects filters, excludes Bob
+  const csvRes = await fetch(`${f.base}/api/embed/conversations/export.csv?status=qualified`, { headers: { ...f.alice.headers, "X-Cora": "1" } });
+  assert.equal(csvRes.status, 200);
+  const csvBuf = Buffer.from(await csvRes.arrayBuffer());
+  assert.deepEqual([...csvBuf.subarray(0, 3)], [0xef, 0xbb, 0xbf], "UTF-8 BOM bytes");
+  const csvText = csvBuf.toString("utf8");
+  assert.ok(csvText.startsWith("\uFEFFagent_id,agent_name,visitor_id,"));
+  assert.match(csvText, /Sarah Connor/);
+  assert.match(csvText, /Davide/);
+  assert.doesNotMatch(csvText, /Elena|BOB_SECRET_EXTERNAL_MESSAGE/);
 });

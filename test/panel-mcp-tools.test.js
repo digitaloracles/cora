@@ -28,7 +28,7 @@ test("the panel MCP lists one specific tool per panel action with its own input 
   const names = tools.map((tool) => tool.name);
   assert.equal(new Set(names).size, names.length, "tool names are unique");
   assert.ok(tools.length > 150, `specific tools: ${tools.length}`);
-  for (const name of ["cora_agents_list", "cora_agent_overview", "cora_agent_update", "cora_agent_meet_get", "cora_agent_meet_set", "cora_google_meet_get", "cora_google_meet_connect", "cora_google_meet_disconnect", "cora_google_meet_browser", "cora_agent_meet_join", "cora_agent_meet_leave", "cora_agent_meet_retry", "cora_agent_skill_install", "cora_agent_skill_set_enabled", "cora_connectors_list", "cora_connector_set_agents", "cora_provider_key_set", "cora_subscription_login", "cora_settings_update", "cora_server_updates_get", "cora_server_updates_set", "cora_server_updates_request", "cora_storage_get", "cora_storage_set", "cora_storage_sample", "cora_storage_run", "cora_activity", "cora_trace_get", "cora_trace_otlp", "cora_thread_otlp", "cora_app_threads_list", "cora_app_thread_create", "cora_app_thread_update", "cora_app_thread_read", "cora_app_thread_send", "cora_routine_create", "cora_artifact_upload", "cora_secret_set", "cora_configurations", "cora_request"]) assert.ok(names.includes(name), name);
+  for (const name of ["cora_agents_list", "cora_agent_overview", "cora_agent_update", "cora_agent_meet_get", "cora_agent_meet_set", "cora_google_meet_get", "cora_google_meet_connect", "cora_google_meet_disconnect", "cora_google_meet_browser", "cora_agent_meet_join", "cora_agent_meet_leave", "cora_agent_meet_retry", "cora_agent_skill_install", "cora_agent_skill_set_enabled", "cora_connectors_list", "cora_connector_set_agents", "cora_provider_key_set", "cora_subscription_login", "cora_settings_update", "cora_server_updates_get", "cora_server_updates_set", "cora_server_updates_request", "cora_storage_get", "cora_storage_set", "cora_storage_sample", "cora_storage_run", "cora_activity", "cora_trace_get", "cora_trace_otlp", "cora_thread_otlp", "cora_app_threads_list", "cora_app_thread_create", "cora_app_thread_update", "cora_app_thread_read", "cora_app_thread_send", "cora_embed_conversations_list", "cora_agent_embed_conversation_get", "cora_agent_embed_conversation_update", "cora_agent_embed_conversation_delete", "cora_routine_create", "cora_artifact_upload", "cora_secret_set", "cora_configurations", "cora_request"]) assert.ok(names.includes(name), name);
   for (const tool of tools) {
     assert.equal(tool.inputSchema.type, "object", tool.name);
     assert.ok(tool.description.length > 40, tool.name);
@@ -265,4 +265,40 @@ test("threads in app through the specific tools: open, invite, write and read, o
   assert.equal((await f.call(alice, "cora_app_threads_list")).structuredContent.data.threads[0].name, "MCP thread");
   assert.equal((await f.call(bob, "cora_app_thread_read", { app_thread_id: id })).structuredContent.status, 404);
   assert.deepEqual((await f.call(bob, "cora_app_threads_list")).structuredContent.data.threads, []);
+});
+
+test("external embed conversations through the specific panel MCP tools respect ownership and read-only tokens", async (t) => {
+  const f = await mcpWorld(t), alice = await f.issue(f.alice), bob = await f.issue(f.bob), reader = await f.issue(f.alice, { readOnly: true });
+  const agent = (await f.call(alice, "cora_agent_create", { name: "Frontdesk", tools: false, model: "ollama/test-model" })).structuredContent.data;
+  const embed = (await f.request(f.alice, `/api/agents/${agent.id}/embed`, { method: "PUT", body: { enabled: true, ask: { name: "optional", phone: "optional", email: "off" } } })).data;
+  const visitorSecret = "v".repeat(40);
+  const saved = await fetch(`${f.base}${embed.path}/visitor`, {
+    method: "POST",
+    headers: { "X-Cora": "1", "X-Cora-Visitor": visitorSecret, "Content-Type": "application/json" },
+    body: JSON.stringify({ name: "Marta", phone: "+39 333 444 5566", consent: true }),
+  });
+  assert.equal(saved.status, 200);
+
+  const listed = (await f.call(alice, "cora_embed_conversations_list", { agentId: agent.id })).structuredContent;
+  assert.equal(listed.status, 200);
+  assert.equal(listed.data.conversations.length, 1);
+  const visitorId = listed.data.conversations[0].visitor;
+  assert.equal(listed.data.conversations[0].name, "Marta");
+
+  // Read-only token can list and read, never update or delete
+  assert.equal((await f.call(reader, "cora_embed_conversations_list")).structuredContent.status, 200);
+  assert.equal((await f.call(reader, "cora_agent_embed_conversation_get", { agent_id: agent.id, visitor: visitorId })).structuredContent.status, 200);
+  assert.match((await f.call(reader, "cora_agent_embed_conversation_update", { agent_id: agent.id, visitor: visitorId, status: "contacted" })).rpcError.message, /Unknown Cora tool/);
+
+  // Owner updates CRM stage and notes; Bob is blocked with 403
+  const updated = (await f.call(alice, "cora_agent_embed_conversation_update", { agent_id: agent.id, visitor: visitorId, status: "contacted", notes: "Richiamata" })).structuredContent;
+  assert.equal(updated.status, 200);
+  assert.equal(updated.data.profile.status, "contacted");
+  assert.equal(updated.data.profile.notes, "Richiamata");
+  assert.equal((await f.call(bob, "cora_embed_conversations_list")).structuredContent.data.conversations.length, 0);
+  assert.equal((await f.call(bob, "cora_agent_embed_conversation_get", { agent_id: agent.id, visitor: visitorId })).structuredContent.status, 403);
+
+  // Owner deletes conversation
+  assert.equal((await f.call(alice, "cora_agent_embed_conversation_delete", { agent_id: agent.id, visitor: visitorId })).structuredContent.status, 200);
+  assert.equal((await f.call(alice, "cora_embed_conversations_list")).structuredContent.data.conversations.length, 0);
 });
