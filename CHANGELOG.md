@@ -2,6 +2,18 @@
 
 Release entries are copied into GitHub Releases. See the [public changelog](https://usecora.space/docs/changelog).
 
+## 0.15.0
+
+All changes since 0.14.1: [v0.14.1...v0.15.0](https://github.com/digitaloracles/cora/compare/v0.14.1...v0.15.0).
+
+### New
+
+- **Hide the agent header inside framed Embeds.** Each agent's **Embed → Appearance and preview** now includes **Show agent name and avatar** (`theme.showHeader`, enabled by default), with live preview and autosave, and any iframe can override it per embed with `?header=0` or `?header=1`. When hidden, Cora omits the top avatar/name bar and the duplicate introductory agent-name heading inside the frame (keeping the close button accessible in floating mode), while standalone `/embed/<token>` links can still show the full header. See [Public chat on your website](https://usecora.space/docs/embed#appearance-and-preview).
+
+### Fixed
+
+- **Empty Embed thread scroll position on mobile.** Opening a fresh public chat with no messages yet no longer scrolls the thread to the bottom, keeping the top of the introductory text unclipped on narrow viewports.
+
 ## 0.14.1
 
 All changes since 0.14.0: [v0.14.0...v0.14.1](https://github.com/digitaloracles/cora/compare/v0.14.0...v0.14.1).
