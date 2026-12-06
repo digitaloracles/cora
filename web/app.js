@@ -11624,9 +11624,11 @@ function artifactLog(data) {
 }
 
 /**
- * A dynamic site's function: whether it runs, the image and the command its function.json names (the rest is Cora's),
- * its secrets (bound here by the owner, or by an agent that may push to it; asked for by someone else, they wait here for the owner),
- * the latest requests and what the program printed. It reads the state again on Riavvia and Ricarica.
+ * A dynamic site's function, in the section rail of the other pages (#/artefatti/<id>/funzione/<section>): its state
+ * (whether it runs, the image and the command its function.json names; the rest is Cora's), its secrets (bound here by the
+ * owner, or by an agent on its own; the owner finds them with a search), the artifacts and Embed chats it reaches,
+ * the latest requests and what the program printed. A phone shows the sections, then one with the way back.
+ * Ricarica and Riavvia read the state again; the open section and the search stay.
  */
 function artifactFunction(data) {
   const { folder } = data;
@@ -11646,36 +11648,101 @@ function artifactFunction(data) {
   };
   const when = (at) => fmtTime(new Date(at).toISOString(), true);
   const block = (label, text) => h("div", { class: "md fn-pre" }, h("div", { class: "md-pre" }, h("div", { class: "md-pre-head" }, h("span", {}, label)), h("pre", {}, h("code", {}, raw(text)))));
+  const base = `#/artefatti/${folder.id}/funzione`;
+  // On a phone the app bar goes back to the sections from one of them, and from the sections where the folder's page goes.
+  const pageBack = app.querySelector(".appbar a.icon-btn")?.getAttribute("href") || "";
+  const panes = Object.fromEntries(["stato", "segreti", "artefatti", "embed", "richieste", "output"].map((id) => [id, h("div", { class: "stack" })]));
+  let workspace = null;
+  let withEmbeds = null;
+  const search = h("input", { type: "search", placeholder: tr("Cerca per nome o descrizione"), "aria-label": tr("Cerca nei segreti"), autocomplete: "off", spellcheck: "false" });
+  const syncBack = () => { if (workspace?.isConnected) app.querySelector(".appbar a.icon-btn")?.setAttribute("href", workspace.classList.contains("open") ? base : pageBack); };
   async function load() {
     let status;
     try { status = await api(`/api/artifacts/folders/${folder.id}/function`); }
-    catch (error) { slot.replaceChildren(empty("code", error.message, btn("Riprova", { onclick: load }))); return; }
+    catch (error) { workspace = null; slot.replaceChildren(empty("code", error.message, btn("Riprova", { onclick: load }))); return; }
     draw(status);
   }
+  /** The owner ticks the vault's names, the bound ones first; the search keeps the rows whose name and description hold every word. */
   function secretsEditor(status) {
     const bound = new Set(status.secrets);
-    const list = h("div", { class: "email-folders" }, skeleton("rows", 1));
+    const list = h("ul", { class: "fn-secret-list" }, h("li", {}, skeleton("rows", 1)));
+    const count = h("span", { class: "muted mono", role: "status", "aria-live": "polite" });
+    const noMatches = empty("search", "Nessun segreto corrisponde alla ricerca.");
+    const clear = btn("Cancella ricerca", { icon: "close", cls: "sm ghost", onclick: () => { search.value = ""; filter(); search.focus(); } });
+    let rows = [];
+    const filter = () => {
+      const words = plainText(search.value).trim().split(/\s+/).filter(Boolean);
+      let matches = 0;
+      for (const { row, text } of rows) {
+        row.hidden = !words.every((word) => text.includes(word));
+        if (!row.hidden) matches++;
+      }
+      count.textContent = tr("{count} di {total} segreti", { count: matches, total: rows.length });
+      noMatches.hidden = matches > 0 || !rows.length;
+      clear.hidden = !search.value;
+    };
+    search.oninput = filter;
+    noMatches.hidden = true;
+    clear.hidden = !search.value;
     const save = btn("Salva i segreti", { icon: "check", cls: "primary sm", onclick: async () => {
       const chosen = [...list.querySelectorAll("input:checked")].map((input) => input.value);
       save.disabled = true;
       try { draw(await api(`/api/artifacts/folders/${folder.id}/function/secrets`, { method: "PUT", body: { secrets: chosen } })); toast(tr("Segreti della funzione salvati")); }
       catch (error) { toast(error.message, true); save.disabled = false; }
     } });
+    // What is ticked differently from what is bound: the bar that saves it stays in sight while the list scrolls.
+    const changes = h("span", { class: "muted" });
+    const undo = btn("Annulla", { icon: "close", cls: "sm ghost", onclick: () => { for (const input of list.querySelectorAll("input")) input.checked = bound.has(input.value); changed(); } });
+    const bar = h("div", { class: "savebar fn-secrets-save" }, changes, h("span", { class: "spacer" }), undo, save);
+    const changed = () => {
+      const count = [...list.querySelectorAll("input")].filter((input) => input.checked !== bound.has(input.value)).length;
+      changes.textContent = tr(count === 1 ? "1 modifica da salvare" : "{count} modifiche da salvare", { count });
+      bar.hidden = !count;
+    };
+    list.addEventListener("change", changed);
+    bar.hidden = true;
     api("/api/secrets").then(({ secrets = [] }) => {
-      const names = [...new Set([...secrets.map((secret) => secret.name), ...bound])].sort();
-      list.replaceChildren(...(names.length ? names.map((name) => h("label", { class: "email-folder" }, h("input", { type: "checkbox", value: name, checked: bound.has(name) }), h("code", {}, raw(name)))) : [h("small", {}, tr("La cassaforte è vuota: aggiungi un segreto in Segreti."))]));
-    }).catch((error) => list.replaceChildren(h("small", {}, raw(error.message))));
-    return h("div", { class: "stack fn-secrets-edit" }, list, h("div", { class: "row" }, h("span", { class: "spacer" }), save));
+      const known = new Map(secrets.map((secret) => [secret.name, secret]));
+      const names = [...new Set([...secrets.map((secret) => secret.name), ...bound])].sort((a, b) => (Number(bound.has(b)) - Number(bound.has(a))) || a.localeCompare(b));
+      rows = names.map((name) => {
+        const description = known.get(name)?.description || "";
+        const row = h("li", { class: "fn-secret" }, h("label", {},
+          h("input", { type: "checkbox", value: name, checked: bound.has(name) }),
+          h("span", { class: "vault-text" }, h("b", { class: "vault-name" }, raw(name)), description ? h("small", {}, raw(description)) : null)));
+        return { row, text: plainText(`${name} ${description}`) };
+      });
+      list.replaceChildren(...(rows.length ? rows.map(({ row }) => row) : [h("li", { class: "fn-secret-none" }, h("small", {}, tr("La cassaforte è vuota: aggiungi un segreto in Segreti.")))]));
+      filter();
+    }).catch((error) => list.replaceChildren(h("li", { class: "fn-secret-none" }, h("small", {}, raw(error.message)))));
+    return h("div", { class: "stack fn-secrets-edit" },
+      h("div", { class: "vault-search" }, search, h("div", { class: "row" }, count, h("span", { class: "spacer" }), clear)),
+      list, noMatches, bar);
+  }
+  /** What each section holds, under its name in the rail: the state with its light, how many secrets and folders, how many requests. */
+  function hints(status, label, led) {
+    const set = (id, ...content) => workspace?.querySelector(`#section-tab-${id} .rail-name small`)?.replaceChildren(...content);
+    const bound = status.secrets.length;
+    const waiting = status.proposals?.length || 0;
+    const missing = status.missingSecrets?.length || 0;
+    set("stato", h("i", { class: `led${led === "none" ? "" : ` ${led}`}`, "aria-hidden": "true" }), tr(label));
+    set("segreti", [bound ? tr(bound === 1 ? "1 collegato" : "{count} collegati", { count: bound }) : tr("Nessuno collegato"),
+      waiting ? tr("{count} da approvare", { count: waiting }) : "", missing ? tr("{count} mancanti", { count: missing }) : ""].filter(Boolean).join(" · "));
+    const reach = status.artifacts?.length || 0;
+    set("artefatti", tr(reach === 1 ? "1 cartella" : "{count} cartelle", { count: reach }));
+    const chats = status.embeds?.length || 0;
+    set("embed", tr(chats === 1 ? "1 chat pubblica" : "{count} chat pubbliche", { count: chats }));
+    const calls = status.requests.length;
+    set("richieste", calls ? tr(calls === 1 ? "1 richiesta" : "{count} richieste", { count: calls }) : tr("Nessuna richiesta"));
   }
   function draw(status) {
-    if (!status.enabled) { slot.replaceChildren(empty("code", "La versione in onda non ha un function.json: questa cartella è un sito statico.")); return; }
+    if (!status.enabled) { workspace = null; slot.replaceChildren(empty("code", "La versione in onda non ha un function.json: questa cartella è un sito statico.")); return; }
     const [label, led] = STATES[stateOf(status)] || STATES.stopped;
     const restart = btn("Riavvia", { icon: "refresh", cls: "sm", onclick: async () => {
       restart.disabled = true;
       try { draw(await api(`/api/artifacts/folders/${folder.id}/function/restart`, { method: "POST" })); toast(tr("Funzione riavviata")); }
       catch (error) { toast(error.message, true); restart.disabled = false; }
     } });
-    const refresh = btn("Ricarica", { icon: "refresh", cls: "ghost sm", onclick: load });
+    const refresh = () => btn("Ricarica", { icon: "refresh", cls: "ghost sm", onclick: load });
     const spec = status.spec;
     const limits = status.limits || {};
     const facts = spec ? h("dl", { class: "fn-facts" }, [
@@ -11683,7 +11750,7 @@ function artifactFunction(data) {
       ["Limiti fissati da Cora", `${limits.memory} MB · ${limits.cpus} CPU · ${limits.timeout} s`], ["Rotte", (status.routes || []).join(" ")],
     ].map(([key, value]) => h("div", { class: "fn-fact" }, h("dt", {}, tr(key)), h("dd", {}, h("code", {}, raw(value)))))) : null;
     const missing = status.missingSecrets?.length ? h("p", { class: "notice warn" }, icon("alert"), h("span", {}, raw(tr("Mancano nella cassaforte: {names}", { names: status.missingSecrets.join(", ") })))) : null;
-    // Secrets an agent asked to bind for someone who is not the owner: they wait here, like an agent's send in Segreti.
+    // Requests agents saved before they bound secrets on their own: they still wait here for the owner, like an agent's send in Segreti.
     const decide = (item, approve) => {
       const button = btn(approve ? "Approva" : "Rifiuta", { icon: approve ? "check" : "close", cls: approve ? "sm primary" : "sm ghost", onclick: async () => {
         button.disabled = true;
@@ -11710,29 +11777,44 @@ function artifactFunction(data) {
       h("span", { class: "grow log-text" }, h("span", { class: "fn-reach-name" }, h("code", { class: "log-path" }, raw(item.path)), item.self ? tag(tr("questa cartella")) : null),
         item.reason ? h("small", {}, raw(tr(REASONS[item.reason] || item.why, { name: status.author || tr("chi l'ha caricata") }))) : null),
       tag(tr(item.write ? "Legge e scrive" : item.read ? "Legge" : "Nessun accesso"), item.write ? "ok" : item.read ? "" : "err"))));
-    slot.replaceChildren(
-      panel({ icon: "code", title: "Funzione", cls: "fn-panel", hint: "Il programma di questa cartella risponde alle richieste sotto /api/ sui link della cartella, solo sulla versione in onda. Immagine e comando li sceglie function.json, il resto lo fissa Cora. È in onda da quando la versione è pubblicata: una versione nuova parte accanto alla precedente e prende le richieste quando risponde. Dopo 5 minuti senza richieste va in pausa e si riattiva alla richiesta successiva.", actions: [refresh, restart] },
-        h("div", { class: "fn-state" }, h("i", { class: `led ${led}`, "aria-hidden": "true" }), h("b", {}, tr(label)),
-          status.version ? h("code", {}, raw(status.version.slice(3, 10))) : null,
-          status.startedAt ? h("small", {}, raw(tr("partita {time}", { time: when(status.startedAt) }))) : null,
-          status.lastUsed ? h("small", {}, raw(tr("ultima richiesta {time}", { time: when(status.lastUsed) }))) : null),
-        status.error ? block(tr("Errore"), status.error) : null,
-        facts),
-      panel({ icon: "key", title: "Segreti", hint: "Arrivano al programma come variabili d'ambiente con lo stesso nome, e il loro valore non compare mai in quello che Cora mostra. Li collega il proprietario della cartella, oppure un agente che può caricarci quando una persona glielo chiede, solo con i segreti che può usare; mai un commit. Se a chiedere all'agente non è il proprietario, il segreto aspetta qui la sua approvazione. Chi li ha collegati è nel registro dei Segreti." },
-        missing,
-        asked,
-        data.canManage ? secretsEditor(status) : status.secrets.length ? h("div", { class: "row wrap" }, status.secrets.map((name) => tag(name))) : h("small", {}, tr("Nessun segreto collegato."))),
-      panel({ icon: "folder", title: "Artefatti", hint: tr("Le cartelle che il programma legge e scrive con $CORA_API, senza token. Le sceglie function.json: una cartella, un livello con /* o tutte con *. La funzione ha i permessi di {name}, che ha caricato il codice, e scrive solo dove la cartella si pubblica subito: ogni scrittura è una versione pubblicata, firmata dalla funzione.", { name: status.author || tr("chi l'ha caricata") }) }, reach),
-      status.embeds?.length ? panel({ icon: "chat", title: "Embed", hint: tr("Le chat pubbliche Embed che il programma legge in sola lettura con $CORA_API, senza email né telefono dei visitatori. Le sceglie function.json con \"embeds\": la funzione ha i permessi di {name}, che ha caricato il codice.", { name: status.author || tr("chi l'ha caricata") }) },
-        h("ol", { class: "log-list" }, status.embeds.map((item) => h("li", { class: "log-row fn-reach" },
-          icon(item.read ? "eye" : "lock"),
-          h("span", { class: "grow log-text" },
-            h("span", { class: "fn-reach-name" }, h("code", { class: "log-path" }, raw(item.token)), item.agentName ? tag(raw(item.agentName)) : null),
-            item.reason ? h("small", {}, raw(tr(EMBED_REASONS[item.reason] || item.why, { name: status.author || tr("chi l'ha caricata") }))) : null),
-          tag(tr(item.read ? "Legge" : "Nessun accesso"), item.read ? "" : "err"))))) : null,
-      panel({ icon: "clock", title: "Richieste", hint: "Le ultime cento, dalla più recente: chi chiama è l'indirizzo di un link per persone, il tipo di link o l'agente." }, requests),
-      panel({ icon: "terminal", title: "Output", hint: tr("Quello che il programma ha scritto, anche nei giri precedenti. Le copie di /data prima di ogni versione nuova: {count}.", { count: status.backups.length }) },
-        block("output", status.output || tr("Niente per ora."))));
+    panes.stato.replaceChildren(panel({ icon: "code", title: "Funzione", cls: "fn-panel", hint: "Il programma di questa cartella risponde alle richieste sotto /api/ sui link della cartella, solo sulla versione in onda. Immagine e comando li sceglie function.json, il resto lo fissa Cora. È in onda da quando la versione è pubblicata: una versione nuova parte accanto alla precedente e prende le richieste quando risponde. Dopo 5 minuti senza richieste va in pausa e si riattiva alla richiesta successiva.", actions: [refresh(), restart] },
+      h("div", { class: "fn-state" }, h("i", { class: `led ${led}`, "aria-hidden": "true" }), h("b", {}, tr(label)),
+        status.version ? h("code", {}, raw(status.version.slice(3, 10))) : null,
+        status.startedAt ? h("small", {}, raw(tr("partita {time}", { time: when(status.startedAt) }))) : null,
+        status.lastUsed ? h("small", {}, raw(tr("ultima richiesta {time}", { time: when(status.lastUsed) }))) : null),
+      status.error ? block(tr("Errore"), status.error) : null,
+      facts));
+    panes.segreti.replaceChildren(panel({ icon: "key", title: "Segreti", hint: "Arrivano al programma come variabili d'ambiente con lo stesso nome, e il loro valore non compare mai in quello che Cora mostra. Li collega il proprietario della cartella, oppure da solo un agente che può caricarci, con i segreti che può usare; mai un commit. Chi li ha collegati è nel registro dei Segreti." },
+      missing,
+      asked,
+      data.canManage ? secretsEditor(status) : status.secrets.length ? h("div", { class: "row wrap" }, status.secrets.map((name) => tag(name))) : h("small", {}, tr("Nessun segreto collegato."))));
+    panes.artefatti.replaceChildren(panel({ icon: "folder", title: "Artefatti", hint: tr("Le cartelle che il programma legge e scrive con $CORA_API, senza token. Le sceglie function.json: una cartella, un livello con /* o tutte con *. La funzione ha i permessi di {name}, che ha caricato il codice, e scrive solo dove la cartella si pubblica subito: ogni scrittura è una versione pubblicata, firmata dalla funzione.", { name: status.author || tr("chi l'ha caricata") }) }, reach));
+    panes.embed.replaceChildren(...(status.embeds?.length ? [panel({ icon: "chat", title: "Embed", hint: tr("Le chat pubbliche Embed che il programma legge in sola lettura con $CORA_API, senza email né telefono dei visitatori. Le sceglie function.json con \"embeds\": la funzione ha i permessi di {name}, che ha caricato il codice.", { name: status.author || tr("chi l'ha caricata") }) },
+      h("ol", { class: "log-list" }, status.embeds.map((item) => h("li", { class: "log-row fn-reach" },
+        icon(item.read ? "eye" : "lock"),
+        h("span", { class: "grow log-text" },
+          h("span", { class: "fn-reach-name" }, h("code", { class: "log-path" }, raw(item.token)), item.agentName ? tag(raw(item.agentName)) : null),
+          item.reason ? h("small", {}, raw(tr(EMBED_REASONS[item.reason] || item.why, { name: status.author || tr("chi l'ha caricata") }))) : null),
+        tag(tr(item.read ? "Legge" : "Nessun accesso"), item.read ? "" : "err")))))] : []));
+    panes.richieste.replaceChildren(panel({ icon: "clock", title: "Richieste", hint: "Le ultime cento, dalla più recente: chi chiama è l'indirizzo di un link per persone, il tipo di link o l'agente.", actions: [refresh()] }, requests));
+    panes.output.replaceChildren(panel({ icon: "terminal", title: "Output", hint: tr("Quello che il programma ha scritto, anche nei giri precedenti. Le copie di /data prima di ogni versione nuova: {count}.", { count: status.backups.length }), actions: [refresh()] },
+      block("output", status.output || tr("Niente per ora."))));
+    const embeds = Boolean(status.embeds?.length);
+    if (!workspace || withEmbeds !== embeds) {
+      withEmbeds = embeds;
+      workspace = sectionWorkspace({ title: "Funzione", base, current: route()[3] || "", onSelect: () => queueMicrotask(syncBack), entries: [
+        ["stato", "Stato", "code", "", [panes.stato]],
+        ["segreti", "Segreti", "key", "", [panes.segreti]],
+        ["artefatti", "Artefatti", "folder", "", [panes.artefatti]],
+        ...(embeds ? [["embed", "Embed", "chat", "", [panes.embed]]] : []),
+        ["richieste", "Richieste", "clock", "", [panes.richieste]],
+        ["output", "Output", "terminal", tr("Quello che scrive il programma"), [panes.output]],
+      ] });
+      workspace.classList.add("fn-workspace");
+      slot.replaceChildren(workspace);
+      syncBack();
+    }
+    hints(status, label, led);
   }
   load();
   return slot;

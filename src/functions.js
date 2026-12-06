@@ -83,7 +83,8 @@ export class FunctionError extends Error {
 
 export const validEnvName = (name) => ENV_NAME.test(String(name)) && !RESERVED.test(String(name));
 export const FUNCTION_SECRETS_MAX = 30;
-/** The secrets agents asked to bind to a folder's function that wait for its owner. */
+const BOUND_EVENTS = new Set(["secret-bound", "secret-bind-approved", "secret-unbound"]);
+/** The secrets agents asked to bind before they bound them on their own: they still wait for the folder's owner. */
 export const proposalsOf = (folder) => Array.isArray(folder?.functionSecretProposals) ? folder.functionSecretProposals : [];
 
 /**
@@ -339,6 +340,8 @@ export class Functions {
     this.failures = new Map();
     this.requestLogs = new Map();
     this.specs = new Map();
+    // The secrets an older Cora bound to each function, from the vault's log (secretsSeen).
+    this.logged = new Map();
     // Starts under way, containers of versions leaving the air, and the containers Cora knows are there.
     this.starting = new Map();
     this.retiring = new Map();
@@ -423,6 +426,38 @@ export class Functions {
     }
     masks.sort((a, b) => b[0].length - a[0].length);
     return { env, masks, missing, fingerprint: hash(...parts) };
+  }
+
+  /**
+   * Every secret a folder's function ever had: what it printed with one stays masked after it is unbound.
+   * A folder bound before Cora kept the names has them in the vault's log.
+   */
+  secretsSeen(folder) {
+    const kept = Array.isArray(folder.functionSecretsSeen) ? folder.functionSecretsSeen : this.loggedSecrets(folder);
+    return [...new Set([...kept, ...(Array.isArray(folder.functionSecrets) ? folder.functionSecrets : [])])];
+  }
+
+  /** The secrets the vault's log says a folder's function had, read once per folder. */
+  loggedSecrets(folder) {
+    if (!this.logged.has(folder.id)) {
+      const names = new Set();
+      for (const event of this.vault?.events?.({ limit: 1000 }) || []) if (event.folder === folder.path && BOUND_EVENTS.has(event.kind)) names.add(event.name);
+      if (this.logged.size > 500) this.logged.clear();
+      this.logged.set(folder.id, [...names]);
+    }
+    return this.logged.get(folder.id);
+  }
+
+  /** The masks for what Cora shows of a function: the values the vault holds of every secret it ever had, the longest first. */
+  masksFor(folder, more = []) {
+    const masks = [...more];
+    for (const name of this.secretsSeen(folder)) {
+      const secret = this.store.vaultSecret?.(name);
+      if (!secret || !this.vault) continue;
+      const value = Buffer.from(this.vault.value(secret)).toString("utf8");
+      if (value.length >= 4) masks.push([value, name]);
+    }
+    return masks.sort((a, b) => b[0].length - a[0].length);
   }
 
   /**
@@ -585,12 +620,12 @@ export class Functions {
         if (before && before !== entry) this.retire(id, before);
         return entry;
       } catch (error) {
-        const message = mask(error.message, secrets.masks);
+        const message = mask(error.message, this.masksFor(folder, secrets.masks));
         const status = error instanceof FunctionError ? error.status : 502;
         this.failures.set(id, { runKey: keys.runKey, at: Date.now(), message, status });
         this.log({ type: "warning", text: `funzione di ${folder.path}: ${message.split("\n")[0].slice(0, 200)}` });
         const name = this.name(id, slot);
-        if (this.containers.has(name)) await this.removeContainer(id, name).catch(() => {});
+        if (this.containers.has(name)) await this.removeContainer(id, name, secrets.masks).catch(() => {});
         throw new FunctionError(message, status);
       }
     });
@@ -665,7 +700,7 @@ export class Functions {
       while (!now && old.inflight > 0 && Date.now() < deadline) await sleep(100);
       while (old.busy) await old.busy;
       if (old.paused) await this.freeze(old.name, "unpause");
-      await this.removeContainer(id, old.name);
+      await this.removeContainer(id, old.name, old.masks);
     })().catch(() => {}).finally(() => { if (this.retiring.get(old.name) === done) this.retiring.delete(old.name); });
     this.retiring.set(old.name, done);
     return done;
@@ -1118,9 +1153,13 @@ export class Functions {
     throw new FunctionError(`the function did not answer on $PORT within ${Math.round(this.startMs / 1000)} seconds`, 504);
   }
 
-  /** Removes one of a function's containers, keeping what it printed. The guard stays, ready for the next start. */
-  async removeContainer(id, name) {
-    const printed = await this.liveOutput(name, OUTPUT_LINES).catch(() => "");
+  /**
+   * Removes one of a function's containers, keeping what it printed with the values of its secrets masked:
+   * those it ran with (`masks`) and any other the function ever had. The guard stays, ready for the next start.
+   */
+  async removeContainer(id, name, masks = []) {
+    const folder = this.store.artifactFolder(id);
+    const printed = mask(await this.liveOutput(name, OUTPUT_LINES).catch(() => ""), folder ? this.masksFor(folder, masks) : masks);
     if (printed) {
       const file = join(this.folderDir(id), "output.log");
       appendFileSync(file, `${printed}\n`, { mode: 0o600 });
@@ -1154,9 +1193,9 @@ export class Functions {
 
   /**
    * The vault secrets a folder's function gets, by name, in place of the ones it had: it restarts with them.
-   * Who may bind which secret is the caller's rule (the owner in the panel, an agent with
+   * Who may bind which secret is the caller's rule (the owner in the panel, an agent on its own with
    * artifact_function_secrets); each one bound or unbound goes in the activity and in the vault's log, with who did it.
-   * A secret an agent asked for stops waiting once bound; `approved` is the request the owner approved, whose chat hears it.
+   * A request saved by an earlier version stops waiting once its secret is bound; `approved` is the one the owner approved, whose chat hears it.
    */
   async bindSecrets(folder, names, by, { approved = null } = {}) {
     const current = this.store.artifactFolder(folder.id) || folder;
@@ -1170,7 +1209,7 @@ export class Functions {
       if (waiting.length !== asked.length) this.store.writeArtifactFolder({ ...current, functionSecretProposals: waiting });
       return { added, removed };
     }
-    this.store.writeArtifactFolder({ ...current, functionSecrets: next, functionSecretProposals: waiting });
+    this.store.writeArtifactFolder({ ...current, functionSecrets: next, functionSecretProposals: waiting, functionSecretsSeen: [...this.secretsSeen(current).filter((name) => !next.includes(name) && this.store.vaultSecret?.(name)), ...next] });
     const who = [by?.name, by?.for ? `per ${by.for}` : ""].filter(Boolean).join(" ");
     this.log({ type: "secret", ...(by?.kind === "agent" ? { agentId: by.id } : {}), text: `segreti della funzione di ${current.path}: ${next.join(", ") || "nessuno"}${who ? ` (${who})` : ""}` });
     const author = by ? { kind: by.kind || "user", ...(by.kind === "agent" ? { id: by.id } : {}), name: by.name || "" } : null;
@@ -1182,25 +1221,6 @@ export class Functions {
     for (const name of removed) this.vault?.event("secret-unbound", { name, folder: current.path, by: author });
     await this.published(current.id);
     return { added, removed };
-  }
-
-  /**
-   * Secrets an agent asked to bind for a person who is not the folder's owner: like an agent's send, they wait for
-   * the owner, who approves or rejects each one in the panel. The function does not get them until then.
-   */
-  proposeSecrets(folder, names, by) {
-    const current = this.store.artifactFolder(folder.id) || folder;
-    const agent = { kind: "agent", id: by.id, name: by.name || "" };
-    const at = Date.now();
-    const asked = proposalsOf(current).filter((item) => !names.includes(item.name));
-    this.store.writeArtifactFolder({ ...current, functionSecretProposals: [...asked, ...names.map((name) => ({ name, by: agent, for: by.for || "", channelId: by.channelId || "", at }))] });
-    for (const name of names) {
-      this.log({ type: "secret", agentId: by.id, text: `${agent.name || "un agente"} chiede di collegare ${name} alla funzione di ${current.path}${by.for ? ` per ${by.for}` : ""}: aspetta il proprietario` });
-      this.vault?.event("secret-bind-proposed", { name, folder: current.path, by: agent, for: by.for || "" });
-    }
-    const owner = this.artifacts?.knowledge?.ownerMemory ? this.artifacts.folderOwner(current) || "unavailable" : "";
-    this.artifacts?.webPush?.notify({ userId: owner, title: `Funzione · ${current.path}`, body: `${agent.name || "Un agente"} chiede di collegare ${names.join(", ")}`, url: `/#/artefatti/${current.id}/funzione`, tag: `fn-secrets-${current.id}` })?.catch?.(() => {});
-    return names;
   }
 
   /** The folder's owner turns down a secret an agent asked to bind: it stays unbound and the request is gone. */
@@ -1457,7 +1477,9 @@ export class Functions {
       this.addRequest(id, entry);
       throw error;
     }
-    entry.path = mask(entry.path, live.masks);
+    // What an agent reads back hides every secret the function ever had: one unbound may still sit in its data.
+    const masks = this.masksFor(folder, live.masks);
+    entry.path = mask(entry.path, masks);
     live.inflight += 1;
     live.lastUsed = Date.now();
     const limit = 64 * 1024;
@@ -1478,12 +1500,12 @@ export class Functions {
       });
       Object.assign(entry, { status: result.status, ms: Date.now() - started });
       this.addRequest(id, entry);
-      return { status: result.status, headers: { "content-type": result.headers["content-type"] || "" }, body: mask(result.body, live.masks), truncated: result.truncated };
+      return { status: result.status, headers: { "content-type": result.headers["content-type"] || "" }, body: mask(result.body, masks), truncated: result.truncated };
     } catch (error) {
       if (!(error.status === 504 || error.status === 413)) await this.gone(id, live);
-      Object.assign(entry, { status: error.status || 502, error: mask(error.message, live.masks).slice(0, 300), ms: Date.now() - started });
+      Object.assign(entry, { status: error.status || 502, error: mask(error.message, masks).slice(0, 300), ms: Date.now() - started });
       this.addRequest(id, entry);
-      throw error instanceof FunctionError ? new FunctionError(mask(error.message, live.masks), error.status) : new FunctionError(mask(error.message, live.masks));
+      throw error instanceof FunctionError ? new FunctionError(mask(error.message, masks), error.status) : new FunctionError(mask(error.message, masks));
     } finally {
       live.inflight -= 1;
       live.lastUsed = Date.now();
@@ -1505,8 +1527,7 @@ export class Functions {
     let saved = "";
     try { saved = readFileSync(join(this.folderDir(id), "output.log"), "utf8"); } catch {}
     const live = await this.liveOutput(this.live.get(id)?.name, lines).catch(() => "");
-    const masks = [...this.secretsFor(folder).masks, ...(this.live.get(id)?.masks || [])];
-    return mask(`${saved}\n${live}`.split("\n").filter(Boolean).slice(-lines).join("\n"), masks);
+    return mask(`${saved}\n${live}`.split("\n").filter(Boolean).slice(-lines).join("\n"), this.masksFor(folder, this.live.get(id)?.masks || []));
   }
 
   async status(folder, { output = true } = {}) {

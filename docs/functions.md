@@ -195,44 +195,61 @@ answer only when that commit is the published one.
 
 Secrets come from the vault by name. They reach the program as environment variables
 with the same names (not `PORT`, `HOME`, `PATH`, `HOSTNAME`, `CORA_API` or the Docker and
-proxy variables), and their values are replaced by `[NAME]` in everything Cora shows of the
-function: output, errors and the request log. A commit cannot bind them; these can:
+proxy variables). A commit cannot bind them; these can:
 
 - **The folder's owner**, in the panel (folder → Function → Secrets), with any secret of
   theirs.
-- **An agent that may push to the folder**, with `artifact_function_secrets`, while a person
-  (the owner or someone authorized) is asking it: only secrets the agent may use itself
-  (the vault's per-agent permission, as for `secret_import`) and, in a space with more
-  owners, only secrets of the folder's owner. It can unbind any bound secret. Without a
-  person asking (a routine, another bot) it can only list them. It never sees a value.
-
-When the person asking the agent is not the folder's owner, a secret to bind is not bound
-yet: as with an agent's `secret_send`, it waits for the owner, who gets a notification and
-approves or rejects it in the panel (folder → Function → Secrets, *To approve*). On
-approval Cora checks again that the agent may still push to the folder and use the
-secret. The function gets it only once approved, and the chat where it was asked hears of
-the approval. The owner's own requests are bound at once. Unbinding happens at once for
-anyone who may ask: it only takes a key away.
+- **An agent that may push to the folder**, on its own with `artifact_function_secrets`,
+  when the function needs a key: whether a person asks it or not (a routine), and with no
+  approval. Only secrets the agent may use itself (the vault's per-agent permission, as
+  for `secret_import`) and, in a space with more owners, only secrets of the folder's
+  owner, whoever asks. It can unbind any bound secret. It never sees a value.
 
 The function restarts with the new set. Each secret bound or unbound is in the activity
-log and in the vault's log (Secrets → Log; an agent's under *Agents*), with who did it;
-so are the requests that wait for the owner, and the owner's approvals and rejections.
+log and in the vault's log (Secrets → Log; an agent's under *Agents*), with who did it
+and, for an agent, for whom.
+
+A request saved by an earlier Cora, when an agent was asked to bind a secret by someone
+who was not the folder's owner, still waits for the owner: the panel shows it under
+*To approve* (Approve · Reject); on approval Cora checks again that the agent may still
+push to the folder and use the secret, and the chat where it was asked hears of it. It
+stops waiting once its secret is bound.
+
+### Masking
+
+The values of every secret the function ever had, as the vault holds them, are replaced
+by `[NAME]` in everything Cora shows of it: the output (saved and live), the error of a
+start, the request log and the answers `artifact_function_call` returns. An unbound
+secret stays masked, since the program may have printed it or kept it in `/data`. What a
+container printed is masked before it is saved, also with the values it ran with. Cora
+keeps the names on the folder (`functionSecretsSeen`, the ones still in the vault); for a
+folder bound before it did, it reads them from the vault's log.
+
+Masking keeps a value from showing by mistake; it is not a boundary, since a program can
+transform a value. The boundary is who may bind which secret.
 
 ## What people and agents see
 
 - **Panel**, folder page, **Function** tab (when the published version has a
-  `function.json`): the state (running, paused, starting, a new version starting beside the
-  one answering, a new version that did not start, stopped, error), version, start and last
-  request, image, command, limits and routes; the secret bindings and the agents' requests
-  waiting for the owner (*Approve* · *Reject*); the **Artifacts** the
-  function reaches, each with what it may do there (reads and writes, reads, nothing) and
-  why; the last 100 requests (time, method, path, status, duration, who called); the
-  program's output (last 300 lines, also of the containers before); and **Restart**.
+  `function.json`), in the section rail of the other pages, each section at its own
+  address (`#/artefatti/<id>/funzione/<section>`); a phone shows the list of sections, each
+  with a one-line summary, then one section with the way back:
+  - **State**: running, paused, starting, a new version starting beside the one
+    answering, a new version that did not start, stopped, error; version, start and last
+    request, image, command, limits and routes; **Reload** and **Restart**.
+  - **Secrets**: for the owner, the vault's secrets with a search by name or description
+    (bound first), ticked to bind and saved; for reviewers, the bound ones; requests from
+    an earlier Cora waiting for the owner (*Approve* · *Reject*).
+  - **Artifacts**: the folders the function reaches, each with what it may do there
+    (reads and writes, reads, nothing) and why.
+  - **Embed**, when `function.json` lists any: the public chats it reads.
+  - **Requests**: the last 100 (time, method, path, status, duration, who called).
+  - **Output**: the program's output (last 300 lines, also of the containers before).
 - **Agents**: they push with `artifact_push` as for any folder. `artifact_function_logs`
   returns the state, requests and output of a folder's function; `artifact_function_call`
   sends one request to the published function (it sees `X-Cora-Access: agent`);
   `artifact_function_secrets` lists the bound secrets and those the agent could bind, and
-  binds or unbinds them (see [Secrets](#secrets)). All three only for the agents who may
+  binds or unbinds them on its own (see [Secrets](#secrets)). All three only for the agents who may
   push to that folder.
 - **API** (panel session, owner and reviewers of the folder):
   `GET /api/artifacts/folders/:id/function` (state, spec, limits, artifacts, embeds, requests,
