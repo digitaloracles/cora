@@ -2,7 +2,9 @@ import { spawn } from "node:child_process";
 import { noteChildPid } from "./thread-sessions.js";
 import { processesWithEnv, stopProcesses } from "./process-scan.js";
 import { randomBytes } from "node:crypto";
+import { once } from "node:events";
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import http from "node:http";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -1002,6 +1004,110 @@ export function dshPatch({ model, effort = "", mcp = false, workDir, route = nul
   return `${lines.join("\n")}\n`;
 }
 
+const DSH_PROXY_SKIP_REQ_HEADERS = new Set(["host", "connection", "keep-alive", "transfer-encoding", "content-length", "upgrade", "te", "proxy-connection", "accept-encoding"]);
+const DSH_PROXY_SKIP_RES_HEADERS = new Set(["connection", "keep-alive", "transfer-encoding", "content-length", "content-encoding"]);
+
+/**
+ * Strip OpenRouter-style `reasoning_details` replay fields from outbound OpenAI Chat Completions
+ * messages. `@earendil-works/pi-ai` preserves streamed `reasoning_details` and replays them
+ * unconditionally, which strict OpenAI-compatible gateways such as MartLLM reject with HTTP 400.
+ */
+export function stripReasoningDetails(body) {
+  if (!body || typeof body !== "object" || !Array.isArray(body.messages)) return body;
+  let changed = false;
+  const messages = body.messages.map((message) => {
+    if (!message || typeof message !== "object" || !Object.prototype.hasOwnProperty.call(message, "reasoning_details")) return message;
+    changed = true;
+    const { reasoning_details: _, ...rest } = message;
+    return rest;
+  });
+  return changed ? { ...body, messages } : body;
+}
+
+/**
+ * Loopback proxy for dsh OpenAI-compatible routes (`martllm`, `ollama`, `orcarouter`):
+ * forwards requests and streaming SSE responses transparently while stripping unsupported
+ * `messages[].reasoning_details` fields from JSON request bodies.
+ */
+export async function startDshRouteProxy(upstreamBaseUrl, { signal } = {}) {
+  const upstream = new URL(upstreamBaseUrl);
+  const basePath = upstream.pathname.replace(/\/+$/, "");
+  const server = http.createServer(async (req, res) => {
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    signal?.addEventListener("abort", abort, { once: true });
+    res.on("close", () => { if (!res.writableEnded) controller.abort(); });
+    try {
+      const reqPath = String(req.url || "/").replace(/^\/+/, "/");
+      const target = new URL(reqPath, upstream.origin);
+      if (target.origin !== upstream.origin) {
+        res.writeHead(400, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: { message: "invalid proxy path" } }));
+        return;
+      }
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      let body = Buffer.concat(chunks);
+      const method = String(req.method || "GET").toUpperCase();
+      if (method !== "GET" && method !== "HEAD" && body.length > 0) {
+        try {
+          const parsed = JSON.parse(body.toString("utf8"));
+          const cleaned = stripReasoningDetails(parsed);
+          if (cleaned !== parsed) body = Buffer.from(JSON.stringify(cleaned), "utf8");
+        } catch {}
+      }
+      const headers = {};
+      for (const [key, value] of Object.entries(req.headers)) {
+        if (value === undefined || DSH_PROXY_SKIP_REQ_HEADERS.has(key.toLowerCase())) continue;
+        headers[key] = Array.isArray(value) ? value.join(", ") : value;
+      }
+      const upstreamRes = await fetch(target, {
+        method,
+        headers,
+        body: method === "GET" || method === "HEAD" ? undefined : body,
+        redirect: "manual",
+        signal: controller.signal,
+      });
+      const outHeaders = {};
+      upstreamRes.headers.forEach((value, key) => {
+        if (!DSH_PROXY_SKIP_RES_HEADERS.has(key.toLowerCase())) outHeaders[key] = value;
+      });
+      res.writeHead(upstreamRes.status, outHeaders);
+      res.flushHeaders?.();
+      if (upstreamRes.body) {
+        for await (const chunk of upstreamRes.body) {
+          if (res.writableEnded || res.destroyed) break;
+          if (!res.write(chunk)) await once(res, "drain");
+        }
+      }
+      if (!res.writableEnded) res.end();
+    } catch (error) {
+      if (controller.signal.aborted && (res.destroyed || res.writableEnded)) return;
+      if (!res.headersSent) {
+        res.writeHead(502, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: { message: String(error?.message || "upstream proxy error") } }));
+      } else {
+        res.destroy();
+      }
+    } finally {
+      signal?.removeEventListener("abort", abort);
+    }
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      server.off("error", reject);
+      resolve();
+    });
+  });
+  const { port } = server.address();
+  const close = () => new Promise((resolve) => {
+    server.closeAllConnections?.();
+    server.close(() => resolve());
+  });
+  return { url: `http://127.0.0.1:${port}${basePath}`, close };
+}
+
 /** dsh is a Node program: it runs on Cora's own Node, whatever `node` the PATH would pick. */
 function dshScript(bin) {
   const found = bin.includes("/") ? bin : (process.env.PATH || "").split(":").map((dir) => join(dir, bin)).find((path) => path && existsSync(path));
@@ -1017,12 +1123,20 @@ function dshScript(bin) {
  */
 export async function runDeepSeek({ bin, model, system, prompt, mcp, toolNames, workDir, timeoutMs, onStep, onUsage, effort = "", home, apiKey, route = null, signal }) {
   if (!apiKey) throw new Error(`deepseek: la chiave ${route?.label || "DeepSeek"} non è collegata`);
+  signal?.throwIfAborted();
   const script = dshScript(bin);
   mkdirSync(workDir, { recursive: true, mode: 0o700 });
   mkdirSync(home, { recursive: true, mode: 0o700 });
   const tools = Boolean(mcp && toolNames.length);
   const patchFile = join(workDir, `dsh-${randomBytes(6).toString("hex")}.yml`);
-  writeFileSync(patchFile, dshPatch({ model, effort, mcp: tools, workDir, route }), { mode: 0o600 });
+  const proxy = route && route.place !== "mistral" ? await startDshRouteProxy(route.baseUrl, { signal }) : null;
+  const effectiveRoute = proxy ? { ...route, baseUrl: proxy.url } : route;
+  try {
+    writeFileSync(patchFile, dshPatch({ model, effort, mcp: tools, workDir, route: effectiveRoute }), { mode: 0o600 });
+  } catch (error) {
+    await proxy?.close();
+    throw error;
+  }
   const env = {
     DSH_HOME: home, ...(route ? { CORA_DSH_KEY: apiKey } : { DEEPSEEK_API_KEY: apiKey }), DSH_TELEMETRY_MODE: "DISABLED", DSH_PERMISSION_MODE: "read-only",
     ...(tools ? { CORA_BRIDGE_URL: mcp.url, CORA_BRIDGE_TOKEN: mcp.token } : {}),
@@ -1069,6 +1183,7 @@ export async function runDeepSeek({ bin, model, system, prompt, mcp, toolNames, 
     return { text, usage: used, usageStreamed: Boolean(onUsage) };
   } finally {
     rmSync(patchFile, { force: true });
+    await proxy?.close();
   }
 }
 

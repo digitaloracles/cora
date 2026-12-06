@@ -89,10 +89,83 @@ export class Memory {
   }
 }
 
+function repairJson(json) {
+  let out = "";
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < json.length; i += 1) {
+    const ch = json[i];
+    if (inString) {
+      if (escaped) {
+        out += ch;
+        escaped = false;
+      } else if (ch === "\\") {
+        out += ch;
+        escaped = true;
+      } else if (ch === "\"") {
+        out += ch;
+        inString = false;
+      } else if (ch === "\n") {
+        out += "\\n";
+      } else if (ch === "\r") {
+        out += "\\r";
+      } else if (ch === "\t") {
+        out += "\\t";
+      } else {
+        out += ch;
+      }
+      continue;
+    }
+    if (ch === "\"") {
+      inString = true;
+      out += ch;
+      continue;
+    }
+    if (ch === ",") {
+      let j = i + 1;
+      while (j < json.length && /\s/.test(json[j])) j += 1;
+      if (json[j] === "}" || json[j] === "]") continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+
+function tryParseObject(candidate) {
+  let parsed;
+  try {
+    parsed = JSON.parse(candidate);
+  } catch (strictError) {
+    try {
+      parsed = JSON.parse(repairJson(candidate));
+    } catch {
+      return { ok: false, error: strictError };
+    }
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return { ok: false, error: new Error("no JSON object in the answer") };
+  }
+  return { ok: true, value: parsed };
+}
+
 export function parseJsonObject(text) {
   const value = String(text || "");
+  const candidates = [];
+  for (const match of value.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi)) {
+    const block = match[1];
+    const start = block.indexOf("{");
+    const end = block.lastIndexOf("}");
+    if (start >= 0 && end > start) candidates.push(block.slice(start, end + 1));
+  }
   const start = value.indexOf("{");
   const end = value.lastIndexOf("}");
-  if (start < 0 || end <= start) throw new Error("no JSON object in the answer");
-  return JSON.parse(value.slice(start, end + 1));
+  if (start >= 0 && end > start) candidates.push(value.slice(start, end + 1));
+  if (!candidates.length) throw new Error("no JSON object in the answer");
+  let firstError = null;
+  for (const candidate of candidates) {
+    const parsed = tryParseObject(candidate);
+    if (parsed.ok) return parsed.value;
+    if (!firstError) firstError = parsed.error;
+  }
+  throw firstError;
 }
