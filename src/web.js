@@ -252,7 +252,7 @@ async function readJson(req, limit = 256 * 1024) {
   }
 }
 
-export function createWeb({ storage, config, store, subscriptions, discord, telegram, slack = null, channels, boxes, llm, orchestrator, brain, bots, tgBots, skBots = null, activity, storeSecret, traces, push = null, voice = null, companyBrain = null, librarian = null, slackApps = null, syncMainSlackApp = null, artifacts = null, vault = null, functions = null, credentials = null, github = null, mailDomains = null, email = null, googleConnector = null, keyConnectors = null, knowledge = null, agentTransfer = null, voiceCalls = null, harnessUpdates = null, serverUpdates = null, skills = null, meet = null, appPages = null }) {
+export function createWeb({ storage, config, store, subscriptions, discord, telegram, slack = null, channels, boxes, llm, orchestrator, brain, bots, tgBots, skBots = null, activity, storeSecret, traces, push = null, voice = null, companyBrain = null, librarian = null, slackApps = null, syncMainSlackApp = null, artifacts = null, vault = null, functions = null, credentials = null, github = null, mailDomains = null, email = null, googleConnector = null, keyConnectors = null, knowledge = null, agentTransfer = null, voiceCalls = null, harnessUpdates = null, serverUpdates = null, skills = null, meet = null, appPages = null, payments = null }) {
   // Tries of a doc rule across the brains in use: they take a while, so the panel follows them.
   const ruleTests = new Map();
   const encrypted = encryptedSpaceFor(store, { llm, knowledge, artifacts, publicOrigin: config.publicHost ? `https://${config.publicHost}` : "" });
@@ -521,13 +521,20 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
     const json = { "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'" };
     if (!found) return send(res, 404, { error: "unavailable" }, json);
     const { agent } = found;
+    const publicPaywall = () => {
+      const pw = found.config.paywall || {};
+      if (!pw.enabled || !payments?.readyForPaywall()) return { enabled: false };
+      return { enabled: true, mode: pw.mode, durationHours: pw.durationHours, amountCents: pw.amountCents, currency: pw.currency, title: pw.title || "", description: pw.description || "" };
+    };
     if (part === "state" && req.method === "GET") {
-      return send(res, 200, { agent: { name: agent.name, description: agent.description || "", color: agent.color || "#264cd6", avatar: `/avatars/${agent.id}.png?v=${encodeURIComponent(agent.avatarVersion || "")}`, online: agent.enabled !== false, language: agent.language || "" }, theme: found.config.theme, ask: found.config.ask, privacyUrl: found.config.privacyUrl, limits: { text: EMBED_LIMITS.text } }, json);
+      return send(res, 200, { agent: { name: agent.name, description: agent.description || "", color: agent.color || "#264cd6", avatar: `/avatars/${agent.id}.png?v=${encodeURIComponent(agent.avatarVersion || "")}`, online: agent.enabled !== false, language: agent.language || "" }, theme: found.config.theme, ask: found.config.ask, privacyUrl: found.config.privacyUrl, paywall: publicPaywall(), limits: { text: EMBED_LIMITS.text } }, json);
     }
     const visitor = embeds.visitor(agent.id, req.headers["x-cora-visitor"]);
     if (!visitor) throw new HttpError(400, "visitor");
     const details = () => ({ needed: embeds.detailsNeeded(agent.id, visitor), given: Boolean(embeds.profile(agent.id, visitor)?.at) });
-    if (part === "messages" && req.method === "GET") return send(res, 200, { messages: embeds.messages(agent.id, visitor, 100, { publicView: true }), running: embeds.running(agent.id, visitor), details: details() }, json);
+    const accessHeader = String(req.headers["x-cora-access"] || "");
+    const access = () => (payments ? payments.accessStatus(agent.id, visitor, accessHeader, found.config.paywall) : { required: false, unlocked: true, expired: false });
+    if (part === "messages" && req.method === "GET") return send(res, 200, { messages: embeds.messages(agent.id, visitor, 100, { publicView: true }), running: embeds.running(agent.id, visitor), details: details(), access: access() }, json);
     if (req.method !== "POST") throw new HttpError(405, "method not allowed");
     if (req.headers["x-cora"] !== "1" || (req.headers.origin && originHost(req.headers.origin) !== req.headers.host)) throw new HttpError(403, "cross-origin request");
     const acceptLang = String(req.headers["accept-language"] || "").split(",")[0]?.split(";")[0]?.trim() || "";
@@ -539,8 +546,50 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
     };
     const body = await readJson(req, 16384);
     try {
-      if (part === "visitor") { await embeds.saveProfile(agent.id, visitor, body, meta); return send(res, 200, { details: details() }, json); }
+      if (part === "visitor") { await embeds.saveProfile(agent.id, visitor, body, meta); return send(res, 200, { details: details(), access: access() }, json); }
+      if (part === "paywall/checkout") {
+        if (!payments) throw new HttpError(503, "Pagamenti non disponibili.");
+        const profile = embeds.profile(agent.id, visitor);
+        const result = await payments.createPaywallCheckout({
+          agent,
+          paywall: found.config.paywall,
+          visitor,
+          email: body.email || profile?.email || "",
+          origin: connectorOrigin(req),
+          embedPath: `/embed/${token}`,
+        });
+        return send(res, 201, result, json);
+      }
+      if (part === "paywall/verify") {
+        if (!payments) throw new HttpError(503, "Pagamenti non disponibili.");
+        const result = await payments.verifyPaywallSession({
+          agent,
+          paywall: found.config.paywall,
+          visitor,
+          sessionId: body.sessionId || body.session_id || "",
+          origin: connectorOrigin(req),
+          embedToken: token,
+          embeds,
+        });
+        return send(res, 200, result, json);
+      }
+      if (part === "paywall/redeem") {
+        if (!payments) throw new HttpError(503, "Pagamenti non disponibili.");
+        const result = payments.redeemAccess({ agentId: agent.id, visitor, code: body.code || "", paywall: found.config.paywall });
+        return send(res, 200, result, json);
+      }
+      if (part === "paywall/resend") {
+        if (!payments) throw new HttpError(503, "Pagamenti non disponibili.");
+        const result = await payments.resendAccessByEmail({ agent, email: body.email || "", origin: connectorOrigin(req), embedToken: token });
+        return send(res, 200, result, json);
+      }
       if (part !== "messages") throw new HttpError(404, "not found");
+      if (found.config.paywall?.enabled) {
+        const currentAccess = access();
+        if (!currentAccess.unlocked) {
+          return send(res, 402, { error: currentAccess.expired ? "paywall_expired" : "paywall", access: currentAccess }, json);
+        }
+      }
       return send(res, 201, { message: embeds.post(agent, visitor, body.text, meta) }, json);
     }
     catch (error) { if (error.status) return send(res, error.status, { error: error.message }, json); throw error; }
@@ -1663,6 +1712,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
         timezone: config.timezone,
         artifacts: artifacts ? { reviews: artifacts.reviewsFor(user).length, ...(user.role === "owner" ? { space: artifacts.space() } : {}) } : null,
         externalConversations: embeds.summaryForAgents(manageableEmbedAgents(user).map((agent) => agent.id)),
+        payments: payments && user.role === "owner" ? payments.stateSummary(embeds) : null,
       });
     }
     if (path === "/api/server-updates") {
@@ -2475,6 +2525,138 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       }
     }
 
+    if (path === "/api/payments" || path.startsWith("/api/payments/")) {
+      if (!payments) throw new HttpError(404, "Pagamenti non disponibili.");
+      if (user.role !== "owner") throw new HttpError(403, "Solo il proprietario gestisce i pagamenti e Stripe.");
+      const origin = connectorOrigin(req);
+      const actor = { kind: "user", id: user.id, name: user.name || user.email || "Owner" };
+      try {
+        if (path === "/api/payments" && method === "GET") return send(res, 200, payments.overview({ embeds, origin }));
+        if (path === "/api/payments/stripe") {
+          if (method === "GET") return send(res, 200, payments.publicStripeConfig(origin));
+          if (method === "PUT") return send(res, 200, await payments.connectStripe(await readJson(req, 16384), user, origin));
+          if (method === "DELETE") return send(res, 200, payments.disconnectStripe(user, origin));
+          throw new HttpError(405, "method not allowed");
+        }
+        if (path === "/api/payments/stripe/check" && method === "POST") {
+          return send(res, 200, await payments.checkStripe(origin));
+        }
+        if (path === "/api/payments/agents" && method === "PATCH") {
+          const body = await readJson(req, 8192);
+          return send(res, 200, await payments.updateAgents(body.agents, { syncSkill: body.syncSkill !== false }, user, origin));
+        }
+        if (path === "/api/payments/skill/sync" && method === "POST") {
+          const cfg = payments.rawConfig();
+          const targets = store.agents().filter((agent) => (agent.sealed ? cfg.agents.includes(agent.id) : cfg.agents.includes("*") || cfg.agents.includes(agent.id)));
+          const synced = await payments.syncBuiltInSkill(targets, user);
+          return send(res, 200, { synced, stripe: payments.publicStripeConfig(origin) });
+        }
+        if (path === "/api/payments/access" && method === "GET") {
+          return send(res, 200, {
+            items: payments.listAccess({
+              agentId: url.searchParams.get("agentId") || "",
+              status: url.searchParams.get("status") || "",
+              mode: url.searchParams.get("mode") || "",
+              q: url.searchParams.get("q") || "",
+              limit: Number(url.searchParams.get("limit")) || 200,
+            }),
+          });
+        }
+        if (path === "/api/payments/access/export.csv" && method === "GET") {
+          const csv = payments.accessCsv({
+            agentId: url.searchParams.get("agentId") || "",
+            status: url.searchParams.get("status") || "",
+            mode: url.searchParams.get("mode") || "",
+            q: url.searchParams.get("q") || "",
+          });
+          res.writeHead(200, {
+            "Content-Type": "text/csv; charset=utf-8",
+            "Content-Disposition": 'attachment; filename="accessi-embed.csv"',
+            "Cache-Control": "no-store",
+            "X-Content-Type-Options": "nosniff",
+          });
+          return res.end(csv);
+        }
+        if (path === "/api/payments/access/grant" && method === "POST") {
+          const body = await readJson(req, 8192);
+          const agent = store.agent(String(body.agentId || ""));
+          if (!agent) throw new HttpError(404, "Agente non trovato.");
+          if (!embeds.config(agent.id).token) embeds.save(agent.id, {});
+          const embedToken = embeds.config(agent.id).token;
+          const granted = await payments.grantManualAccess({
+            agent,
+            email: body.email || "",
+            name: body.name || "",
+            mode: body.mode || "lifetime",
+            durationHours: Number(body.durationHours) || 24,
+            sendEmail: body.sendEmail === true,
+            origin,
+            embedToken,
+            user,
+          });
+          return send(res, 201, granted);
+        }
+        const accessAction = /^\/api\/payments\/access\/(ep_[a-f0-9]{16})\/(resend|revoke|link)$/.exec(path);
+        if (accessAction) {
+          const [, paymentId, action] = accessAction;
+          if (action === "link" && method === "GET") {
+            const row = payments.listAccess({ limit: 1000 }).find((item) => item.id === paymentId);
+            const embedToken = row ? embeds.config(row.agentId).token : "";
+            return send(res, 200, payments.accessLinkForOwner(paymentId, { origin, embedToken }));
+          }
+          if (action === "resend" && method === "POST") {
+            const row = payments.listAccess({ limit: 1000 }).find((item) => item.id === paymentId);
+            if (!row) throw new HttpError(404, "Accesso non trovato.");
+            const agent = store.agent(row.agentId);
+            const embedToken = embeds.config(row.agentId).token;
+            return send(res, 200, await payments.sendAccessEmail(paymentId, { origin, agent, embedToken }));
+          }
+          if (action === "revoke" && method === "POST") {
+            return send(res, 200, payments.revokeAccess(paymentId));
+          }
+          throw new HttpError(405, "method not allowed");
+        }
+        if (path === "/api/payments/links") {
+          if (method === "GET") {
+            const activeParam = url.searchParams.get("active");
+            const active = activeParam === "true" ? true : activeParam === "false" ? false : undefined;
+            return send(res, 200, await payments.listPaymentLinks({ active, limit: Number(url.searchParams.get("limit")) || 30 }));
+          }
+          if (method === "POST") {
+            return send(res, 201, await payments.createPaymentLink(await readJson(req, 16384), actor));
+          }
+          throw new HttpError(405, "method not allowed");
+        }
+        const linkDeact = /^\/api\/payments\/links\/(plink_[A-Za-z0-9_]+)\/deactivate$/.exec(path);
+        if (linkDeact && method === "POST") {
+          return send(res, 200, await payments.deactivatePaymentLink(linkDeact[1], actor));
+        }
+        if (path === "/api/payments/subscriptions") {
+          if (method === "GET") {
+            return send(res, 200, await payments.listSubscriptions({
+              status: url.searchParams.get("status") || "all",
+              email: url.searchParams.get("email") || "",
+              customer: url.searchParams.get("customer") || "",
+              limit: Number(url.searchParams.get("limit")) || 30,
+            }));
+          }
+          if (method === "POST") {
+            return send(res, 201, await payments.createSubscription(await readJson(req, 16384), actor, origin));
+          }
+          throw new HttpError(405, "method not allowed");
+        }
+        const subCancel = /^\/api\/payments\/subscriptions\/(sub_[A-Za-z0-9_]+)\/cancel$/.exec(path);
+        if (subCancel && method === "POST") {
+          const body = await readJson(req, 4096).catch(() => ({}));
+          return send(res, 200, await payments.cancelSubscription(subCancel[1], { immediately: body.immediately === true }, actor));
+        }
+        throw new HttpError(404, "Endpoint pagamenti non trovato.");
+      } catch (error) {
+        if (error instanceof HttpError) throw error;
+        throw new HttpError(error.status || 400, error.message);
+      }
+    }
+
     if (path === "/api/embed/conversations" || path === "/api/embed/conversations/export.csv") {
       if (method !== "GET") throw new HttpError(405, "method not allowed");
       const agentId = (url.searchParams.get("agentId") || "").trim();
@@ -2533,6 +2715,9 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
           sealedMemoriesAvailable,
           sealedMemoriesCount: sealedMemoriesAvailable ? store.memoryCount(current.id) : 0,
           sealedCorePresent: sealedMemoriesAvailable ? Boolean(String(current.core || "").trim()) : false,
+          paywallReady: Boolean(payments?.readyForPaywall()),
+          stripeMode: payments?.rawConfig?.().mode || "",
+          emailDelivery: payments ? payments.resolveEmailDelivery(current) : { ready: false, from: "", availableDomains: [] },
         };
       };
       const filters = () => ({
@@ -2548,7 +2733,10 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       }
       if (!match[2] && method === "PUT") {
         const body = await readJson(req, 16384);
-        try { embeds.save(agent.id, { enabled: body.enabled, domains: body.domains, brief: body.brief, theme: body.theme, ask: body.ask, mode: body.mode, limits: body.limits, privacyUrl: body.privacyUrl, useSealedMemories: body.useSealedMemories }); }
+        if (body.paywall?.enabled === true && !payments?.readyForPaywall()) {
+          throw new HttpError(409, "Collega prima una chiave API Stripe in salute in Impostazioni → Pagamenti.");
+        }
+        try { embeds.save(agent.id, { enabled: body.enabled, domains: body.domains, brief: body.brief, theme: body.theme, ask: body.ask, mode: body.mode, limits: body.limits, privacyUrl: body.privacyUrl, useSealedMemories: body.useSealedMemories, paywall: body.paywall }); }
         catch (error) { throw new HttpError(error.status || 400, error.message); }
         return send(res, 200, view());
       }
@@ -3474,8 +3662,19 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       if (serverUpdates?.probation() && url.pathname !== "/healthz") {
         return send(res, 503, { error: "Verifica dell’aggiornamento in corso." }, { "Retry-After": "5" });
       }
-      const embedPath = /^\/embed\/([A-Za-z0-9_-]{24})(?:\/(state|messages|visitor|widget\.js))?$/.exec(url.pathname);
+      const embedPath = /^\/embed\/([A-Za-z0-9_-]{24})(?:\/(state|messages|visitor|widget\.js|paywall\/(?:checkout|verify|redeem|resend)))?$/.exec(url.pathname);
       if (embedPath) return await embedRoute(req, res, url, embedPath[1], embedPath[2] || "");
+      if (url.pathname === "/webhooks/stripe" && payments) {
+        if (req.method !== "POST") throw new HttpError(405, "method not allowed");
+        const chunks = []; let size = 0;
+        for await (const chunk of req) { size += chunk.length; if (size > 262144) throw new HttpError(413, "webhook payload too large"); chunks.push(chunk); }
+        try {
+          const result = await payments.handleStripeWebhook(Buffer.concat(chunks), req.headers["stripe-signature"], { origin: connectorOrigin(req), embeds });
+          return send(res, 200, result);
+        } catch (error) {
+          return send(res, error.status || 400, { error: error.message });
+        }
+      }
       const mailEvent = /^\/mail\/events\/(ag_[a-z0-9]+)\/([a-f0-9]{24})$/.exec(url.pathname);
       if (mailEvent && email && req.method === "POST") {
         const chunks = []; let size = 0;

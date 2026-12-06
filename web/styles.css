@@ -4148,3 +4148,64 @@ img.ico.brand-logo { object-fit: contain; stroke: none; -webkit-user-drag: none;
   .ext-thread-actions { width: 100%; justify-content: flex-end; }
   .ext-thread-actions:empty { display: none; }
 }
+
+/* Payments dashboard & Settings -> Pagamenti */
+.pay-health-strip {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  padding: 12px 14px; border-radius: var(--r-md); border: 1px solid var(--line); background: var(--panel-2);
+}
+.pay-health-strip.state-healthy { border-color: color-mix(in srgb, var(--green) 35%, var(--line)); }
+.pay-health-strip.state-degraded { border-color: color-mix(in srgb, var(--kind-client) 45%, var(--line)); }
+.pay-health-strip.state-error { border-color: color-mix(in srgb, var(--red) 45%, var(--line)); background: var(--err-soft); }
+.pay-health-main { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; min-width: 0; }
+.pay-health-acct { font-size: 13px; color: var(--muted); }
+.pay-health-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.pay-checks { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.pay-check {
+  display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 999px;
+  font-size: 12.5px; font-weight: 500; border: 1px solid var(--line); background: var(--panel); color: var(--muted);
+}
+.pay-check.ok { color: var(--ok-text); border-color: color-mix(in srgb, var(--green) 35%, var(--line)); }
+.pay-check.warn { color: var(--err-text); border-color: color-mix(in srgb, var(--red) 35%, var(--line)); }
+.pay-check svg { width: 14px; height: 14px; }
+.pay-ev-tag { font: 500 11.5px/1.3 var(--mono); padding: 3px 7px; border-radius: var(--r-sm); background: var(--well); border: 1px solid var(--line); color: var(--text-soft); }
+.pay-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; }
+.pay-list { display: flex; flex-direction: column; gap: 8px; }
+.pay-row {
+  display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap;
+  padding: 11px 12px; border-radius: var(--r-md); border: 1px solid var(--line); background: var(--panel);
+}
+.pay-row-main { display: flex; align-items: center; gap: 10px; min-width: 0; flex: 1 1 240px; }
+.pay-row-main b { display: block; font-size: 14px; color: var(--text); word-break: break-word; }
+.pay-row-main small { display: block; margin-top: 2px; }
+.pay-row-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.pay-filters { display: grid; grid-template-columns: minmax(160px, 1.4fr) repeat(3, minmax(110px, 1fr)); gap: 8px; margin-bottom: 12px; }
+.pay-agent-picks { display: flex; flex-wrap: wrap; gap: 8px; }
+.pay-agent-pick {
+  display: inline-flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: var(--r-md);
+  border: 1px solid var(--line); background: var(--panel); cursor: pointer; font-size: 13.5px;
+}
+.pay-agent-pick input { width: 16px; height: 16px; accent-color: var(--amber); }
+.pay-check-inline { display: inline-flex; align-items: center; gap: 8px; font-size: 13.5px; color: var(--text-soft); cursor: pointer; }
+.pay-check-inline input { width: 16px; height: 16px; accent-color: var(--amber); }
+.pay-price-ctrl { display: flex; align-items: center; gap: 8px; }
+.pay-price-ctrl select { width: auto; min-width: 84px; }
+.pay-hours-ctrl { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.pay-chips { display: flex; gap: 6px; flex-wrap: wrap; }
+.pay-chip {
+  height: 32px; padding: 0 10px; border-radius: 999px; border: 1px solid var(--line);
+  background: var(--panel-2); color: var(--text-soft); font: 500 12.5px/1 var(--body); cursor: pointer;
+}
+.pay-chip.on { background: var(--amber); border-color: var(--amber); color: var(--on-accent); }
+@media (max-width: 1080px) {
+  .pay-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 720px) {
+  .pay-kpis { grid-template-columns: minmax(0, 1fr); }
+  .pay-filters { grid-template-columns: minmax(0, 1fr); }
+  .pay-row-meta { width: 100%; justify-content: flex-start; }
+}
+
+.pay-mt { margin-top: 10px; }
+.pay-notice-body { gap: 6px; flex: 1; min-width: 0; }
+.pay-inline-tags { gap: 6px; flex-wrap: wrap; }
