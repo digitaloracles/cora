@@ -848,7 +848,7 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
    * steps the agent had taken, and the request to check where things stand
    * and finish.
    */
-  async resumeTurn({ agent, trace, channel, postFile, say, inbox, routine = null, onTrace, onMessageHandled, replyTo = null, requestAuthorized = false, requestOrigin = null }) {
+  async resumeTurn({ agent, trace, channel, postFile, say, inbox, routine = null, onTrace, onMessageHandled, replyTo = null, computer = undefined, requestAuthorized = false, requestOrigin = null }) {
     const steps = (trace.steps || []).filter((step) => step.type === "tool" || step.type === "text").slice(-20).map((step) => step.type === "tool"
       ? `- ${step.name} ${JSON.stringify(step.args || {}).slice(0, 300)} → ${String(step.result || "").replace(/\s+/g, " ").slice(0, 300)}`
       : L`- (scritto) ${String(step.text || "").replace(/\s+/g, " ").slice(0, 300)}`).join("\n");
@@ -864,7 +864,7 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
       L`Riprendi da dove eri: controlla com'è la situazione adesso (qualcosa potrebbe essere già fatto), poi porta a termine il compito e scrivi il risultato.`,
     ].join("\n\n");
     return this.loop({
-      agent, mode: routine?.kind === "reminder" ? "reminder" : trace.kind === "routine" ? "routine" : "chat", channel, user, computer: agent.tools, postFile, say, inbox, onTrace, onMessageHandled, replyTo, requestAuthorized, requestOrigin, resumed: resumedPlan, topics,
+      agent, mode: routine?.kind === "reminder" ? "reminder" : trace.kind === "routine" ? "routine" : "chat", channel, user, computer: computer !== undefined ? Boolean(computer) : Boolean(agent.tools && (routine || requestAuthorized)), postFile, say, inbox, onTrace, onMessageHandled, replyTo, requestAuthorized, requestOrigin, resumed: resumedPlan, topics,
       maxSteps: TASK_STEPS, deadline: Date.now() + TASK_DEADLINE_MS, images: [], task: true,
       goalRequest: routine ? this.routineGoal(routine) : original.split("<chat>\n").pop().split("\n</chat>")[0].split("\n").filter((line) => line.includes(" ★:")).slice(-1).join("\n"), routine,
       goalContext: routine ? "" : original.split("<chat>\n").pop().split("\n</chat>")[0].slice(-6000),

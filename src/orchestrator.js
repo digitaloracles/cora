@@ -1531,7 +1531,7 @@ export class Orchestrator {
       const planOrigin = queued?.planReady ? this.readyPlanOrigin(state, queued, agent) : null;
       const mayUseComputer = queued?.planReady ? Boolean(planOrigin) : queued ? queued.kind === "owner" || authorized || queued.delegated : state.ownerOrigin;
       // The invocation authority must outlive the in-memory queue and reply steering.
-      const origin = mayUseComputer ? queued || snapshot.findLast((item) => item.kind === "owner") : null;
+      const origin = mayUseComputer ? queued || snapshot.findLast((item) => item.kind === "owner") : (queued?.meetUnauthenticated ? queued : null);
       const requestOrigin = planOrigin || this.requestOrigin(origin);
       const computer = Boolean(agent.tools && mayUseComputer && !this.threadWork.has(state.id, agent.id));
       this.acknowledge(state, agent.id, [...state.humanQueue.values()].filter((item) => item.id === queued?.id || (!queued?.planReady && snapshot.includes(item))).map((item) => item.id));
@@ -2097,10 +2097,15 @@ export class Orchestrator {
 
   requestOrigin(item) {
     if (!item) return {};
-    return { id: item.id, kind: item.kind, authorId: item.authorId, delegated: Boolean(item.delegated) };
+    return {
+      id: item.id, kind: item.kind, authorId: item.authorId, delegated: Boolean(item.delegated),
+      ...(item.meetUnauthenticated ? { meetUnauthenticated: true } : {}),
+    };
   }
 
   recoveredRequestAuthorized(origin, agent, state) {
+    if (!origin || origin.meetUnauthenticated) return false;
+    if (origin.id && this.store.archivedMessage(state.id, origin.id)?.meetUnauthenticated) return false;
     if (origin.kind === "agent") return Boolean(origin.delegated);
     if (origin.kind === "owner" && origin.authorId) {
       switch (transportOf(state.id)) {
@@ -2154,20 +2159,31 @@ export class Orchestrator {
       const matchingRequest = new Set(matches.map((item) => `${item.kind}:${item.authorId || ""}`)).size === 1 ? matches[0] : null;
       const requestOrigin = trace.requestOrigin ?? this.requestOrigin(legacy || matchingRequest);
       replyTo = delivery ? { ...archived(delivery.id), ...delivery } : original || matchingRequest || recent;
-      const requestAuthorized = this.recoveredRequestAuthorized(requestOrigin, agent, state);
+      const meetUnauthenticated = Boolean(requestOrigin?.meetUnauthenticated || replyTo?.meetUnauthenticated || original?.meetUnauthenticated);
+      const requestAuthorized = !meetUnauthenticated && this.recoveredRequestAuthorized(requestOrigin, agent, state);
       const delegationAuthorized = requestAuthorized && (requestOrigin.kind === "owner" || requestOrigin.delegated);
+      const computer = Boolean(agent.tools && requestAuthorized);
+      let lastCallSaid = "";
       await this.postAs(agent, state, withPromptLanguage(this.brain.agentLanguage(agent), () => L`Cora si è riavviata mentre lavoravo: riprendo da dove ero.`), undefined, undefined, { ...this.replyDelivery(replyTo), delegationAuthorized });
       const occupied = await this.withSession(agent, state.id, trace.kind || "chat", () => this.brain.resumeTurn({
-        agent, trace, channel: this.turnChannel(state.id), replyTo, requestAuthorized, requestOrigin,
+        agent, trace, channel: this.turnChannel(state.id), replyTo, computer, requestAuthorized, requestOrigin,
         postFile: (file, caption, options = {}) => this.postAs(agent, state, caption, file, options.traceId, { ...this.replyDelivery(options.replyTo || replyTo), delegationAuthorized }),
-        say: (text, target = state.id, options = {}) => this.postDirect(agent, state, target, text, { ...options, delegationAuthorized, ...(target === state.id ? this.replyDelivery(options.replyTo || replyTo) : {}) }),
+        say: (text, target = state.id, options = {}) => {
+          if (replyTo?.callWork && text) lastCallSaid = String(text);
+          return this.postDirect(agent, state, target, text, { ...options, delegationAuthorized, ...(target === state.id ? this.replyDelivery(options.replyTo || replyTo) : {}) });
+        },
         inbox: this.inbox(state, state.history, agent.id), routine,
         onMessageHandled: (ids) => { this.acknowledge(state, agent.id, ids); },
       }));
       if (occupied.busy) return;
       const result = occupied.value;
-      if (result.text) await this.postAs(agent, state, result.text, undefined, result.traceId, { ...this.replyDelivery(result.replyTo || replyTo), returnToAgentId: !result.stopped && !result.asked ? this.colleagueRequester(replyTo, state) : "", delegationAuthorized });
-      else this.returnSpokenResult(state, agent, replyTo, result, Date.parse(trace.startedAt));
+      if (result.text) {
+        await this.postAs(agent, state, result.text, undefined, result.traceId, { ...this.replyDelivery(result.replyTo || replyTo), returnToAgentId: !result.stopped && !result.asked ? this.colleagueRequester(replyTo, state) : "", delegationAuthorized });
+        if (replyTo?.callWork && !result.stopped) this.callVoice?.workCompleted?.({ ...replyTo.callWork, summary: result.text }).catch(() => {});
+      } else {
+        this.returnSpokenResult(state, agent, replyTo, result, Date.parse(trace.startedAt));
+        if (replyTo?.callWork && !result.stopped) this.callVoice?.workCompleted?.({ ...replyTo.callWork, summary: lastCallSaid }).catch(() => {});
+      }
       this.acknowledge(state, agent.id, result.handledMessageIds || []);
     } catch (error) {
       if (error.handledMessageIds?.length) this.acknowledge(state, agent.id, error.handledMessageIds);
@@ -2729,6 +2745,7 @@ export class Orchestrator {
     const id = item.planReady.requestId;
     if (!id) return null;
     const request = state.history.find((entry) => entry.id === id) || this.store.archivedMessage(state.id, id);
+    if (request?.meetUnauthenticated) return null;
     const person = this.requestPerson(request, state.id);
     if (!person?.messageId || person.channelId !== state.id) return null;
     if (isWebRoom(state.id) && this.store.panelUser(person.id)?.blocked !== false) return null;
@@ -2933,7 +2950,7 @@ export class Orchestrator {
   requestPerson(item, channelId, hops = 0) {
     if (!item || hops > 5) return null;
     const person = item.kind === "owner" || item.kind === "human" || (!item.kind && !item.agentId);
-    if (person) return item.authorId ? { id: String(item.authorId), name: String(item.authorName || ""), kind: item.kind || "human", messageId: item.id, channelId } : null;
+    if (person) return item.authorId ? { id: String(item.authorId), name: String(item.authorName || ""), kind: item.kind || "human", messageId: item.id, channelId, ...(item.meetUnauthenticated ? { meetUnauthenticated: true } : {}) } : null;
     if (item.kind !== "agent" || !item.traceId) return null;
     const trace = this.brain?.traces?.get?.(item.traceId) || this.store.trace(item.traceId);
     const origin = trace?.requestOrigin;
@@ -2956,7 +2973,7 @@ export class Orchestrator {
     const here = new Map();
     for (const [id, name] of this.presentPeople(state)) if (!here.has(id)) here.set(id, name);
     const origin = this.requestPerson(replyTo, state.id);
-    if (origin && here.has(origin.id)) {
+    if (origin && !origin.meetUnauthenticated && here.has(origin.id)) {
       const decides = origin.kind === "owner" || spaceOwners.includes(origin.id) || this.ownsAgent({ authorId: origin.id }, agent, state) || this.authorized({ kind: "human", authorId: origin.id }, agent, state);
       if (decides) return { id: origin.id, name: origin.name || here.get(origin.id) || "" };
     }

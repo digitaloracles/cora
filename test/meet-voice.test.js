@@ -587,3 +587,123 @@ test("Meet API: join starts at human authority, Panel MCP / meet_control cannot 
 
   meet.detachLive(meet.session(agent.id));
 });
+
+test("Meet restart recovery: interrupted human Meet task keeps archived unauthenticated marker and non-computer toolset after restart", async (t) => {
+  const f = await knowledgeWorld({ ownerIds: ["100000000000000001"] });
+  t.after(f.close);
+  const { store, orchestrator, traces, bots, channels } = f.app;
+  const CHANNEL = "800000000000009999";
+  const GRANTED_DISCORD = "900000000000000099";
+  const agent = store.createAgent({ name: "Radix", brainOwnerId: f.alice.user.id, tools: true, enabled: true, model: "ollama/test-model" });
+  const colleague = store.createAgent({ name: "Pino", brainOwnerId: f.alice.user.id, tools: true, enabled: true, model: "ollama/test-model" });
+  store.updateSettings({
+    permissions: [{ id: `discord:${GRANTED_DISCORD}`, name: "Granted Guest", agents: [agent.id] }],
+  });
+  bots.canRead = async () => true;
+  channels.isActive = () => true;
+  channels.listFor = () => [{ id: CHANNEL, name: "meet-thread", type: "thread", parentId: "800000000000009900" }];
+  orchestrator.ensureHistory = async () => {};
+  orchestrator.postAs = async () => [];
+  orchestrator.notice = async () => {};
+  orchestrator.agentsFor = () => [agent, colleague];
+
+  const privileged = ["shell", "computer", "git_commit", "artifact_push", "secret_import", "thread_plan_create", "meet_join", "app_browser"];
+  const callsTools = [];
+  const postCalls = [];
+  orchestrator.postAs = async (who, st, text, _file, _tid, opts) => {
+    postCalls.push({ agentId: who.id, channelId: st.id, text, delegationAuthorized: opts?.delegationAuthorized });
+    return [];
+  };
+  f.state.answer = (body) => {
+    if (!Array.isArray(body.tools) || !body.tools.length) return { content: "DONE" };
+    callsTools.push(body.tools.map((tool) => tool.function.name));
+    return { content: "@Pino verifica anche questo." };
+  };
+
+  // 1. Human-tier Meet task from a speaker whose Discord ID even has full agent permission
+  const target = await orchestrator.fromCall({
+    agent, channelId: CHANNEL, callChannelId: "meet:ms_restart_1",
+    speakerId: GRANTED_DISCORD, speakerName: "Granted Guest", said: "Controlla i file",
+    task: "Controlla i file", callName: "https://meet.google.com/rst-abcd-efg",
+    platform: "meet", announce: true, workId: "w_restart_human", ownerAuthorized: false,
+  });
+  assert.equal(target, CHANNEL);
+  const state = orchestrator.state(CHANNEL);
+  const msg = state.history.find((item) => item.callWork?.workId === "w_restart_human");
+  assert.ok(msg, "Meet message recorded in state history");
+  await until(() => callsTools.length === 1 && !orchestrator.threadWork.has(CHANNEL, agent.id) && !state.working?.has(agent.id), "initial human Meet turn completed");
+  const initialTools = callsTools[0];
+  for (const name of privileged) assert.ok(!initialTools.includes(name), `initial human Meet turn must exclude ${name}`);
+
+  // 2. Archive persists both meetUnauthenticated and callWork across restart
+  const archived = store.archivedMessage(CHANNEL, msg.id);
+  assert.equal(archived?.meetUnauthenticated, true, "meetUnauthenticated must persist in message archive");
+  assert.equal(archived?.callWork?.platform, "meet", "callWork.platform must persist in message archive");
+  assert.equal(archived?.callWork?.workId, "w_restart_human", "callWork.workId must persist in message archive");
+
+  // 3. Simulate restart with empty in-memory history and resume the interrupted trace (saved requestOrigin)
+  const initialTrace = store.traces(agent.id).find((entry) => entry.channelId === CHANNEL);
+  assert.ok(initialTrace, "initial trace persisted");
+  const fullTrace = store.trace(initialTrace.id);
+  state.history = [];
+  state.humanQueue.clear();
+  state.focus = { ids: [agent.id, colleague.id], at: Date.now() };
+  const originalSchedule = orchestrator.schedule;
+  orchestrator.schedule = () => {};
+  t.after(() => { orchestrator.schedule = originalSchedule; });
+
+  await orchestrator.resumeTask(agent, { ...fullTrace, status: "interrupted" });
+  const resumedTools = callsTools[1];
+  assert.ok(resumedTools, "resumed turn reached model");
+  assert.deepEqual(resumedTools, initialTools, `resumed human Meet task must keep exact non-computer toolset (${initialTools.length}), got ${resumedTools.length}`);
+  for (const name of privileged) assert.ok(!resumedTools.includes(name), `resumed human Meet turn must exclude ${name}`);
+  const resumedPosts = postCalls.filter((entry) => entry.channelId === CHANNEL && entry.text.includes("@Pino"));
+  assert.ok(resumedPosts.length >= 1, "resumed turn posted final reply");
+  assert.equal(resumedPosts.at(-1).delegationAuthorized, false, "resumed human Meet task must not grant colleague delegation");
+
+  // 4. Legacy/archive-only trace (no trace.requestOrigin, only delivery replyTo.id) must also stay unprivileged via archived meetUnauthenticated
+  state.history = [];
+  state.humanQueue.clear();
+  const legacyTrace = {
+    id: "tr_meet_legacy_restart", agentId: agent.id, channelId: CHANNEL, kind: "chat",
+    model: agent.model, startedAt: new Date().toISOString(), status: "interrupted",
+    system: "", prompt: fullTrace.prompt, output: "", error: "", dropped: 0,
+    requestOrigin: null,
+    steps: [{ type: "note", text: "Reply", replyTo: { id: msg.id } }],
+  };
+  store.saveTrace(legacyTrace);
+  await orchestrator.resumeTask(agent, store.trace(legacyTrace.id));
+  const legacyResumedTools = callsTools[2];
+  assert.ok(legacyResumedTools, "archive-recovered turn reached model");
+  assert.deepEqual(legacyResumedTools, initialTools, `archive-recovered human Meet task must keep ${initialTools.length} tools, got ${legacyResumedTools.length}`);
+  for (const name of privileged) assert.ok(!legacyResumedTools.includes(name), `archive-recovered human Meet turn must exclude ${name}`);
+
+  // 5. Contrast: owner-authorized live Meet task in private web room preserves computer tools after restart
+  const webRoom = privateRoom(agent.id);
+  orchestrator.schedule = originalSchedule;
+  await orchestrator.fromCall({
+    agent, channelId: webRoom, callChannelId: "meet:ms_restart_2",
+    speakerId: f.alice.user.id, speakerName: "Alice", said: "Esegui controllo completo",
+    task: "Esegui controllo completo", callName: "https://meet.google.com/rst-abcd-efg",
+    platform: "meet", announce: true, workId: "w_restart_owner", ownerAuthorized: true,
+  });
+  const webState = orchestrator.state(webRoom);
+  await until(() => callsTools.length >= 4 && !orchestrator.threadWork.has(webRoom, agent.id) && !webState.working?.has(agent.id), "initial owner Meet turn completed");
+  const ownerInitialTools = callsTools[3];
+  assert.ok(ownerInitialTools.includes("shell"), "owner-authorized Meet task has shell");
+  assert.ok(ownerInitialTools.includes("thread_plan_create"), "owner-authorized Meet task has thread_plan_create");
+
+  const ownerTraceSummary = store.traces(agent.id).find((entry) => entry.channelId === webRoom);
+  const ownerFullTrace = store.trace(ownerTraceSummary.id);
+  webState.history = [];
+  webState.humanQueue.clear();
+  const beforeOwnerResume = callsTools.length;
+  await orchestrator.resumeTask(agent, { ...ownerFullTrace, status: "interrupted" });
+  assert.ok(callsTools.length > beforeOwnerResume, "owner resumed turn reached model");
+  const ownerResumedTools = callsTools.at(-1);
+  assert.ok(ownerResumedTools.includes("shell"), "resumed owner-authorized Meet task preserves shell");
+  assert.ok(ownerResumedTools.includes("thread_plan_create"), "resumed owner-authorized Meet task preserves thread_plan_create");
+  assert.ok(ownerResumedTools.length > initialTools.length, "owner resumed toolset is strictly wider than human Meet toolset");
+  // Also verify readyPlanOrigin refuses archived meetUnauthenticated message
+  assert.equal(orchestrator.readyPlanOrigin(state, { planReady: { requestId: msg.id } }, agent), null);
+});
