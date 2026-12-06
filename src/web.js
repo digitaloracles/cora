@@ -733,7 +733,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
 
   const mcpGrants = sessionKey ? new McpGrants({ store, panelMcp, gateways: config.mcpGateways || [], key: sessionKey, insecure: config.insecureCookies === true }) : null;
   const appAccess = new AppAccess({ store });
-  if (push) { push.appTargets = () => appAccess.pushTargets(); push.dropAppToken = (token) => appAccess.dropPush(token); }
+  if (push) { push.appTargets = () => appAccess.pushTargets(); push.dropAppToken = (token, provider) => appAccess.dropPush(token, provider); }
   const threadScopeFor = (user) => {
     const privateThreads = Boolean(knowledge?.ownerMemory || store.agents().some((agent) => agent.sealed));
     if (!privateThreads) return {};
@@ -858,7 +858,11 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
     }
     if (path === "/app/v1/push" && method === "POST") {
       const body = await readJson(req, 4096);
-      try { return send(res, 200, { ...appAccess.setPush(device.id, body), enabled: Boolean(push?.enabled && push.apns) }); }
+      try {
+        const saved = appAccess.setPush(device.id, body);
+        const enabled = push?.providerEnabled ? push.providerEnabled(saved.provider) : Boolean(push?.enabled && (saved.provider === "fcm" ? push.fcm : push.apns));
+        return send(res, 200, { ...saved, enabled });
+      }
       catch (error) { throw new HttpError(error.status || 400, error.message); }
     }
     const choice = /^\/app\/v1\/choices\/(ch_[a-f0-9]{12})(\/dismiss)?$/.exec(path);

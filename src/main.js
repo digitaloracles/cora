@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { createHash } from "node:crypto";
 import { readFileSync, realpathSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
@@ -22,6 +23,7 @@ import { Traces } from "./traces.js";
 import { OtlpExporter } from "./otel.js";
 import { Push } from "./push.js";
 import { Apns } from "./apns.js";
+import { Fcm } from "./fcm.js";
 import { QuotaAlerts } from "./quota-alerts.js";
 import { Brain } from "./brain.js";
 import { ModelHealth } from "./model-health.js";
@@ -157,7 +159,7 @@ export function startCora(overrides = {}) {
   });
   const live = (event) => web?.broadcast(event);
   const traces = new Traces({ store, emit: live, exporter: OtlpExporter.fromEnv({ agentName: (id) => store.agent(id)?.name || "", log: activity }) });
-  const push = new Push({ store, secret: cfg.vapidKey, subject: cfg.publicUrl, log: activity, apns: cfg.apns || null });
+  const push = new Push({ store, secret: cfg.vapidKey, subject: cfg.publicUrl, log: activity, apns: cfg.apns || null, fcm: cfg.fcm || null });
   const tokenFor = cfg.botTokenFor || ((name) => process.env[name] || process.env[name.replace(/^CORA_/, "CORO_")] || "");
   const bots = new AgentBots({ store, apiBase: cfg.discordApi, gatewayUrl: cfg.discordGateway, tokenFor, log: activity });
   const tgBots = new TelegramBots({ store, apiBase: cfg.telegramApi, pollTimeout: cfg.telegramPollTimeout, tokenFor, log: activity });
@@ -326,6 +328,25 @@ export function startCora(overrides = {}) {
     catch (error) { activity({ type: "error", text: `notifiche iOS: chiave APNs non valida (${error.message})` }); }
   };
   push.loadApns();
+  // Notifications to the Android app: the Firebase service account JSON from the environment or vault (CORA_FCM_SERVICE_ACCOUNT).
+  let fcmLoaded = "";
+  push.loadFcm = () => {
+    if (cfg.fcm) return;
+    let raw = cfg.fcmServiceAccount || "";
+    if (!raw) {
+      const secret = store.vaultSecret("CORA_FCM_SERVICE_ACCOUNT");
+      try { raw = secret ? vault.value(secret).toString("utf8").trim() : ""; } catch { raw = ""; }
+    }
+    const signature = raw ? createHash("sha256").update(raw).digest("hex") : "";
+    if (signature === fcmLoaded) return;
+    fcmLoaded = signature;
+    push.fcm?.close?.();
+    push.fcm = null;
+    if (!signature) return;
+    try { push.fcm = new Fcm({ serviceAccount: raw }); activity({ type: "settings", text: `notifiche Android attive (FCM ${push.fcm.projectId})` }); }
+    catch (error) { activity({ type: "error", text: `notifiche Android: chiave FCM non valida (${error.message})` }); }
+  };
+  push.loadFcm();
   const voiceCalls = new VoiceCalls({
     store, bots, llm, fish, voice, log: activity, emit: live, language: (agent) => agent.voiceLanguage || store.settings.language || "it",
     // In a call the agent knows what it knows in writing, and every call is written down in a thread of its own.
@@ -563,6 +584,8 @@ export function startCora(overrides = {}) {
     await bridge.stop();
     await traces.exporter?.shutdown();
     await companyBrain.close();
+    push.apns?.close?.();
+    push.fcm?.close?.();
     store.close();
   };
   return { ready, stop, store, modelHealth, appPages, agentTransfer, subscriptions, discord, telegram, slack, channels, orchestrator, scheduler, brain, boxes, llm, bridge, bots, tgBots, skBots, traces, push, voice, companyBrain, librarian, artifacts, vault, functions, github, mailDomains, email, googleConnector, keyConnectors, knowledge, harnessUpdates, skills, meet, server: web.server };
