@@ -165,7 +165,7 @@ test("a 127.0.0.1 address of the agent's desktop opens in the owner's app throug
   assert.equal(await (await fetch(command.args.url)).text(), "site /report?x=1", "the port leads to the desktop's site");
   assert.equal(await (await fetch(command.args.url)).text(), "site /report?x=1", "and keeps doing so, one connection after another");
   await answer(f.base, macToken, command.id, { result: { tab: 1, url: command.args.url } });
-  assert.match((await call).text, new RegExp(`^Your desktop's 127\\.0\\.0\\.1:${sitePort} opened on their Mac as 127\\.0\\.0\\.1:${opened[1]}\\. `));
+  assert.match((await call).text, new RegExp(`^Your desktop's 127\\.0\\.0\\.1:${sitePort} opened on their computer as 127\\.0\\.0\\.1:${opened[1]}\\. `));
 
   const again = executeTool({ name: "app_browser", args: { action: "open", url: `http://localhost:${sitePort}/` } }, ctx);
   const second = await mac.until((event) => event.type === "page-command" && event.id !== command.id, "second open");
@@ -175,11 +175,16 @@ test("a 127.0.0.1 address of the agent's desktop opens in the owner's app throug
 
   const free = await new Promise((resolve) => { const probe = net.createServer().listen(0, "127.0.0.1", () => { const { port } = probe.address(); probe.close(() => resolve(port)); }); });
   assert.equal((await executeTool({ name: "app_browser", args: { action: "open", url: `127.0.0.1:${free}` } }, ctx)).text, `error: nothing answers on port ${free} of your desktop: start the site first`);
-  const mine = executeTool({ name: "app_browser", args: { action: "open", url: `127.0.0.1:${sitePort}`, from: "mac" } }, ctx);
-  const third = await mac.until((event) => event.type === "page-command" && event.args.url === `127.0.0.1:${sitePort}`, "a Mac address untouched");
+  const mineApp = executeTool({ name: "app_browser", args: { action: "open", url: `127.0.0.1:${sitePort}`, from: "app" } }, ctx);
+  const third = await mac.until((event) => event.type === "page-command" && event.args.url === `127.0.0.1:${sitePort}`, "an app-host address untouched");
   assert.equal(third.args.from, undefined);
   await answer(f.base, macToken, third.id, { result: {} });
-  await mine;
+  await mineApp;
+  const mineLegacy = executeTool({ name: "app_browser", args: { action: "open", url: `127.0.0.1:${sitePort}`, from: "mac" } }, ctx);
+  const fourth = await mac.until((event) => event.type === "page-command" && event.id !== third.id && event.args.url === `127.0.0.1:${sitePort}`, "legacy from=mac untouched");
+  assert.equal(fourth.args.from, undefined);
+  await answer(f.base, macToken, fourth.id, { result: {} });
+  await mineLegacy;
   assert.match((await executeTool({ name: "app_browser", args: { action: "open", url: "127.0.0.1:8765" } }, { ...ctx, appPages: Object.assign(Object.create(pages), { local: false }) })).text, /^error: the owner's Cora app is not on the computer this space runs on/);
   assert.equal((await executeTool({ name: "app_browser", args: { action: "open", url: "127.0.0.1:8765" } }, { ...ctx, boxes: { ...boxes, sealed: () => true } })).text, "error: your desktop is sealed: its ports do not open outside it");
 });
