@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { startCora } from "../src/main.js";
-import { EMBED_DAILY, EMBED_LIMITS, EMBED_STATUSES, canUseSealedEmbedMemories, embedConversationsCsv, embedDomain, embedFieldProblem, embedFont, embedFontHref, embedFontStack, embedSourceUrl, frameAncestors, normalizeTags, summarizeUserAgent } from "../src/embed.js";
+import { EMBED_DAILY, EMBED_LIMITS, EMBED_STATUSES, canUseSealedEmbedMemories, embedConversationsCsv, embedDomain, embedFieldProblem, embedFont, embedFontHref, embedFontStack, embedShowHeader, embedSourceUrl, frameAncestors, normalizeTags, summarizeUserAgent } from "../src/embed.js";
 import { encodePng } from "../src/png.js";
 import { passKeys, signPass } from "../src/pass.js";
 import { fakeDocker, fakeOllama, tempHome, waitFor } from "./helpers.js";
@@ -86,25 +86,39 @@ test("an agent's public chat: one conversation per visitor, no private context, 
   assert.equal(on.enabled, true);
   assert.deepEqual(on.domains, ["shop.example.com", "*.example.it"]);
 
-  assert.deepEqual(on.theme, { accent: "#264cd6", background: "#f5f3ec", card: "#ffffff", text: "#0f1a3d", displayFont: "", bodyFont: "" }, "Cora's colours and default fonts until the owner picks others");
+  assert.deepEqual(on.theme, { accent: "#264cd6", background: "#f5f3ec", card: "#ffffff", text: "#0f1a3d", displayFont: "", bodyFont: "", showHeader: true }, "Cora's colours, default fonts and visible header until the owner picks others");
   assert.equal((await call(owner, `/api/agents/${agent.id}/embed`, { method: "PUT", body: { theme: { accent: "red; background:url(x)" } } })).status, 400, "only #rrggbb colours");
   for (const badFont of ["Chakra; url(x)", 'Inter" onclick="x', "https://evil.test/f.css", "A", "12345", "x".repeat(51), 42]) {
     assert.equal((await call(owner, `/api/agents/${agent.id}/embed`, { method: "PUT", body: { theme: { bodyFont: badFont } } })).status, 400, `reject invalid font ${JSON.stringify(badFont)}`);
   }
+  for (const badHeader of ["no", 0, 1, null, {}]) {
+    assert.equal((await call(owner, `/api/agents/${agent.id}/embed`, { method: "PUT", body: { theme: { showHeader: badHeader } } })).status, 400, `reject invalid showHeader ${JSON.stringify(badHeader)}`);
+  }
   const painted = (await call(owner, `/api/agents/${agent.id}/embed`, { method: "PUT", body: { theme: { accent: "#E4572E", background: "#0F1420", displayFont: "ibm plex mono", bodyFont: "chakra   petch" } } })).data;
-  assert.deepEqual(painted.theme, { accent: "#e4572e", background: "#0f1420", card: "#ffffff", text: "#0f1a3d", displayFont: "IBM Plex Mono", bodyFont: "Chakra Petch" });
+  assert.deepEqual(painted.theme, { accent: "#e4572e", background: "#0f1420", card: "#ffffff", text: "#0f1a3d", displayFont: "IBM Plex Mono", bodyFont: "Chakra Petch", showHeader: true });
   assert.equal(painted.brief, on.brief, "saving colours and fonts keeps the rest");
+  const hiddenHeader = (await call(owner, `/api/agents/${agent.id}/embed`, { method: "PUT", body: { theme: { showHeader: false } } })).data;
+  assert.deepEqual(hiddenHeader.theme, { accent: "#e4572e", background: "#0f1420", card: "#ffffff", text: "#0f1a3d", displayFont: "IBM Plex Mono", bodyFont: "Chakra Petch", showHeader: false });
   const keepFonts = (await call(owner, `/api/agents/${agent.id}/embed`, { method: "PUT", body: { theme: { card: "#141414" } } })).data;
-  assert.deepEqual(keepFonts.theme, { accent: "#e4572e", background: "#0f1420", card: "#141414", text: "#0f1a3d", displayFont: "IBM Plex Mono", bodyFont: "Chakra Petch" }, "updating colours preserves chosen fonts");
-  await call(owner, `/api/agents/${agent.id}/embed`, { method: "PUT", body: { theme: { card: "#ffffff" } } });
+  assert.deepEqual(keepFonts.theme, { accent: "#e4572e", background: "#0f1420", card: "#141414", text: "#0f1a3d", displayFont: "IBM Plex Mono", bodyFont: "Chakra Petch", showHeader: false }, "updating colours preserves chosen fonts and header visibility");
+  const hiddenHtml = await (await fetch(`${base}${on.path}`)).text();
+  assert.match(hiddenHtml, /<div class="pv em em-no-header" id="pv">/, "server-renders em-no-header when theme.showHeader is false");
+  const forceShowHtml = await (await fetch(`${base}${on.path}?header=1`)).text();
+  assert.match(forceShowHtml, /<div class="pv em" id="pv">/, "?header=1 overrides saved showHeader: false");
+  await call(owner, `/api/agents/${agent.id}/embed`, { method: "PUT", body: { theme: { card: "#ffffff", showHeader: true } } });
 
   const page = await fetch(`${base}${on.path}`);
   assert.equal(page.status, 200);
   assert.match(page.headers.get("content-security-policy"), /frame-ancestors 'self' https:\/\/shop\.example\.com https:\/\/\*\.example\.it$/);
   assert.equal(page.headers.get("x-frame-options"), null, "frame-ancestors decides who frames it");
   const pageHtml = await page.text();
+  assert.match(pageHtml, /<div class="pv em" id="pv">/, "default HTML shows the agent header");
   assert.match(pageHtml, /\/assets\/v\/[^/]+\/embed\.js/);
   assert.match(pageHtml, /id="em-fonts" rel="stylesheet" href="https:\/\/fonts\.googleapis\.com\/css2\?family=Chakra\+Petch:wght@400;500;600;700&family=IBM\+Plex\+Mono:wght@400;500;600;700&display=swap"/, "server renders the configured Google Fonts stylesheet");
+  const queryHiddenHtml = await (await fetch(`${base}${on.path}?header=0`)).text();
+  assert.match(queryHiddenHtml, /<div class="pv em em-no-header" id="pv">/, "?header=0 hides the agent header per iframe");
+  const floatingHiddenHtml = await (await fetch(`${base}${on.path}?floating=1&header=0`)).text();
+  assert.match(floatingHiddenHtml, /<div class="pv em em-floating em-no-header" id="pv">/, "floating + header=0 keeps floating class alongside em-no-header");
 
   await call(owner, `/api/agents/${agent.id}/embed`, { method: "PUT", body: { theme: { displayFont: "system-ui", bodyFont: "monospace" } } });
   const systemHtml = await (await fetch(`${base}${on.path}`)).text();
@@ -508,6 +522,13 @@ test("embed font validation, Google Fonts URLs and CSS stacks", () => {
   assert.equal(embedFontStack("IBM Plex Mono", "display"), '"IBM Plex Mono", monospace');
   assert.equal(embedFontStack("Chakra Petch", "body"), '"Chakra Petch", sans-serif');
   assert.match(embedFontStack("system-ui", "body"), /^system-ui,/);
+  assert.equal(embedShowHeader({}, ""), true);
+  assert.equal(embedShowHeader({ showHeader: false }, ""), false);
+  assert.equal(embedShowHeader({ showHeader: true }, "0"), false);
+  assert.equal(embedShowHeader({ showHeader: true }, "false"), false);
+  assert.equal(embedShowHeader({ showHeader: false }, "1"), true);
+  assert.equal(embedShowHeader({ showHeader: false }, "true"), true);
+  assert.equal(embedShowHeader({ showHeader: false }, "invalid"), false);
 });
 
 test("sealed-agent Embed memories: opt-in only for sealed agents, isolated read-only context, and immediate cutoff on unseal", async (t) => {

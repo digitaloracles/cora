@@ -72,6 +72,13 @@ function fieldProblem(key, value) {
   return "";
 }
 
+const HEADER_OVERRIDE = (() => {
+  const value = String(new URLSearchParams(location.search).get("header") || "").trim().toLowerCase();
+  if (value === "0" || value === "false") return false;
+  if (value === "1" || value === "true") return true;
+  return null;
+})();
+
 const SOURCE_META = (() => {
   const params = new URLSearchParams(location.search);
   const embedded = window.parent !== window;
@@ -194,6 +201,8 @@ function applyTheme(theme = {}) {
   const dark = luminance(background) < 0.2;
   set("--red", dark ? "#ff9b8f" : "#b42318");
   document.documentElement.style.colorScheme = dark ? "dark" : "light";
+  const showHeader = HEADER_OVERRIDE !== null ? HEADER_OVERRIDE : theme.showHeader !== false;
+  $("pv").classList.toggle("em-no-header", !showHeader);
 }
 // The panel's preview repaints while the owner picks colours, before they are saved.
 window.addEventListener("message", (event) => {
@@ -307,7 +316,7 @@ function thread() {
   while (box.children.length > items.length) box.lastElementChild.remove();
   const kept = new Set(items);
   for (const [key, item] of NODES) if (!kept.has(item)) NODES.delete(key);
-  if (atBottom || S.sending) box.scrollTop = box.scrollHeight;
+  if (S.messages.length && (atBottom || S.sending)) box.scrollTop = box.scrollHeight;
 }
 
 async function load() {
@@ -357,10 +366,13 @@ async function start() {
   document.documentElement.lang = LANG;
   $("pv-send").textContent = T.send; $("pv-label").textContent = T.message; $("em-mark").textContent = T.mark;
   if (new URLSearchParams(location.search).get("floating") === "1" && window.parent !== window) {
+    $("pv").classList.add("em-floating");
     const close = $("em-close");
     close.hidden = false; close.setAttribute("aria-label", T.close); close.title = T.close;
     close.addEventListener("click", () => window.parent.postMessage({ type: "cora-embed-close" }, "*"));
     document.addEventListener("keydown", (event) => { if (event.key === "Escape" && !event.isComposing) window.parent.postMessage({ type: "cora-embed-close" }, "*"); });
+  } else {
+    $("pv").classList.remove("em-floating");
   }
   if (!TOKEN) return gone();
   let state;

@@ -56,7 +56,7 @@ const KNOWN_GOOGLE_FONTS = new Map(
   [...EMBED_GOOGLE_FONTS, EMBED_DEFAULT_FONTS.displayFont, EMBED_DEFAULT_FONTS.bodyFont]
     .map((entry) => [entry.name.toLowerCase(), entry])
 );
-export const EMBED_THEME = { ...EMBED_THEME_COLORS, displayFont: "", bodyFont: "" };
+export const EMBED_THEME = { ...EMBED_THEME_COLORS, displayFont: "", bodyFont: "", showHeader: true };
 const HEX = /^#[0-9a-f]{6}$/;
 const FONT_NAME = /^[A-Za-z0-9]+(?: [A-Za-z0-9]+)*$/;
 /** How a site shows the chat: always open where the iframe sits, or floating behind a button in the corner. */
@@ -196,7 +196,16 @@ export function embedTheme(value = {}) {
   for (const key of EMBED_FONT_FIELDS) {
     theme[key] = embedFont(value?.[key]) ?? "";
   }
+  theme.showHeader = value?.showHeader !== false;
   return theme;
+}
+
+/** Whether the embed shows the agent header: an explicit query override ("0"/"false" or "1"/"true") wins over the saved theme. */
+export function embedShowHeader(theme = {}, query = "") {
+  const value = String(query ?? "").trim().toLowerCase();
+  if (value === "0" || value === "false") return false;
+  if (value === "1" || value === "true") return true;
+  return theme?.showHeader !== false;
 }
 
 /** A visitor's originating page URL: http(s) without credentials, stripped of hash. */
@@ -510,6 +519,9 @@ export class EmbedChats {
       if (invalidColor) throw Object.assign(new Error(`Colore non valido: ${invalidColor}`), { status: 400 });
       const invalidFont = EMBED_FONT_FIELDS.find((key) => patch.theme?.[key] !== undefined && embedFont(patch.theme[key]) === null);
       if (invalidFont) throw Object.assign(new Error(`Carattere non valido: ${invalidFont}`), { status: 400 });
+      if (patch.theme?.showHeader !== undefined && typeof patch.theme.showHeader !== "boolean") {
+        throw Object.assign(new Error("Intestazione non valida"), { status: 400 });
+      }
       next.theme = embedTheme({ ...current.theme, ...patch.theme });
     }
     if (patch.ask !== undefined) {
