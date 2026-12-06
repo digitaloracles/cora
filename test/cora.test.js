@@ -2863,6 +2863,32 @@ describe("panel auth", () => {
     assert.ok(!JSON.stringify(steps).includes("\"value\""), "no cookie or storage value ever reaches the transcript");
   });
 
+  test("an agent changes a function's secrets in its routine and for a request it may act on, never in an email's turn or a stranger's", async (t) => {
+    const agent = app.store.createAgent({ name: "Keyholder", model: "ollama/test-model", tools: false, chattiness: 0 });
+    const folder = app.artifacts.createFolder({ path: "progetti/keyholder", kind: "site", writers: [agent.id], createdBy: { kind: "user", id: "owner", name: "Owner" } });
+    app.vault.put({ name: "KEYHOLDER_KEY", value: "keyholder-value-777777", agents: [agent.id], by: { kind: "user", id: "owner", name: "Owner" } });
+    let change = { add: ["KEYHOLDER_KEY"] };
+    replies.set(agent.name, (body) => body.messages.at(-1).role === "tool" ? { content: "Fatto." } : { tool_calls: [{ function: { name: "artifact_function_secrets", arguments: { folder: "progetti/keyholder", ...change } } }] });
+    t.after(() => { replies.delete(agent.name); app.vault.remove("KEYHOLDER_KEY"); app.artifacts.deleteFolder(folder.id); app.store.deleteAgent(agent.id); });
+    const answer = (result) => app.store.trace(result.traceId).steps.find((step) => step.type === "tool" && step.name === "artifact_function_secrets").result;
+    const bound = () => app.store.artifactFolder(folder.id).functionSecrets || [];
+    const refused = /^error: a function's secrets change only in your routines and reminders or for a request you may act on/;
+    const turn = (extra) => app.brain.loop({ agent, channel: { id: `web-${agent.id}`, place: "test" }, user: "Collega la chiave alla funzione.", computer: false, task: false, maxSteps: 4, deadline: Date.now() + 20000, images: [], ...extra });
+
+    // An email in its mailbox, and a message from someone it does not work for: the tool is there, the change is refused.
+    assert.match(answer(await turn({ mode: "email", channel: { id: `web-${agent.id}`, place: "test", emailInvocation: { id: "mail-1", mailbox: "keyholder@example.test" } } })), refused);
+    assert.match(answer(await turn({ mode: "chat" })), refused);
+    assert.deepEqual(bound(), []);
+
+    // Its routine binds it on its own; a stranger does not take it away; a request it may act on does.
+    assert.deepEqual(JSON.parse(answer(await turn({ mode: "routine" }))).secrets, ["KEYHOLDER_KEY"]);
+    change = { remove: ["KEYHOLDER_KEY"] };
+    assert.match(answer(await turn({ mode: "chat" })), refused);
+    assert.deepEqual(bound(), ["KEYHOLDER_KEY"]);
+    assert.deepEqual(JSON.parse(answer(await turn({ mode: "chat", requestAuthorized: true }))).secrets, []);
+    assert.doesNotMatch(JSON.stringify(app.vault.events({})), /keyholder-value-777777/);
+  });
+
   test("browser tab cleanup closes temporary tabs and respects handoffs", async (t) => {
     const agent = app.store.createAgent({ name: "Tab cleanup", model: "ollama/test-model", tools: true, chattiness: 0 });
     const original = app.boxes.browser;

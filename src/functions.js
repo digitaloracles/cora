@@ -437,13 +437,12 @@ export class Functions {
     return [...new Set([...kept, ...(Array.isArray(folder.functionSecrets) ? folder.functionSecrets : [])])];
   }
 
-  /** The secrets the vault's log says a folder's function had, read once per folder. */
+  /** The secrets the vault's log says a folder's function had, all of its lines about that folder, read once per folder. */
   loggedSecrets(folder) {
     if (!this.logged.has(folder.id)) {
-      const names = new Set();
-      for (const event of this.vault?.events?.({ limit: 1000 }) || []) if (event.folder === folder.path && BOUND_EVENTS.has(event.kind)) names.add(event.name);
+      const names = this.store.vaultEventNames?.({ folder: folder.path, kinds: [...BOUND_EVENTS] }) || [];
       if (this.logged.size > 500) this.logged.clear();
-      this.logged.set(folder.id, [...names]);
+      this.logged.set(folder.id, names);
     }
     return this.logged.get(folder.id);
   }
@@ -458,6 +457,16 @@ export class Functions {
       if (value.length >= 4) masks.push([value, name]);
     }
     return masks.sort((a, b) => b[0].length - a[0].length);
+  }
+
+  /** The masks for what the requests to a running container leave in Cora, worked out once per container: a binding starts another. */
+  liveMasks(folder, live) {
+    return live.seen ||= this.masksFor(folder, live.masks);
+  }
+
+  /** A line of the request log as Cora shows it: path and error with every secret the function ever had masked, also one saved before. */
+  maskedRequest(entry, masks) {
+    return { ...entry, path: mask(entry.path, masks), ...(entry.error ? { error: mask(entry.error, masks) } : {}) };
   }
 
   /**
@@ -1399,25 +1408,29 @@ export class Functions {
     const started = Date.now();
     const ip = String(req.headers["x-forwarded-for"] || req.socket?.remoteAddress || "").split(",")[0].trim();
     const entry = { at: started, method: req.method, path: path.slice(0, 300), status: 0, ms: 0, who: agent ? `agent:${agent}` : email || access };
+    let live;
+    // What a request leaves in the log, and an error it answers, hide every secret the function ever had: one unbound may still sit in its data.
     const fail = (status, message) => {
+      const masks = live ? this.liveMasks(folder, live) : this.masksFor(folder);
+      const text = mask(message, masks);
       entry.status = status;
-      entry.error = String(message).split("\n")[0].slice(0, 300);
+      entry.path = mask(entry.path, masks);
+      entry.error = text.split("\n")[0].slice(0, 300);
       entry.ms = Date.now() - started;
       this.addRequest(id, entry);
       if (!res.headersSent) {
         res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" });
-        res.end(JSON.stringify({ error: message }));
+        res.end(JSON.stringify({ error: text }));
       } else res.destroy();
     };
     const declared = Number(req.headers["content-length"] || 0);
     if (declared > BODY_LIMIT) return fail(413, "the request body is larger than 10 MB");
-    let live;
     try {
       live = await this.ensure(folder, commit, spec);
     } catch (error) {
       return fail(error.status || 502, error.message);
     }
-    entry.path = mask(entry.path, live.masks);
+    entry.path = mask(entry.path, this.liveMasks(folder, live));
     live.inflight += 1;
     live.lastUsed = Date.now();
     let finished = false;
@@ -1473,12 +1486,13 @@ export class Functions {
     try {
       live = await this.ensure(folder, commit, spec, { exact: true });
     } catch (error) {
-      Object.assign(entry, { status: error.status || 502, error: error.message.split("\n")[0].slice(0, 300), ms: Date.now() - started });
+      const masks = this.masksFor(folder);
+      Object.assign(entry, { path: mask(entry.path, masks), status: error.status || 502, error: mask(error.message, masks).split("\n")[0].slice(0, 300), ms: Date.now() - started });
       this.addRequest(id, entry);
-      throw error;
+      throw error instanceof FunctionError ? new FunctionError(mask(error.message, masks), error.status) : new FunctionError(mask(error.message, masks));
     }
     // What an agent reads back hides every secret the function ever had: one unbound may still sit in its data.
-    const masks = this.masksFor(folder, live.masks);
+    const masks = this.liveMasks(folder, live);
     entry.path = mask(entry.path, masks);
     live.inflight += 1;
     live.lastUsed = Date.now();
@@ -1500,7 +1514,7 @@ export class Functions {
       });
       Object.assign(entry, { status: result.status, ms: Date.now() - started });
       this.addRequest(id, entry);
-      return { status: result.status, headers: { "content-type": result.headers["content-type"] || "" }, body: mask(result.body, masks), truncated: result.truncated };
+      return { status: result.status, headers: { "content-type": mask(result.headers["content-type"] || "", masks) }, body: mask(result.body, masks), truncated: result.truncated };
     } catch (error) {
       if (!(error.status === 504 || error.status === 413)) await this.gone(id, live);
       Object.assign(entry, { status: error.status || 502, error: mask(error.message, masks).slice(0, 300), ms: Date.now() - started });
@@ -1522,12 +1536,12 @@ export class Functions {
     return all.sort().slice(-lines).join("\n");
   }
 
-  async output(folder, lines = OUTPUT_LINES) {
+  async output(folder, lines = OUTPUT_LINES, masks = null) {
     const id = folder.id;
     let saved = "";
     try { saved = readFileSync(join(this.folderDir(id), "output.log"), "utf8"); } catch {}
     const live = await this.liveOutput(this.live.get(id)?.name, lines).catch(() => "");
-    return mask(`${saved}\n${live}`.split("\n").filter(Boolean).slice(-lines).join("\n"), this.masksFor(folder, this.live.get(id)?.masks || []));
+    return mask(`${saved}\n${live}`.split("\n").filter(Boolean).slice(-lines).join("\n"), masks || this.masksFor(folder, this.live.get(id)?.masks || []));
   }
 
   async status(folder, { output = true } = {}) {
@@ -1540,9 +1554,11 @@ export class Functions {
     const secrets = this.secretsFor(folder);
     const code = commit ? this.codeCommit(folder, commit) : null;
     const author = commit ? this.codeAuthor(folder, commit) : null;
+    // The request log, the output and the error hide every secret the function ever had, also in lines saved before.
+    const masks = this.masksFor(folder, live?.masks || []);
     return {
       enabled: true,
-      error: parsed.error || failure?.message || "",
+      error: mask(parsed.error || failure?.message || "", masks),
       state: parsed.error ? "error" : live ? (live.commitId === code?.id ? "running" : "stale") : this.starting.has(id) ? "starting" : failure ? "error" : "stopped",
       frozen: Boolean(live?.paused),
       starting: this.starting.has(id),
@@ -1558,8 +1574,8 @@ export class Functions {
       secrets: Array.isArray(folder.functionSecrets) ? folder.functionSecrets : [],
       proposals: proposalsOf(folder).map((item) => ({ name: item.name, by: item.by?.name || "", for: item.for || "", at: item.at || 0 })),
       missingSecrets: secrets.missing,
-      requests: this.requestsOf(id).slice().reverse(),
-      output: output ? await this.output(folder) : "",
+      requests: this.requestsOf(id).slice().reverse().map((entry) => this.maskedRequest(entry, masks)),
+      output: output ? await this.output(folder, OUTPUT_LINES, masks) : "",
       backups: this.backups(id),
     };
   }

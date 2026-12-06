@@ -200,10 +200,15 @@ proxy variables). A commit cannot bind them; these can:
 - **The folder's owner**, in the panel (folder → Function → Secrets), with any secret of
   theirs.
 - **An agent that may push to the folder**, on its own with `artifact_function_secrets`,
-  when the function needs a key: whether a person asks it or not (a routine), and with no
-  approval. Only secrets the agent may use itself (the vault's per-agent permission, as
-  for `secret_import`) and, in a space with more owners, only secrets of the folder's
-  owner, whoever asks. It can unbind any bound secret. It never sees a value.
+  when the function needs a key: for a request it may act on or in its own routines and
+  reminders, with no approval; never in a turn opened by an email or by someone it does
+  not work for. A member who talks to it in the panel has them changed only as the
+  folder's owner or a reviewer, as for the folder's settings and links. Only secrets the
+  agent may use itself (the vault's per-agent permission, as for `secret_import`) and, in
+  a space with more owners, only secrets of the folder's owner (none when the folder has
+  no known owner), whoever asks. The same limits hold to unbind: a secret the owner bound
+  and the agent may not use stays until the owner unbinds it; a name gone from the vault
+  can always be unbound. It never sees a value.
 
 The function restarts with the new set. Each secret bound or unbound is in the activity
 log and in the vault's log (Secrets → Log; an agent's under *Agents*), with who did it
@@ -219,11 +224,14 @@ stops waiting once its secret is bound.
 
 The values of every secret the function ever had, as the vault holds them, are replaced
 by `[NAME]` in everything Cora shows of it: the output (saved and live), the error of a
-start, the request log and the answers `artifact_function_call` returns. An unbound
-secret stays masked, since the program may have printed it or kept it in `/data`. What a
-container printed is masked before it is saved, also with the values it ran with. Cora
-keeps the names on the folder (`functionSecretsSeen`, the ones still in the vault); for a
-folder bound before it did, it reads them from the vault's log.
+start, the request log (paths and errors, masked when saved and again when shown, so
+lines saved by an earlier Cora too), the errors Cora answers a visitor and the answers
+`artifact_function_call` returns, content type included. An unbound secret stays masked,
+since the program may have printed it or kept it in `/data`. What a container printed is
+masked before it is saved, also with the values it ran with. Cora keeps the names on the
+folder (`functionSecretsSeen`, the ones still in the vault); for a folder bound before it
+did, it reads them from every line of the vault's log about that folder. What the program
+itself answers a visitor through a link is its own and is not masked.
 
 Masking keeps a value from showing by mistake; it is not a boundary, since a program can
 transform a value. The boundary is who may bind which secret.
