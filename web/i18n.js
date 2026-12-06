@@ -4427,4 +4427,13 @@ Object.assign(EN, {
   "Conversazioni esterne non disponibili": "External conversations unavailable",
   "Cosa chiedere a chi apre la chat, prima del primo messaggio. Li trovi nella sezione Conversazioni.": "What to ask whoever opens the chat, before the first message. You find them in the Conversations section.",
   "Apri in Conversazioni": "Open in Conversations",
+  "Memoria RAM": "RAM memory",
+  "Memoria RAM del desktop": "Desktop RAM memory",
+  "{gb} GB (predefinito)": "{gb} GB (default)",
+  "Solo il proprietario dello spazio può cambiare la memoria del desktop.": "Only the space owner can change desktop memory.",
+  "Limite del container (predefinito {def} GB, {host} GB sul server). Cambiandola il desktop si riavvia; file, SSH e Tailscale restano.": "Container limit (default {def} GB, {host} GB on this server). Changing it restarts the desktop; files, SSH and Tailscale stay.",
+  "Limite del container (predefinito {def} GB). Cambiandola il desktop si riavvia; file, SSH e Tailscale restano.": "Container limit (default {def} GB). Changing it restarts the desktop; files, SSH and Tailscale stay.",
+  "La memoria del desktop è stata impostata a {gb} GB. ": "Desktop memory is set to {gb} GB. ",
+  "Riavviandolo si applica subito; la home, Tailscale e le chiavi restano.": "Restarting applies it right away; the home folder, Tailscale and keys stay.",
+  "Applica": "Apply",
 });

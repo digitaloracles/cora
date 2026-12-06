@@ -1053,8 +1053,8 @@ input.num { width: 92px; text-align: right; font-family: var(--mono); }
 @media (max-width: 600px) {
   /* A switch, a number or an hour stays next to its title; a button or a wide control goes under it. */
   .set-row { gap: 10px 16px; }
-  .set-row:has(> .set-control > :is(.btn, .segmented, .input-row, .row, .stack-sm, input[type=text], .voice-pick, .owner-pick)) { grid-template-columns: minmax(0, 1fr); }
-  .set-row:has(> .set-control > :is(.btn, .segmented, .input-row, .row, .stack-sm, input[type=text], .voice-pick, .owner-pick)) > .set-control { justify-content: flex-start; flex-wrap: wrap; }
+  .set-row:has(> .set-control > :is(.btn, .segmented, .input-row, .row, .stack-sm, input[type=text], .voice-pick, .owner-pick, select[name="desktopMemoryGb"])) { grid-template-columns: minmax(0, 1fr); }
+  .set-row:has(> .set-control > :is(.btn, .segmented, .input-row, .row, .stack-sm, input[type=text], .voice-pick, .owner-pick, select[name="desktopMemoryGb"])) > .set-control { justify-content: flex-start; flex-wrap: wrap; }
   .set-control > .owner-pick { width: 100%; }
 }
 

@@ -3608,8 +3608,27 @@ function brainTab(agent) {
   chain.onModel(effortPick.refresh);
   const reasoning = panel({ icon: "spark", title: "Ragionamento", hint: "Quanto pensa prima di rispondere: più alto è più accurato ma più lento." }, setRows(
     setRow("Livello", effort.note, effortPick)));
+  const toolsSwitch = switchInput("tools", "", agent.tools ?? true);
+  const toolsInput = toolsSwitch.querySelector("input");
+  const canSetMemory = !S.data.currentUser || S.data.currentUser.role === "owner";
+  const boxMemory = S.data.boxMemory || { defaultGb: 2, choicesGb: [1, 2, 3, 4, 6, 8, 12, 16], hostTotalGb: 0 };
+  const currentMemoryGb = Number(agent.desktopMemoryGb) || boxMemory.defaultGb;
+  const memoryChoices = [...new Set([...(boxMemory.choicesGb || [1, 2, 3, 4, 6, 8, 12, 16]), currentMemoryGb])].sort((a, b) => a - b);
+  const memorySelect = h("select", { name: "desktopMemoryGb", "aria-label": "Memoria RAM del desktop" },
+    memoryChoices.map((gb) => h("option", { value: String(gb), selected: gb === currentMemoryGb },
+      gb === boxMemory.defaultGb ? tr("{gb} GB (predefinito)", { gb }) : raw(`${gb} GB`))));
+  memorySelect.value = String(currentMemoryGb);
+  const syncMemoryState = () => { memorySelect.disabled = !toolsInput.checked || !canSetMemory; };
+  syncMemoryState();
+  toolsInput.addEventListener("change", syncMemoryState);
+  const memoryHint = !canSetMemory
+    ? "Solo il proprietario dello spazio può cambiare la memoria del desktop."
+    : boxMemory.hostTotalGb > 0
+      ? tr("Limite del container (predefinito {def} GB, {host} GB sul server). Cambiandola il desktop si riavvia; file, SSH e Tailscale restano.", { def: boxMemory.defaultGb, host: boxMemory.hostTotalGb })
+      : tr("Limite del container (predefinito {def} GB). Cambiandola il desktop si riavvia; file, SSH e Tailscale restano.", { def: boxMemory.defaultGb });
   const computer = panel({ icon: "monitor", title: "Computer" }, setRows(
-    setRow("Usa il suo computer", "Un desktop Linux tutto suo, che vedi anche tu.", switchInput("tools", "", agent.tools ?? true))));
+    setRow("Usa il suo computer", "Un desktop Linux tutto suo, che vedi anche tu.", toolsSwitch),
+    setRow("Memoria RAM", memoryHint, memorySelect)));
   const form = h("form", { id: `agent-brain-${agent.id}`, class: "agent-settings-save" },
     h("div", { class: "savebar" }, h("span", { class: "spacer" }), btn("Salva", { icon: "check", type: "submit", cls: "primary" })));
   for (const pane of [model, reasoning, computer]) {
@@ -3632,6 +3651,7 @@ function brainTab(agent) {
       credentialId: chosen.model ? chosen.credentialId : "",
       fallbacks: chain.fallbacks(),
       tools: form.elements.tools.checked,
+      ...(canSetMemory && form.elements.tools.checked ? { desktopMemoryGb: Number(memorySelect.value) } : {}),
       effort: data.get("effort"),
       think: false,
     };
@@ -8322,9 +8342,17 @@ async function desktopTab(agent) {
   const screen = h("div", { class: "screen" });
   if (running) screen.append(h("iframe", { src: viewer, title: tr("Desktop di {name}", { name: agent.name }), allow: "clipboard-read; clipboard-write" }));
   else screen.append(h("div", { class: "off" }, icon("monitor"), h("span", { class: "label" }, S.data.boxImage.ready ? "Desktop spento" : "Immagine del desktop non ancora pronta"), S.data.boxImage.ready ? action("start", "Accendi", "power", "primary") : null));
+  const configuredMemoryGb = Number(agent.desktopMemoryGb) || S.data.boxMemory?.defaultGb || 2;
+  const activeMemoryGb = agent.box?.memoryGb || configuredMemoryGb;
+  const memoryOnlyOutdated = Boolean(outdated && agent.box?.memoryOutdated && !agent.box?.imageOutdated);
+  const outdatedBanner = outdated && agent.box?.exists
+    ? memoryOnlyOutdated
+      ? h("div", { class: "banner" }, icon("upgrade"), h("span", { class: "grow" }, h("b", {}, tr("La memoria del desktop è stata impostata a {gb} GB. ", { gb: configuredMemoryGb })), "Riavviandolo si applica subito; la home, Tailscale e le chiavi restano."), action("upgrade", "Applica", "upgrade", "sm primary"))
+      : h("div", { class: "banner" }, icon("upgrade"), h("span", { class: "grow" }, h("b", {}, "C'è una versione nuova del desktop. "), "Aggiornandolo si riavvia; la home, Tailscale e le chiavi restano."), action("upgrade", "Aggiorna", "upgrade", "sm primary"))
+    : null;
   const desktop = panel({ icon: "monitor", title: "Desktop", hint: "Lo stesso schermo che usa lui: puoi guardare e prendere il controllo.",
-    actions: running ? [btn("", { icon: "maximize", href: viewer, target: "_blank", cls: "sm", title: "Schermo intero" }), action("restart", "", "refresh"), action("stop", "", "stop", "sm danger")] : null },
-  outdated && agent.box?.exists ? h("div", { class: "banner" }, icon("upgrade"), h("span", { class: "grow" }, h("b", {}, "C'è una versione nuova del desktop. "), "Aggiornandolo si riavvia; la home, Tailscale e le chiavi restano."), action("upgrade", "Aggiorna", "upgrade", "sm primary")) : null,
+    actions: running ? [h("span", { class: "badge" }, raw(`${activeMemoryGb} GB RAM`)), btn("", { icon: "maximize", href: viewer, target: "_blank", cls: "sm", title: "Schermo intero" }), action("restart", "", "refresh"), action("stop", "", "stop", "sm danger")] : null },
+  outdatedBanner,
   h("div", { class: "monitor-frame" }, screen));
   return [desktop];
 }

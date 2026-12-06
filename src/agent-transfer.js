@@ -491,7 +491,7 @@ export class AgentTransfer {
     let body = {
       name: wanted, avatarSeed: agent.avatarSeed || agent.id, color: agent.color, personality: agent.personality, character: agent.character,
       gender: agent.gender, voice: agent.voice, voiceLanguage: agent.voiceLanguage, chattiness: agent.chattiness,
-      tools: agent.tools, think: agent.think, effort: agent.effort, model: agent.model, ollamaHost: agent.ollamaHost,
+      tools: agent.tools, ...(user?.role === "owner" && agent.desktopMemoryGb ? { desktopMemoryGb: agent.desktopMemoryGb } : {}), think: agent.think, effort: agent.effort, model: agent.model, ollamaHost: agent.ollamaHost,
       ownerIds: agent.ownerIds, coOwnerIds: agent.coOwnerIds, brainOwnerId: agent.brainOwnerId || user.id, sealed: agent.sealed,
       channelIds: agent.channelIds, platformsOff: agent.platformsOff, enabled: false,
     };
