@@ -8,6 +8,7 @@ import { spawn } from "node:child_process";
 import { existsSync, readFileSync, statSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
+import { totalmem } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { randomBytes } from "node:crypto";
@@ -35,6 +36,7 @@ import { tagged } from "./orchestrator.js";
 import { PreviewWindow } from "./preview.js";
 import { nextRuns } from "./scheduler.js";
 import { SHARED } from "./store.js";
+import { DEFAULT_DESKTOP_MEMORY_GB, DESKTOP_MEMORY_CHOICES_GB, normalizeDesktopMemoryGb, parseDesktopMemoryGb } from "./box.js";
 import { otelIds, otelStatus, otlpRequest } from "./otel.js";
 import { HERMES_KEY_PROVIDERS, dshPlace, modelKeyBackend } from "./hermes-keys.js";
 import { BRAIN_KINDS } from "./company-brain.js";
@@ -595,7 +597,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
 
   const boxStatus = async (agent) => {
     try {
-      return await Promise.race([boxes.inspect(agent.id), new Promise((resolve) => setTimeout(() => resolve({ status: "unknown" }), 5000))]);
+      return await Promise.race([boxes.inspect(agent.id, { expectedMemoryGb: normalizeDesktopMemoryGb(agent.desktopMemoryGb) }), new Promise((resolve) => setTimeout(() => resolve({ status: "unknown" }), 5000))]);
     } catch (error) {
       return { status: "error", error: error.message };
     }
@@ -686,6 +688,11 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
   const ensureBoxSoon = (agent) => {
     if (!agent.enabled || !agent.tools) return;
     boxes.ensure(agent).catch((error) => activity({ type: "error", agentId: agent.id, text: `desktop: ${error.message}` }));
+  };
+
+  const upgradeBoxSoon = (agent, { force = false } = {}) => {
+    if (!agent.enabled || !agent.tools) return;
+    boxes.upgrade(agent, { force }).catch((error) => activity({ type: "error", agentId: agent.id, text: `desktop: ${error.message}` }));
   };
 
   const stopBoxSoon = (agent) => {
@@ -1701,6 +1708,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
         quotaAccounts: quotaAccountsFor(user),
         providerUsage: providerQuotasFor(user),
         boxImage: { name: config.boxImage, ready: imageReady },
+        boxMemory: { defaultGb: DEFAULT_DESKTOP_MEMORY_GB, choicesGb: DESKTOP_MEMORY_CHOICES_GB, hostTotalGb: Math.max(0, Math.floor(totalmem() / (1024 ** 3))) },
         timezone: config.timezone,
         artifacts: artifacts ? { reviews: artifacts.reviewsFor(user).length, ...(user.role === "owner" ? { space: artifacts.space() } : {}) } : null,
         externalConversations: embeds.summaryForAgents(manageableEmbedAgents(user).map((agent) => agent.id)),
@@ -2289,7 +2297,13 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
     if (path === "/api/agents" && method === "POST") {
       const body = await readJson(req);
       // Whom an agent answers to is the owner of the space's choice.
-      if (user?.role !== "owner") delete body.ownerId;
+      if (user?.role !== "owner") {
+        delete body.ownerId;
+        if (body.desktopMemoryGb !== undefined && parseDesktopMemoryGb(body.desktopMemoryGb) !== DEFAULT_DESKTOP_MEMORY_GB) {
+          throw new HttpError(403, "Solo il proprietario dello spazio può cambiare la memoria del desktop.");
+        }
+        delete body.desktopMemoryGb;
+      }
       delete body.brainSource;
       delete body.coOwnerIds; delete body.ownerIds;
       body.brainOwnerId = user.id;
@@ -2312,7 +2326,13 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       if (method === "GET") return send(res, 200, await publicAgent(agent));
       if (method === "PUT") {
         const body = await readJson(req);
-        if (user?.role !== "owner") delete body.ownerId;
+        if (user?.role !== "owner") {
+          delete body.ownerId;
+          if (body.desktopMemoryGb !== undefined && parseDesktopMemoryGb(body.desktopMemoryGb) !== normalizeDesktopMemoryGb(agent.desktopMemoryGb)) {
+            throw new HttpError(403, "Solo il proprietario dello spazio può cambiare la memoria del desktop.");
+          }
+          delete body.desktopMemoryGb;
+        }
         delete body.brainSource;
         delete body.brainOwnerId;
         // The seal is set in the agent's Brain, where only its owners reach; named grants stay.
@@ -2330,8 +2350,12 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
         tgBots?.sync();
         // A new name, description or image reaches the agent's Slack app on its own.
         skBots?.sync();
-        if (updated.enabled && updated.tools) ensureBoxSoon(updated);
-        else if (agent.enabled || agent.tools) stopBoxSoon(updated);
+        const memoryChanged = normalizeDesktopMemoryGb(updated.desktopMemoryGb) !== normalizeDesktopMemoryGb(agent.desktopMemoryGb);
+        if (memoryChanged) activity({ type: "box", agentId: updated.id, text: `memoria desktop: ${updated.desktopMemoryGb} GB` });
+        if (updated.enabled && updated.tools) {
+          if (memoryChanged) upgradeBoxSoon(updated, { force: true });
+          else ensureBoxSoon(updated);
+        } else if (agent.enabled || agent.tools) stopBoxSoon(updated);
         return send(res, 200, await publicAgent(updated));
       }
       if (method === "DELETE") {
@@ -3036,9 +3060,10 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
         return send(res, 200, status);
       }
       if (action === "upgrade" && method === "POST") {
+        const expectedMemoryGb = normalizeDesktopMemoryGb(agent.desktopMemoryGb);
         await boxes.upgrade(agent);
         activity({ type: "box", agentId: agent.id, text: "desktop aggiornato" });
-        return send(res, 200, await boxes.inspect(agent.id));
+        return send(res, 200, await boxes.inspect(agent.id, { expectedMemoryGb }));
       }
       if (action === "screenshot" && method === "GET") {
         const state = await boxes.inspect(agent.id);
@@ -3047,11 +3072,12 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
         return send(res, 200, image, { "Content-Type": "image/jpeg" });
       }
       if (method === "POST") {
+        const expectedMemoryGb = normalizeDesktopMemoryGb(agent.desktopMemoryGb);
         if (action === "start") await boxes.ensure(agent);
         if (action === "stop") await boxes.stop(agent.id);
         if (action === "restart") await boxes.restart(agent.id);
         activity({ type: "box", agentId: agent.id, text: action });
-        return send(res, 200, await boxes.inspect(agent.id));
+        return send(res, 200, await boxes.inspect(agent.id, { expectedMemoryGb }));
       }
     }
 

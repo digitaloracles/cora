@@ -4619,4 +4619,13 @@ Object.assign(EN, {
   "La chiave non ha permesso su Subscriptions (necessario per gli abbonamenti degli agenti).": "The key lacks Subscriptions permission (required for agent subscriptions).",
   "La chiave non ha permesso di lettura sul saldo Stripe.": "The key lacks read permission on Stripe balance.",
   "Collega la chiave API di Stripe per attivare il paywall sugli Embed e permettere agli agenti di creare link di pagamento e abbonamenti.": "Connect a Stripe API key to enable Embed paywalls and let authorized agents create payment links and subscriptions.",
+  "Memoria RAM": "RAM memory",
+  "Memoria RAM del desktop": "Desktop RAM memory",
+  "{gb} GB (predefinito)": "{gb} GB (default)",
+  "Solo il proprietario dello spazio può cambiare la memoria del desktop.": "Only the space owner can change desktop memory.",
+  "Limite del container (predefinito {def} GB, {host} GB sul server). Cambiandola il desktop si riavvia; file, SSH e Tailscale restano.": "Container limit (default {def} GB, {host} GB on this server). Changing it restarts the desktop; files, SSH and Tailscale stay.",
+  "Limite del container (predefinito {def} GB). Cambiandola il desktop si riavvia; file, SSH e Tailscale restano.": "Container limit (default {def} GB). Changing it restarts the desktop; files, SSH and Tailscale stay.",
+  "La memoria del desktop è stata impostata a {gb} GB. ": "Desktop memory is set to {gb} GB. ",
+  "Riavviandolo si applica subito; la home, Tailscale e le chiavi restano.": "Restarting applies it right away; the home folder, Tailscale and keys stay.",
+  "Applica": "Apply",
 });

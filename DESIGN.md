@@ -469,7 +469,6 @@ External (embed) conversations live outside the individual agent page in their o
   3. **Contact CRM inspector (`.ext-inspector`):** autosaving stage picker, editable Name / Email (`mailto:` + Copy) / Mobile (`tel:` + Copy), removable tag chips + inline add, autosaving notes textarea, stacked metadata ledger (agent, visitor ID, source URL + mode, language/device, privacy consent timestamp + notice link, activity, reasoning & cost totals), and armed *Elimina conversazione*. On mobile (`≤ 899px`), tapping a row drills into the conversation with a back action and a `Conversazione / Scheda` switch.
 - **Reasoning integration (`#/agent/:id/ragionamento`):** external turns appear with the `chat esterna` tag and resolved visitor name/label; when an agent has external turns, a compact `Tutti · Interne · Esterne` segmented filter appears above the list, and `traceDetail` exposes *Apri in Conversazioni* straight to `#/conversazioni/:agentId/:visitor`.
 
-
 ## Payments & Embed paywall (`#/pagamenti`, `#/settings/pagamenti`, `#/agent/:id/embed/paywall`)
 
 Stripe payments and Embed paywalls follow Cora's `sectionWorkspace()` rail and theme token system (daylight, dark, Studio, and custom):
@@ -478,3 +477,11 @@ Stripe payments and Embed paywalls follow Cora's `sectionWorkspace()` rail and t
 - **Payments dashboard (`#/pagamenti`):** owner-only top-level sidebar entry (`card` icon, warning badge on key error) using `sectionWorkspace()` with four entries: *Panoramica* (status strip, 4 tabular `.pay-kpis` stat cards, paywalled agents list, recent embed passes), *Accessi Embed* (search + agent/status/mode filters, manual grant form, CSV export, pass list with email status, copy link, resend email, conversation jump, and instant revoke), *Link di pagamento* (inline creation form + live Stripe links list with creator tag and deactivate), and *Abbonamenti* (inline subscription creation via Checkout or Stripe invoice + live Stripe subscriptions list with cancel-at-period-end).
 - **Agent › Embed › Paywall (`#/agent/:id/embed/paywall`):** autosaving rail entry under *Embed* for enabling paywall (guarded on healthy Stripe key), choosing *Una tantum (email)* vs *A tempo (ore)* with quick hour chips (`1h`, `6h`, `24h`, `72h`, `7g`), price and currency (`EUR`, `USD`, `GBP`, `CHF`), optional title/description, and access-email delivery notice.
 - **Public Embed paywall (`web/embed.js`, `web/embed.css`):** themed `.em-paywall` card inheriting the embed's four CSS variables and custom fonts across standalone `/embed/<token>`, framed inline, and floating widgets in IT/EN/ES/DE. Opens Stripe Checkout inline (top-level) or in a new tab with automatic `/paywall/verify` polling (inside iframes), supports code/link redemption and access-email resend, and renders a tabular remaining-time strip (`.em-access-bar`) for timed passes.
+
+## Agent › Brain › Computer (per-agent desktop RAM)
+
+Under **Agent › Cervello › Computer** (`#/agent/:id/cervello/computer`), directly below the *Usa il suo computer* rocker row, a second setting row — *Memoria RAM* — carries a native `<select name="desktopMemoryGb">` (`1 GB`, `2 GB (predefinito)`, `3 GB`, `4 GB`, `6 GB`, `8 GB`, `12 GB`, `16 GB`) styled by `.set-control > select`:
+
+- **Owner with desktop on:** enabled select; muted helper text states the default (`2 GB`), host RAM when known, and that saving restarts the desktop while preserving files, SSH keys and Tailscale state.
+- **Desktop off or non-owner:** disabled select; for non-owners the helper text explains that only the space owner can change desktop memory and form submit omits `desktopMemoryGb`.
+- **Agent › Desktop tab:** shows a quiet `.badge` (`N GB RAM`) beside the monitor actions while running; if a container is outdated only because its configured RAM changed (`memoryOutdated && !imageOutdated`), the banner states the configured RAM and offers *Applica* instead of the image-update copy.
