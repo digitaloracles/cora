@@ -3913,8 +3913,26 @@ img.ico.brand-logo { object-fit: contain; stroke: none; -webkit-user-drag: none;
 .fn-request.warn .fn-status { background: var(--amber-wash); color: var(--accent-strong); }
 .fn-request.bad .fn-status { background: var(--err-soft); color: var(--err-text); }
 .fn-method { color: var(--muted); font: 600 12px/1.4 var(--mono); }
+/* Its sections sit in the rail of the other pages (NOT-250): the state's light leads the line under Stato. */
+.fn-workspace [hidden] { display: none; }
+.fn-workspace .rail-name small .led { display: inline-block; width: 7px; height: 7px; margin-right: 6px; vertical-align: 1px; }
+/* Secrets: the vault's names to tick, the bound ones first, under the vault's search; a long name wraps. */
+.fn-secret-list { display: grid; margin: 0; padding: 0; list-style: none; border-top: 1px solid var(--line); }
+.fn-secret, .fn-secret-none { border-bottom: 1px solid var(--line); }
+.fn-secret-none { padding: 14px 2px; }
+.fn-secret label { display: flex; align-items: flex-start; gap: 12px; min-width: 0; min-height: 44px; padding: 11px 2px; cursor: pointer; }
+.fn-secret input { flex: none; width: 18px; height: 18px; margin: 1px 0 0; accent-color: var(--amber); }
+.fn-secret .vault-text { flex: 1 1 auto; gap: 3px; }
+.fn-secret .vault-name { font-size: 13.5px; }
+.fn-secrets-edit .vault-search { margin-bottom: 0; }
+@media (max-width: 480px) {
+  .fn-secrets-save { flex-wrap: wrap; row-gap: 6px; }
+  .fn-secrets-save > .muted { flex: 1 0 100%; padding-left: 4px; }
+}
 @media (max-width: 600px) {
-  .fn-panel > .panel-head .panel-actions { flex-basis: 100%; justify-content: flex-start; padding-left: 40px; }
+  .fn-workspace .panel > .panel-head .panel-actions { flex-basis: 100%; justify-content: flex-start; padding-left: 40px; }
+  /* On a phone each section keeps its title and what it holds; the explanations stay on wider screens, as for routines. */
+  .fn-workspace .panel > .panel-head .panel-title p { display: none; }
 }
 
 /* Full-screen external conversations workspace (NOT-236) */

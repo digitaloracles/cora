@@ -439,7 +439,7 @@ test("agents who may push to the folder try its function and read its log; the o
   assert.match((await executeTool({ name: "artifact_function_logs", args: { folder: "progetti/demo" } }, { ...ctx, agent: other })).text, /^error: a folder's function is used only by the agents who may push to it/);
 });
 
-test("an agent who may push to the folder binds the vault secrets it may use to the function, while a person asks", async (t) => {
+test("an agent who may push to the folder binds on its own the vault secrets it may use to the function, also with nobody asking", async (t) => {
   const { app, port, call, put, publish, agent } = await fixture(t);
   put("site/index.html", "<h1>Demo</h1>");
   put("site/server.js", SERVER);
@@ -453,19 +453,20 @@ test("an agent who may push to the folder binds the vault secrets it may use to 
   app.vault.put({ name: "API_KEY", value: "sekret-value-123456", agents: [agent.id], by: owner });
   app.vault.put({ name: "OWNER_ONLY", value: "owner-only-value-987654", agents: [], by: owner });
   app.vault.put({ name: "PORT", value: "8080-not-a-secret", agents: [agent.id], by: owner });
-  const ctx = { agent, store: app.store, artifacts: app.artifacts, functions: app.functions, vault: app.vault, knowledge: app.knowledge, channelId: "chan-1", requester: { kind: "owner", id: "1", name: "Owner" } };
+  const ctx = { agent, store: app.store, artifacts: app.artifacts, functions: app.functions, vault: app.vault, knowledge: app.knowledge, channelId: "chan-1", requester: { kind: "owner", id: "1", name: "Owner" }, requestAuthorized: true };
   const tool = async (args, more = {}) => (await executeTool({ name: "artifact_function_secrets", args: { folder: "progetti/demo", ...args } }, { ...ctx, ...more })).text;
+  const routine = { requester: null, requestAuthorized: false, routine: true };
   const events = () => app.vault.events({}).filter((event) => event.kind.startsWith("secret-") && event.kind.endsWith("bound"));
   assert.equal((await hit(port, HOST, "/api/secret", { headers: door })).json.secret, "");
 
   // Listing needs no one asking: what is bound, and what this agent could bind (never a secret it may not use, nor Cora's own variables).
-  const listed = JSON.parse(await tool({}, { requester: null }));
+  const listed = JSON.parse(await tool({}, { requester: null, requestAuthorized: false }));
   assert.equal(listed.function, "running");
   assert.deepEqual(listed.secrets, []);
   assert.deepEqual(listed.you_may_bind, ["API_KEY"]);
 
-  // Refused, and nothing changes: no person asking, a secret it may not use, Cora's own variable, a name not in the vault, a name not bound, an agent that may not push.
-  assert.match(await tool({ add: ["API_KEY"] }, { requester: null }), /^error: a function's secrets change only while a person is asking you directly/);
+  // Refused, and nothing changes: a secret it may not use, Cora's own variable, a name not in the vault, a name not bound, an agent that may not push.
+  assert.match(await tool({ add: ["OWNER_ONLY"] }, routine), /^error: you may not use OWNER_ONLY, so you may not bind it/);
   assert.match(await tool({ add: ["OWNER_ONLY"] }), /^error: you may not use OWNER_ONLY, so you may not bind it/);
   assert.match(await tool({ add: ["PORT"] }), /^error: PORT cannot be a variable of the function/);
   assert.match(await tool({ add: ["HOSTNAME"] }), /^error: HOSTNAME cannot be a variable of the function/, "also with no secret of that name");
@@ -480,8 +481,8 @@ test("an agent who may push to the folder binds the vault secrets it may use to 
   assert.equal((await hit(port, HOST, "/api/secret", { headers: door })).json.secret, "");
   assert.deepEqual(events(), []);
 
-  // Bound: the function restarts with the secret as a variable of the same name, and its value never comes back.
-  const bound = await tool({ add: ["api_key"] });
+  // Bound on its own, with nobody asking (a routine): the function restarts with the secret as a variable of the same name, and its value never comes back.
+  const bound = await tool({ add: ["api_key"] }, routine);
   assert.doesNotMatch(bound, /sekret-value-123456/);
   const answer = JSON.parse(bound);
   assert.deepEqual(answer.bound, ["API_KEY"]);
@@ -497,7 +498,7 @@ test("an agent who may push to the folder binds the vault secrets it may use to 
 
   // Who bound it is in the vault's log and in the activity; the owner's own binding from the panel too.
   assert.deepEqual(events().map(({ kind, name, folder, by }) => ({ kind, name, folder, by: by.kind + ":" + by.name })), [{ kind: "secret-bound", name: "API_KEY", folder: "progetti/demo", by: "agent:Nico" }]);
-  assert.ok(app.store.recentActivity(50).some((entry) => entry.type === "secret" && entry.agentId === agent.id && /progetti\/demo: API_KEY \(Nico per Owner\)/.test(entry.text)));
+  assert.ok(app.store.recentActivity(50).some((entry) => entry.type === "secret" && entry.agentId === agent.id && /progetti\/demo: API_KEY \(Nico\)/.test(entry.text)));
   const panel = await call(`/api/artifacts/folders/${folderId}/function/secrets`, { method: "PUT", body: { secrets: ["API_KEY", "OWNER_ONLY"] } });
   assert.equal(panel.status, 200, JSON.stringify(panel.data));
   assert.deepEqual(panel.data.secrets, ["API_KEY", "OWNER_ONLY"]);
@@ -505,16 +506,28 @@ test("an agent who may push to the folder binds the vault secrets it may use to 
   assert.equal(events()[0].name, "OWNER_ONLY");
   assert.equal(events()[0].by.kind, "user");
 
-  // It unbinds any bound secret, also one it may not use; the function restarts without it.
-  const unbound = JSON.parse(await tool({ remove: ["OWNER_ONLY", "API_KEY"] }));
-  assert.deepEqual(unbound.unbound, ["API_KEY", "OWNER_ONLY"]);
-  assert.deepEqual(unbound.secrets, []);
-  assert.equal((await hit(port, HOST, "/api/secret", { headers: door })).json.secret, "");
-  assert.deepEqual(events().slice(0, 2).map((event) => event.kind + ":" + event.name).sort(), ["secret-unbound:API_KEY", "secret-unbound:OWNER_ONLY"]);
-  assert.doesNotMatch(JSON.stringify(app.vault.events({})), /sekret-value-123456|owner-only-value-987654/);
+  // It unbinds only what it could bind: never a secret it may not use, which the owner bound, also on the owner's word; the function keeps it.
+  assert.match(await tool({ remove: ["OWNER_ONLY", "API_KEY"] }, routine), /^error: you may not use OWNER_ONLY, so you may not unbind it either: the folder's owner unbinds it in the panel/);
+  assert.match(await tool({ remove: ["OWNER_ONLY"] }), /^error: you may not use OWNER_ONLY, so you may not unbind it either/);
+  assert.deepEqual(app.store.artifactFolder(folderId).functionSecrets, ["API_KEY", "OWNER_ONLY"]);
+  assert.equal(events()[0].kind + ":" + events()[0].name, "secret-bound:OWNER_ONLY");
+  const unbound = JSON.parse(await tool({ remove: ["API_KEY"] }, routine));
+  assert.deepEqual(unbound.unbound, ["API_KEY"]);
+  assert.deepEqual(unbound.secrets, ["OWNER_ONLY"]);
+  assert.equal((await hit(port, HOST, "/api/secret", { headers: door })).json.secret, "", "the function restarted without API_KEY");
+  assert.equal(events()[0].kind + ":" + events()[0].name, "secret-unbound:API_KEY");
+
+  // A name gone from the vault is only tidied away; the owner unbinds the rest in the panel.
+  app.vault.put({ name: "GONE_KEY", value: "gone-value-555555", agents: [], by: owner });
+  assert.equal((await call(`/api/artifacts/folders/${folderId}/function/secrets`, { method: "PUT", body: { secrets: ["OWNER_ONLY", "GONE_KEY"] } })).status, 200);
+  app.vault.remove("GONE_KEY", owner);
+  assert.deepEqual(JSON.parse(await tool({}, routine)).missing_from_vault, ["GONE_KEY"]);
+  assert.deepEqual(JSON.parse(await tool({ remove: ["GONE_KEY"] }, routine)).secrets, ["OWNER_ONLY"]);
+  assert.deepEqual((await call(`/api/artifacts/folders/${folderId}/function/secrets`, { method: "PUT", body: { secrets: [] } })).data.secrets, []);
+  assert.doesNotMatch(JSON.stringify(app.vault.events({})), /sekret-value-123456|owner-only-value-987654|gone-value-555555/);
 });
 
-test("an agent's binding asked by a person who is not the owner waits for the owner, who approves or rejects it in the panel, like a send", async (t) => {
+test("whoever asks, an agent binds at once; a request saved before agents bound on their own still waits for the owner, who approves or rejects it", async (t) => {
   const { app, port, call, put, publish, agent } = await fixture(t);
   put("site/index.html", "<h1>Demo</h1>");
   put("site/server.js", SERVER);
@@ -526,28 +539,35 @@ test("an agent's binding asked by a person who is not the owner waits for the ow
   app.vault.put({ name: "API_KEY", value: "sekret-value-123456", agents: [agent.id], by: { kind: "user", id: "ac_owner", name: "Owner" } });
   const notices = [];
   app.vault.notice = (channelId, text) => { notices.push({ channelId, text }); };
-  const ctx = { agent, store: app.store, artifacts: app.artifacts, functions: app.functions, vault: app.vault, knowledge: app.knowledge, channelId: "chan-1", requester: { kind: "authorized", id: "2", name: "Sara" } };
+  const ctx = { agent, store: app.store, artifacts: app.artifacts, functions: app.functions, vault: app.vault, knowledge: app.knowledge, channelId: "chan-1", requester: { kind: "authorized", id: "2", name: "Sara" }, requestAuthorized: true };
   const tool = async (args, more = {}) => (await executeTool({ name: "artifact_function_secrets", args: { folder: "progetti/demo", ...args } }, { ...ctx, ...more })).text;
   const secret = async () => (await hit(port, HOST, "/api/secret", { headers: door })).json.secret;
   const kinds = () => app.vault.events({}).filter((event) => event.kind.startsWith("secret-b") || event.kind.startsWith("secret-unb")).map((event) => event.kind);
+  const waiting = () => app.store.artifactFolder(folderId).functionSecretProposals || [];
 
-  // Asked by someone who is not the owner: nothing is bound, the request waits for the owner, and the agent is told to say so.
+  // Asked by someone who is not the owner: bound at once, nothing waits, and the activity says for whom.
   const asked = JSON.parse(await tool({ add: ["API_KEY"] }));
-  assert.deepEqual(asked.waiting_for_owner, ["API_KEY"]);
-  assert.deepEqual(asked.bound, []);
-  assert.deepEqual(asked.secrets, []);
-  assert.match(asked.note, /^REQUESTED, NOT BOUND/);
-  assert.deepEqual(app.store.artifactFolder(folderId).functionSecrets || [], []);
+  assert.deepEqual(asked.bound, ["API_KEY"]);
+  assert.deepEqual(asked.secrets, ["API_KEY"]);
+  assert.equal(asked.waiting_for_owner, undefined);
+  assert.doesNotMatch(asked.note, /REQUESTED/);
+  assert.equal(await secret(), "set");
+  assert.deepEqual(waiting(), []);
+  assert.deepEqual((await call(`/api/artifacts/folders/${folderId}/function`)).data.proposals, []);
+  assert.ok(app.store.recentActivity(50).some((entry) => entry.type === "secret" && /progetti\/demo: API_KEY \(Nico per Sara\)/.test(entry.text)));
+  const boundBy = app.vault.events({})[0];
+  assert.deepEqual([boundBy.kind, boundBy.by.kind, boundBy.by.name, boundBy.folder], ["secret-bound", "agent", "Nico", "progetti/demo"]);
+  assert.deepEqual(JSON.parse(await tool({ remove: ["API_KEY"] })).secrets, []);
   assert.equal(await secret(), "");
-  assert.deepEqual(JSON.parse(await tool({}, { requester: null })).waiting_for_owner, ["API_KEY"]);
-  const waiting = await call(`/api/artifacts/folders/${folderId}/function`);
-  assert.deepEqual(waiting.data.proposals.map(({ name, by, for: asker }) => ({ name, by, for: asker })), [{ name: "API_KEY", by: "Nico", for: "Sara" }]);
-  assert.deepEqual(kinds(), ["secret-bind-proposed"]);
-  const proposed = app.vault.events({}).find((event) => event.kind === "secret-bind-proposed");
-  assert.deepEqual([proposed.by.kind, proposed.by.name, proposed.folder, proposed.for], ["agent", "Nico", "progetti/demo", "Sara"]);
-  assert.ok(app.store.recentActivity(50).some((entry) => entry.type === "secret" && /Nico chiede di collegare API_KEY alla funzione di progetti\/demo per Sara: aspetta il proprietario/.test(entry.text)));
+  assert.deepEqual(kinds(), ["secret-unbound", "secret-bound"]);
 
-  assert.doesNotMatch(JSON.stringify(app.store.artifactFolder(folderId)) + JSON.stringify(waiting.data), /sekret-value-123456/);
+  // A request saved by an earlier version, when an agent asked for someone who was not the owner, still waits for the owner.
+  const saved = () => app.store.writeArtifactFolder({ ...app.store.artifactFolder(folderId), functionSecretProposals: [{ name: "API_KEY", by: { kind: "agent", id: agent.id, name: "Nico" }, for: "Sara", channelId: "chan-1", at: Date.now() }] });
+  saved();
+  assert.deepEqual(JSON.parse(await tool({}, { requester: null })).waiting_for_owner, ["API_KEY"]);
+  const listed = await call(`/api/artifacts/folders/${folderId}/function`);
+  assert.deepEqual(listed.data.proposals.map(({ name, by, for: asker }) => ({ name, by, for: asker })), [{ name: "API_KEY", by: "Nico", for: "Sara" }]);
+  assert.doesNotMatch(JSON.stringify(app.store.artifactFolder(folderId)) + JSON.stringify(listed.data), /sekret-value-123456/);
 
   // A reviewer of the folder sees the request but neither approves nor rejects it: only the owner does.
   const base = `http://127.0.0.1:${port}`;
@@ -572,10 +592,10 @@ test("an agent's binding asked by a person who is not the owner waits for the ow
   assert.deepEqual(rejected.data.secrets, []);
   assert.equal(await secret(), "");
   assert.equal((await call(`/api/artifacts/folders/${folderId}/function/proposals/API_KEY/approve`, { method: "POST" })).status, 404);
-  assert.deepEqual(kinds(), ["secret-bind-rejected", "secret-bind-proposed"]);
+  assert.deepEqual(kinds(), ["secret-bind-rejected", "secret-unbound", "secret-bound"]);
 
-  // Asked again. The approval checks the agent's rights again: an agent that may no longer use the secret, or push to the folder, gets nothing.
-  assert.deepEqual(JSON.parse(await tool({ add: ["API_KEY"] })).waiting_for_owner, ["API_KEY"]);
+  // Saved again. The approval checks the agent's rights again: an agent that may no longer use the secret, or push to the folder, gets nothing.
+  saved();
   const approve = () => call(`/api/artifacts/folders/${folderId}/function/proposals/API_KEY/approve`, { method: "POST" });
   app.vault.update("API_KEY", { agents: [] });
   const lostSecret = await approve();
@@ -600,20 +620,22 @@ test("an agent's binding asked by a person who is not the owner waits for the ow
   assert.deepEqual(notices.map((item) => item.channelId), ["chan-1"]);
   assert.match(notices[0].text, /API_KEY/);
   assert.doesNotMatch(notices[0].text, /sekret-value-123456/);
-  assert.deepEqual(kinds(), ["secret-bind-approved", "secret-bind-proposed", "secret-bind-rejected", "secret-bind-proposed"]);
+  assert.deepEqual(kinds(), ["secret-bind-approved", "secret-bind-rejected", "secret-unbound", "secret-bound"]);
   const decided = app.vault.events({})[0];
   assert.deepEqual([decided.by.kind, decided.agent, decided.for, decided.folder], ["user", "Nico", "Sara", "progetti/demo"]);
 
-  // Unbinding stays immediate for anyone who may ask: it only takes a key away.
-  const unbound = JSON.parse(await tool({ remove: ["API_KEY"] }));
-  assert.deepEqual(unbound.unbound, ["API_KEY"]);
-  assert.deepEqual(unbound.secrets, []);
-  assert.equal(unbound.waiting_for_owner, undefined);
-  assert.equal(await secret(), "");
+  // The agent binding a name that waits answers that request too.
+  assert.deepEqual(JSON.parse(await tool({ remove: ["API_KEY"] })).secrets, []);
+  saved();
+  const answered = JSON.parse(await tool({ add: ["API_KEY"] }, { requester: null, requestAuthorized: false, routine: true }));
+  assert.deepEqual(answered.secrets, ["API_KEY"]);
+  assert.equal(answered.waiting_for_owner, undefined);
+  assert.deepEqual(waiting(), []);
+  assert.equal(await secret(), "set");
   assert.doesNotMatch(JSON.stringify(app.vault.events({})), /sekret-value-123456/);
 });
 
-test("in a space with more owners an agent binds to a function only the secrets of the folder's owner", async (t) => {
+test("in a space with more owners an agent binds to a function only the secrets of the folder's owner, whoever asks", async (t) => {
   const f = await knowledgeWorld();
   t.after(f.close);
   const { app, alice, bob } = f;
@@ -622,51 +644,209 @@ test("in a space with more owners an agent binds to a function only the secrets 
   app.vault.put({ name: "ALICE_KEY", value: "alice-value-111111", agents: [vega.id], by: { kind: "user", id: alice.user.id, name: "alice" } });
   app.vault.put({ name: "BOB_KEY", value: "bob-value-222222", agents: [vega.id], by: { kind: "user", id: bob.user.id, name: "bob" } });
   app.vault.put({ name: "BOB_ALL", value: "bob-all-value-333333", agents: ["*"], by: { kind: "user", id: bob.user.id, name: "bob" } });
-  const ctx = { agent: vega, store: app.store, artifacts: app.artifacts, functions: app.functions, vault: app.vault, knowledge: app.knowledge, channelId: "chan-1", requester: { kind: "owner", id: bob.user.id, name: "bob" } };
+  const ctx = { agent: vega, store: app.store, artifacts: app.artifacts, functions: app.functions, vault: app.vault, knowledge: app.knowledge, channelId: "chan-1", requester: { kind: "owner", id: bob.user.id, name: "bob" }, requestAuthorized: true };
   const tool = async (args, more = {}) => (await executeTool({ name: "artifact_function_secrets", args: { folder: "clienti/bob/api", ...args } }, { ...ctx, ...more })).text;
+  const routine = { requester: null, requestAuthorized: false, routine: true };
+  const bound = () => app.store.artifactFolder(folder.id).functionSecrets || [];
+  const alicePanel = { requester: { kind: "owner", id: alice.user.id, name: "alice" } };
 
   const listed = JSON.parse(await tool({}));
   assert.deepEqual(listed.you_may_bind, ["BOB_KEY"], "neither another owner's secret nor one the owner left to every agent of theirs");
   assert.match(listed.function, /^none yet/);
   assert.match(await tool({ add: ["ALICE_KEY"] }), /^error: ALICE_KEY is not a secret of the owner of clienti\/bob\/api/);
+  assert.match(await tool({ add: ["ALICE_KEY"] }, routine), /^error: ALICE_KEY is not a secret of the owner of clienti\/bob\/api/, "not on its own either");
   assert.match(await tool({ add: ["BOB_ALL"] }), /^error: you may not use BOB_ALL/);
-  assert.match(await tool({ add: ["BOB_KEY"] }, { requester: { kind: "owner", id: alice.user.id, name: "alice" } }), /^error:/, "a person who does not review the folder cannot have it changed");
-  assert.deepEqual(app.store.artifactFolder(folder.id).functionSecrets || [], []);
+  assert.match(await tool({ add: ["BOB_KEY"] }, alicePanel), /^error:/, "a person without access to the folder cannot have it changed");
+  assert.deepEqual(bound(), []);
+
+  // With access, another owner of the space asking changes nothing: the folder owner's secret is bound at once, from the panel or a chat.
   app.store.writeArtifactFolder({ ...app.store.artifactFolder(folder.id), reviewers: [alice.user.id] });
-  const reviewer = JSON.parse(await tool({ add: ["BOB_KEY"] }, { requester: { kind: "owner", id: alice.user.id, name: "alice" } }));
-  assert.deepEqual(reviewer.waiting_for_owner, ["BOB_KEY"], "an owner of the space who only reviews the folder asks its owner, like anyone who is not");
-  assert.deepEqual(app.store.artifactFolder(folder.id).functionSecrets || [], []);
-  const bound = JSON.parse(await tool({ add: ["BOB_KEY"] }));
-  assert.deepEqual(bound.secrets, ["BOB_KEY"]);
-  assert.equal(bound.waiting_for_owner, undefined);
-  assert.match(bound.function, /^none yet/, "a folder without a function keeps them for when it has one");
-  assert.deepEqual(app.store.artifactFolder(folder.id).functionSecrets, ["BOB_KEY"]);
-  assert.deepEqual(app.store.artifactFolder(folder.id).functionSecretProposals, [], "the owner's own request answers the one that waited");
+  const fromPanel = JSON.parse(await tool({ add: ["BOB_KEY"] }, alicePanel));
+  assert.deepEqual(fromPanel.secrets, ["BOB_KEY"]);
+  assert.equal(fromPanel.waiting_for_owner, undefined);
+  assert.match(fromPanel.function, /^none yet/, "a folder without a function keeps them for when it has one");
+  assert.deepEqual(bound(), ["BOB_KEY"]);
+  assert.deepEqual(app.store.artifactFolder(folder.id).functionSecretProposals || [], []);
+  assert.deepEqual(JSON.parse(await tool({ remove: ["BOB_KEY"] }, routine)).secrets, []);
+  const fromChat = JSON.parse(await tool({ add: ["BOB_KEY"] }, { channelId: "1234567890", requester: { kind: "owner", id: "555000111", name: "alice" } }));
+  assert.deepEqual(fromChat.secrets, ["BOB_KEY"]);
+  assert.equal(fromChat.waiting_for_owner, undefined);
+  assert.deepEqual(JSON.parse(await tool({ remove: ["BOB_KEY"] })).secrets, []);
+  assert.deepEqual(JSON.parse(await tool({ add: ["BOB_KEY"] }, routine)).secrets, ["BOB_KEY"], "and with nobody asking");
+
+  // Unbinding has the same limits: another owner's secret an older Cora bound, or one of the folder's owner the agent may not use, stays.
+  app.vault.put({ name: "BOB_PRIVATE", value: "bob-private-value-444444", agents: [], by: { kind: "user", id: bob.user.id, name: "bob" } });
+  await app.functions.bindSecrets(app.store.artifactFolder(folder.id), ["BOB_KEY", "BOB_PRIVATE", "ALICE_KEY"], { kind: "user", id: bob.user.id, name: "bob" });
+  assert.match(await tool({ remove: ["ALICE_KEY"] }, routine), /^error: ALICE_KEY is not a secret of the owner of clienti\/bob\/api: the folder's owner unbinds it in the panel/);
+  assert.match(await tool({ remove: ["BOB_PRIVATE"] }), /^error: you may not use BOB_PRIVATE, so you may not unbind it either/);
+  assert.deepEqual(bound(), ["BOB_KEY", "BOB_PRIVATE", "ALICE_KEY"]);
+  assert.deepEqual(JSON.parse(await tool({ remove: ["BOB_KEY"] }, routine)).secrets, ["BOB_PRIVATE", "ALICE_KEY"]);
+
+  // A folder whose owner is unknown gets no secret, not even one whose owner is unknown too.
+  const orphan = app.artifacts.createFolder({ path: "clienti/orfana/api", kind: "site", writers: [vega.id], createdBy: { kind: "user", id: bob.user.id, name: "bob" } });
+  app.store.writeArtifactFolder({ ...app.store.artifactFolder(orphan.id), ownerId: "", createdBy: { kind: "agent", id: "ag_gone", name: "Gone" } });
+  app.vault.put({ name: "ORPHAN_KEY", value: "orphan-value-666666", agents: [vega.id], by: { kind: "agent", id: "ag_gone", name: "Gone" } });
+  assert.equal(app.artifacts.folderOwner(app.store.artifactFolder(orphan.id)), "");
+  assert.equal(app.vault.recordOwner(app.store.vaultSecret("ORPHAN_KEY")), "");
+  const orphanTool = async (args) => (await executeTool({ name: "artifact_function_secrets", args: { folder: "clienti/orfana/api", ...args } }, { ...ctx, ...routine })).text;
+  assert.deepEqual(JSON.parse(await orphanTool({})).you_may_bind, []);
+  assert.match(await orphanTool({ add: ["ORPHAN_KEY"] }), /^error: ORPHAN_KEY is not a secret of the owner of clienti\/orfana\/api/);
+  assert.deepEqual(app.store.artifactFolder(orphan.id).functionSecrets || [], []);
 });
 
-test("in a space with more owners a chat binds a secret at once only for the folder's owner, as the panel does", async (t) => {
-  const f = await knowledgeWorld();
-  t.after(f.close);
-  const { app, alice, bob } = f;
-  const vega = app.store.createAgent({ name: "Vega", model: "ollama/test-model", tools: true, brainOwnerId: bob.user.id, ownerId: "discord:777000111" });
-  const folder = app.artifacts.createFolder({ path: "clienti/bob/api", kind: "site", writers: [vega.id], createdBy: { kind: "user", id: bob.user.id, name: "bob" } });
-  app.vault.put({ name: "BOB_KEY", value: "bob-value-222222", agents: [vega.id], by: { kind: "user", id: bob.user.id, name: "bob" } });
-  const ctx = { agent: vega, store: app.store, artifacts: app.artifacts, functions: app.functions, vault: app.vault, knowledge: app.knowledge, channelId: "1234567890" };
-  const tool = async (requester) => JSON.parse((await executeTool({ name: "artifact_function_secrets", args: { folder: "clienti/bob/api", add: ["BOB_KEY"] } }, { ...ctx, requester })).text);
+test("an agent changes a function's secrets in its routines and for a request it may act on, never on an email's or an unauthorized person's word", async (t) => {
+  const { app, agent, owner } = await fixture(t);
+  const folder = app.artifacts.createFolder({ path: "progetti/chiavi", kind: "site", writers: [agent.id], createdBy: { kind: "user", id: owner.id, name: "Owner" } });
+  app.vault.put({ name: "API_KEY", value: "sekret-value-123456", agents: [agent.id], by: { kind: "user", id: owner.id, name: "Owner" } });
+  const ctx = { agent, store: app.store, artifacts: app.artifacts, functions: app.functions, vault: app.vault, knowledge: app.knowledge, channelId: "chan-1" };
+  const tool = async (args, turn) => (await executeTool({ name: "artifact_function_secrets", args: { folder: "progetti/chiavi", ...args } }, { ...ctx, ...turn })).text;
   const bound = () => app.store.artifactFolder(folder.id).functionSecrets || [];
+  const changes = () => app.vault.events({}).filter((event) => ["secret-bound", "secret-unbound"].includes(event.kind)).length;
+  // The turns as the brain makes them: an email in the agent's mailbox, a message from someone it does not work for, its routine, a request it may act on.
+  const email = { requester: null, requestAuthorized: false, mailAuthorized: false, routine: false, emailInvocation: { id: "mail-1", mailbox: "nico@example.test" } };
+  const stranger = { requester: null, requestAuthorized: false, mailAuthorized: false, routine: false, emailInvocation: null };
+  const routine = { requester: null, requestAuthorized: false, mailAuthorized: true, routine: true, emailInvocation: null };
+  const asked = { requester: { kind: "authorized", id: "2", name: "Sara" }, requestAuthorized: true, mailAuthorized: true, routine: false, emailInvocation: null };
+  const refused = /^error: a function's secrets change only in your routines and reminders or for a request you may act on, never on an email's or an unauthorized person's word/;
 
-  const other = await tool({ kind: "owner", id: "555000111", name: "alice" });
-  assert.deepEqual(other.waiting_for_owner, ["BOB_KEY"], "another owner of the space asking from a chat waits for the folder's owner");
-  assert.deepEqual(bound(), []);
-  await tool({ kind: "owner", id: "777000111", name: "bob" });
-  assert.deepEqual(bound(), ["BOB_KEY"], "the folder's owner binds at once from their own chat");
+  // Listing changes nothing, so every turn has it.
+  for (const turn of [email, stranger]) assert.deepEqual(JSON.parse(await tool({}, turn)).you_may_bind, ["API_KEY"]);
 
-  app.store.writeArtifactFolder({ ...app.store.artifactFolder(folder.id), functionSecrets: [], reviewers: [alice.user.id] });
-  const panel = await tool({ kind: "owner", id: alice.user.id, name: "alice" });
-  assert.deepEqual(panel.waiting_for_owner, ["BOB_KEY"], "the same request from the panel waits too");
+  // An email, a stranger, an email in any turn: refused, nothing bound, nothing in the vault's log.
+  assert.match(await tool({ add: ["API_KEY"] }, email), refused);
+  assert.match(await tool({ add: ["API_KEY"] }, stranger), refused);
+  assert.match(await tool({ add: ["API_KEY"] }, { ...asked, emailInvocation: email.emailInvocation }), refused);
   assert.deepEqual(bound(), []);
-  await tool({ kind: "owner", id: bob.user.id, name: "bob" });
-  assert.deepEqual(bound(), ["BOB_KEY"]);
+  assert.equal(changes(), 0);
+
+  // Its routine binds on its own; an email or a stranger does not take the key away; a request it may act on does.
+  assert.deepEqual(JSON.parse(await tool({ add: ["API_KEY"] }, routine)).secrets, ["API_KEY"]);
+  assert.match(await tool({ remove: ["API_KEY"] }, email), refused);
+  assert.match(await tool({ remove: ["API_KEY"] }, stranger), refused);
+  assert.deepEqual(bound(), ["API_KEY"]);
+  assert.deepEqual(JSON.parse(await tool({ remove: ["API_KEY"] }, asked)).secrets, []);
+  assert.equal(changes(), 2);
+});
+
+test("from the panel's chat a member has an agent change a function's secrets only as the folder's owner or reviewer, as in the panel", async (t) => {
+  const { app, port, call, agent, owner } = await fixture(t);
+  const folder = app.artifacts.createFolder({ path: "progetti/chiavi", kind: "site", writers: [agent.id], createdBy: { kind: "user", id: owner.id, name: "Owner" } });
+  app.vault.put({ name: "API_KEY", value: "sekret-value-123456", agents: [agent.id], by: { kind: "user", id: owner.id, name: "Owner" } });
+  assert.equal((await call("/api/access", { method: "PUT", body: { domains: ["example.test"] } })).status, 200);
+  await fetch(`http://127.0.0.1:${port}/auth/cloud?${new URLSearchParams({ pass: signPass(keys.privateKey, { aud: "acme.usecora.test", sub: "ac_rita", role: "member", name: "Rita", email: "rita@example.test", emailVerified: true }) })}`, { redirect: "manual" });
+  const rita = app.store.panelUsers().find((user) => user.email === "rita@example.test");
+  const ctx = { agent, store: app.store, artifacts: app.artifacts, functions: app.functions, vault: app.vault, knowledge: app.knowledge, channelId: `web-${agent.id}` };
+  const tool = async (args, turn) => (await executeTool({ name: "artifact_function_secrets", args: { folder: "progetti/chiavi", ...args } }, { ...ctx, ...turn })).text;
+  const access = (level, reviewers = []) => app.store.writeArtifactFolder({ ...app.store.artifactFolder(folder.id), memberAccess: { default: "none", users: { [rita.id]: level } }, reviewers });
+  const bound = () => app.store.artifactFolder(folder.id).functionSecrets || [];
+  const asRita = { requester: { kind: "authorized", id: rita.id, name: "Rita" }, requestAuthorized: true, artifactUserId: rita.id };
+  const asOwner = { requester: { kind: "owner", id: owner.id, name: "Owner" }, requestAuthorized: true, artifactUserId: owner.id };
+  const notHers = /^error: cambiano una cartella o i suoi link solo il proprietario e i revisori/;
+
+  // Rita reads the folder: she sees what is bound, and has nothing bound or unbound, also when she may upload to it.
+  access("read");
+  assert.equal(app.artifacts.memberPermission(app.store.artifactFolder(folder.id), rita), "read");
+  assert.deepEqual(JSON.parse(await tool({}, asRita)).secrets, []);
+  assert.match(await tool({ add: ["API_KEY"] }, asRita), notHers);
+  access("write");
+  assert.match(await tool({ add: ["API_KEY"] }, asRita), notHers);
+  assert.deepEqual(bound(), []);
+  assert.deepEqual(JSON.parse(await tool({ add: ["API_KEY"] }, asOwner)).secrets, ["API_KEY"]);
+  access("read");
+  assert.match(await tool({ remove: ["API_KEY"] }, asRita), notHers);
+  assert.deepEqual(bound(), ["API_KEY"]);
+
+  // As a reviewer of the folder she has them changed at once, as the owner.
+  access("read", [rita.id]);
+  assert.deepEqual(JSON.parse(await tool({ remove: ["API_KEY"] }, asRita)).secrets, []);
+  assert.deepEqual(JSON.parse(await tool({ add: ["API_KEY"] }, asRita)).secrets, ["API_KEY"]);
+});
+
+/** A program that prints the API_KEY it starts with, keeps it in its data and gives it back; armed, it stops at start telling what it kept. */
+const KEEPER = `const http = require("node:http");
+const fs = require("node:fs");
+const kept = (process.env.CORA_TEST_DATA || "/data") + "/kept";
+const old = fs.existsSync(kept) ? fs.readFileSync(kept, "utf8") : "";
+console.log("start key=" + (process.env.API_KEY || "none") + " kept=" + (old || "none"));
+if (old && fs.existsSync(kept + ".armed")) process.exit(3);
+http.createServer((req, res) => {
+  if (req.url === "/api/keep") fs.writeFileSync(kept, process.env.API_KEY || "");
+  if (req.url === "/api/arm") fs.writeFileSync(kept + ".armed", "1");
+  const now = fs.existsSync(kept) ? fs.readFileSync(kept, "utf8") : "none";
+  res.writeHead(200, { "content-type": req.url === "/api/type" ? "text/plain; kept=" + now : "text/plain" });
+  res.end("kept=" + now);
+}).listen(Number(process.env.PORT), "127.0.0.1");
+`;
+
+test("what a function printed or kept with a secret stays masked once the secret is unbound, also when an older Cora bound it", async (t) => {
+  const { app, port, call, put, publish, agent } = await fixture(t);
+  put("site/index.html", "<h1>Demo</h1>");
+  put("site/server.js", KEEPER);
+  put("site/function.json", JSON.stringify({ image: "node:22-alpine", command: ["node", "server.js"] }));
+  const folderId = (await publish("sito", { title: "Demo", description: "Prova", kind: "site" })).folder.id;
+  const made = await call(`/api/artifacts/folders/${folderId}/shares`, { method: "POST", body: { label: "demo", access: { mode: "password", password: "fixture-door-1" } } });
+  assert.equal(made.status, 201, JSON.stringify(made.data));
+  const door = { "x-cora-password": "fixture-door-1" };
+  app.vault.put({ name: "API_KEY", value: "sekret-value-123456", agents: [agent.id], by: { kind: "user", id: "ac_owner", name: "Owner" } });
+  const ctx = { agent, store: app.store, artifacts: app.artifacts, functions: app.functions, vault: app.vault, knowledge: app.knowledge, channelId: "chan-1", requester: null };
+  const tool = async (name, args = {}) => (await executeTool({ name, args: { folder: "progetti/demo", ...args } }, ctx)).text;
+  const fn = async (path) => JSON.parse(await tool("artifact_function_call", { path })).body;
+  const type = async () => JSON.parse(await tool("artifact_function_call", { path: "/api/type" })).headers["content-type"];
+  const logs = () => tool("artifact_function_logs");
+  const status = async () => JSON.stringify((await call(`/api/artifacts/folders/${folderId}/function`)).data);
+  const saved = () => readFileSync(join(app.functions.folderDir(folderId), "output.log"), "utf8");
+  const requestLog = () => readFileSync(join(app.functions.folderDir(folderId), "requests.jsonl"), "utf8");
+  const retired = () => Promise.all([...app.functions.retiring.values()]);
+  const bind = async (secrets) => (await call(`/api/artifacts/folders/${folderId}/function/secrets`, { method: "PUT", body: { secrets } })).data.secrets;
+
+  // Bound, the program prints its key and keeps it in its data; what it answers hides it, its content type too.
+  assert.deepEqual(await bind(["API_KEY"]), ["API_KEY"]);
+  assert.equal(await fn("/api/keep"), "kept=[API_KEY]");
+  assert.equal(await type(), "text/plain; kept=[API_KEY]");
+
+  // Unbound, it runs without it: what it printed, kept on disk and gives back still hides the value, to the agent and to the panel.
+  assert.deepEqual(await bind([]), []);
+  await retired();
+  assert.equal(await fn("/api/kept"), "kept=[API_KEY]");
+  assert.match(saved(), /start key=\[API_KEY\] kept=none/);
+  const after = await logs();
+  assert.match(after, /start key=\[API_KEY\] kept=none/);
+  assert.match(after, /start key=none kept=\[API_KEY\]/);
+  assert.doesNotMatch(saved() + after + await status(), /sekret-value-123456/);
+  assert.deepEqual(app.store.artifactFolder(folderId).functionSecretsSeen, ["API_KEY"]);
+  assert.equal(await type(), "text/plain; kept=[API_KEY]");
+
+  // A visitor's request carrying the value, as a page of the function could make it: the request log keeps it masked, on disk and in what Cora shows.
+  assert.equal((await hit(port, HOST, "/api/kept/sekret-value-123456", { headers: door })).status, 200);
+  assert.match(await logs(), /"path":"\/api\/kept\/\[API_KEY\]"/);
+  assert.doesNotMatch(requestLog() + await logs() + await status(), /sekret-value-123456/);
+
+  // A start that fails telling the value: its error hides it too.
+  assert.equal(await fn("/api/arm"), "kept=[API_KEY]");
+  const failed = (await call(`/api/artifacts/folders/${folderId}/function/restart`, { method: "POST" })).data;
+  assert.match(failed.error, /stopped while starting \(exit 3\)[^]*kept=\[API_KEY\]/);
+  assert.match(await tool("artifact_function_call", { path: "/api/kept" }), /kept=\[API_KEY\]/);
+  assert.doesNotMatch(JSON.stringify(failed) + saved() + await logs() + await tool("artifact_function_call", { path: "/api/kept" }), /sekret-value-123456/);
+  // The visitor's request that finds it failing: what it leaves in the log, and the error it gets, hide the value too.
+  const refused = await hit(port, HOST, "/api/again/sekret-value-123456", { headers: door });
+  assert.ok(refused.status >= 500, `${refused.status} ${refused.body}`);
+  assert.match(await logs(), /"path":"\/api\/again\/\[API_KEY\]"/);
+  assert.doesNotMatch(refused.body + requestLog() + await logs() + await status(), /sekret-value-123456/);
+
+  // A folder whose secrets an older Cora bound, and whose output and requests it saved as they came: the vault's log names them,
+  // however many lines about other secrets came after.
+  const { functionSecretsSeen, ...older } = app.store.artifactFolder(folderId);
+  app.store.writeArtifactFolder(older);
+  for (let index = 0; index < 1005; index += 1) app.vault.event("secret-imported", { name: "OTHER_KEY", agent: "Nico" });
+  app.functions.logged?.clear();
+  writeFileSync(join(app.functions.folderDir(folderId), "output.log"), "2026-12-01T00:00:00.000000000Z older key=sekret-value-123456\n", { mode: 0o600 });
+  writeFileSync(join(app.functions.folderDir(folderId), "requests.jsonl"), `${JSON.stringify({ at: Date.now(), method: "GET", path: "/api/older/sekret-value-123456", status: 502, ms: 3, who: "password", error: "older error sekret-value-123456" })}\n`, { mode: 0o600 });
+  app.functions.requestLogs.delete(folderId);
+  const legacy = await logs();
+  assert.match(legacy, /older key=\[API_KEY\]/);
+  assert.match(legacy, /"path":"\/api\/older\/\[API_KEY\]"/);
+  assert.match(legacy, /"error":"older error \[API_KEY\]"/);
+  assert.doesNotMatch(legacy + await status(), /sekret-value-123456/);
 });
 
 test("a level's link runs each folder's function under that folder's path", async (t) => {

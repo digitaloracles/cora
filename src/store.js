@@ -239,6 +239,7 @@ CREATE TABLE IF NOT EXISTS vault_secrets (id TEXT PRIMARY KEY, name TEXT NOT NUL
 CREATE TABLE IF NOT EXISTS vault_requests (token_hash TEXT PRIMARY KEY, status TEXT NOT NULL, expires_at INTEGER NOT NULL, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS vault_sends (token_hash TEXT PRIMARY KEY, id TEXT NOT NULL UNIQUE, status TEXT NOT NULL, expires_at INTEGER NOT NULL, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS vault_events (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, data TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS vault_events_kind ON vault_events (kind, name);
 `;
 export const TRACES_KEPT_PER_AGENT = 300;
 
@@ -2008,6 +2009,14 @@ CREATE INDEX IF NOT EXISTS thread_sessions_channel ON thread_sessions(channel_id
     const rows = this.stmt(`SELECT id, data FROM vault_events WHERE 1 = 1${name ? " AND name = ?" : ""}${before ? " AND id < ?" : ""} ORDER BY id DESC LIMIT ?`)
       .all(...[name || null, before || null].filter((value) => value !== null), Math.min(Number(limit) || 200, 1000));
     return rows.map((row) => ({ id: row.id, ...JSON.parse(row.data) }));
+  }
+
+  /** The secrets named by the vault's log lines of these kinds about one artifact folder, however old. */
+  vaultEventNames({ folder, kinds }) {
+    const list = [...kinds].map(String);
+    if (!list.length) return [];
+    return this.stmt(`SELECT DISTINCT name FROM vault_events WHERE kind IN (${list.map(() => "?").join(", ")}) AND json_extract(data, '$.folder') = ? ORDER BY name`)
+      .all(...list, String(folder || "")).map((row) => row.name).filter(Boolean);
   }
 
   vaultSecrets() {

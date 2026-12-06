@@ -3226,7 +3226,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
         const body = await readJson(req, 4096);
         return send(res, 200, await artifacts.restore(folder.id, String(body.commit || ""), user));
       }
-      // A dynamic site's function: its state, requests and output for who reviews the folder; in the panel its secrets are bound, and agents' requests approved, by the owner alone.
+      // A dynamic site's function: its state, requests and output for who reviews the folder; in the panel its secrets are bound, and requests saved by an earlier Cora approved, by the owner alone.
       if (match[2]?.startsWith("function")) {
         if (!functions) throw new HttpError(404, "not found");
         if (!artifacts.canReview(folder, user)) throw new HttpError(403, "la funzione la vedono il proprietario e i revisori della cartella");
@@ -3249,7 +3249,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
           await functions.bindSecrets(folder, names, by);
           return send(res, 200, await functions.status(store.artifactFolder(folder.id)));
         }
-        // A secret an agent asked to bind for someone who is not the owner: the owner approves it (the function restarts with it) or rejects it.
+        // A secret an agent asked to bind, saved by an earlier Cora before agents bound on their own: the owner approves it (the function restarts with it) or rejects it.
         const proposal = /^function\/proposals\/([A-Z][A-Z0-9_]{1,63})(\/approve)?$/.exec(match[2]);
         if (proposal && ((proposal[2] && method === "POST") || (!proposal[2] && method === "DELETE"))) {
           if (!artifacts.canManage(folder, user)) throw new HttpError(403, "collega i segreti a una funzione solo il proprietario della cartella");
