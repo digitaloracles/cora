@@ -1077,7 +1077,7 @@ export async function startDshRouteProxy(upstreamBaseUrl, { signal } = {}) {
       if (upstreamRes.body) {
         for await (const chunk of upstreamRes.body) {
           if (res.writableEnded || res.destroyed) break;
-          if (!res.write(chunk)) await once(res, "drain");
+          if (!res.write(chunk)) await once(res, "drain", { signal: controller.signal });
         }
       }
       if (!res.writableEnded) res.end();
