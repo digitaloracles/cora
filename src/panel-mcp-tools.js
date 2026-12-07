@@ -459,17 +459,21 @@ export const TOOLS = [
   // Payments (Stripe)
   T("payments", "cora_payments_overview", "Payments dashboard overview", "GET", "/api/payments", "Read Stripe connection health, KPI totals, paywalled agents, recent Embed access passes, and payment records.", {}),
   T("payments", "cora_payments_stripe_get", "Stripe settings and health", "GET", "/api/payments/stripe", "Read the Stripe connection status, live/test mode, key health checks, webhook status, access email sender and authorized agents (never returns secrets).", {}),
-  T("payments", "cora_payments_stripe_connect", "Connect or update Stripe", "PUT", "/api/payments/stripe", "Connect a Stripe secret or restricted API key (validated live before saving), configure webhook signing secret, access email sender, or authorized agents.", {
+  T("payments", "cora_payments_stripe_connect", "Connect or update Stripe", "PUT", "/api/payments/stripe", "Connect a Stripe secret or restricted API key (validated live before saving). Automatically creates the Stripe webhook endpoint when the key has webhook permissions and the space has a public HTTPS URL, falling back to manual setup otherwise.", {
     body: {
       apiKey: str("Stripe secret (sk_…) or restricted (rk_…) API key."),
-      webhookSecret: str("Optional Stripe webhook signing secret (whsec_…)."),
-      clearWebhook: bool("Remove the saved Stripe webhook signing secret."),
+      autoWebhook: bool("Automatically provision the Stripe webhook endpoint when connecting a key (default true)."),
+      webhookSecret: str("Optional manual Stripe webhook signing secret (whsec_…)."),
+      clearWebhook: bool("Remove the saved Stripe webhook signing secret (and delete a Cora-managed endpoint when possible)."),
       accessEmail: obj("Verified Resend sender for one-time access emails.", { domainId: str("Verified mail domain ID."), local: str("Local part before @."), fromName: str("Optional sender display name.") }),
       agents: list("Agent IDs authorized to use Stripe tools, or ['*'] for all non-sealed agents."),
       syncSkill: bool("Install the built-in stripe skill on newly authorized agents (default true)."),
     },
   }),
-  T("payments", "cora_payments_stripe_check", "Check Stripe API key health", "POST", "/api/payments/stripe/check", "Run a live health check against Stripe API to verify account identity, charges readiness, and checkout/links/subscriptions permissions.", {}),
+  T("payments", "cora_payments_stripe_check", "Check Stripe API key health", "POST", "/api/payments/stripe/check", "Run a live health check against Stripe API to verify account identity, charges readiness, checkout/links/subscriptions/webhooks permissions, and managed webhook health.", {}),
+  T("payments", "cora_payments_stripe_webhook_auto", "Auto-configure Stripe webhook", "POST", "/api/payments/stripe/webhook/auto", "Check webhook permissions on the connected Stripe key and automatically create, verify, or replace the space webhook endpoint, reporting manual_required if the key lacks write access.", {
+    body: { replaceExisting: bool("Replace an existing Stripe webhook endpoint on the same URL and rotate its signing secret.") },
+  }),
   T("payments", "cora_payments_stripe_disconnect", "Disconnect Stripe", "DELETE", "/api/payments/stripe", "Remove the stored Stripe API key and webhook secret while keeping historical payment records.", {}),
   T("payments", "cora_payments_agents_set", "Authorize agents for Stripe", "PATCH", "/api/payments/agents", "Choose which agents receive Stripe MCP tools (stripe_*) and sync the built-in stripe skill onto them.", {
     body: { agents: list("Agent IDs or ['*']."), syncSkill: bool("Install built-in stripe skill automatically (default true).") },

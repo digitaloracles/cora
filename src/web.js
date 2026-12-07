@@ -2614,11 +2614,15 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
         if (path === "/api/payments/stripe") {
           if (method === "GET") return send(res, 200, payments.publicStripeConfig(origin));
           if (method === "PUT") return send(res, 200, await payments.connectStripe(await readJson(req, 16384), user, origin));
-          if (method === "DELETE") return send(res, 200, payments.disconnectStripe(user, origin));
+          if (method === "DELETE") return send(res, 200, await payments.disconnectStripe(user, origin));
           throw new HttpError(405, "method not allowed");
         }
         if (path === "/api/payments/stripe/check" && method === "POST") {
           return send(res, 200, await payments.checkStripe(origin));
+        }
+        if (path === "/api/payments/stripe/webhook/auto" && method === "POST") {
+          const body = await readJson(req, 4096).catch(() => ({}));
+          return send(res, 200, await payments.setupStripeWebhook({ replaceExisting: body?.replaceExisting === true }, origin));
         }
         if (path === "/api/payments/agents" && method === "PATCH") {
           const body = await readJson(req, 8192);

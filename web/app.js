@@ -14876,6 +14876,7 @@ const STRIPE_CHECKS = [
   ["checkout", "Checkout"],
   ["paymentLinks", "Link di pagamento"],
   ["subscriptions", "Abbonamenti"],
+  ["webhooks", "Webhook"],
 ];
 const ACCESS_STATUS_META = {
   active: ["Attivo", "ok"],
@@ -14906,10 +14907,48 @@ function paymentsSettingsPane({ onChange = () => {} } = {}) {
   let cfg = null;
   let busy = false;
   let armedDisconnect = false;
+  let editingKey = false;
+  let editingManualWh = false;
+
+  const toastWebhookOutcome = (action, res) => {
+    if (action === "created") return toast("Webhook Stripe creato e salvato automaticamente");
+    if (action === "reconciled") return toast("Webhook Stripe verificato e attivo");
+    if (action === "no_permission" || action === "no_write_permission") return toast("La chiave non ha permesso sui webhook: configuralo a mano", true);
+    if (action === "non_public_url") return toast("Serve un URL HTTPS pubblico per creare il webhook automaticamente", true);
+    if (action === "existing_needs_secret") return toast("Esiste già un webhook su Stripe per questo URL: sostituiscilo o incolla il secret", true);
+    if (action === "error") return toast(res?.webhook?.error || "Impossibile configurare il webhook su Stripe", true);
+    return toast("Stato webhook aggiornato");
+  };
+
+  const toastKeyConnectOutcome = (action) => {
+    if (action === "created") return toast("Stripe collegato e webhook configurato automaticamente");
+    if (action === "reconciled") return toast("Stripe collegato e webhook verificato");
+    if (action === "no_permission" || action === "no_write_permission") return toast("Stripe collegato (webhook da configurare a mano)");
+    if (action === "non_public_url") return toast("Stripe collegato (URL locale: webhook manuale)");
+    if (action === "existing_needs_secret") return toast("Stripe collegato (webhook esistente su Stripe da associare)");
+    return toast("Stripe collegato e verificato");
+  };
 
   const refresh = async () => {
     cfg = await guard(api("/api/payments/stripe"));
     if (cfg) draw();
+  };
+
+  const runAutoWebhook = async ({ replaceExisting = false } = {}) => {
+    if (busy) return;
+    busy = true;
+    draw();
+    try {
+      const res = await guard(api("/api/payments/stripe/webhook/auto", { method: "POST", body: { replaceExisting } }));
+      if (res) {
+        cfg = res;
+        if (res.webhook?.status === "active_auto") editingManualWh = false;
+        toastWebhookOutcome(res.webhookAction, res);
+      }
+    } finally {
+      busy = false;
+      draw();
+    }
   };
 
   const draw = () => {
@@ -14920,22 +14959,28 @@ function paymentsSettingsPane({ onChange = () => {} } = {}) {
     // Panel 1: Stripe API key & Health
     const keyInput = h("input", { type: "password", autocomplete: "new-password", placeholder: "sk_live_… / sk_test_… / rk_…", maxlength: 300, "aria-label": tr("Chiave API Stripe") });
     const saveKeyBtn = btn(cfg.configured ? "Aggiorna chiave" : "Collega Stripe", { icon: "check", cls: "primary", type: "submit" });
-    const checkBtn = cfg.configured ? btn("Controlla stato", { icon: "refresh", cls: "ghost sm", onclick: async () => {
+    const checkBtn = cfg.configured ? btn("Controlla stato", { icon: "refresh", cls: "ghost sm", disabled: busy, onclick: async () => {
       if (busy) return; busy = true; checkBtn.disabled = true;
       try {
-        cfg = await guard(api("/api/payments/stripe/check", { method: "POST" }), "Stato chiave Stripe verificato");
-        await loadState(); onChange();
+        const res = await guard(api("/api/payments/stripe/check", { method: "POST" }));
+        if (res) {
+          cfg = res;
+          if (res.webhookAction === "created") toast("Stato verificato e webhook creato automaticamente");
+          else toast("Stato chiave Stripe verificato");
+          await loadState(); onChange();
+        }
       } finally { busy = false; draw(); }
     } }) : null;
 
     const disconnectBtn = cfg.configured ? btn(armedDisconnect ? "Conferma scollega" : "Scollega", {
       icon: armedDisconnect ? "alert" : "close",
       cls: armedDisconnect ? "danger sm" : "ghost sm",
+      disabled: busy,
       onclick: async () => {
         if (!armedDisconnect) { armedDisconnect = true; draw(); return; }
         armedDisconnect = false;
         const res = await guard(api("/api/payments/stripe", { method: "DELETE" }), "Stripe scollegato");
-        if (res) { cfg = res; await loadState(); onChange(); draw(); }
+        if (res) { cfg = res; editingKey = false; editingManualWh = false; await loadState(); onChange(); draw(); }
       },
     }) : null;
 
@@ -14954,8 +14999,11 @@ function paymentsSettingsPane({ onChange = () => {} } = {}) {
     const checksGrid = cfg.configured ? h("div", { class: "pay-checks" }, STRIPE_CHECKS.map(([id, label]) => {
       const c = health.checks?.[id];
       const ok = c?.ok === true;
-      return h("div", { class: `pay-check${ok ? " ok" : " warn"}`, title: c?.error || "" },
-        icon(ok ? "check" : "alert"),
+      const isOptionalWebhook = id === "webhooks" && !ok && health.status !== "error";
+      const cls = ok ? " ok" : (isOptionalWebhook ? " muted" : " warn");
+      const tip = c?.error || (isOptionalWebhook ? tr("Solo manuale (la chiave non ha accesso ai webhook)") : "");
+      return h("div", { class: `pay-check${cls}`, title: tip },
+        icon(ok ? "check" : (isOptionalWebhook ? "info" : "alert")),
         h("span", {}, tr(label)));
     })) : null;
 
@@ -14963,46 +15011,167 @@ function paymentsSettingsPane({ onChange = () => {} } = {}) {
       health.error ? h("p", { class: "notice err", role: "alert" }, icon("alert"), h("span", {}, raw(health.error))) : null,
       ...(health.warnings || []).map((code) => h("p", { class: "notice warn", role: "status" }, icon("alert"), h("span", {}, tr(STRIPE_WARNING_TEXT[code] || code))))) : null;
 
-    const keyForm = h("form", { class: "stack", onsubmit: async (event) => {
+    const showKeyForm = !cfg.configured || health.status === "error" || editingKey;
+    const cancelKeyBtn = (cfg.configured && editingKey) ? btn("Annulla", { cls: "ghost sm", onclick: () => { editingKey = false; draw(); } }) : null;
+    const keyForm = showKeyForm ? h("form", { class: "stack", onsubmit: async (event) => {
       event.preventDefault();
       const apiKey = keyInput.value.trim();
       if (!apiKey) return toast("Incolla la chiave API di Stripe", true);
       saveKeyBtn.disabled = true;
       try {
-        const res = await guard(api("/api/payments/stripe", { method: "PUT", body: { apiKey } }), "Stripe collegato e verificato");
-        if (res) { cfg = res; await loadState(); onChange(); draw(); }
+        const res = await guard(api("/api/payments/stripe", { method: "PUT", body: { apiKey } }));
+        if (res) {
+          cfg = res;
+          editingKey = false;
+          editingManualWh = false;
+          toastKeyConnectOutcome(res.webhookAction);
+          await loadState(); onChange(); draw();
+        }
       } finally { saveKeyBtn.disabled = false; }
     } },
       setRows(setRow(cfg.configured ? "Sostituisci chiave API" : "Chiave API Stripe",
-        "Chiave segreta (sk_live_… o sk_test_…) o ristretta (rk_…). Viene verificata subito su Stripe e salvata cifrata sul server.",
+        "Chiave segreta (sk_live_… o sk_test_…) o ristretta (rk_…). Viene verificata subito su Stripe, salvata cifrata sul server e usata anche per creare il webhook automaticamente se ha i permessi.",
         pasteField(keyInput), { stack: true })),
-      h("div", { class: "row" }, saveKeyBtn, btn("Apri Stripe API keys", { href: "https://dashboard.stripe.com/apikeys", target: "_blank", icon: "external", cls: "ghost sm" })));
+      h("div", { class: "row" }, saveKeyBtn, cancelKeyBtn, btn("Apri Stripe API keys", { href: "https://dashboard.stripe.com/apikeys", target: "_blank", icon: "external", cls: "ghost sm" })))
+      : h("div", { class: "row pay-mt" },
+        btn("Sostituisci chiave API", { icon: "key", cls: "ghost sm", onclick: () => { editingKey = true; draw(); } }),
+        btn("Apri Stripe API keys", { href: "https://dashboard.stripe.com/apikeys", target: "_blank", icon: "external", cls: "ghost sm" }));
 
     const stripeCard = panel({ icon: "card", title: "Stripe", hint: "Collegamento account, verifica salute chiave e permessi per paywall Embed e strumenti agenti.", cls: "settings-always-open" },
       healthStrip, checksGrid, warningsEl, keyForm);
 
-    // Panel 2: Webhook Stripe (optional)
-    const whInput = h("input", { type: "password", autocomplete: "new-password", placeholder: "whsec_…", maxlength: 300, "aria-label": tr("Webhook signing secret") });
-    const whSave = btn("Salva webhook secret", { icon: "check", cls: "sm primary", type: "submit" });
-    const whClear = cfg.webhookConfigured ? btn("Rimuovi", { icon: "close", cls: "sm ghost", onclick: async () => {
-      const res = await guard(api("/api/payments/stripe", { method: "PUT", body: { clearWebhook: true } }), "Webhook secret rimosso");
-      if (res) { cfg = res; draw(); }
+    // Panel 2: Webhook Stripe (automatic with manual fallback)
+    const wh = cfg.webhook || {
+      configured: Boolean(cfg.webhookConfigured),
+      managed: false,
+      mode: cfg.webhookConfigured ? "manual" : "",
+      status: !cfg.configured ? "disconnected" : (cfg.webhookConfigured ? "active_manual" : "unconfigured"),
+      reason: "",
+      error: "",
+      endpointId: "",
+      existingEndpointId: "",
+      hint: cfg.webhookHint || "",
+      url: cfg.webhookUrl || "/webhooks/stripe",
+      configuredUrl: "",
+      urlIsPublic: true,
+      canAutoManage: null,
+      events: cfg.webhookEvents || [],
+    };
+    const whHeaderBadge = !cfg.configured ? null
+      : wh.status === "active_auto" ? badge("Attivo · automatico", "on", "check")
+      : wh.status === "active_manual" ? badge("Attivo · manuale", "on", "check")
+      : wh.status === "error" ? badge("Da riparare", "err", "alert")
+      : wh.status === "manual_required" ? badge("Configura a mano", "warn", "alert")
+      : wh.status === "existing_needs_secret" ? badge("Da collegare", "warn", "alert")
+      : badge("Non configurato", "", "link");
+
+    const buildManualWebhookForm = ({ includeUrlAndEvents = true, showCancel = false } = {}) => {
+      const whInput = h("input", { type: "password", autocomplete: "new-password", placeholder: "whsec_…", maxlength: 300, "aria-label": tr("Webhook signing secret") });
+      const whSave = btn("Salva webhook secret", { icon: "check", cls: "sm primary", type: "submit" });
+      const whCancel = showCancel ? btn("Annulla", { cls: "sm ghost", onclick: () => { editingManualWh = false; draw(); } }) : null;
+      const formEl = h("form", { class: "stack", onsubmit: async (event) => {
+        event.preventDefault();
+        const webhookSecret = whInput.value.trim();
+        if (!webhookSecret) return toast("Incolla il webhook signing secret (whsec_…)", true);
+        whSave.disabled = true;
+        try {
+          const res = await guard(api("/api/payments/stripe", { method: "PUT", body: { webhookSecret } }), "Webhook secret salvato");
+          if (res) { cfg = res; editingManualWh = false; draw(); }
+        } finally { whSave.disabled = false; }
+      } }, pasteField(whInput), h("div", { class: "row" }, whSave, whCancel));
+
+      const rows = [];
+      if (includeUrlAndEvents) {
+        rows.push(
+          setRow("Endpoint webhook", "Incolla questo URL in Stripe → Developers → Webhooks.", h("div", { class: "embed-row" }, codeLine(wh.url), btn("Copia", { icon: "copy", cls: "sm ghost", onclick: () => navigator.clipboard?.writeText(wh.url).then(() => toast("Copiato")) })), { stack: true }),
+          setRow("Eventi consigliati", "Attiva questi eventi sull'endpoint Stripe.", h("div", { class: "badges" }, (wh.events || []).map((ev) => h("code", { class: "pay-ev-tag" }, raw(ev)))), { stack: true }),
+        );
+      }
+      rows.push(setRow("Signing secret", wh.configured ? tr("Configurato ({hint}). Incolla un nuovo valore per sostituirlo.", { hint: wh.hint }) : "Inizia con whsec_…", formEl, { stack: true }));
+      return setRows(...rows);
+    };
+
+    const removeWhBtn = wh.configured ? btn("Rimuovi", { icon: "close", cls: "sm ghost", disabled: busy, onclick: async () => {
+      busy = true; draw();
+      try {
+        const res = await guard(api("/api/payments/stripe", { method: "PUT", body: { clearWebhook: true } }), "Webhook rimosso");
+        if (res) { cfg = res; editingManualWh = false; }
+      } finally { busy = false; draw(); }
     } }) : null;
-    const whCard = panel({ icon: "link", title: "Webhook Stripe (facoltativo)", hint: "Aggiorna pagamenti, rimborsi e abbonamenti in tempo reale. Il paywall funziona comunque anche senza webhook tramite verifica diretta." },
-      setRows(
-        setRow("Endpoint webhook", "Incolla questo URL in Stripe → Developers → Webhooks.", h("div", { class: "embed-row" }, codeLine(cfg.webhookUrl), btn("Copia", { icon: "copy", cls: "sm ghost", onclick: () => navigator.clipboard?.writeText(cfg.webhookUrl).then(() => toast("Copiato")) })), { stack: true }),
-        setRow("Eventi consigliati", "Attiva questi eventi sull'endpoint Stripe.", h("div", { class: "badges" }, (cfg.webhookEvents || []).map((ev) => h("code", { class: "pay-ev-tag" }, raw(ev)))), { stack: true }),
-        setRow("Signing secret", cfg.webhookConfigured ? tr("Configurato ({hint}). Incolla un nuovo valore per sostituirlo.", { hint: cfg.webhookHint }) : "Opzionale. Inizia con whsec_…",
-          h("form", { class: "stack", onsubmit: async (event) => {
-            event.preventDefault();
-            const webhookSecret = whInput.value.trim();
-            if (!webhookSecret) return toast("Incolla il webhook signing secret (whsec_…)", true);
-            whSave.disabled = true;
-            try {
-              const res = await guard(api("/api/payments/stripe", { method: "PUT", body: { webhookSecret } }), "Webhook secret salvato");
-              if (res) { cfg = res; draw(); }
-            } finally { whSave.disabled = false; }
-          } }, pasteField(whInput), h("div", { class: "row" }, whSave, whClear)), { stack: true })));
+
+    const whBody = [];
+    if (!cfg.configured) {
+      whBody.push(h("p", { class: "muted" }, tr("Collega prima la chiave API di Stripe: se la chiave ha accesso ai webhook, Cora crea l'endpoint e salva il signing secret in automatico; altrimenti potrai configurarlo a mano.")));
+    } else if (wh.status === "active_auto") {
+      whBody.push(
+        h("div", { class: "pay-health-strip state-healthy" },
+          h("div", { class: "pay-health-main" },
+            h("i", { class: "led on", "aria-hidden": "true" }),
+            h("strong", {}, tr("Attivo · creato da Cora")),
+            wh.endpointId ? h("code", { class: "mono" }, raw(wh.endpointId)) : null,
+            wh.hint ? h("code", { class: "mono" }, raw(wh.hint)) : null),
+          h("div", { class: "pay-health-meta" },
+            btn("Verifica webhook", { icon: "refresh", cls: "sm ghost", disabled: busy, onclick: () => runAutoWebhook({ replaceExisting: false }) }),
+            btn("Rigenera", { icon: "spark", cls: "sm ghost", disabled: busy, onclick: () => runAutoWebhook({ replaceExisting: true }) }),
+            removeWhBtn)),
+        h("div", { class: "pay-wh-details" }, setRows(
+          setRow("Endpoint attivo", "Gestito automaticamente su Stripe per questo spazio.", codeLine(wh.configuredUrl || wh.url), { stack: true }),
+          setRow("Eventi attivi", null, h("div", { class: "badges" }, (wh.events || []).map((ev) => h("code", { class: "pay-ev-tag" }, raw(ev)))), { stack: true }))),
+        editingManualWh
+          ? buildManualWebhookForm({ includeUrlAndEvents: false, showCancel: true })
+          : h("div", { class: "row pay-mt" }, btn("Usa un secret manuale", { icon: "key", cls: "sm ghost", onclick: () => { editingManualWh = true; draw(); } })));
+    } else if (wh.status === "active_manual") {
+      whBody.push(
+        h("div", { class: "pay-health-strip state-healthy" },
+          h("div", { class: "pay-health-main" },
+            h("i", { class: "led on", "aria-hidden": "true" }),
+            h("strong", {}, tr("Attivo · configurato a mano")),
+            wh.hint ? h("code", { class: "mono" }, raw(wh.hint)) : null),
+          h("div", { class: "pay-health-meta" },
+            (wh.urlIsPublic && wh.canAutoManage !== false)
+              ? btn("Passa ad automatico", { icon: "spark", cls: "sm ghost", disabled: busy, onclick: () => runAutoWebhook({ replaceExisting: true }) })
+              : null,
+            btn(editingManualWh ? "Chiudi" : "Sostituisci secret", { icon: "key", cls: "sm ghost", onclick: () => { editingManualWh = !editingManualWh; draw(); } }),
+            removeWhBtn)),
+        h("div", { class: "pay-wh-details" }, setRows(
+          setRow("Endpoint webhook", null, codeLine(wh.url), { stack: true }))),
+        editingManualWh ? buildManualWebhookForm({ includeUrlAndEvents: false, showCancel: true }) : null);
+    } else if (wh.status === "error") {
+      whBody.push(
+        h("p", { class: "notice err", role: "alert" }, icon("alert"), h("span", {}, raw(wh.error || tr("Il webhook su Stripe richiede attenzione.")))),
+        h("div", { class: "row pay-mt" },
+          (wh.urlIsPublic && wh.canAutoManage !== false)
+            ? btn(busy ? "Configurazione…" : "Ricrea webhook automaticamente", { icon: "spark", cls: "sm primary", disabled: busy, onclick: () => runAutoWebhook({ replaceExisting: true }) })
+            : null,
+          removeWhBtn),
+        buildManualWebhookForm({ includeUrlAndEvents: true, showCancel: false }));
+    } else if (wh.status === "existing_needs_secret") {
+      whBody.push(
+        h("p", { class: "notice warn", role: "status" }, icon("alert"), h("span", {}, tr("Esiste già un webhook su Stripe per questo URL ({id}), ma Stripe non mostra il signing secret dopo la creazione. Sostituiscilo automaticamente con Cora oppure incolla qui sotto il secret esistente.", { id: wh.existingEndpointId || "we_…" }))),
+        h("div", { class: "row pay-mt" },
+          btn(busy ? "Sostituzione…" : "Sostituisci webhook automaticamente", { icon: "spark", cls: "sm primary", disabled: busy, onclick: () => runAutoWebhook({ replaceExisting: true }) })),
+        buildManualWebhookForm({ includeUrlAndEvents: false, showCancel: false }));
+    } else if (wh.status === "manual_required") {
+      const reasonCopy = wh.reason === "non_public_url"
+        ? "Questo spazio non usa un indirizzo HTTPS pubblico: Stripe non accetta la creazione automatica. Configura il webhook a mano quando hai un URL HTTPS pubblico."
+        : "Questa chiave Stripe non ha il permesso Webhook Endpoints (Write), quindi Cora non può creare il webhook in automatico. Crealo a mano su Stripe e incolla qui sotto il signing secret whsec_… (oppure collega una chiave con accesso completo).";
+      whBody.push(
+        h("p", { class: "notice warn", role: "status" }, icon("alert"), h("span", {}, tr(reasonCopy))),
+        wh.urlIsPublic ? h("div", { class: "row pay-mt" },
+          btn(busy ? "Verifica…" : "Riprova creazione automatica", { icon: "refresh", cls: "sm ghost", disabled: busy, onclick: () => runAutoWebhook({ replaceExisting: false }) }),
+          btn("Apri Stripe Webhooks", { href: "https://dashboard.stripe.com/webhooks", target: "_blank", icon: "external", cls: "sm ghost" })) : null,
+        buildManualWebhookForm({ includeUrlAndEvents: true, showCancel: false }));
+    } else {
+      whBody.push(
+        h("p", { class: "muted" }, tr("Cora può verificare i permessi della chiave e creare automaticamente il webhook su Stripe, oppure puoi configurarlo a mano.")),
+        h("div", { class: "row pay-mt" },
+          btn(busy ? "Creazione…" : "Crea webhook automaticamente", { icon: "spark", cls: "sm primary", disabled: busy, onclick: () => runAutoWebhook({ replaceExisting: false }) }),
+          btn(editingManualWh ? "Nascondi manuale" : "Configura a mano", { icon: "key", cls: "sm ghost", onclick: () => { editingManualWh = !editingManualWh; draw(); } })),
+        editingManualWh ? buildManualWebhookForm({ includeUrlAndEvents: true, showCancel: true }) : null);
+    }
+
+    const whCard = panel({ icon: "link", title: "Webhook Stripe", hint: "Aggiorna pagamenti, rimborsi e abbonamenti in tempo reale. Se la chiave ha accesso Cora lo crea in automatico; il paywall funziona comunque anche senza webhook tramite verifica diretta.", actions: whHeaderBadge }, ...whBody);
+    whCard.dataset.settingsUnconfigured = String(Boolean(cfg.configured && ["manual_required", "existing_needs_secret", "error"].includes(wh.status)));
 
     // Panel 3: Access Email sender
     const delivery = cfg.emailDelivery || { availableDomains: [] };
@@ -15013,7 +15182,8 @@ function paymentsSettingsPane({ onChange = () => {} } = {}) {
     const localInput = h("input", { type: "text", maxlength: 64, value: cfg.accessEmail?.local || "access", placeholder: "access", "aria-label": tr("Indirizzo locale") });
     const fromNameInput = h("input", { type: "text", maxlength: 80, value: cfg.accessEmail?.fromName || "", placeholder: "Cora", "aria-label": tr("Nome mittente") });
     const saveEmailBtn = btn("Salva mittente", { icon: "check", cls: "sm primary", type: "submit" });
-    const emailCard = panel({ icon: "mail", title: "Email di accesso (Paywall una tantum)", hint: "Mittente usato per spedire automaticamente il link personale dopo un pagamento una tantum." },
+    const emailBadge = delivery.ready ? badge(raw(delivery.from), "on", "check") : badge("Non configurata", "", "mail");
+    const emailCard = panel({ icon: "mail", title: "Email di accesso (Paywall una tantum)", hint: "Mittente usato per spedire automaticamente il link personale dopo un pagamento una tantum.", actions: emailBadge },
       !domains.length
         ? h("p", { class: "notice warn" }, icon("alert"), h("span", {}, tr("Nessun dominio con invio verificato trovato. "), h("a", { href: "#/settings/domini" }, tr("Configura un dominio in Impostazioni → Domini"))))
         : h("form", { class: "stack", onsubmit: async (event) => {
@@ -15032,6 +15202,8 @@ function paymentsSettingsPane({ onChange = () => {} } = {}) {
           h("div", { class: "row" }, saveEmailBtn)));
 
     // Panel 4: Authorized agents + Stripe skill
+    const selected = new Set(cfg.agents || []);
+    const isAll = selected.has("*");
     const picker = agentPicker({
       agents: S.data?.agents || [],
       selected: cfg.agents || [],
@@ -15047,9 +15219,13 @@ function paymentsSettingsPane({ onChange = () => {} } = {}) {
     });
 
     const saveAgentsBtn = btn("Salva autorizzazioni", { icon: "check", cls: "sm primary", onclick: async () => {
+      const agents = picker.value();
+      if (picker.modeSelect?.value === "pick" && !agents.length) {
+        return toast("Seleziona almeno un agente oppure scegli «Nessun agente»", true);
+      }
       saveAgentsBtn.disabled = true;
       try {
-        const res = await guard(api("/api/payments/agents", { method: "PATCH", body: { agents: picker.value(), syncSkill: true } }), "Autorizzazioni Stripe salvate");
+        const res = await guard(api("/api/payments/agents", { method: "PATCH", body: { agents, syncSkill: true } }), "Autorizzazioni Stripe salvate");
         if (res) { cfg = res; draw(); }
       } finally { saveAgentsBtn.disabled = false; }
     } });
@@ -15061,7 +15237,10 @@ function paymentsSettingsPane({ onChange = () => {} } = {}) {
       } finally { syncSkillBtn.disabled = false; }
     } }) : null;
 
-    const agentsCard = panel({ icon: "users", title: "Agenti autorizzati e skill Stripe", hint: "Gli agenti scelti ricevono gli strumenti stripe_* (link di pagamento, abbonamenti, saldi) e la skill integrata stripe senza mai vedere la chiave API." },
+    const agentsBadge = isAll ? badge("Tutti gli agenti", "on", "check")
+      : selected.size ? badge(raw(tr("{count} scelti", { count: selected.size })), "on", "check")
+      : badge("Nessun agente", "", "users");
+    const agentsCard = panel({ icon: "users", title: "Agenti autorizzati e skill Stripe", hint: "Gli agenti scelti ricevono gli strumenti stripe_* (link di pagamento, abbonamenti, saldi) e la skill integrata stripe senza mai vedere la chiave API.", actions: agentsBadge },
       setRows(...picker.rows()),
       (cfg.authorizedAgents || []).length ? h("div", { class: "badges pay-mt" }, (cfg.authorizedAgents || []).map((ag) => h("span", { class: "badge on" }, icon("check"), raw(ag.name), ag.hasSkill ? raw(" · skill") : null))) : null,
       h("p", { class: "muted pay-mt" }, tr("Strumenti inclusi: stripe_create_payment_link, stripe_create_subscription, stripe_create_checkout_session, stripe_list_*, stripe_status, stripe_balance, stripe_api.")),

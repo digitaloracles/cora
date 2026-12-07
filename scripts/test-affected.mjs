@@ -39,6 +39,7 @@ const AREAS = [
   { name: "Google Meet", paths: [/^src\/(meet\.js|meet-voice\.js|desktop-meet\.mjs)$/, /^test\/meet-voice\.test\.js$/], files: ["meet", "meet-voice", "reminders"], cora: ["Meet setup stops"] },
   { name: "storage maintenance", paths: [/^src\/storage-(maintenance|backups|backup-worker|grok|measure|leftovers|leftovers-worker)\.(js|py)$/, /^src\/desktop-cache\.(js|py)$/], files: ["storage-maintenance", "storage-leftovers", "desktop-cache", "artifacts", "brain", "panel-mcp-tools"], cora: [] },
   { name: "panel MCP tools", paths: [/^src\/panel-mcp-tools\.js$/], files: ["panel-mcp-tools"], cora: [] },
+  { name: "payments", paths: [/^src\/(payments|stripe-api)\.js$/, /^test\/payments\.test\.js$/], files: ["payments", "panel-mcp-tools"], cora: [] },
   { name: "local models", paths: [/^src\/ollama-(library|setup)\.js$/, /^test\/(ollama-library|ollama-setup|local-inference)\.test\.js$/], files: ["ollama-library", "ollama-setup", "local-inference"], cora: ["what runs the models"] },
   { name: "Firecrawl connector", paths: [/^src\/connectors\/firecrawl\//, /^src\/connectors\/remote-mcp\.js$/, /^test\/firecrawl-fixtures\.js$/, /^test\/connector-firecrawl\.test\.js$/], files: ["connector-firecrawl", "connector-lovable", "key-connectors"], cora: ["Firecrawl connector"] },
   { name: "Monid connector", paths: [/^src\/connectors\/monid\.js$/, /^test\/monid-fixtures\.js$/, /^test\/connector-monid\.test\.js$/], files: ["connector-monid", "key-connectors"], cora: [] },
