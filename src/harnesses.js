@@ -105,6 +105,7 @@ export const PI_KEY_ENDS = ["deepseek", "ollama"];
  */
 export function subscriptionProviderOf(model) {
   const parts = String(model || "").split("/");
+  if (parts.length >= 4 && parts[1] === "custom" && /^ep_[a-f0-9]{12}$/.test(parts[2])) return "";
   if (Object.hasOwn(HARNESSES, parts[0]) && parts[0] !== "pi") return parts.length > 1 ? parts[0] : "";
   if (parts.length < 3) return "";
   if ((parts[0] === "hermes" || parts[0] === "pi") && parts[1] === "kimi") return "kimi";

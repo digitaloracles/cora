@@ -290,12 +290,14 @@ test("dsh's overlay for a provider besides DeepSeek: a route of its own, the key
   assert.equal(cloud.match(/disabled: true/g).length, DSH_OFF.length, "dsh's own tools stay off on any provider");
   const router = dshPatch({ model: "orcarouter/deepseek/deepseek-v4.1-flash", workDir: "/tmp/w", route: { place: "orcarouter", label: "OrcaRouter", baseUrl: "https://api.orcarouter.ai/v1", model: "deepseek/deepseek-v4.1-flash", vision: true, context: 65536 } });
   assert.match(router, /      cora-orcarouter:\n[^]*        baseURL: "https:\/\/api.orcarouter.ai\/v1"\n[^]*          - id: "deepseek\/deepseek-v4.1-flash"\n            contextWindow: 65536\n            maxTokens: 16384\n            input: \[text, image\]/);
-  assert.deepEqual(Object.keys(DSH_ROUTES), ["ollama", "martllm", "orcarouter", "mistral"]);
+  assert.deepEqual(Object.keys(DSH_ROUTES), ["ollama", "martllm", "orcarouter", "mistral", "custom"]);
+  const anthCustom = dshPatch({ model: "custom/ep_0123456789ab/claude-custom", workDir: "/tmp/w", route: { place: "custom", label: "Anthropic Proxy", protocol: "anthropic", baseUrl: "http://127.0.0.1:41234/v1", model: "claude-custom", vision: true, context: 200000 } });
+  assert.match(anthCustom, /      cora-custom:\n[^]*        api: anthropic-messages\n        baseURL: "http:\/\/127\.0\.0\.1:41234"\n        models:\n          - id: "claude-custom"/);
 
-  assert.deepEqual(["deepseek/deepseek-flash", "deepseek/ollama/deepseek-v4.1-flash", "deepseek/martllm/deepseek/deepseek-v4.1-flash-1017", "deepseek/mistral/deepseek-v4-1-flash-1017", "deepseek/orcarouter/deepseek/deepseek-v4.1-flash", "hermes/mistral/x"].map(dshPlace),
-    ["deepseek", "ollama", "martllm", "mistral", "orcarouter", ""]);
-  assert.deepEqual(["deepseek/deepseek-flash", "deepseek/ollama/deepseek-v4.1-flash", "deepseek/martllm/deepseek/deepseek-v4.1-flash-1017", "deepseek/mistral/deepseek-v4-1-flash-1017", "deepseek/orcarouter/deepseek/deepseek-v4.1-flash"].map(modelKeyBackend),
-    ["deepseek", "ollama", "martllm", "mistral", ""], "OrcaRouter runs on the space's router key, as for Hermes");
+  assert.deepEqual(["deepseek/deepseek-flash", "deepseek/ollama/deepseek-v4.1-flash", "deepseek/martllm/deepseek/deepseek-v4.1-flash-1017", "deepseek/mistral/deepseek-v4-1-flash-1017", "deepseek/orcarouter/deepseek/deepseek-v4.1-flash", "deepseek/custom/ep_0123456789ab/qwen-4", "hermes/mistral/x"].map(dshPlace),
+    ["deepseek", "ollama", "martllm", "mistral", "orcarouter", "custom", ""]);
+  assert.deepEqual(["deepseek/deepseek-flash", "deepseek/ollama/deepseek-v4.1-flash", "deepseek/martllm/deepseek/deepseek-v4.1-flash-1017", "deepseek/mistral/deepseek-v4-1-flash-1017", "deepseek/orcarouter/deepseek/deepseek-v4.1-flash", "deepseek/custom/ep_0123456789ab/qwen-4"].map(modelKeyBackend),
+    ["deepseek", "ollama", "martllm", "mistral", "", ""], "OrcaRouter and custom endpoints need no personal key");
 });
 
 test("a cloud model the local Ollama proxies is Ollama Cloud's, and DeepSeek Harness reaches it by the name ollama.com serves; MartLLM turns away only what it does not offer", async (t) => {

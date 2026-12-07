@@ -122,6 +122,8 @@ export function parseSubscriptionUsage(provider, data) {
 
 /** Whether a model runs on a provider's account: its own CLI, or Hermes and Pi through Kimi's. */
 export function runsOnAccount(model, provider) {
+  const parts = String(model || "").split("/");
+  if (parts.length >= 4 && parts[1] === "custom" && /^ep_[a-f0-9]{12}$/.test(parts[2])) return false;
   return String(model || "").startsWith(`${provider}/`) || subscriptionProviderOf(model) === provider;
 }
 

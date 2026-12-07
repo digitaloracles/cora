@@ -386,6 +386,7 @@ export function sanitizeAgent(input, previous = {}, { avatarBase = "" } = {}) {
   };
   // A model with no key of its own does not keep one hanging off it.
   if (!modelKeyBackend(agent.model)) agent.credentialId = "";
+  if (/^(?:custom|[^/]+\/custom)\/ep_[a-f0-9]{12}\//.test(agent.model)) agent.subscriptionId = "";
   const own = `${agent.model}|${agent.subscriptionId}|${agent.credentialId}`;
   agent.fallbacks = agent.fallbacks.filter((entry) => `${entry.model}|${entry.subscriptionId}|${entry.credentialId}` !== own);
   return { ...agent, ...avatarFields(agent, avatarBase) };
@@ -1097,10 +1098,11 @@ CREATE INDEX IF NOT EXISTS thread_sessions_channel ON thread_sessions(channel_id
     agent.fallbacks.forEach((entry, index) => {
       if (before.has(`${entry.model}|${entry.subscriptionId}|${entry.credentialId}`)) return;
       const problem = (text) => new ValidationError(`riserva ${index + 1}: ${text}`);
-      const provider = subscriptionProviderOf(entry.model) || entry.model.split("/")[0];
+      const subProvider = subscriptionProviderOf(entry.model);
+      const provider = subProvider || entry.model.split("/")[0];
       if (entry.subscriptionId) {
         const subscription = this.subscription(entry.subscriptionId);
-        if (!subscription || subscription.provider !== provider || (subscription.resident && !this.settings.useResidentSubscriptions)) throw problem("account incompatibile con il modello");
+        if (!subProvider || !subscription || subscription.provider !== provider || (subscription.resident && !this.settings.useResidentSubscriptions)) throw problem("account incompatibile con il modello");
         if (provider === "pi" && subscription.service !== entry.model.split("/")[1]) throw problem("account incompatibile con il modello");
       }
       if (entry.credentialId) {
@@ -1120,7 +1122,7 @@ CREATE INDEX IF NOT EXISTS thread_sessions_channel ON thread_sessions(channel_id
       return;
     }
     const subscription = this.subscription(agent.subscriptionId);
-    if (!subscription || subscription.provider !== provider || (subscription.resident && !this.settings.useResidentSubscriptions)) throw new ValidationError("subscription incompatibile con il modello");
+    if (!needsSubscription || !subscription || subscription.provider !== provider || (subscription.resident && !this.settings.useResidentSubscriptions)) throw new ValidationError("subscription incompatibile con il modello");
     // A Pi account is signed in to one service: Claude's models need the Claude one.
     if (provider === "pi" && subscription.service !== model.split("/")[1]) throw new ValidationError("subscription incompatibile con il modello");
     if (subscription.status !== "ready" && !unchanged) throw new ValidationError("collega la subscription prima di usarla");

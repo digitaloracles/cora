@@ -754,11 +754,42 @@ function channelChipLabel(channel) {
   return `${channel.thread ? "↳ " : "#"}${channel.name}`;
 }
 
-function customEndpointOf(model) {
+const CUSTOM_HARNESS_PROTOCOLS = {
+  cora: ["openai", "anthropic"],
+  hermes: ["openai", "anthropic"],
+  pi: ["openai", "anthropic"],
+  deepseek: ["openai", "anthropic"],
+  qwen: ["openai", "anthropic"],
+  kimi: ["openai", "anthropic"],
+  grok: ["openai", "anthropic"],
+  mistral: ["openai", "anthropic"],
+  claude: ["anthropic"],
+  codex: ["openai"],
+};
+const CUSTOM_CLI_HARNESSES = new Set(Object.keys(CUSTOM_HARNESS_PROTOCOLS).filter((key) => key !== "cora"));
+const customProtocolsOf = (harness) => CUSTOM_HARNESS_PROTOCOLS[harness] || [];
+const lockedCustomProtocolOf = (harness) => {
+  const protocols = customProtocolsOf(harness);
+  return protocols.length === 1 ? protocols[0] : "";
+};
+
+function parseCustomModel(model) {
   const parts = String(model || "").split("/");
-  const epId = parts[0] === "custom" ? parts[1] : parts[0] === "hermes" && parts[1] === "custom" ? parts[2] : "";
-  if (!epId) return null;
-  return (S.data?.customEndpoints || []).find((item) => item.id === epId) || null;
+  if (parts[0] === "custom" && parts.length >= 3 && /^ep_[a-f0-9]{12}$/.test(parts[1])) {
+    const modelName = parts.slice(2).join("/");
+    if (modelName) return { harness: "cora", provider: "custom", endpointId: parts[1], modelName };
+  }
+  if (CUSTOM_CLI_HARNESSES.has(parts[0]) && parts[1] === "custom" && parts.length >= 4 && /^ep_[a-f0-9]{12}$/.test(parts[2])) {
+    const modelName = parts.slice(3).join("/");
+    if (modelName) return { harness: parts[0], provider: parts[0], endpointId: parts[2], modelName };
+  }
+  return null;
+}
+
+function customEndpointOf(model) {
+  const parsed = parseCustomModel(model);
+  if (!parsed) return null;
+  return (S.data?.customEndpoints || []).find((item) => item.id === parsed.endpointId) || null;
 }
 
 function modelLabel(model, { short = false } = {}) {
@@ -767,12 +798,13 @@ function modelLabel(model, { short = false } = {}) {
   const parts = String(model).split("/");
   const provider = parts[0];
   const names = short ? PROVIDER_SHORT : PROVIDERS;
-  if (provider === "custom") {
-    const endpoint = known?.via || customEndpointOf(model)?.name || names.custom;
-    return `${endpoint} · ${known?.label || parts.slice(2).join("/") || model}`;
-  }
-  if (provider === "hermes" && parts[1] === "custom") {
-    return `${names.hermes} · ${known?.label || parts.slice(3).join("/") || model}`;
+  const parsedCustom = parseCustomModel(model);
+  if (parsedCustom) {
+    if (parsedCustom.provider === "custom") {
+      const endpoint = known?.via || customEndpointOf(model)?.name || names.custom;
+      return `${endpoint} · ${known?.label || parsedCustom.modelName || model}`;
+    }
+    return `${names[parsedCustom.provider] || parsedCustom.provider} · ${known?.label || parsedCustom.modelName || model}`;
   }
   const where = provider === "ollama" && known ? tr(known.local ? "Ollama locale" : "Ollama Cloud") : names[provider] || provider;
   // Pi on this machine is named by the model alone, as Ollama names it.
@@ -2395,12 +2427,13 @@ const KEYED_ENDS = {
   mistral: { via: "Mistral", placeholder: "mistral-medium-latest", empty: "I modelli compaiono appena la chiave risponde.", slashes: false },
 };
 
-/** The key a model id needs: a keyed Hermes or Pi end, or DeepSeek Harness on its place (OrcaRouter runs on the space's router key). */
+/** The key a model id needs: a keyed Hermes or Pi end, or DeepSeek Harness on its place (OrcaRouter and custom endpoints run without a user key). */
 function keyBackendOf(model) {
+  if (parseCustomModel(model)) return "";
   const parts = String(model || "").split("/");
   if (parts[0] === "hermes" || parts[0] === "pi") return hermesBackendOf(model);
   const place = deepseekPlaceOf(model);
-  return place === "orcarouter" ? "" : place;
+  return place === "orcarouter" || place === "custom" ? "" : place;
 }
 
 /** Where a DeepSeek Harness model runs: DeepSeek's API (`deepseek/<model>`) or another provider (`deepseek/<place>/<model>`). */
@@ -2413,16 +2446,17 @@ function deepseekPlaceOf(id) {
 /** Pi's places that are an account it signs in to, and the service each one is. */
 const PI_ACCOUNT_PLACES = { claude: "anthropic", chatgpt: "openai-codex" };
 
-/** Where a Pi model runs: a key's end, Kimi's subscription, or a service Pi signed in to. */
+/** Where a Pi model runs: a key's end, a custom endpoint, Kimi's subscription, or a service Pi signed in to. */
 function piPlaceOf(id) {
   const parts = String(id || "").split("/");
   if (parts[0] !== "pi") return "";
-  if (parts[1] === "kimi" || parts[1] === "deepseek" || parts[1] === "ollama" || parts[1] === "local") return parts[1];
+  if (parts[1] === "kimi" || parts[1] === "deepseek" || parts[1] === "ollama" || parts[1] === "local" || parts[1] === "custom") return parts[1];
   return Object.keys(PI_ACCOUNT_PLACES).find((place) => PI_ACCOUNT_PLACES[place] === parts[1]) || "";
 }
 
-/** The account a brain needs: the CLI's own, Kimi's for Hermes or Pi on Kimi, or a Pi sign-in. */
+/** The account a brain needs: the CLI's own (when not on a custom endpoint), Kimi's for Hermes or Pi on Kimi, or a Pi sign-in. */
 function accountOf(harness, place) {
+  if (place === "custom") return { provider: "", service: "" };
   if (SUBSCRIPTION_HARNESSES.includes(harness)) return { provider: harness, service: "" };
   if ((harness === "hermes" || harness === "pi") && place === "kimi") return { provider: "kimi", service: "" };
   if (harness === "pi" && PI_ACCOUNT_PLACES[place]) return { provider: "pi", service: PI_ACCOUNT_PLACES[place] };
@@ -2448,17 +2482,18 @@ const HERMES_PLACES = {
   martllm: ["MartLLM", "I modelli del marketplace MartLLM, con la tua chiave o quella dello space.", "grid"],
   mistral: ["Mistral", "I modelli dell'API Mistral, con la tua chiave o quella dello space.", "spark"],
   orcarouter: ["OrcaRouter", "I modelli del router, con la chiave dello space.", "swap"],
-  custom: ["Endpoint custom", "I tuoi server OpenAI-compatibili configurati in Impostazioni.", "globe"],
+  custom: ["Endpoint custom", "I tuoi server OpenAI-compatibili e Anthropic-compatibili.", "globe"],
   kimi: ["Kimi", "I modelli dell'abbonamento Kimi, con l'account scelto qui sotto.", "layers"],
 };
 
-/** Where DeepSeek Harness runs a model: DeepSeek's API, or a provider that sells DeepSeek's models too, as Hermes does. */
+/** Where DeepSeek Harness runs a model: DeepSeek's API, another provider, or a custom OpenAI/Anthropic endpoint. */
 const DEEPSEEK_PLACES = {
   deepseek: ["DeepSeek", "I modelli DeepSeek, con la tua chiave o quella dello space.", "spark"],
   ollama: ["Ollama Cloud", "I modelli cloud di Ollama, con la tua chiave o quella dello space.", "layers"],
   martllm: ["MartLLM", "I modelli del marketplace MartLLM, con la tua chiave o quella dello space.", "grid"],
   mistral: ["Mistral", "I modelli dell'API Mistral, con la tua chiave o quella dello space.", "spark"],
   orcarouter: ["OrcaRouter", "I modelli del router, con la chiave dello space.", "swap"],
+  custom: ["Endpoint custom", "I tuoi server OpenAI-compatibili e Anthropic-compatibili.", "globe"],
 };
 
 /** Where Cora's own harness can find a model, while it has none yet. */
@@ -2473,14 +2508,54 @@ const PI_PLACES = {
   local: ["Su questa macchina", "Ollama su questo computer: i pesi stanno qui e niente esce.", "chip"],
   deepseek: ["DeepSeek", "I modelli DeepSeek, con la tua chiave o quella dello space.", "spark"],
   ollama: ["Ollama Cloud", "I modelli cloud di Ollama, con la tua chiave o quella dello space.", "layers"],
+  custom: ["Endpoint custom", "I tuoi server OpenAI-compatibili e Anthropic-compatibili.", "globe"],
   kimi: ["Kimi", "I modelli dell'abbonamento Kimi, con un account Kimi Code collegato.", "layers"],
   claude: ["Claude", "I modelli del tuo abbonamento Claude, con un account Pi collegato a Claude.", "spark"],
   chatgpt: ["ChatGPT", "I modelli del tuo abbonamento ChatGPT, con un account Pi collegato a ChatGPT.", "chip"],
 };
 
+const SUBSCRIPTION_CUSTOM_PLACES = {
+  claude: {
+    account: ["Abbonamento Claude", "I modelli del tuo abbonamento Claude, con l'account scelto qui sotto.", "spark"],
+    custom: ["Endpoint custom", "I tuoi server Anthropic-compatibili.", "globe"],
+  },
+  codex: {
+    account: ["Account ChatGPT", "I modelli del tuo abbonamento ChatGPT, con l'account scelto qui sotto.", "chip"],
+    custom: ["Endpoint custom", "I tuoi server OpenAI-compatibili.", "globe"],
+  },
+  grok: {
+    account: ["Abbonamento Grok", "I modelli del tuo abbonamento Grok, con l'account scelto qui sotto.", "spark"],
+    custom: ["Endpoint custom", "I tuoi server OpenAI-compatibili e Anthropic-compatibili.", "globe"],
+  },
+  kimi: {
+    account: ["Abbonamento Kimi", "I modelli dell'abbonamento Kimi, con l'account scelto qui sotto.", "layers"],
+    custom: ["Endpoint custom", "I tuoi server OpenAI-compatibili e Anthropic-compatibili.", "globe"],
+  },
+  qwen: {
+    account: ["Abbonamento Qwen", "I modelli dell'abbonamento Qwen, con l'account scelto qui sotto.", "spark"],
+    custom: ["Endpoint custom", "I tuoi server OpenAI-compatibili e Anthropic-compatibili.", "globe"],
+  },
+  mistral: {
+    account: ["Account Mistral", "I modelli del tuo account o chiave Mistral.", "spark"],
+    custom: ["Endpoint custom", "I tuoi server OpenAI-compatibili e Anthropic-compatibili.", "globe"],
+  },
+};
+
+function placeBookOf(harness) {
+  if (harness === "hermes") return HERMES_PLACES;
+  if (harness === "pi") return PI_PLACES;
+  if (harness === "cora") return CORA_PLACES;
+  if (harness === "deepseek") return DEEPSEEK_PLACES;
+  return SUBSCRIPTION_CUSTOM_PLACES[harness] || null;
+}
+
 /** A place wears its maker's logo, as the harness chips do; a place with no logo keeps its own icon. */
 const PLACE_LOGOS = { ollama: "ollama", deepseek: "deepseek", mistral: "mistral", kimi: "kimi", claude: "claude", chatgpt: "openai" };
-const placeMark = (book, key) => (PLACE_LOGOS[key] ? `brand:${PLACE_LOGOS[key]}` : book[key][2]);
+const ACCOUNT_PLACE_LOGOS = { claude: "claude", codex: "openai", grok: "grok", kimi: "kimi", qwen: "qwen", mistral: "mistral" };
+const placeMark = (book, key, harness = "") => {
+  if (key === "account" && ACCOUNT_PLACE_LOGOS[harness]) return `brand:${ACCOUNT_PLACE_LOGOS[harness]}`;
+  return PLACE_LOGOS[key] ? `brand:${PLACE_LOGOS[key]}` : book[key][2];
+};
 
 function brainPanel(agent) {
   const fallback = S.data.settings.defaultModel || "";
@@ -3109,7 +3184,7 @@ function brainPanel(agent) {
       const ends = ["local", "ollama", "deepseek", "martllm", "mistral"];
       if (S.data.providers?.kimi) ends.push("kimi");
       if ((S.data.models || []).some((model) => String(model.id).startsWith("hermes/orcarouter/"))) ends.push("orcarouter");
-      if ((S.data.customEndpoints || []).some((ep) => ep.protocol === "openai")) ends.push("custom");
+      if ((S.data.customEndpoints || []).length) ends.push("custom");
       if (!ends.includes(place)) place = ends.includes(hermesPlaceOf(chosen || fallback)) ? hermesPlaceOf(chosen || fallback) : "local";
       const switcher = h("div", { class: `segmented hermes-places${ends.length > 3 ? " four" : ""}${ends.length > 4 ? " five" : ""}${ends.length > 5 ? " six" : ""}`, role: "tablist", "aria-label": "Dove gira Hermes" });
       for (const key of ends) {
@@ -3434,14 +3509,15 @@ function searchSelect(select, { placeholder = "Cerca" } = {}) {
 function chainAccount(modelId, subscriptionId = "", credentialId = "") {
   // Pi on this machine's Ollama runs on no account and no key.
   if (piPlaceOf(modelId) === "local") return "";
+  const custom = customEndpointOf(modelId);
+  if (custom) return `${custom.name} · ${custom.protocol === "anthropic" ? "Anthropic" : "OpenAI"}`;
+  if (parseCustomModel(modelId)) return tr("Endpoint custom");
   const provider = String(modelId || "").split("/")[0];
   if (CLI_NAMES[provider]) {
     const record = (S.data.subscriptions || []).find((item) => item.id === subscriptionId);
     return record ? record.email || record.label : tr("Account del server");
   }
   if (keyBackendOf(modelId)) return credentialId ? (S.data.credentials || []).find((item) => item.id === credentialId)?.label || credentialId : tr("Chiave dello space");
-  const custom = customEndpointOf(modelId);
-  if (custom) return `${custom.name} · ${custom.protocol === "anthropic" ? "Anthropic" : "OpenAI"}`;
   return "";
 }
 
@@ -3567,16 +3643,23 @@ function modelChain(source, {
   const openEndpointJoin = (entry, harnessKey) => {
     if (!canAddCustomEndpoint()) return;
     endJoin(entry);
+    const locked = lockedCustomProtocolOf(harnessKey);
+    const lockedHint = harnessKey === "claude"
+      ? "Claude Code usa solo endpoint Anthropic-compatibili."
+      : harnessKey === "codex"
+        ? "Codex usa solo endpoint OpenAI-compatibili."
+        : "";
     entry.endpointJoin = customEndpointForm({
-      defaultProtocol: "openai",
-      lockedProtocol: harnessKey === "hermes" ? "openai" : "",
+      defaultProtocol: locked || "openai",
+      lockedProtocol: locked,
+      lockedHint,
       compact: true,
       onSaved: (created) => {
         entry.endpointJoin = null;
         const matches = (S.data.models || []).filter((model) => (
-          harnessKey === "hermes"
-            ? model.provider === "hermes" && model.backend === "custom" && model.endpointId === created.id
-            : model.provider === "custom" && model.endpointId === created.id
+          harnessKey === "cora"
+            ? model.provider === "custom" && model.endpointId === created.id
+            : model.provider === harnessKey && model.backend === "custom" && model.endpointId === created.id
         ));
         const picked = matches.find((model) => model.usable !== false) || matches[0] || null;
         if (picked) {
@@ -3640,12 +3723,13 @@ function modelChain(source, {
         draw();
         if (firstModel) changed();
       } }, harnessMark(each), h("span", {}, tr(HARNESSES[each].label)))));
-    const placeBook = key === "hermes" ? HERMES_PLACES : key === "pi" ? PI_PLACES : key === "cora" ? CORA_PLACES : key === "deepseek" ? DEEPSEEK_PLACES : null;
+    const placeBook = placeBookOf(key);
     const placeOf = (id) => {
       if (!id) return "";
       if (key === "hermes") return hermesPlaceOf(id);
       if (key === "pi") return piPlaceOf(id);
       if (key === "deepseek") return deepseekPlaceOf(id);
+      if (SUBSCRIPTION_CUSTOM_PLACES[key]) return parseCustomModel(id)?.harness === key ? "custom" : "account";
       if (String(id).startsWith("orcarouter/")) return "orcarouter";
       if (String(id).startsWith("custom/")) return "custom";
       const known = (S.data.models || []).find((model) => model.id === id);
@@ -3654,10 +3738,11 @@ function modelChain(source, {
       const silent = S.data.providers?.ollamaLocal && !(S.data.models || []).some((model) => model.provider === "ollama" && model.local);
       return silent && !/(^|[:-])cloud$/i.test(id) ? "local" : "ollama";
     };
+    const allowedCustomProtocols = customProtocolsOf(key);
     const places = placeBook ? Object.keys(placeBook).filter((each) => {
       if (each === "kimi") return Boolean(S.data.providers?.kimi);
       if (each === "orcarouter") return (S.data.models || []).some((model) => (key === "hermes" || key === "deepseek" ? String(model.id).startsWith(`${key}/orcarouter/`) : model.provider === "orcarouter"));
-      if (each === "custom") return canAddCustomEndpoint() || (S.data.customEndpoints || []).some((ep) => (key === "hermes" ? ep.protocol === "openai" : true));
+      if (each === "custom") return allowedCustomProtocols.length > 0 && (canAddCustomEndpoint() || (S.data.customEndpoints || []).some((ep) => allowedCustomProtocols.includes(ep.protocol)));
       return true;
     }) : [];
     const place = places.includes(entry.place) ? entry.place : places.includes(placeOf(entry.model)) ? placeOf(entry.model) : places[0] || "";
@@ -3688,11 +3773,11 @@ function modelChain(source, {
     } : null;
     // Where it runs is picked from a list, like the model and the account.
     const placeList = places.length > 1 ? h("select", { "aria-label": tr(first ? labels.place : "Dove gira la riserva {number}", { number: index }) },
-      ...places.map((each) => h("option", { value: each, selected: place === each, "data-icon": placeMark(placeBook, each) }, tr(placeBook[each][0])))) : null;
+      ...places.map((each) => h("option", { value: each, selected: place === each, "data-icon": placeMark(placeBook, each, key) }, tr(placeBook[each][0])))) : null;
     placeList?.addEventListener("change", () => {
       const each = placeList.value;
       if (each === place) return;
-      const firstModel = (S.data.models || []).find((model) => model.tools !== false && model.usable !== false && harnessOf(model.id) === key && (key === "hermes" ? hermesPlaceOf(model.id) : key === "pi" ? piPlaceOf(model.id) : placeOf(model.id)) === each);
+      const firstModel = (S.data.models || []).find((model) => model.tools !== false && model.usable !== false && harnessOf(model.id) === key && placeOf(model.id) === each);
       endJoin(entry);
       Object.assign(entry, { harness: firstModel ? "" : key, model: firstModel?.id || "", subscriptionId: "", credentialId: "", place: each });
       if (each === "custom" && !firstModel && canAddCustomEndpoint()) {
@@ -3702,21 +3787,28 @@ function modelChain(source, {
       draw();
       changed();
     });
-    const models = modelSelect(`model-${first ? "primary" : index}`, entry.model, { allowDefault: first && allowDefault, harness: key, place, models: listed, badges: verdicts });
+    const customModels = place === "custom"
+      ? (S.data.models || []).filter((model) => (key === "cora" ? model.provider === "custom" : model.provider === key && model.backend === "custom"))
+      : [];
+    const showDefault = first && allowDefault && !(place === "custom" && !customModels.length);
+    const models = modelSelect(`model-${first ? "primary" : index}`, entry.model, { allowDefault: showDefault, harness: key, place, models: listed, badges: verdicts });
     models.removeAttribute("name");
     models.setAttribute("aria-label", tr(first ? labels.model : "Modello della riserva {number}", { number: index }));
-    const customModels = place === "custom"
-      ? (S.data.models || []).filter((model) => (key === "hermes" ? model.provider === "hermes" && model.backend === "custom" : model.provider === "custom"))
-      : [];
+    const emptyCustomLabel = lockedCustomProtocolOf(key) === "anthropic"
+      ? "Nessun endpoint Anthropic-compatibile"
+      : lockedCustomProtocolOf(key) === "openai"
+        ? "Nessun endpoint OpenAI-compatibile"
+        : "Nessun endpoint custom configurato.";
     if (place === "custom" && canAddCustomEndpoint()) {
       if (models.querySelectorAll("option").length === 0) {
-        models.append(h("option", { value: "", disabled: true, selected: true },
-          tr(key === "hermes" ? "Nessun endpoint OpenAI-compatibile" : "Nessun endpoint custom configurato.")));
+        models.append(h("option", { value: "", disabled: true, selected: true }, tr(emptyCustomLabel)));
       }
       models.append(h("option", { value: "+custom-endpoint", "data-action": "plus" }, tr("Aggiungi un nuovo endpoint")));
     }
-    // A model of the same harness keeps the account chosen for it; another harness does not.
-    const keepsAccount = (before, after) => String(before).split("/")[0] === String(after).split("/")[0] && keyBackendOf(before) === keyBackendOf(after);
+    // A model of the same harness keeps the account chosen for it; another harness or a custom endpoint does not.
+    const keepsAccount = (before, after) => !parseCustomModel(before) && !parseCustomModel(after)
+      && String(before).split("/")[0] === String(after).split("/")[0]
+      && keyBackendOf(before) === keyBackendOf(after);
     models.addEventListener("change", () => {
       if (models.value === "+custom-endpoint") {
         openEndpointJoin(entry, key);
@@ -3787,9 +3879,13 @@ function modelChain(source, {
         setup, pairing,
         searchSelect(models, { placeholder: "Cerca un modello" }),
         place === "custom" && !entry.endpointJoin && !customModels.length
-          ? h("small", { class: "muted" }, tr(key === "hermes"
-              ? "Nessun endpoint OpenAI-compatibile configurato. Hermes richiede endpoint OpenAI-compatibili (contesto ≥ 64K)."
-              : "Nessun endpoint custom configurato: aggiungine uno qui sotto."))
+          ? h("small", { class: "muted" }, tr(key === "claude"
+              ? "Nessun endpoint Anthropic-compatibile configurato."
+              : key === "codex"
+                ? "Nessun endpoint OpenAI-compatibile configurato."
+                : key === "hermes"
+                  ? "Nessun endpoint custom configurato (Hermes richiede contesto ≥ 64K)."
+                  : "Nessun endpoint custom configurato: aggiungine uno qui sotto."))
           : null,
         place === "custom" && canAddCustomEndpoint() && !entry.endpointJoin
           ? h("div", { class: "chain-endpoint-actions" },
@@ -3981,6 +4077,9 @@ function modelSelect(name, current, { allowDefault = true, harness = "", place =
       if (place === "local") return model.provider === "ollama" && Boolean(model.local);
       return model.provider === "ollama" && !model.local;
     }
+    if (SUBSCRIPTION_CUSTOM_PLACES[harness]) {
+      return place === "custom" ? model.backend === "custom" : model.backend !== "custom";
+    }
     return true;
   };
   // An Ollama on this machine also proxies the cloud models: they are not the same thing.
@@ -3989,7 +4088,7 @@ function modelSelect(name, current, { allowDefault = true, harness = "", place =
   for (const model of known) {
     if (wanted && !wanted.includes(model.provider)) continue;
     if (!inPlace(model)) continue;
-    if (model.provider === "custom" || (model.provider === "hermes" && model.backend === "custom")) {
+    if (model.provider === "custom" || model.backend === "custom") {
       const proto = model.protocol === "anthropic" ? "Anthropic" : "OpenAI";
       const key = `${model.endpointId || model.via || "custom"}`;
       const label = `${model.via || tr("Endpoint custom")} · ${proto}`;
@@ -4033,7 +4132,7 @@ function modelPicker(name, current, options) {
  * DeepSeek and Hermes, nothing to choose for the others.
  */
 function brainAccountSelect(modelId, { subscriptionId = "", credentialId = "" } = {}, label = "Account") {
-  if (piPlaceOf(modelId) === "local") return null;
+  if (piPlaceOf(modelId) === "local" || parseCustomModel(modelId)) return null;
   const provider = String(modelId || "").split("/")[0];
   const backend = keyBackendOf(modelId);
   if (CLI_NAMES[provider]) {
@@ -4183,7 +4282,7 @@ function subscriptionKeyForm(provider, input, { submit, busy = false, cancel = n
  * Inline form to create or edit a custom OpenAI-compatible or Anthropic-compatible endpoint.
  * Shared by Settings › Custom endpoints and inline creation inside modelChain (agent Brain).
  */
-function customEndpointForm({ target = null, defaultProtocol = "openai", lockedProtocol = "", compact = false, onSaved = () => {}, onCancel = () => {} } = {}) {
+function customEndpointForm({ target = null, defaultProtocol = "openai", lockedProtocol = "", lockedHint = "", compact = false, onSaved = () => {}, onCancel = () => {} } = {}) {
   const isEdit = Boolean(target?.id);
   let protocol = lockedProtocol || target?.protocol || defaultProtocol || "openai";
   let authHeader = target?.authHeader || (protocol === "anthropic" ? "x-api-key" : "bearer");
@@ -4357,7 +4456,7 @@ function customEndpointForm({ target = null, defaultProtocol = "openai", lockedP
   const protoControl = lockedProtocol
     ? h("div", { class: "custom-endpoint-proto-lock" },
         tag(lockedProtocol === "anthropic" ? "Anthropic" : "OpenAI"),
-        h("small", { class: "muted" }, tr("Hermes usa solo endpoint OpenAI-compatibili (contesto ≥ 64K).")))
+        h("small", { class: "muted" }, tr(lockedHint || (lockedProtocol === "anthropic" ? "Questo harness usa solo endpoint Anthropic-compatibili." : "Questo harness usa solo endpoint OpenAI-compatibili."))))
     : h("div", { class: "segmented", role: "group", "aria-label": tr("Protocollo") }, ...protoBtns);
 
   const primaryRows = [
@@ -16296,7 +16395,7 @@ function renderSettings() {
       } else if (!editing) {
         body.push(h("div", { class: "custom-endpoints-empty" },
           h("p", {}, tr("Nessun endpoint custom configurato.")),
-          h("p", { class: "muted" }, tr("Puoi collegare server compatibili con OpenAI (/v1/chat/completions) o Anthropic (/v1/messages) come NInfer, vLLM, llama.cpp, LiteLLM o proxy privati. I modelli OpenAI-compatibili funzionano sia con l'harness di Cora sia con Hermes."))));
+          h("p", { class: "muted" }, tr("Puoi collegare server compatibili con OpenAI (/v1/chat/completions) o Anthropic (/v1/messages) come NInfer, vLLM, llama.cpp, LiteLLM o proxy privati. Funzionano con l'harness di Cora e con tutti gli harness CLI compatibili (Pi, DeepSeek Harness, Hermes, Qwen Code, Kimi Code, Grok Build, Mistral Vibe; Claude Code su Anthropic e Codex su OpenAI)."))));
       }
       root.replaceChildren(panel({
         icon: "globe",

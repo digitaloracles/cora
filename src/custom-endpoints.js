@@ -1,4 +1,5 @@
 import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from "node:crypto";
+import http from "node:http";
 import { keyHint } from "./key-hint.js";
 import { ValidationError, newId } from "./store.js";
 
@@ -6,6 +7,36 @@ export const CUSTOM_PROTOCOLS = ["openai", "anthropic"];
 export const CUSTOM_AUTH_HEADERS = ["bearer", "x-api-key"];
 export const CUSTOM_ENDPOINT_ID = /^ep_[a-f0-9]{12}$/;
 export const ANTHROPIC_VERSION = "2023-06-01";
+export const CUSTOM_HARNESS_PROTOCOLS = {
+  custom: ["openai", "anthropic"],
+  hermes: ["openai", "anthropic"],
+  pi: ["openai", "anthropic"],
+  deepseek: ["openai", "anthropic"],
+  qwen: ["openai", "anthropic"],
+  kimi: ["openai", "anthropic"],
+  grok: ["openai", "anthropic"],
+  mistral: ["openai", "anthropic"],
+  claude: ["anthropic"],
+  codex: ["openai"],
+};
+export const CUSTOM_CLI_HARNESSES = Object.keys(CUSTOM_HARNESS_PROTOCOLS).filter((name) => name !== "custom");
+export const CUSTOM_HARNESS_LABELS = {
+  custom: "Harness di Cora",
+  hermes: "Hermes",
+  pi: "Pi",
+  deepseek: "DeepSeek Harness",
+  qwen: "Qwen Code",
+  kimi: "Kimi Code",
+  grok: "Grok Build",
+  mistral: "Mistral Vibe",
+  claude: "Claude Code",
+  codex: "Codex",
+};
+
+export function harnessSupportsCustomProtocol(harness, protocol) {
+  const key = harness === "cora" ? "custom" : String(harness || "");
+  return Boolean(CUSTOM_HARNESS_PROTOCOLS[key]?.includes(protocol));
+}
 const MAX_ENDPOINTS = 20;
 const MAX_MANUAL_MODELS = 40;
 const MAX_DISCOVERED_MODELS = 200;
@@ -75,9 +106,9 @@ export function parseCustomModelId(model) {
     const modelName = parts.slice(2).join("/");
     if (modelName) return { harness: "custom", endpointId: parts[1], modelName };
   }
-  if (parts[0] === "hermes" && parts[1] === "custom" && parts.length >= 4 && CUSTOM_ENDPOINT_ID.test(parts[2])) {
+  if (CUSTOM_CLI_HARNESSES.includes(parts[0]) && parts[1] === "custom" && parts.length >= 4 && CUSTOM_ENDPOINT_ID.test(parts[2])) {
     const modelName = parts.slice(3).join("/");
-    if (modelName) return { harness: "hermes", endpointId: parts[2], modelName };
+    if (modelName) return { harness: parts[0], endpointId: parts[2], modelName };
   }
   return null;
 }
@@ -321,8 +352,13 @@ export class CustomEndpoints {
     if (!existing) throw Object.assign(new Error("endpoint custom non trovato"), { status: 404 });
     const protocol = input.protocol !== undefined ? input.protocol : existing.protocol;
     if (!CUSTOM_PROTOCOLS.includes(protocol)) throw new ValidationError("protocollo non valido: usa openai o anthropic");
-    if (existing.protocol === "openai" && protocol !== "openai" && this.references(id, { hermesOnly: true }).length) {
-      throw new ValidationError("endpoint usato da Hermes (che richiede il protocollo OpenAI-compatibile): cambia prima il modello");
+    if (protocol !== existing.protocol) {
+      const blocked = this.incompatibleReferences(id, protocol);
+      if (blocked.length) {
+        const expected = existing.protocol === "anthropic" ? "Anthropic-compatibile" : "OpenAI-compatibile";
+        const details = blocked.map((item) => `${item.owner} (${CUSTOM_HARNESS_LABELS[item.harness] || item.harness})`).join(", ");
+        throw new ValidationError(`endpoint usato da ${details}, che richiede il protocollo ${expected}: cambia prima il modello`);
+      }
     }
     const baseUrl = input.baseUrl !== undefined ? normalizeBaseUrl(input.baseUrl) : existing.baseUrl;
     const name = input.name !== undefined ? cleanName(input.name, protocol) : existing.name;
@@ -418,11 +454,37 @@ export class CustomEndpoints {
     return { endpoint: this.view(updated, { owner: true }), probe: outcome };
   }
 
-  references(id, { hermesOnly = false } = {}) {
+  incompatibleReferences(id, protocol) {
+    const entries = [];
+    const seen = new Set();
+    const check = (owner, model) => {
+      const parsed = parseCustomModelId(model);
+      if (parsed?.endpointId !== id) return;
+      if (harnessSupportsCustomProtocol(parsed.harness, protocol)) return;
+      const key = `${owner}|${parsed.harness}`;
+      if (seen.has(key)) return;
+      seen.add(key);
+      entries.push({ owner, harness: parsed.harness });
+    };
+    for (const agent of this.store.agents()) {
+      const owner = agent.name || agent.id;
+      check(owner, agent.model);
+      for (const entry of agent.fallbacks || []) check(owner, entry?.model);
+    }
+    const s = this.store.settings || {};
+    for (const model of [s.defaultModel, s.decisionModel, s.brainModel,
+      ...(s.decisionBackups || []).map((entry) => entry?.model),
+      ...(s.brainBackups || []).map((entry) => entry?.model)]) {
+      check("Impostazioni", model);
+    }
+    return entries;
+  }
+
+  references(id, { harness = "" } = {}) {
     const uses = (model) => {
       const parsed = parseCustomModelId(model);
       if (parsed?.endpointId !== id) return false;
-      return hermesOnly ? parsed.harness === "hermes" : true;
+      return harness ? parsed.harness === harness : true;
     };
     const refs = [];
     for (const agent of this.store.agents()) {
@@ -448,4 +510,370 @@ export class CustomEndpoints {
     }
     this.store.deleteCustomEndpoint(id);
   }
+}
+
+const PROXY_SKIP_REQ_HEADERS = new Set(["host", "connection", "keep-alive", "transfer-encoding", "content-length", "upgrade", "te", "proxy-connection", "accept-encoding", "authorization", "x-api-key"]);
+const PROXY_SKIP_RES_HEADERS = new Set(["connection", "keep-alive", "transfer-encoding", "content-length", "content-encoding"]);
+
+function stripChatReasoningDetails(body) {
+  if (!body || typeof body !== "object" || !Array.isArray(body.messages)) return body;
+  let changed = false;
+  const messages = body.messages.map((message) => {
+    if (!message || typeof message !== "object" || !Object.prototype.hasOwnProperty.call(message, "reasoning_details")) return message;
+    changed = true;
+    const { reasoning_details: _, ...rest } = message;
+    return rest;
+  });
+  return changed ? { ...body, messages } : body;
+}
+
+function responsesContentToChat(content) {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  const parts = [];
+  let hasImage = false;
+  for (const part of content) {
+    if (!part || typeof part !== "object") continue;
+    if ((part.type === "input_text" || part.type === "output_text" || part.type === "text") && typeof part.text === "string") {
+      parts.push({ type: "text", text: part.text });
+    } else if (part.type === "input_image") {
+      const url = typeof part.image_url === "string" ? part.image_url : part.image_url?.url || "";
+      if (url) {
+        hasImage = true;
+        parts.push({ type: "image_url", image_url: { url } });
+      }
+    }
+  }
+  if (!parts.length) return "";
+  if (!hasImage) return parts.map((item) => item.text).join("\n");
+  return parts;
+}
+
+export function responsesRequestToChatBody(reqBody) {
+  const messages = [];
+  const namespacedTools = new Map();
+  if (typeof reqBody?.instructions === "string" && reqBody.instructions.trim()) {
+    messages.push({ role: "system", content: reqBody.instructions });
+  }
+  const flushAssistantCalls = () => {
+    const last = messages[messages.length - 1];
+    return last && last.role === "assistant" ? last : null;
+  };
+  const input = reqBody?.input;
+  if (typeof input === "string") {
+    messages.push({ role: "user", content: input });
+  } else if (Array.isArray(input)) {
+    for (const item of input) {
+      if (!item || typeof item !== "object") continue;
+      if (item.type === "function_call") {
+        const wireName = item.namespace ? `${item.namespace}__${item.name}` : String(item.name || "");
+        const call = {
+          id: String(item.call_id || item.id || `call_${randomBytes(6).toString("hex")}`),
+          type: "function",
+          function: {
+            name: wireName,
+            arguments: typeof item.arguments === "string" ? item.arguments : JSON.stringify(item.arguments || {}),
+          },
+        };
+        const prev = flushAssistantCalls();
+        if (prev) {
+          prev.tool_calls = [...(prev.tool_calls || []), call];
+        } else {
+          messages.push({ role: "assistant", content: null, tool_calls: [call] });
+        }
+        continue;
+      }
+      if (item.type === "function_call_output") {
+        const output = typeof item.output === "string"
+          ? item.output
+          : Array.isArray(item.output)
+            ? item.output.map((part) => (typeof part === "string" ? part : part?.text || JSON.stringify(part))).join("\n")
+            : JSON.stringify(item.output ?? "");
+        messages.push({ role: "tool", tool_call_id: String(item.call_id || ""), content: output });
+        continue;
+      }
+      if (item.type === "reasoning") continue;
+      if (item.type === "message" || item.role) {
+        const rawRole = String(item.role || "user");
+        const role = rawRole === "developer" ? "system" : ["system", "user", "assistant"].includes(rawRole) ? rawRole : "user";
+        const content = responsesContentToChat(item.content);
+        if (content || role === "user") messages.push({ role, content });
+      }
+    }
+  }
+  const chat = { model: String(reqBody?.model || ""), messages, stream: false };
+  if (typeof reqBody?.max_output_tokens === "number" && reqBody.max_output_tokens > 0) chat.max_tokens = reqBody.max_output_tokens;
+  if (typeof reqBody?.temperature === "number") chat.temperature = reqBody.temperature;
+  if (reqBody?.reasoning?.effort && reqBody.reasoning.effort !== "none") chat.reasoning_effort = String(reqBody.reasoning.effort);
+  if (Array.isArray(reqBody?.tools)) {
+    const tools = [];
+    for (const tool of reqBody.tools) {
+      if (tool?.type === "function" && tool.name) {
+        tools.push({
+          type: "function",
+          function: {
+            name: String(tool.name),
+            description: String(tool.description || ""),
+            parameters: tool.parameters || { type: "object", properties: {} },
+          },
+        });
+      } else if (tool?.type === "namespace" && tool.name && Array.isArray(tool.tools)) {
+        const ns = String(tool.name);
+        for (const sub of tool.tools) {
+          if (sub?.type !== "function" || !sub.name) continue;
+          const wireName = `${ns}__${sub.name}`;
+          namespacedTools.set(wireName, { namespace: ns, name: String(sub.name) });
+          tools.push({
+            type: "function",
+            function: {
+              name: wireName,
+              description: String(sub.description || ""),
+              parameters: sub.parameters || { type: "object", properties: {} },
+            },
+          });
+        }
+      }
+    }
+    if (tools.length) chat.tools = tools;
+  }
+  if (typeof reqBody?.tool_choice === "string") chat.tool_choice = reqBody.tool_choice;
+  else if (reqBody?.tool_choice?.type === "function" && reqBody.tool_choice.name) {
+    chat.tool_choice = { type: "function", function: { name: String(reqBody.tool_choice.name) } };
+  }
+  return { chat, namespacedTools };
+}
+
+export function writeResponsesSseFromChat(res, data, fallbackModel = "", namespacedTools = null) {
+  const respId = `resp_${randomBytes(8).toString("hex")}`;
+  const model = String(data?.model || fallbackModel || "");
+  const choice = Array.isArray(data?.choices) ? data.choices[0] || {} : {};
+  const message = choice.message || {};
+  const output = [];
+  let seq = 0;
+  const emit = (type, payload) => {
+    seq += 1;
+    res.write(`event: ${type}\ndata: ${JSON.stringify({ type, sequence_number: seq, ...payload })}\n\n`);
+  };
+  res.writeHead(200, { "Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-cache" });
+  emit("response.created", { response: { id: respId, object: "response", status: "in_progress", model, output: [] } });
+
+  const reasoning = typeof message.reasoning_content === "string"
+    ? message.reasoning_content
+    : typeof message.reasoning === "string" ? message.reasoning : "";
+  if (reasoning.trim()) {
+    const idx = output.length;
+    const itemId = `rs_${randomBytes(6).toString("hex")}`;
+    emit("response.output_item.added", { output_index: idx, item: { id: itemId, type: "reasoning", status: "in_progress", summary: [] } });
+    emit("response.reasoning_summary_part.added", { item_id: itemId, output_index: idx, summary_index: 0, part: { type: "summary_text", text: "" } });
+    emit("response.reasoning_summary_text.delta", { item_id: itemId, output_index: idx, summary_index: 0, delta: reasoning });
+    emit("response.reasoning_summary_text.done", { item_id: itemId, output_index: idx, summary_index: 0, text: reasoning });
+    emit("response.reasoning_summary_part.done", { item_id: itemId, output_index: idx, summary_index: 0, part: { type: "summary_text", text: reasoning } });
+    const doneItem = { id: itemId, type: "reasoning", status: "completed", summary: [{ type: "summary_text", text: reasoning }] };
+    emit("response.output_item.done", { output_index: idx, item: doneItem });
+    output.push(doneItem);
+  }
+
+  const text = typeof message.content === "string"
+    ? message.content
+    : Array.isArray(message.content)
+      ? message.content.filter((part) => part?.type === "text" && part.text).map((part) => String(part.text)).join("")
+      : "";
+  if (text) {
+    const idx = output.length;
+    const itemId = `msg_${randomBytes(6).toString("hex")}`;
+    emit("response.output_item.added", { output_index: idx, item: { id: itemId, type: "message", role: "assistant", status: "in_progress", content: [] } });
+    emit("response.content_part.added", { item_id: itemId, output_index: idx, content_index: 0, part: { type: "output_text", text: "", annotations: [] } });
+    emit("response.output_text.delta", { item_id: itemId, output_index: idx, content_index: 0, delta: text });
+    emit("response.output_text.done", { item_id: itemId, output_index: idx, content_index: 0, text });
+    emit("response.content_part.done", { item_id: itemId, output_index: idx, content_index: 0, part: { type: "output_text", text, annotations: [] } });
+    const doneItem = { id: itemId, type: "message", role: "assistant", status: "completed", content: [{ type: "output_text", text, annotations: [] }] };
+    emit("response.output_item.done", { output_index: idx, item: doneItem });
+    output.push(doneItem);
+  }
+
+  for (const call of Array.isArray(message.tool_calls) ? message.tool_calls : []) {
+    const idx = output.length;
+    const itemId = `fc_${randomBytes(6).toString("hex")}`;
+    const callId = String(call.id || `call_${randomBytes(6).toString("hex")}`);
+    const rawName = String(call.function?.name || call.name || "");
+    const mapped = namespacedTools?.get(rawName);
+    const nsFields = mapped ? { namespace: mapped.namespace, name: mapped.name } : { name: rawName };
+    const rawArgs = call.function?.arguments ?? call.arguments ?? "{}";
+    const args = typeof rawArgs === "string" ? rawArgs : JSON.stringify(rawArgs);
+    emit("response.output_item.added", { output_index: idx, item: { id: itemId, type: "function_call", status: "in_progress", call_id: callId, ...nsFields, arguments: "" } });
+    emit("response.function_call_arguments.delta", { item_id: itemId, output_index: idx, delta: args });
+    emit("response.function_call_arguments.done", { item_id: itemId, output_index: idx, arguments: args });
+    const doneItem = { id: itemId, type: "function_call", status: "completed", call_id: callId, ...nsFields, arguments: args };
+    emit("response.output_item.done", { output_index: idx, item: doneItem });
+    output.push(doneItem);
+  }
+
+  const rawUsage = data?.usage || {};
+  const inputTokens = Number(rawUsage.prompt_tokens) || 0;
+  const outputTokens = Number(rawUsage.completion_tokens) || 0;
+  const usage = {
+    input_tokens: inputTokens,
+    output_tokens: outputTokens,
+    total_tokens: Number(rawUsage.total_tokens) || (inputTokens + outputTokens),
+    ...(rawUsage.prompt_tokens_details?.cached_tokens ? { input_tokens_details: { cached_tokens: Number(rawUsage.prompt_tokens_details.cached_tokens) || 0 } } : {}),
+    ...(rawUsage.completion_tokens_details?.reasoning_tokens ? { output_tokens_details: { reasoning_tokens: Number(rawUsage.completion_tokens_details.reasoning_tokens) || 0 } } : {}),
+  };
+  emit("response.completed", { response: { id: respId, object: "response", status: "completed", model, output, usage } });
+  res.end();
+}
+
+/**
+ * Per-turn loopback HTTP bridge for CLI harnesses talking to a custom endpoint.
+ * Keeps the endpoint's real API key out of the child process environment/config,
+ * normalizes OpenAI/Anthropic paths and auth headers (including keyless servers),
+ * strips OpenRouter-style reasoning_details when requested, and bridges Codex's
+ * OpenAI Responses requests to OpenAI Chat Completions endpoints.
+ */
+export async function startCustomEndpointProxy({
+  protocol,
+  baseUrl,
+  authHeader = "",
+  apiKey = "",
+  stripReasoningDetails = false,
+  translateResponses = false,
+  signal = null,
+} = {}) {
+  const token = `cora-${randomBytes(18).toString("hex")}`;
+  const cleanBase = normalizeBaseUrl(baseUrl);
+  const authHeaders = buildAuthHeaders(protocol, authHeader, apiKey);
+
+  const authorize = (req) => {
+    const auth = String(req.headers.authorization || "");
+    const xKey = String(req.headers["x-api-key"] || "");
+    return auth === `Bearer ${token}` || xKey === token;
+  };
+
+  const resolveUpstreamUrl = (rawUrl) => {
+    const parsed = new URL(rawUrl || "/", "http://127.0.0.1");
+    const pathname = parsed.pathname.replace(/\/+$/, "") || "/";
+    if (protocol === "anthropic") {
+      if (pathname === "/messages" || pathname === "/v1/messages") return anthropicUrl(cleanBase, "/messages");
+      if (pathname === "/models" || pathname === "/v1/models") return anthropicUrl(cleanBase, "/models");
+      if (pathname.startsWith("/v1/")) return anthropicUrl(cleanBase, pathname.slice(3));
+      return anthropicUrl(cleanBase, pathname);
+    }
+    if (pathname === "/chat/completions" || pathname === "/v1/chat/completions") return openaiUrl(cleanBase, "/chat/completions");
+    if (pathname === "/models" || pathname === "/v1/models") return openaiUrl(cleanBase, "/models");
+    const suffix = /\/v\d+$/i.test(cleanBase) ? pathname.replace(/^\/v\d+(?=\/|$)/i, "") : pathname;
+    return `${cleanBase}${suffix || ""}${parsed.search}`;
+  };
+
+  const server = http.createServer(async (req, res) => {
+    const parsed = new URL(req.url || "/", "http://127.0.0.1");
+    if (req.method === "GET" && (parsed.pathname === "/" || parsed.pathname === "/api/hello")) {
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end('{"ok":true}');
+      return;
+    }
+    if (!authorize(req)) {
+      res.writeHead(401, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: { message: "unauthorized proxy request" } }));
+      return;
+    }
+    const controller = new AbortController();
+    const abort = () => controller.abort();
+    signal?.addEventListener("abort", abort, { once: true });
+    res.on("close", () => { if (!res.writableEnded) controller.abort(); });
+    try {
+      const chunks = [];
+      for await (const chunk of req) chunks.push(chunk);
+      let body = chunks.length ? Buffer.concat(chunks) : undefined;
+      const forwardHeaders = {};
+      for (const [key, value] of Object.entries(req.headers)) {
+        if (value === undefined) continue;
+        const lower = key.toLowerCase();
+        if (PROXY_SKIP_REQ_HEADERS.has(lower)) continue;
+        forwardHeaders[key] = Array.isArray(value) ? value.join(", ") : value;
+      }
+      for (const [key, value] of Object.entries(authHeaders)) {
+        if (key.toLowerCase() === "anthropic-version" && forwardHeaders["anthropic-version"]) continue;
+        forwardHeaders[key] = value;
+      }
+
+      if (translateResponses && protocol === "openai" && req.method === "POST" && /^\/(?:v1\/)?responses\/?$/.test(parsed.pathname)) {
+        const reqJson = JSON.parse(body ? body.toString("utf8") : "{}");
+        const { chat: chatBody, namespacedTools } = responsesRequestToChatBody(reqJson);
+        const upstreamRes = await fetch(openaiUrl(cleanBase, "/chat/completions"), {
+          method: "POST",
+          headers: { ...forwardHeaders, "content-type": "application/json" },
+          body: JSON.stringify(chatBody),
+          signal: controller.signal,
+        });
+        const upstreamText = await upstreamRes.text();
+        if (!upstreamRes.ok) {
+          res.writeHead(upstreamRes.status, { "Content-Type": upstreamRes.headers.get("content-type") || "application/json" });
+          res.end(upstreamText);
+          return;
+        }
+        let chatData;
+        try { chatData = JSON.parse(upstreamText); }
+        catch {
+          res.writeHead(502, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ error: { message: "upstream returned non-JSON chat completion" } }));
+          return;
+        }
+        writeResponsesSseFromChat(res, chatData, chatBody.model, namespacedTools);
+        return;
+      }
+
+      const contentType = String(req.headers["content-type"] || "");
+      if (stripReasoningDetails && protocol === "openai" && body && /application\/json/i.test(contentType)) {
+        try {
+          const parsedBody = JSON.parse(body.toString("utf8"));
+          const cleaned = stripChatReasoningDetails(parsedBody);
+          if (cleaned !== parsedBody) body = Buffer.from(JSON.stringify(cleaned));
+        } catch {}
+      }
+
+      const targetUrl = resolveUpstreamUrl(req.url);
+      const upstreamRes = await fetch(targetUrl, {
+        method: req.method,
+        headers: forwardHeaders,
+        body: req.method === "GET" || req.method === "HEAD" ? undefined : body,
+        signal: controller.signal,
+      });
+      const resHeaders = {};
+      upstreamRes.headers.forEach((value, key) => {
+        if (!PROXY_SKIP_RES_HEADERS.has(key.toLowerCase())) resHeaders[key] = value;
+      });
+      res.writeHead(upstreamRes.status, resHeaders);
+      if (!upstreamRes.body) {
+        res.end();
+        return;
+      }
+      for await (const chunk of upstreamRes.body) res.write(chunk);
+      res.end();
+    } catch (error) {
+      if (!res.headersSent) {
+        res.writeHead(502, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: { message: String(error?.message || "custom endpoint proxy error") } }));
+      } else if (!res.writableEnded) {
+        res.end();
+      }
+    } finally {
+      signal?.removeEventListener("abort", abort);
+    }
+  });
+
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", () => {
+      server.off("error", reject);
+      resolve();
+    });
+  });
+  const { port } = server.address();
+  return {
+    url: `http://127.0.0.1:${port}`,
+    token,
+    close: () => new Promise((resolve) => {
+      server.close(() => resolve());
+      server.closeAllConnections?.();
+    }),
+  };
 }
