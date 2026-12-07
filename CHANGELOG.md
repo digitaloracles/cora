@@ -2,6 +2,18 @@
 
 Release entries are copied into GitHub Releases. See the [public changelog](https://usecora.space/docs/changelog).
 
+## 0.21.0
+
+All changes since 0.20.0: [v0.20.0...v0.21.0](https://github.com/digitaloracles/cora/compare/v0.20.0...v0.21.0).
+
+### New
+
+- **Custom OpenAI and Anthropic endpoints across all compatible CLI harnesses (NOT-269).** Agents can now run custom HTTP endpoints not only on Cora's harness and Hermes, but also across **Pi**, **DeepSeek Harness**, **Qwen Code**, **Kimi Code**, **Grok Build**, and **Mistral Vibe** (both OpenAI-compatible and Anthropic-compatible), **Hermes** (adding Anthropic alongside OpenAI, ≥ 64K context), **Claude Code** (Anthropic-compatible, `--bare`), and **Codex** (OpenAI-compatible via an isolated per-turn loopback Responses-to-Chat-Completions bridge supporting MCP tools and image inputs), without requiring a separate provider subscription login. Every custom CLI turn routes through an ephemeral `127.0.0.1` loopback proxy with per-turn bearer authentication, isolated Hermes custom homes cleaned up on exit, ambient OpenAI/Anthropic environment stripping, and zero API keys written to disk. In **Agent → Brain → Model and account**, *Where it runs* now offers **Custom endpoints** for every compatible harness with owner-only inline creation and automatic protocol locking for single-protocol harnesses. See [Harnesses and models](https://usecora.space/docs/models#custom-endpoints).
+
+### Fixed
+
+- **Custom endpoint model picker polish and store guards (NOT-269).** Polished the empty custom-endpoint dropdown label and English singular/plural wording in the model chain, and ensured switching an agent from a custom-endpoint model back to a subscription harness still enforces subscription readiness cleanly.
+
 ## 0.20.0
 
 All changes since 0.19.0: [v0.19.0...v0.20.0](https://github.com/digitaloracles/cora/compare/v0.19.0...v0.20.0).
