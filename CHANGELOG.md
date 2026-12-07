@@ -2,6 +2,18 @@
 
 Release entries are copied into GitHub Releases. See the [public changelog](https://usecora.space/docs/changelog).
 
+## 0.19.0
+
+All changes since 0.18.0: [v0.18.0...v0.19.0](https://github.com/digitaloracles/cora/compare/v0.18.0...v0.19.0).
+
+### Improved
+
+- **Unified pill-card agent picker across the panel (NOT-261).** Introduced the shared `agentPicker()` component (pill cards with checkbox or radio input, agent avatar, name, automatic `Sealed` badge, contextual tags such as `Skill stripe`, `No computer` and `Muted`, and optional scope selector) and rolled it out across **Settings → Payments**, **Settings → Connectors** (Google and API/OAuth services), **Artifacts → Permissions** (*Who can upload*), **Vault / Secrets** (new secret, secret request and inline edits), **New thread** in the panel, **Payments → Grant manual access**, **Thread Plans**, and **Encrypted Artifacts → Temporary access**. See [The panel](https://usecora.space/docs/panel).
+
+### Fixed
+
+- **Agent scope sync, sealed-agent clarity and 390 px stacking (NOT-261).** Clicking any agent pill under *No agents* or *All agents (non-sealed)* now switches the scope automatically to *Selected agents* so picks are never silently dropped on save, *All agents (non-sealed)* leaves sealed agents unchecked to match server rules across Payments, Vault and Artifacts, and the scope selector stacks cleanly on narrow mobile viewports.
+
 ## 0.18.0
 
 All changes since 0.17.0: [v0.17.0...v0.18.0](https://github.com/digitaloracles/cora/compare/v0.17.0...v0.18.0).
