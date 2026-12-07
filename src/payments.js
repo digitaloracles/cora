@@ -16,6 +16,15 @@ const CONFIG_KEY = "stripePayments";
 const ACCESS_TOKEN_RE = /^cp_[A-Za-z0-9_-]{24,64}$/;
 const EMAIL_RE = /^[^\s<>@]+@[^\s<>@]+\.[a-z]{2,63}$/i;
 const INTERVALS = ["day", "week", "month", "year"];
+export const STRIPE_WEBHOOK_EVENTS = [
+  "checkout.session.completed",
+  "checkout.session.async_payment_succeeded",
+  "checkout.session.expired",
+  "charge.refunded",
+  "customer.subscription.created",
+  "customer.subscription.updated",
+  "customer.subscription.deleted",
+];
 
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS embed_payments (
@@ -132,6 +141,34 @@ function cleanEmail(raw) {
   return EMAIL_RE.test(value) ? value : "";
 }
 
+export function isPublicWebhookUrl(raw) {
+  const value = String(raw || "").trim();
+  if (!value) return false;
+  let parsed;
+  try { parsed = new URL(value); } catch { return false; }
+  if (parsed.protocol !== "https:") return false;
+  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, "");
+  if (!host || !host.includes(".") || host === "localhost" || host.endsWith(".localhost") || host.endsWith(".local") || host.endsWith(".internal")) return false;
+  if (/^\d{1,3}(?:\.\d{1,3}){3}$/.test(host)) {
+    const parts = host.split(".").map(Number);
+    if (parts.some((n) => n > 255)) return false;
+    if (parts[0] === 0 || parts[0] === 10 || parts[0] === 127) return false;
+    if (parts[0] === 169 && parts[1] === 254) return false;
+    if (parts[0] === 192 && parts[1] === 168) return false;
+    if (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) return false;
+    if (parts[0] === 100 && parts[1] >= 64 && parts[1] <= 127) return false;
+  }
+  if (host.includes(":")) return false;
+  return true;
+}
+
+function isStripePermissionError(error) {
+  if (!error) return false;
+  if (error.status === 403) return true;
+  if (error.type === "permission_error") return true;
+  return /does not have the required permissions|lacks permission|permission/i.test(String(error.message || ""));
+}
+
 function defaultConfig() {
   return {
     keySealed: "",
@@ -140,6 +177,16 @@ function defaultConfig() {
     mode: "",
     webhookSealed: "",
     webhookHint: "",
+    webhookEndpointId: "",
+    webhookManaged: false,
+    webhookMode: "",
+    webhookUrlConfigured: "",
+    webhookStatus: "unconfigured",
+    webhookReason: "",
+    webhookError: "",
+    webhookExistingId: "",
+    webhookCheckedAt: 0,
+    webhookCanAuto: null,
     agents: [],
     accessEmail: { domainId: "", local: "access", fromName: "" },
     health: {
@@ -287,9 +334,47 @@ export class Payments {
     return { ready: false, provider: "", from: "", domainId: chosen.domainId || "", local: chosen.local || "access", fromName: chosen.fromName || "", availableDomains };
   }
 
+  resolveWebhookUrl(origin = "") {
+    const base = String(origin || this.instanceUrl || "").replace(/\/+$/, "");
+    return base ? `${base}/webhooks/stripe` : "/webhooks/stripe";
+  }
+
   publicStripeConfig(origin = "") {
     const cfg = this.rawConfig();
-    const base = String(origin || this.instanceUrl || "").replace(/\/+$/, "");
+    const webhookUrl = this.resolveWebhookUrl(origin);
+    const urlIsPublic = isPublicWebhookUrl(webhookUrl);
+    const configured = Boolean(cfg.keySealed);
+    const webhookConfigured = Boolean(cfg.webhookSealed);
+    const webhookManaged = Boolean(webhookConfigured && cfg.webhookManaged);
+    const checksWebhooks = cfg.health?.checks?.webhooks;
+    let canAutoManage = null;
+    if (!configured) canAutoManage = null;
+    else if (!urlIsPublic) canAutoManage = false;
+    else if (cfg.webhookCanAuto === false || checksWebhooks?.ok === false) canAutoManage = false;
+    else if (cfg.webhookCanAuto === true) canAutoManage = true;
+    else if (checksWebhooks?.ok === true && cfg.keyType === "secret") canAutoManage = true;
+
+    let webhookStatus = "unconfigured";
+    let webhookReason = cfg.webhookReason || "";
+    if (!configured) {
+      webhookStatus = "disconnected";
+      webhookReason = "";
+    } else if (webhookConfigured) {
+      if (webhookManaged) webhookStatus = cfg.webhookStatus === "error" ? "error" : "active_auto";
+      else webhookStatus = "active_manual";
+    } else if (!urlIsPublic) {
+      webhookStatus = "manual_required";
+      webhookReason = "non_public_url";
+    } else if (cfg.webhookStatus === "manual_required" || checksWebhooks?.ok === false || cfg.webhookCanAuto === false) {
+      webhookStatus = "manual_required";
+      webhookReason = webhookReason || "no_permission";
+    } else if (cfg.webhookStatus === "existing_needs_secret") {
+      webhookStatus = "existing_needs_secret";
+      webhookReason = webhookReason || "existing_endpoint";
+    } else if (cfg.webhookStatus === "error") {
+      webhookStatus = "error";
+    }
+
     const agents = this.store.agents();
     const authorizedAgents = agents.filter((agent) => this.canUse(agent)).map((agent) => ({
       id: agent.id,
@@ -298,22 +383,31 @@ export class Payments {
       hasSkill: Boolean(this.skills?.find(agent.id, "stripe") && !this.skills.find(agent.id, "stripe").disabled),
     }));
     return {
-      configured: Boolean(cfg.keySealed),
+      configured,
       keyHint: cfg.keyHint || "",
       keyType: cfg.keyType || "",
       mode: cfg.mode || "",
-      webhookConfigured: Boolean(cfg.webhookSealed),
+      webhookConfigured,
       webhookHint: cfg.webhookHint || "",
-      webhookUrl: base ? `${base}/webhooks/stripe` : "/webhooks/stripe",
-      webhookEvents: [
-        "checkout.session.completed",
-        "checkout.session.async_payment_succeeded",
-        "checkout.session.expired",
-        "charge.refunded",
-        "customer.subscription.created",
-        "customer.subscription.updated",
-        "customer.subscription.deleted",
-      ],
+      webhookUrl,
+      webhookEvents: STRIPE_WEBHOOK_EVENTS,
+      webhook: {
+        configured: webhookConfigured,
+        managed: webhookManaged,
+        mode: webhookConfigured ? (webhookManaged ? "auto" : "manual") : "",
+        status: webhookStatus,
+        reason: webhookReason,
+        error: cfg.webhookError || "",
+        endpointId: cfg.webhookEndpointId || "",
+        existingEndpointId: cfg.webhookExistingId || "",
+        hint: cfg.webhookHint || "",
+        url: webhookUrl,
+        configuredUrl: cfg.webhookUrlConfigured || "",
+        urlIsPublic,
+        canAutoManage,
+        checkedAt: cfg.webhookCheckedAt || 0,
+        events: STRIPE_WEBHOOK_EVENTS,
+      },
       agents: cfg.agents,
       authorizedAgents,
       accessEmail: cfg.accessEmail,
@@ -384,6 +478,7 @@ export class Payments {
       checkout: { ok: false, error: "" },
       paymentLinks: { ok: false, error: "" },
       subscriptions: { ok: false, error: "" },
+      webhooks: { ok: false, error: "" },
     };
     let account = null;
     let balance = null;
@@ -412,6 +507,7 @@ export class Payments {
         ["checkout", "/checkout/sessions", { limit: 1 }],
         ["paymentLinks", "/payment_links", { limit: 1 }],
         ["subscriptions", "/subscriptions", { limit: 1 }],
+        ["webhooks", "/webhook_endpoints", { limit: 1 }],
       ];
       await Promise.all(probes.map(async ([name, path, params]) => {
         try {
@@ -484,12 +580,217 @@ export class Payments {
     };
   }
 
+  clearWebhookFields(target, { reason = "" } = {}) {
+    target.webhookSealed = "";
+    target.webhookHint = "";
+    target.webhookEndpointId = "";
+    target.webhookManaged = false;
+    target.webhookMode = "";
+    target.webhookUrlConfigured = "";
+    target.webhookStatus = "unconfigured";
+    target.webhookReason = reason;
+    target.webhookError = "";
+    target.webhookExistingId = "";
+  }
+
+  async deleteManagedStripeWebhook(endpointId, apiKey) {
+    if (!endpointId || !apiKey) return false;
+    try {
+      await this.stripe(`/webhook_endpoints/${encodeURIComponent(endpointId)}`, { method: "DELETE" }, apiKey);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /**
+   * Checks whether the Stripe key can manage webhook endpoints and automatically provisions
+   * or reconciles `<origin>/webhooks/stripe`. Falls back cleanly to manual setup when the key
+   * lacks webhook permissions or when the space URL is not publicly reachable over HTTPS.
+   */
+  async ensureStripeWebhook(next, { apiKey, origin = "", replaceExisting = false, forceCreate = false, preserveManual = true } = {}) {
+    const webhookUrl = this.resolveWebhookUrl(origin);
+    const now = this.now();
+    next.webhookCheckedAt = now;
+
+    if (!isPublicWebhookUrl(webhookUrl)) {
+      next.webhookCanAuto = false;
+      next.webhookError = "";
+      next.webhookExistingId = "";
+      if (!next.webhookSealed || !preserveManual) {
+        if (!next.webhookSealed) {
+          next.webhookStatus = "manual_required";
+          next.webhookReason = "non_public_url";
+        }
+      }
+      return { outcome: "non_public_url" };
+    }
+
+    if (next.health?.checks?.webhooks && next.health.checks.webhooks.ok === false && !forceCreate) {
+      next.webhookCanAuto = false;
+      next.webhookError = "";
+      next.webhookExistingId = "";
+      if (!next.webhookSealed) {
+        next.webhookStatus = "manual_required";
+        next.webhookReason = "no_permission";
+      }
+      return { outcome: "no_permission" };
+    }
+
+    let endpoints = [];
+    try {
+      const listed = await this.stripe("/webhook_endpoints", { method: "GET", params: { limit: 100 } }, apiKey);
+      endpoints = Array.isArray(listed?.data) ? listed.data : [];
+      if (next.health?.checks) next.health.checks.webhooks = { ok: true, error: "" };
+    } catch (error) {
+      if (isStripePermissionError(error)) {
+        if (next.health?.checks) next.health.checks.webhooks = { ok: false, error: error.message };
+        next.webhookCanAuto = false;
+        next.webhookError = "";
+        next.webhookExistingId = "";
+        if (!next.webhookSealed) {
+          next.webhookStatus = "manual_required";
+          next.webhookReason = "no_permission";
+        }
+        return { outcome: "no_permission" };
+      }
+      if (!next.webhookSealed) {
+        next.webhookStatus = "error";
+        next.webhookReason = "api_error";
+      }
+      next.webhookError = String(error?.message || "Errore Stripe durante il controllo webhook.").slice(0, 300);
+      return { outcome: "error", error: next.webhookError };
+    }
+
+    const cleanUrl = webhookUrl.replace(/\/+$/, "");
+    const byId = next.webhookEndpointId ? endpoints.find((ep) => ep.id === next.webhookEndpointId) : null;
+    const matchingByUrl = endpoints.filter((ep) => String(ep.url || "").replace(/\/+$/, "") === cleanUrl);
+    const hasAllEvents = (ep) => {
+      const evs = Array.isArray(ep?.enabled_events) ? ep.enabled_events : [];
+      return evs.includes("*") || STRIPE_WEBHOOK_EVENTS.every((ev) => evs.includes(ev));
+    };
+
+    if (!replaceExisting && next.webhookSealed && next.webhookManaged && byId && String(byId.url || "").replace(/\/+$/, "") === cleanUrl) {
+      if (byId.status !== "enabled" || !hasAllEvents(byId)) {
+        try {
+          await this.stripe(`/webhook_endpoints/${encodeURIComponent(byId.id)}`, {
+            method: "POST",
+            params: { enabled_events: STRIPE_WEBHOOK_EVENTS, disabled: false, description: "Cora Payments", metadata: { cora_managed: "true" } },
+          }, apiKey);
+        } catch (error) {
+          if (isStripePermissionError(error)) {
+            next.webhookCanAuto = false;
+            next.webhookReason = "no_write_permission";
+            next.webhookError = "";
+            return { outcome: "no_write_permission" };
+          }
+          next.webhookError = String(error?.message || "Impossibile aggiornare il webhook su Stripe.").slice(0, 300);
+          return { outcome: "error", error: next.webhookError };
+        }
+      }
+      next.webhookStatus = "active_auto";
+      next.webhookReason = "";
+      next.webhookError = "";
+      next.webhookExistingId = "";
+      next.webhookUrlConfigured = cleanUrl;
+      next.webhookCanAuto = true;
+      return { outcome: "reconciled", endpointId: byId.id };
+    }
+
+    if (!replaceExisting && preserveManual && next.webhookSealed && !next.webhookManaged) {
+      next.webhookStatus = "active_manual";
+      next.webhookReason = "";
+      next.webhookError = "";
+      next.webhookExistingId = matchingByUrl[0]?.id || "";
+      next.webhookCanAuto = next.keyType === "secret" ? true : null;
+      return { outcome: "preserved_manual" };
+    }
+
+    const isCoraManagedEp = (ep) => ep?.metadata?.cora_managed === "true" || (next.webhookEndpointId && ep.id === next.webhookEndpointId);
+    const externalMatches = matchingByUrl.filter((ep) => !isCoraManagedEp(ep));
+    if (externalMatches.length > 0 && !replaceExisting) {
+      next.webhookStatus = "existing_needs_secret";
+      next.webhookReason = "existing_endpoint";
+      next.webhookExistingId = externalMatches[0].id;
+      next.webhookError = "";
+      next.webhookCanAuto = next.keyType === "secret" ? true : null;
+      return { outcome: "existing_needs_secret", existingEndpointId: externalMatches[0].id };
+    }
+
+    const oldManagedId = next.webhookManaged ? next.webhookEndpointId : "";
+    let created;
+    try {
+      created = await this.stripe("/webhook_endpoints", {
+        method: "POST",
+        params: {
+          url: cleanUrl,
+          enabled_events: STRIPE_WEBHOOK_EVENTS,
+          description: "Cora Payments",
+          metadata: { cora_managed: "true" },
+        },
+      }, apiKey);
+    } catch (error) {
+      if (isStripePermissionError(error)) {
+        next.webhookCanAuto = false;
+        next.webhookError = "";
+        if (!next.webhookSealed) {
+          next.webhookStatus = "manual_required";
+          next.webhookReason = "no_write_permission";
+        }
+        return { outcome: "no_write_permission" };
+      }
+      if (!next.webhookSealed) {
+        next.webhookStatus = "error";
+        next.webhookReason = "api_error";
+      }
+      next.webhookError = String(error?.message || "Impossibile creare il webhook su Stripe.").slice(0, 300);
+      return { outcome: "error", error: next.webhookError };
+    }
+
+    const secretCheck = classifyWebhookSecret(created?.secret);
+    if (!created?.id || !secretCheck.valid) {
+      if (created?.id) await this.deleteManagedStripeWebhook(created.id, apiKey);
+      if (!next.webhookSealed) {
+        next.webhookStatus = "error";
+        next.webhookReason = "api_error";
+      }
+      next.webhookError = "Stripe non ha restituito un signing secret valido per il nuovo endpoint.";
+      return { outcome: "error", error: next.webhookError };
+    }
+
+    next.webhookSealed = sealValue(this.key, String(created.secret).trim(), "stripe.webhookSecret");
+    next.webhookHint = secretCheck.hint;
+    next.webhookEndpointId = String(created.id);
+    next.webhookManaged = true;
+    next.webhookMode = "auto";
+    next.webhookUrlConfigured = cleanUrl;
+    next.webhookStatus = "active_auto";
+    next.webhookReason = "";
+    next.webhookError = "";
+    next.webhookExistingId = "";
+    next.webhookCanAuto = true;
+
+    const toCleanup = new Set();
+    for (const ep of matchingByUrl) {
+      if (ep.id && ep.id !== created.id && (replaceExisting || isCoraManagedEp(ep))) toCleanup.add(ep.id);
+    }
+    if (oldManagedId && oldManagedId !== created.id) toCleanup.add(oldManagedId);
+    for (const staleId of toCleanup) {
+      await this.deleteManagedStripeWebhook(staleId, apiKey);
+    }
+
+    this.log({ type: "settings", text: `Webhook Stripe configurato automaticamente (${created.id})` });
+    return { outcome: "created", endpointId: created.id };
+  }
+
   /** Connects or updates Stripe configuration in Settings -> Pagamenti. */
   async connectStripe(input = {}, user = null, origin = "") {
     this.needEncryptionKey();
     const cfg = this.rawConfig();
     const next = { ...cfg, updatedAt: new Date(this.now()).toISOString() };
     let keyChanged = false;
+    let activeKey = this.apiKey();
+    let webhookAction = "";
 
     if (input.apiKey !== undefined && String(input.apiKey).trim() !== "") {
       const apiKey = String(input.apiKey).trim();
@@ -501,25 +802,62 @@ export class Payments {
       if (health.status === "error") {
         throw new PaymentsError(`Stripe ha rifiutato la chiave: ${health.error}`, 400);
       }
+      const nextMode = health.livemode ? "live" : "test";
+      const accountChanged = Boolean(cfg.health?.accountId && health.accountId && cfg.health.accountId !== health.accountId);
+      const modeChanged = Boolean(cfg.mode && cfg.mode !== nextMode);
+      if (accountChanged || modeChanged) {
+        this.clearWebhookFields(next);
+        next.webhookCanAuto = null;
+      } else {
+        next.webhookCanAuto = null;
+        next.webhookReason = next.webhookReason === "removed_by_user" ? "" : next.webhookReason;
+        next.webhookError = "";
+      }
       next.keySealed = sealValue(this.key, apiKey, "stripe.apiKey");
       next.keyHint = classified.hint;
       next.keyType = classified.keyType;
-      next.mode = health.livemode ? "live" : "test";
+      next.mode = nextMode;
       next.health = health;
       next.connectedAt = cfg.connectedAt || next.updatedAt;
       next.connectedBy = user ? { id: String(user.id || ""), name: String(user.name || user.email || "") } : cfg.connectedBy;
+      activeKey = apiKey;
       keyChanged = true;
     }
 
+    const explicitManualWebhook = input.webhookSecret !== undefined && String(input.webhookSecret).trim() !== "";
     if (input.clearWebhook === true) {
-      next.webhookSealed = "";
-      next.webhookHint = "";
-    } else if (input.webhookSecret !== undefined && String(input.webhookSecret).trim() !== "") {
+      if (next.webhookManaged && next.webhookEndpointId && activeKey) {
+        await this.deleteManagedStripeWebhook(next.webhookEndpointId, activeKey);
+      }
+      this.clearWebhookFields(next, { reason: "removed_by_user" });
+      webhookAction = "removed";
+    } else if (explicitManualWebhook) {
       const wh = String(input.webhookSecret).trim();
       const classified = classifyWebhookSecret(wh);
       if (!classified.valid) throw new PaymentsError("Webhook signing secret non valido: deve iniziare con whsec_…");
+      if (next.webhookManaged && next.webhookEndpointId && activeKey) {
+        await this.deleteManagedStripeWebhook(next.webhookEndpointId, activeKey);
+      }
       next.webhookSealed = sealValue(this.key, wh, "stripe.webhookSecret");
       next.webhookHint = classified.hint;
+      next.webhookEndpointId = "";
+      next.webhookManaged = false;
+      next.webhookMode = "manual";
+      next.webhookUrlConfigured = this.resolveWebhookUrl(origin);
+      next.webhookStatus = "active_manual";
+      next.webhookReason = "";
+      next.webhookError = "";
+      next.webhookExistingId = "";
+      next.webhookCheckedAt = this.now();
+      webhookAction = "manual_saved";
+    } else if (keyChanged && input.autoWebhook !== false) {
+      const provisioned = await this.ensureStripeWebhook(next, {
+        apiKey: activeKey,
+        origin,
+        replaceExisting: false,
+        preserveManual: true,
+      });
+      webhookAction = provisioned.outcome;
     }
 
     if (input.accessEmail !== undefined) {
@@ -547,7 +885,27 @@ export class Payments {
     if (keyChanged) {
       this.log({ type: "settings", text: `Stripe collegato (${next.mode === "live" ? "Live" : "Test"} · ${next.health.accountName || next.keyHint})` });
     }
-    return this.publicStripeConfig(origin);
+    const pub = this.publicStripeConfig(origin);
+    return webhookAction ? { ...pub, webhookAction } : pub;
+  }
+
+  /** Explicitly checks permissions and creates/reconciles/replaces the Stripe webhook endpoint. */
+  async setupStripeWebhook({ replaceExisting = false } = {}, origin = "") {
+    this.needEncryptionKey();
+    const apiKey = this.apiKey();
+    if (!apiKey) throw new PaymentsError("Collega prima una chiave API Stripe.", 409);
+    const cfg = this.rawConfig();
+    const next = { ...cfg, updatedAt: new Date(this.now()).toISOString() };
+    if (next.webhookReason === "removed_by_user") next.webhookReason = "";
+    const result = await this.ensureStripeWebhook(next, {
+      apiKey,
+      origin,
+      replaceExisting: replaceExisting === true,
+      forceCreate: true,
+      preserveManual: replaceExisting !== true,
+    });
+    this.saveConfig(next);
+    return { ...this.publicStripeConfig(origin), webhookAction: result.outcome };
   }
 
   async syncBuiltInSkill(agents, user = null) {
@@ -585,17 +943,53 @@ export class Payments {
     const classified = classifyStripeKey(apiKey);
     const health = await this.probeStripeKey(apiKey, classified);
     cfg.health = health;
-    if (health.status !== "error") cfg.mode = health.livemode ? "live" : "test";
+    let webhookAction = "";
+    if (health.status !== "error") {
+      cfg.mode = health.livemode ? "live" : "test";
+      const now = this.now();
+      if (cfg.webhookManaged && cfg.webhookEndpointId) {
+        try {
+          const ep = await this.stripe(`/webhook_endpoints/${encodeURIComponent(cfg.webhookEndpointId)}`, { method: "GET" }, apiKey);
+          cfg.webhookCheckedAt = now;
+          if (ep?.status !== "enabled") {
+            cfg.webhookStatus = "error";
+            cfg.webhookReason = "endpoint_disabled";
+            cfg.webhookError = "L'endpoint webhook è disabilitato su Stripe.";
+          } else {
+            cfg.webhookStatus = "active_auto";
+            cfg.webhookReason = "";
+            cfg.webhookError = "";
+          }
+        } catch (error) {
+          cfg.webhookCheckedAt = now;
+          if (error?.status === 404) {
+            cfg.webhookStatus = "error";
+            cfg.webhookReason = "deleted_on_stripe";
+            cfg.webhookError = "L'endpoint webhook è stato eliminato su Stripe.";
+          } else if (isStripePermissionError(error)) {
+            cfg.webhookCanAuto = false;
+          }
+        }
+      } else if (!cfg.webhookSealed && cfg.webhookReason !== "removed_by_user") {
+        const res = await this.ensureStripeWebhook(cfg, { apiKey, origin, replaceExisting: false, preserveManual: true });
+        webhookAction = res.outcome;
+      }
+    }
     cfg.updatedAt = new Date(this.now()).toISOString();
     this.saveConfig(cfg);
     if (prevStatus !== health.status) {
       this.log({ type: health.status === "error" ? "error" : "settings", text: `Stripe: stato chiave ${health.status}${health.error ? ` (${health.error})` : ""}` });
     }
-    return this.publicStripeConfig(origin);
+    const pub = this.publicStripeConfig(origin);
+    return webhookAction ? { ...pub, webhookAction } : pub;
   }
 
-  disconnectStripe(user = null, origin = "") {
+  async disconnectStripe(user = null, origin = "") {
     const cfg = this.rawConfig();
+    const apiKey = this.apiKey();
+    if (cfg.webhookManaged && cfg.webhookEndpointId && apiKey) {
+      await this.deleteManagedStripeWebhook(cfg.webhookEndpointId, apiKey);
+    }
     const next = {
       ...defaultConfig(),
       accessEmail: cfg.accessEmail,

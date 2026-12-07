@@ -4,6 +4,7 @@ import { createServer } from "node:http";
 import { test } from "node:test";
 import { startCora } from "../src/main.js";
 import { passKeys, signPass } from "../src/pass.js";
+import { isPublicWebhookUrl, STRIPE_WEBHOOK_EVENTS } from "../src/payments.js";
 import { classifyStripeKey, encodeStripeForm, toMinorUnits, verifyStripeSignature } from "../src/stripe-api.js";
 import { fakeDocker, fakeOllama, tempHome } from "./helpers.js";
 
@@ -12,6 +13,7 @@ const VISITOR_A = "a".repeat(40);
 const VISITOR_B = "b".repeat(40);
 const TEST_SK = "sk_test_51CoraFixtureKey0123456789abcdef";
 const TEST_RK = "rk_test_51CoraRestricted0123456789abcdef";
+const TEST_RK_RO_WH = "rk_test_51CoraReadOnlyWh0123456789abcdef";
 const TEST_WHSEC = "whsec_CoraFixtureWebhookSecret0123456789";
 
 function signStripeWebhook(raw, secret, ts = Math.floor(Date.now() / 1000)) {
@@ -23,10 +25,12 @@ function signStripeWebhook(raw, secret, ts = Math.floor(Date.now() / 1000)) {
 async function fakeStripe() {
   let seq = 1;
   const state = {
-    validKeys: new Set([TEST_SK, TEST_RK]),
+    validKeys: new Set([TEST_SK, TEST_RK, TEST_RK_RO_WH]),
     revokedKeys: new Set(),
     chargesEnabled: true,
-    restrictedDeny: new Set(["/subscriptions"]),
+    restrictedDeny: new Set(["/subscriptions", "/webhook_endpoints"]),
+    readOnlyWebhookKeys: new Set([TEST_RK_RO_WH]),
+    webhookEndpoints: new Map(),
     products: new Map(),
     prices: new Map(),
     sessions: new Map(),
@@ -66,6 +70,9 @@ async function fakeStripe() {
     }
     if (token === TEST_RK && state.restrictedDeny.has(path)) {
       return reply(403, { error: { type: "permission_error", message: `Restricted key lacks permission for ${path}` } });
+    }
+    if (state.readOnlyWebhookKeys.has(token) && path.startsWith("/webhook_endpoints") && req.method !== "GET") {
+      return reply(403, { error: { type: "permission_error", message: "The provided key does not have the required permissions for this endpoint (rak_webhook_endpoint_write)." } });
     }
 
     if (path === "/account" && req.method === "GET") {
@@ -227,6 +234,60 @@ async function fakeStripe() {
       const refund = { id: `re_test_${seq++}`, status: "succeeded", amount: Number(form.amount) || 5000, currency: "eur" };
       state.refunds.push(refund);
       return reply(200, refund);
+    }
+    if (path === "/webhook_endpoints" && req.method === "GET") {
+      const list = [...state.webhookEndpoints.values()].map(({ secret, ...pub }) => pub);
+      return reply(200, { object: "list", data: list.slice(0, Number(form.limit) || 100) });
+    }
+    if (path === "/webhook_endpoints" && req.method === "POST") {
+      const id = `we_test_${String(seq++).padStart(10, "0")}`;
+      const secret = `whsec_auto_${String(seq).padStart(12, "0")}abcdef1234`;
+      const enabled_events = Object.entries(form)
+        .filter(([k]) => /^enabled_events\[\d+\]$/.test(k))
+        .sort((a, b) => Number(a[0].match(/\d+/)[0]) - Number(b[0].match(/\d+/)[0]))
+        .map(([, v]) => v);
+      const metadata = {};
+      for (const [k, v] of Object.entries(form)) {
+        const m = /^metadata\[([^\]]+)\]$/.exec(k);
+        if (m) metadata[m[1]] = v;
+      }
+      const ep = {
+        id,
+        object: "webhook_endpoint",
+        url: form.url || "",
+        status: "enabled",
+        enabled_events,
+        description: form.description || "",
+        metadata,
+        livemode: token.includes("_live_"),
+        secret,
+      };
+      state.webhookEndpoints.set(id, ep);
+      return reply(200, ep);
+    }
+    const whMatch = /^\/webhook_endpoints\/(we_[A-Za-z0-9_]+)$/.exec(path);
+    if (whMatch) {
+      const found = state.webhookEndpoints.get(whMatch[1]);
+      if (!found) return reply(404, { error: { message: "No such webhook endpoint" } });
+      if (req.method === "GET") {
+        const { secret, ...pub } = found;
+        return reply(200, pub);
+      }
+      if (req.method === "POST") {
+        const enabled_events = Object.entries(form)
+          .filter(([k]) => /^enabled_events\[\d+\]$/.test(k))
+          .sort((a, b) => Number(a[0].match(/\d+/)[0]) - Number(b[0].match(/\d+/)[0]))
+          .map(([, v]) => v);
+        if (enabled_events.length) found.enabled_events = enabled_events;
+        if (form.disabled === "false") found.status = "enabled";
+        if (form.disabled === "true") found.status = "disabled";
+        const { secret, ...pub } = found;
+        return reply(200, pub);
+      }
+      if (req.method === "DELETE") {
+        state.webhookEndpoints.delete(whMatch[1]);
+        return reply(200, { id: whMatch[1], deleted: true });
+      }
     }
     return reply(404, { error: { message: `Unhandled fake Stripe endpoint: ${req.method} ${path}` } });
   });
@@ -514,4 +575,243 @@ test("Stripe settings health check, Embed paywall (lifetime email + timed 24h + 
 
   const stateAfterErr = await api(owner, "/api/state");
   assert.equal(stateAfterErr.data.payments.status, "error");
+});
+
+test("isPublicWebhookUrl accepts public HTTPS origins and rejects local or non-HTTPS URLs", () => {
+  assert.equal(isPublicWebhookUrl("https://notseb.usecora.space/webhooks/stripe"), true);
+  assert.equal(isPublicWebhookUrl("https://pay.usecora.test/webhooks/stripe"), true);
+  assert.equal(isPublicWebhookUrl("http://notseb.usecora.space/webhooks/stripe"), false);
+  assert.equal(isPublicWebhookUrl("https://localhost/webhooks/stripe"), false);
+  assert.equal(isPublicWebhookUrl("https://127.0.0.1:4100/webhooks/stripe"), false);
+  assert.equal(isPublicWebhookUrl("https://192.168.1.5/webhooks/stripe"), false);
+  assert.equal(isPublicWebhookUrl("https://10.0.0.2/webhooks/stripe"), false);
+  assert.equal(isPublicWebhookUrl("https://cora.local/webhooks/stripe"), false);
+  assert.equal(isPublicWebhookUrl("/webhooks/stripe"), false);
+});
+
+test("Stripe webhook auto-provisioning checks permissions, creates automatically when permitted, reconciles/replaces, and falls back to manual when restricted or local", async (t) => {
+  const stripe = await fakeStripe();
+  const ollama = await fakeOllama(async () => ({ content: "ok" }));
+  const docker = fakeDocker();
+
+  const app = startCora({
+    home: tempHome(),
+    host: "127.0.0.1",
+    port: 0,
+    insecureCookies: true,
+    adminPassword: "fixture-password",
+    useResidentSubscriptions: false,
+    cloudUrl: "https://usecora.test",
+    cloudKey: keys.publicKey,
+    cloudSpace: "auto-wh",
+    sessionKey: "fixture-auto-wh-session-key-0123456789",
+    telegramToken: "",
+    ollamaKey: "test-ollama-key",
+    ollamaUrl: ollama.url,
+    orcaKey: "",
+    claudeBin: "/missing/claude",
+    codexBin: "/missing/codex",
+    hermesBin: "/missing/hermes",
+    grokBin: "/missing/grok",
+    museBin: "/missing/muse",
+    botTokenFor: () => "",
+    docker: docker.path,
+    startBoxes: false,
+    schedulerTickMs: 3600000,
+    ownerInstructions: "/missing/instructions",
+    sshAuthorizedKeys: "/missing/keys",
+    discordToken: "",
+    stripeApi: stripe.url,
+    paymentsEmailSender: async () => {},
+    embedMailDomain: async () => true,
+  });
+  await app.ready;
+  t.after(async () => { await app.stop(); await ollama.close(); await stripe.close(); });
+
+  const base = `http://127.0.0.1:${app.server.address().port}`;
+  const login = async (who) => (await fetch(`${base}/auth/cloud?${new URLSearchParams({ pass: signPass(keys.privateKey, { aud: "auto-wh.usecora.test", emailVerified: true, ...who }) })}`, { redirect: "manual" })).headers.get("set-cookie")?.split(";")[0] || "";
+  const api = async (cookie, path, { method = "GET", body, headers = {} } = {}) => {
+    const res = await fetch(`${base}${path}`, {
+      method,
+      headers: { ...(cookie ? { Cookie: cookie } : {}), "X-Cora": "1", ...(body !== undefined ? { "Content-Type": "application/json" } : {}), ...headers },
+      body: body === undefined ? undefined : (typeof body === "string" ? body : JSON.stringify(body)),
+    });
+    const text = await res.text();
+    let data = text;
+    try { data = JSON.parse(text); } catch {}
+    return { status: res.status, data };
+  };
+  const owner = await login({ sub: "u_owner", role: "owner", email: "owner@example.com", name: "Owner" });
+
+  // 1. Restricted key with NO webhook permission falls back cleanly to manual_required
+  const rkDenied = await api(owner, "/api/payments/stripe", { method: "PUT", body: { apiKey: TEST_RK } });
+  assert.equal(rkDenied.status, 200);
+  assert.equal(rkDenied.data.webhookAction, "no_permission");
+  assert.equal(rkDenied.data.webhookConfigured, false);
+  assert.equal(rkDenied.data.webhook.status, "manual_required");
+  assert.equal(rkDenied.data.webhook.reason, "no_permission");
+  assert.equal(rkDenied.data.webhook.canAutoManage, false);
+  assert.equal(rkDenied.data.health.checks.webhooks.ok, false);
+  assert.equal(stripe.state.webhookEndpoints.size, 0);
+
+  // 2. Restricted key with READ-only webhook permission fails safely on POST without destroying anything
+  const rkReadOnly = await api(owner, "/api/payments/stripe", { method: "PUT", body: { apiKey: TEST_RK_RO_WH } });
+  assert.equal(rkReadOnly.status, 200);
+  assert.equal(rkReadOnly.data.webhookAction, "no_write_permission");
+  assert.equal(rkReadOnly.data.webhookConfigured, false);
+  assert.equal(rkReadOnly.data.webhook.status, "manual_required");
+  assert.equal(rkReadOnly.data.webhook.reason, "no_write_permission");
+  assert.equal(rkReadOnly.data.webhook.canAutoManage, false);
+  assert.equal(rkReadOnly.data.health.status, "healthy", "missing webhook write permission never degrades key health");
+  assert.equal(stripe.state.webhookEndpoints.size, 0);
+
+  // 3. Full key with webhook write permission automatically provisions the endpoint and stores secret encrypted
+  const autoRes = await api(owner, "/api/payments/stripe", { method: "PUT", body: { apiKey: TEST_SK } });
+  assert.equal(autoRes.status, 200);
+  assert.equal(autoRes.data.webhookAction, "created");
+  assert.equal(autoRes.data.webhookConfigured, true);
+  assert.equal(autoRes.data.webhook.managed, true);
+  assert.equal(autoRes.data.webhook.status, "active_auto");
+  assert.equal(autoRes.data.webhook.canAutoManage, true);
+  assert.match(autoRes.data.webhook.endpointId, /^we_test_/);
+  assert.equal(autoRes.data.webhook.configuredUrl, "https://auto-wh.usecora.test/webhooks/stripe");
+  assert.equal(stripe.state.webhookEndpoints.size, 1);
+
+  const createdEp = stripe.state.webhookEndpoints.get(autoRes.data.webhook.endpointId);
+  assert.equal(createdEp.url, "https://auto-wh.usecora.test/webhooks/stripe");
+  assert.deepEqual(createdEp.enabled_events, STRIPE_WEBHOOK_EVENTS);
+  assert.equal(createdEp.metadata.cora_managed, "true");
+  assert.ok(!JSON.stringify(autoRes.data).includes(createdEp.secret), "auto-created webhook secret is never echoed in plaintext");
+
+  // Verify the auto-created signing secret actually authenticates real /webhooks/stripe deliveries
+  const evtBody = JSON.stringify({ id: "evt_auto_1", type: "customer.subscription.updated", data: { object: { id: "sub_none", status: "active" } } });
+  const whDelivery = await api("", "/webhooks/stripe", {
+    method: "POST",
+    body: evtBody,
+    headers: { "Content-Type": "application/json", "Stripe-Signature": signStripeWebhook(evtBody, createdEp.secret) },
+  });
+  assert.equal(whDelivery.status, 200);
+  assert.equal(whDelivery.data.received, true);
+
+  // 4. Health check detects disabled endpoint on Stripe, and auto setup reconciles it in place without rotating secret
+  createdEp.status = "disabled";
+  const checkDisabled = await api(owner, "/api/payments/stripe/check", { method: "POST" });
+  assert.equal(checkDisabled.status, 200);
+  assert.equal(checkDisabled.data.webhook.status, "error");
+  assert.equal(checkDisabled.data.webhook.reason, "endpoint_disabled");
+
+  const reconcileRes = await api(owner, "/api/payments/stripe/webhook/auto", { method: "POST", body: { replaceExisting: false } });
+  assert.equal(reconcileRes.status, 200);
+  assert.equal(reconcileRes.data.webhookAction, "reconciled");
+  assert.equal(reconcileRes.data.webhook.status, "active_auto");
+  assert.equal(reconcileRes.data.webhook.endpointId, createdEp.id);
+  assert.equal(createdEp.status, "enabled");
+
+  // 5. Health check detects endpoint deleted on Stripe; replaceExisting recreates cleanly
+  stripe.state.webhookEndpoints.delete(createdEp.id);
+  const checkDeleted = await api(owner, "/api/payments/stripe/check", { method: "POST" });
+  assert.equal(checkDeleted.data.webhook.status, "error");
+  assert.equal(checkDeleted.data.webhook.reason, "deleted_on_stripe");
+
+  const recreated = await api(owner, "/api/payments/stripe/webhook/auto", { method: "POST", body: { replaceExisting: true } });
+  assert.equal(recreated.data.webhookAction, "created");
+  assert.equal(recreated.data.webhook.status, "active_auto");
+  assert.notEqual(recreated.data.webhook.endpointId, createdEp.id);
+  assert.equal(stripe.state.webhookEndpoints.size, 1);
+
+  // 6. Clearing webhook deletes the managed endpoint on Stripe and prevents checkStripe from recreating it silently
+  const removed = await api(owner, "/api/payments/stripe", { method: "PUT", body: { clearWebhook: true } });
+  assert.equal(removed.status, 200);
+  assert.equal(removed.data.webhookConfigured, false);
+  assert.equal(removed.data.webhook.reason, "removed_by_user");
+  assert.equal(stripe.state.webhookEndpoints.size, 0);
+
+  const checkAfterRemove = await api(owner, "/api/payments/stripe/check", { method: "POST" });
+  assert.equal(checkAfterRemove.data.webhookConfigured, false, "explicit user removal is respected by health checks");
+
+  // 7. Existing external (non-Cora) endpoint on the same URL is never silently destroyed; replaceExisting replaces it safely
+  stripe.state.webhookEndpoints.set("we_external_01", {
+    id: "we_external_01",
+    object: "webhook_endpoint",
+    url: "https://auto-wh.usecora.test/webhooks/stripe",
+    status: "enabled",
+    enabled_events: ["checkout.session.completed"],
+    description: "Created by hand",
+    metadata: {},
+    livemode: false,
+    secret: "whsec_external_unknown_0123456789",
+  });
+  const extDetected = await api(owner, "/api/payments/stripe/webhook/auto", { method: "POST", body: { replaceExisting: false } });
+  assert.equal(extDetected.data.webhookAction, "existing_needs_secret");
+  assert.equal(extDetected.data.webhook.status, "existing_needs_secret");
+  assert.equal(extDetected.data.webhook.existingEndpointId, "we_external_01");
+  assert.ok(stripe.state.webhookEndpoints.has("we_external_01"), "external endpoint left untouched until owner confirms replacement");
+
+  const extReplaced = await api(owner, "/api/payments/stripe/webhook/auto", { method: "POST", body: { replaceExisting: true } });
+  assert.equal(extReplaced.data.webhookAction, "created");
+  assert.equal(extReplaced.data.webhook.status, "active_auto");
+  assert.equal(stripe.state.webhookEndpoints.has("we_external_01"), false, "old external endpoint cleaned up after new endpoint creation");
+  assert.equal(stripe.state.webhookEndpoints.size, 1);
+
+  // 8. Disconnecting Stripe cleans up the managed webhook endpoint on Stripe
+  const disconnected = await api(owner, "/api/payments/stripe", { method: "DELETE" });
+  assert.equal(disconnected.status, 200);
+  assert.equal(disconnected.data.configured, false);
+  assert.equal(stripe.state.webhookEndpoints.size, 0);
+});
+
+test("Stripe webhook auto-provisioning falls back to manual_required on non-public localhost spaces", async (t) => {
+  const stripe = await fakeStripe();
+  const ollama = await fakeOllama(async () => ({ content: "ok" }));
+  const docker = fakeDocker();
+
+  const app = startCora({
+    home: tempHome(),
+    host: "127.0.0.1",
+    port: 0,
+    insecureCookies: true,
+    adminPassword: "fixture-password",
+    useResidentSubscriptions: false,
+    sessionKey: "fixture-local-wh-session-key-0123456789",
+    telegramToken: "",
+    ollamaKey: "test-ollama-key",
+    ollamaUrl: ollama.url,
+    orcaKey: "",
+    claudeBin: "/missing/claude",
+    codexBin: "/missing/codex",
+    hermesBin: "/missing/hermes",
+    grokBin: "/missing/grok",
+    museBin: "/missing/muse",
+    botTokenFor: () => "",
+    docker: docker.path,
+    startBoxes: false,
+    schedulerTickMs: 3600000,
+    ownerInstructions: "/missing/instructions",
+    sshAuthorizedKeys: "/missing/keys",
+    discordToken: "",
+    stripeApi: stripe.url,
+  });
+  await app.ready;
+  t.after(async () => { await app.stop(); await ollama.close(); await stripe.close(); });
+
+  const base = `http://127.0.0.1:${app.server.address().port}`;
+  const loginRes = await fetch(`${base}/api/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Cora": "1" },
+    body: JSON.stringify({ password: "fixture-password" }),
+  });
+  const cookie = loginRes.headers.get("set-cookie")?.split(";")[0] || "";
+  const res = await fetch(`${base}/api/payments/stripe`, {
+    method: "PUT",
+    headers: { Cookie: cookie, "X-Cora": "1", "Content-Type": "application/json" },
+    body: JSON.stringify({ apiKey: TEST_SK }),
+  });
+  const data = await res.json();
+  assert.equal(res.status, 200);
+  assert.equal(data.webhookAction, "non_public_url");
+  assert.equal(data.webhook.status, "manual_required");
+  assert.equal(data.webhook.reason, "non_public_url");
+  assert.equal(data.webhook.urlIsPublic, false);
+  assert.equal(data.webhook.canAutoManage, false);
+  assert.equal(stripe.state.webhookEndpoints.size, 0, "never calls POST /webhook_endpoints for a local non-HTTPS origin");
 });
