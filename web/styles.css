@@ -363,9 +363,6 @@ code { font: 400 12px/1 var(--mono); color: var(--amber); background: var(--well
 .app-thread-invite-menu button:hover, .app-thread-invite-menu button:focus-visible { background: color-mix(in srgb, var(--tint) 7%, transparent); }
 .app-thread-new { display: flex; flex-direction: column; gap: 16px; }
 .app-thread-new-foot { display: flex; justify-content: flex-end; }
-.agent-chip { height: 36px; padding: 0 12px 0 5px; }
-.agent-chip .avatar.xs { width: 26px; height: 26px; }
-.agent-chip[disabled] { opacity: 0.45; cursor: not-allowed; }
 textarea.app-thread-first { min-height: 120px; }
 
 
@@ -1054,8 +1051,9 @@ input.num { width: 92px; text-align: right; font-family: var(--mono); }
 @media (max-width: 600px) {
   /* A switch, a number or an hour stays next to its title; a button or a wide control goes under it. */
   .set-row { gap: 10px 16px; }
-  .set-row:has(> .set-control > :is(.btn, .segmented, .input-row, .row, .stack-sm, input[type=text], .voice-pick, .owner-pick, select[name="desktopMemoryGb"])) { grid-template-columns: minmax(0, 1fr); }
-  .set-row:has(> .set-control > :is(.btn, .segmented, .input-row, .row, .stack-sm, input[type=text], .voice-pick, .owner-pick, select[name="desktopMemoryGb"])) > .set-control { justify-content: flex-start; flex-wrap: wrap; }
+  .set-row:has(> .set-control > :is(.btn, .segmented, .input-row, .row, .stack-sm, input[type=text], .voice-pick, .owner-pick, select[name="desktopMemoryGb"], .agent-scope-select)) { grid-template-columns: minmax(0, 1fr); }
+  .set-row:has(> .set-control > :is(.btn, .segmented, .input-row, .row, .stack-sm, input[type=text], .voice-pick, .owner-pick, select[name="desktopMemoryGb"], .agent-scope-select)) > .set-control { justify-content: flex-start; flex-wrap: wrap; }
+  .set-control > .agent-scope-select, .agent-picker-scope > .agent-scope-select { width: 100%; }
   .set-control > .owner-pick { width: 100%; }
 }
 
@@ -4274,14 +4272,29 @@ img.ico.brand-logo { object-fit: contain; stroke: none; -webkit-user-drag: none;
 .pay-row-main small { display: block; margin-top: 2px; }
 .pay-row-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
 .pay-filters { display: grid; grid-template-columns: minmax(160px, 1.4fr) repeat(3, minmax(110px, 1fr)); gap: 8px; margin-bottom: 12px; }
-.pay-agent-picks { display: flex; flex-wrap: wrap; gap: 8px; }
-.pay-agent-picks[hidden], .payments-settings [hidden] { display: none; }
+.payments-settings [hidden] { display: none; }
 .pay-wh-details { margin-top: 10px; }
-.pay-agent-pick {
-  display: inline-flex; align-items: center; gap: 8px; padding: 6px 10px; border-radius: var(--r-md);
-  border: 1px solid var(--line); background: var(--panel); cursor: pointer; font-size: 13.5px;
+.agent-picker { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.agent-picker-scope { display: flex; align-items: center; justify-content: space-between; gap: 8px 16px; flex-wrap: wrap; }
+.agent-picker-scope small { color: var(--muted); font-size: 12.5px; line-height: 1.45; max-width: 56ch; }
+.agent-scope-select { width: auto; min-width: 210px; max-width: 100%; }
+.agent-picks { display: flex; flex-wrap: wrap; gap: 8px; }
+.agent-picks[hidden] { display: none; }
+.agent-pick {
+  display: inline-flex; align-items: center; gap: 8px; min-height: 40px; max-width: 100%;
+  padding: 6px 10px; border-radius: var(--r-md); border: 1px solid var(--line);
+  background: var(--panel); color: var(--text); cursor: pointer; font-size: 13.5px; line-height: 1.25;
+  user-select: none; transition: border-color .15s ease, background-color .15s ease;
 }
-.pay-agent-pick input { width: 16px; height: 16px; accent-color: var(--amber); }
+.agent-pick:hover:not(.disabled) { border-color: var(--line-strong); background: var(--panel-2); }
+.agent-pick.on, .agent-pick:has(input:checked) { border-color: var(--amber-line); background: color-mix(in srgb, var(--amber) 9%, var(--panel)); }
+.agent-pick:has(input:focus-visible) { border-color: var(--amber); box-shadow: 0 0 0 3px var(--amber-glow); }
+.agent-pick.disabled, .agent-pick:has(input:disabled) { opacity: 0.55; cursor: not-allowed; }
+.agent-pick input { width: 16px; height: 16px; margin: 0; flex: none; accent-color: var(--amber); cursor: inherit; }
+.agent-pick input:focus { box-shadow: none; outline: none; }
+.agent-pick-name { font-weight: 500; overflow-wrap: anywhere; }
+.agent-pick .avatar.xs, .agent-pick .tag { flex: none; }
+@media (prefers-reduced-motion: reduce) { .agent-pick { transition: none; } }
 .pay-check-inline { display: inline-flex; align-items: center; gap: 8px; font-size: 13.5px; color: var(--text-soft); cursor: pointer; }
 .pay-check-inline input { width: 16px; height: 16px; accent-color: var(--amber); }
 .pay-price-ctrl { display: flex; align-items: center; gap: 8px; }

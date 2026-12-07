@@ -438,6 +438,202 @@ function tag(text, cls = "") {
   return h("span", { class: `tag${cls ? ` ${cls}` : ""}` }, text);
 }
 
+let agentPickerSeq = 0;
+
+/**
+ * Single agent selection control shared across Cora: pill cards with checkbox (or radio for single choice),
+ * avatar, name, sealed badge and optional per-agent tags. With `allowAll`, pairs the pills with the scope
+ * select ("Nessun agente" / "Tutti gli agenti (non sigillati)" / "Agenti scelti") kept in two-way sync.
+ */
+function agentPicker({
+  agents = null,
+  selected = [],
+  multiple = true,
+  allowAll = false,
+  disabled = false,
+  name = "",
+  label = "Agenti",
+  scopeLabel = "Accesso agenti",
+  scopeHint = "Gli agenti sigillati richiedono la selezione esplicita per nome.",
+  scopeAriaLabel = "Accesso agenti",
+  emptyText = "Nessun agente disponibile.",
+  ariaLabel = null,
+  isDisabled = null,
+  titleOf = null,
+  tagsOf = null,
+  onChange = null,
+} = {}) {
+  const known = new Map((S.data?.agents || []).map((item) => [item.id, item]));
+  const list = (agents ?? S.data?.agents ?? []).map((item) => {
+    const full = known.get(item.id);
+    if (!full) return item;
+    return {
+      ...full,
+      ...item,
+      color: item.color ?? full.color,
+      avatarUpload: item.avatarUpload ?? full.avatarUpload,
+      avatarVersion: item.avatarVersion ?? full.avatarVersion,
+      sealed: item.sealed ?? full.sealed,
+      tools: item.tools ?? full.tools,
+      enabled: item.enabled ?? full.enabled,
+    };
+  });
+  const idSet = new Set(list.map((ag) => ag.id));
+  const radioName = !multiple ? (name || `agent-pick-${++agentPickerSeq}`) : "";
+  let globalDisabled = Boolean(disabled);
+  let mode = "none";
+  let picked = new Set();
+  let current = "";
+
+  const applyState = (next) => {
+    if (!multiple) {
+      const wanted = typeof next === "string" ? next : Array.isArray(next) ? (next[0] || "") : "";
+      current = wanted && idSet.has(wanted) ? wanted : "";
+      return;
+    }
+    const arr = Array.isArray(next) ? next.map(String) : [];
+    if (allowAll && arr.includes("*")) {
+      mode = "all";
+      picked = new Set();
+      return;
+    }
+    picked = new Set(arr.filter((id) => idSet.has(id)));
+    mode = picked.size > 0 ? "pick" : "none";
+  };
+
+  applyState(selected);
+
+  const value = () => {
+    if (!multiple) return current;
+    if (allowAll && mode === "all") return ["*"];
+    if (allowAll && mode === "none") return [];
+    return list.filter((ag) => picked.has(ag.id)).map((ag) => ag.id);
+  };
+
+  const modeSelect = allowAll && multiple ? h("select", { class: "agent-scope-select", "aria-label": tr(scopeAriaLabel), disabled: globalDisabled },
+    h("option", { value: "none", selected: mode === "none" }, tr("Nessun agente")),
+    h("option", { value: "all", selected: mode === "all" }, tr("Tutti gli agenti (non sigillati)")),
+    h("option", { value: "pick", selected: mode === "pick" }, tr("Agenti scelti"))) : null;
+
+  const items = list.map((ag) => {
+    const inputProps = {
+      type: multiple ? "checkbox" : "radio",
+      value: ag.id,
+      ...(radioName ? { name: radioName } : {}),
+      ...(ariaLabel ? { "aria-label": ariaLabel(ag) } : {}),
+    };
+    const input = h("input", inputProps);
+    const extraTags = tagsOf ? [tagsOf(ag)].flat().filter(Boolean) : [];
+    const title = titleOf ? titleOf(ag) : "";
+    const node = h("label", { class: "agent-pick", ...(title ? { title } : {}) },
+      input,
+      avatar(ag, "xs"),
+      h("span", { class: "agent-pick-name" }, raw(ag.name)),
+      ag.sealed ? tag("Sigillato", "") : null,
+      ...extraTags);
+    return { id: ag.id, agent: ag, input, node };
+  });
+
+  const syncVisuals = () => {
+    if (modeSelect) {
+      modeSelect.value = mode;
+      modeSelect.disabled = globalDisabled;
+    }
+    for (const item of items) {
+      const checked = !multiple
+        ? current === item.id
+        : allowAll && mode === "all"
+          ? !item.agent.sealed
+          : picked.has(item.id);
+      const itemDisabled = globalDisabled || Boolean(isDisabled?.(item.agent));
+      item.input.checked = checked;
+      item.input.disabled = itemDisabled;
+      item.node.classList.toggle("on", checked);
+      item.node.classList.toggle("disabled", itemDisabled);
+    }
+  };
+
+  const notify = (previous, meta) => {
+    const next = value();
+    if (JSON.stringify(next) === JSON.stringify(previous)) return;
+    onChange?.(next, { previous, ...meta });
+  };
+
+  if (modeSelect) {
+    modeSelect.addEventListener("change", () => {
+      const previous = value();
+      const nextMode = modeSelect.value;
+      if (nextMode === "all") {
+        mode = "all";
+        picked = new Set();
+      } else if (nextMode === "none") {
+        mode = "none";
+        picked = new Set();
+      } else {
+        if (mode === "all") picked = new Set(list.filter((ag) => !ag.sealed).map((ag) => ag.id));
+        mode = "pick";
+      }
+      syncVisuals();
+      notify(previous, { source: "scope" });
+    });
+  }
+
+  for (const item of items) {
+    item.input.addEventListener("change", () => {
+      const previous = value();
+      if (!multiple) {
+        if (!item.input.checked) return;
+        current = item.id;
+      } else {
+        if (allowAll && mode === "all") {
+          picked = new Set(list.filter((ag) => !ag.sealed).map((ag) => ag.id));
+        }
+        if (item.input.checked) picked.add(item.id);
+        else picked.delete(item.id);
+        if (allowAll) mode = picked.size > 0 ? "pick" : "none";
+      }
+      syncVisuals();
+      notify(previous, { source: "agent", agentId: item.id, checked: item.input.checked });
+    });
+  }
+
+  syncVisuals();
+
+  const picks = items.length
+    ? h("div", { class: "agent-picks", role: multiple ? "group" : "radiogroup", "aria-label": tr(label) }, items.map((item) => item.node))
+    : h("p", { class: "muted" }, emptyText);
+
+  const node = modeSelect
+    ? h("div", { class: "agent-picker" },
+      h("div", { class: "agent-picker-scope" },
+        scopeHint ? h("small", {}, scopeHint) : null,
+        modeSelect),
+      picks)
+    : picks;
+
+  const setValue = (next) => { applyState(next); syncVisuals(); };
+  const setDisabled = (flag) => { globalDisabled = Boolean(flag); syncVisuals(); };
+  const rows = () => modeSelect
+    ? [setRow(scopeLabel, scopeHint, modeSelect), setRow(label, null, picks, { stack: true })]
+    : [setRow(label, scopeHint, picks, { stack: true })];
+
+  node.value = value;
+  node.setValue = setValue;
+  node.setDisabled = setDisabled;
+
+  return {
+    node,
+    picks,
+    modeSelect,
+    items,
+    inputs: items.map((item) => item.input),
+    value,
+    setValue,
+    setDisabled,
+    rows,
+  };
+}
+
 function codeLine(text) {
   return h("div", { class: "code-line" }, h("code", {}, text), btn("", { icon: "copy", cls: "sm ghost", title: "Copia", onclick: () => {
     navigator.clipboard?.writeText(text).then(() => toast("Copiato"), () => toast("Non riesco a copiare: selezionalo a mano", true));
@@ -5779,19 +5975,29 @@ function connectorsPane() {
 
   const agentChoices = (record, service) => {
     const feedback = h("p", { class: "muted", role: "status" });
-    const choices = (data.agents || []).map((agent) => {
-      const input = h("input", { type: "checkbox", checked: record.agents.includes(agent.id), disabled: !data.canManage, "aria-label": tr("Autorizza {name}", { name: agent.name }) });
-      input.addEventListener("change", async () => {
-        for (const other of choices) other.input.disabled = true;
+    const picker = agentPicker({
+      agents: data.agents || [],
+      selected: record.agents || [],
+      allowAll: false,
+      disabled: !data.canManage,
+      emptyText: "Crea un agente per autorizzarlo.",
+      ariaLabel: (agent) => tr("Autorizza {name}", { name: agent.name }),
+      onChange: async (agents, { previous }) => {
+        picker.setDisabled(true);
         try {
-          await api(connectorPath(service, record), { method: "PUT", body: { agents: choices.filter((other) => other.input.checked).map((other) => other.id) } });
+          await api(connectorPath(service, record), { method: "PUT", body: { agents } });
+          feedback.className = "muted";
           feedback.textContent = tr("Agenti autorizzati aggiornati");
           await load();
-        } catch (error) { input.checked = !input.checked; feedback.className = "err-text"; feedback.textContent = tr(error.message); for (const other of choices) other.input.disabled = !data.canManage; }
-      });
-      return { id: agent.id, input, node: h("label", { class: "email-folder" }, input, raw(agent.name)) };
+        } catch (error) {
+          picker.setValue(previous);
+          feedback.className = "err-text";
+          feedback.textContent = tr(error.message);
+          picker.setDisabled(!data.canManage);
+        }
+      },
     });
-    return h("div", { class: "stack-sm" }, choices.length ? h("div", { class: "email-folders" }, choices.map((item) => item.node)) : h("p", { class: "muted" }, "Crea un agente per autorizzarlo."), feedback);
+    return h("div", { class: "stack-sm" }, picker.node, feedback);
   };
 
   const connectedCard = (key, { icon: name, title, hint, actions }, ...body) => {
@@ -5997,28 +6203,34 @@ function connectorsPane() {
       catch (error) { toast(error.message, true); button.disabled = !data.canManage || !data.available; }
     } });
     const accountNodes = data.connections.map((connection) => {
-      const choices = data.agents.map((agent) => {
-        const input = h("input", { type: "checkbox", checked: connection.agents.includes(agent.id), disabled: !data.canManage, "aria-label": tr("Autorizza {name}", { name: agent.name }) });
-        return { id: agent.id, input, node: h("label", { class: "email-folder" }, input, raw(agent.name)) };
-      });
       const feedback = h("p", { role: "status", class: "muted" });
       const senders = h("div", { class: "stack-sm connector-senders" });
+      const picker = agentPicker({
+        agents: data.agents || [],
+        selected: connection.agents || [],
+        allowAll: false,
+        disabled: !data.canManage,
+        emptyText: "Crea un agente per assegnargli questo account.",
+        ariaLabel: (agent) => tr("Autorizza {name}", { name: agent.name }),
+        onChange: async (agents, { previous }) => {
+          picker.setDisabled(true);
+          try {
+            await api(`/api/connectors/${connection.id}`, { method: "PUT", body: { agents } });
+            connection.agents = agents;
+            feedback.className = "muted"; feedback.textContent = tr("Agenti autorizzati aggiornati"); drawSenders();
+          } catch (error) {
+            picker.setValue(previous);
+            feedback.className = "err-text"; feedback.textContent = tr(error.message);
+          } finally { picker.setDisabled(!data.canManage); }
+        },
+      });
       const drawSenders = () => {
-        const selected = choices.filter((item) => item.input.checked);
+        const selected = picker.value();
         senders.replaceChildren(h("p", { class: "label" }, "3. Scegli il mittente"),
           h("p", { class: "muted" }, "Nella pagina Email dell'agente scegli questo account come mittente."),
-          selected.length ? h("div", { class: "row connector-actions" }, selected.map((item) => btn(raw(tr("Email di {name}", { name: data.agents.find((agent) => agent.id === item.id).name })), { icon: "mail", cls: "ghost sm", href: `#/agent/${item.id}/email/invio` }))) : h("p", { class: "muted" }, "Autorizza almeno un agente per scegliere il mittente."));
+          selected.length ? h("div", { class: "row connector-actions" }, selected.map((id) => btn(raw(tr("Email di {name}", { name: data.agents.find((agent) => agent.id === id)?.name || id })), { icon: "mail", cls: "ghost sm", href: `#/agent/${id}/email/invio` }))) : h("p", { class: "muted" }, "Autorizza almeno un agente per scegliere il mittente."));
       };
       drawSenders();
-      for (const item of choices) item.input.addEventListener("change", async () => {
-        for (const other of choices) other.input.disabled = true;
-        try {
-          await api(`/api/connectors/${connection.id}`, { method: "PUT", body: { agents: choices.filter((other) => other.input.checked).map((other) => other.id) } });
-          connection.agents = choices.filter((other) => other.input.checked).map((other) => other.id);
-          feedback.className = "muted"; feedback.textContent = tr("Agenti autorizzati aggiornati"); drawSenders();
-        } catch (error) { item.input.checked = !item.input.checked; feedback.className = "err-text"; feedback.textContent = tr(error.message); }
-        finally { for (const other of choices) other.input.disabled = !data.canManage; }
-      });
       let armed = false;
       const disconnect = btn("Scollega", { icon: "power", cls: "ghost danger", disabled: !data.canManage, onclick: async () => {
         if (!armed) { armed = true; disconnect.textContent = tr("Conferma scollegamento"); return; }
@@ -6028,7 +6240,7 @@ function connectorsPane() {
       } });
       return connectedCard(`google:${connection.id}`, { icon: "mail", title: raw(connection.email), hint: raw(googleAccess(connection.scope)), actions: tag("Collegato", "ok") },
         h("p", { class: "label" }, "2. Autorizza gli agenti"),
-        choices.length ? h("div", { class: "email-folders" }, choices.map((item) => item.node)) : h("p", { class: "muted" }, "Crea un agente per assegnargli questo account."), feedback, senders, setRows(setRow("Scollega", "Toglie l’accesso a questo account Google agli agenti autorizzati.", disconnect)));
+        picker.node, feedback, senders, setRows(setRow("Scollega", "Toglie l’accesso a questo account Google agli agenti autorizzati.", disconnect)));
     });
     return [back(),
       (data.connections.length ? (options, ...body) => connectedCard("google:setup", options, ...body) : panel)({ icon: "mail", title: "Google", hint: "Gmail, Google Drive e Google Workspace", actions: tag(data.connections.length ? "Collegato" : "Da collegare", data.connections.length ? "ok" : "agent") },
@@ -8256,7 +8468,7 @@ function sectionWorkspace({ title, base, current = "", entries, onSelect = () =>
   return root;
 }
 
-const encryptedUI = () => ({ h, btn, api, icon, passwordSection: LANG === "en" ? "Passwords" : "Password", currentUser: S.data?.currentUser, panel, switchInput, setRows, setRow, tr, raw, sectionWorkspace, defaultModel: S.data?.settings.defaultModel, policyChanged: (required) => { if (S.data) S.data.encryptionRequired = required; } });
+const encryptedUI = () => ({ h, btn, api, icon, passwordSection: LANG === "en" ? "Passwords" : "Password", currentUser: S.data?.currentUser, panel, switchInput, setRows, setRow, field, agentPicker, tr, raw, sectionWorkspace, defaultModel: S.data?.settings.defaultModel, policyChanged: (required) => { if (S.data) S.data.encryptionRequired = required; } });
 
 function agentSecurityPane(agent, data) {
   if (!data) return panel({ icon: "alert", title: "Sicurezza non disponibile" }, btn("Riprova", { icon: "refresh", onclick: renderAgent }));
@@ -9413,19 +9625,22 @@ function sideThreadMenu(thread, x, y) {
   items[0].focus();
 }
 
-/** The agents of a thread to choose, one chip each with its picture. */
+/** The agents of a thread to choose, using the shared agent picker. */
 function agentChips(agents, chosen, onchange) {
-  const box = h("div", { class: "chips app-thread-agents", role: "group", "aria-label": tr("Agenti") });
-  const paint = () => box.replaceChildren(...agents.map((agent) => {
-    const on = chosen.has(agent.id);
-    return h("button", { type: "button", class: `chip agent-chip${on ? " on" : ""}`, "aria-pressed": String(on), disabled: !agent.enabled, title: agent.enabled ? agent.name : tr("{name} è muto", { name: agent.name }), onclick: () => {
-      if (on) chosen.delete(agent.id); else chosen.add(agent.id);
-      paint();
+  return agentPicker({
+    agents,
+    selected: [...chosen],
+    allowAll: false,
+    emptyText: "Nessun agente da mettere in un thread.",
+    isDisabled: (agent) => !agent.enabled,
+    titleOf: (agent) => (agent.enabled ? agent.name : tr("{name} è muto", { name: agent.name })),
+    tagsOf: (agent) => (!agent.enabled ? tag("Muto", "") : null),
+    onChange: (ids) => {
+      chosen.clear();
+      for (const id of ids) chosen.add(id);
       onchange?.();
-    } }, avatar(S.data.agents.find((item) => item.id === agent.id) || agent, "xs"), h("span", {}, raw(agent.name)), on ? icon("check") : null);
-  }));
-  paint();
-  return box;
+    },
+  }).node;
 }
 
 /** New thread in app: its agents, an optional name and the first message. */
@@ -9464,7 +9679,7 @@ async function renderChatNew() {
   h("div", { class: "app-thread-new-foot" }, start));
   paint();
   slot.replaceChildren(panel({ icon: "chat", title: "Con chi parli", hint: "Senza @Nome scrivi a tutti gli agenti del thread." }, form));
-  (agents.length > 1 && !chosen.size ? chips.querySelector("button") : text)?.focus();
+  (agents.length > 1 && !chosen.size ? chips.querySelector("input:not(:disabled)") : text)?.focus();
 }
 
 /** A thread in app: its agents at the top, who can be invited while it runs, and the chat. */
@@ -12410,18 +12625,26 @@ function artifactPermissions(data, { settings = false } = {}) {
     await save({ policy: direct.value === "inherit" ? null : direct.value }, directRow);
     drawPolicy(); direct.disabled = !data.canManage;
   });
-  const everyone = folder.writers.includes("*");
-  const writers = h("div", { class: "set-switches" },
-    h("label", { class: "switch" }, h("input", { type: "checkbox", value: "*", checked: everyone, disabled: !editable }), h("span", { class: "rocker" }), h("span", { class: "switch-text" }, "Tutti gli agenti", h("small", {}, "anche quelli che arriveranno"))),
-    S.data.agents.map((agent) => h("label", { class: "switch" }, h("input", { type: "checkbox", value: agent.id, checked: everyone || folder.writers.includes(agent.id), disabled: !editable || everyone }), h("span", { class: "rocker" }),
-      h("span", { class: "switch-text" }, raw(agent.name), agent.tools ? null : h("small", {}, "senza computer: non può caricare")))));
-  const writersRow = setRow("Chi può caricare", "Gli agenti che possono fare un commit qui.", writers, { stack: true });
-  writers.addEventListener("change", async (event) => {
-    const all = writers.querySelector('input[value="*"]');
-    const chosen = all.checked ? ["*"] : [...writers.querySelectorAll('input:not([value="*"])')].filter((input) => input.checked).map((input) => input.value);
-    if (event.target === all) for (const input of writers.querySelectorAll('input:not([value="*"])')) { input.disabled = all.checked; input.checked = all.checked || folder.writers.includes(input.value); }
-    await save({ writers: chosen }, writersRow);
+  let writersScopeRow = null;
+  const writers = agentPicker({
+    selected: folder.writers || [],
+    allowAll: true,
+    disabled: !editable,
+    label: "Agenti",
+    scopeLabel: "Chi può caricare",
+    scopeHint: "Gli agenti che possono fare un commit qui. Gli agenti sigillati richiedono la selezione esplicita per nome.",
+    scopeAriaLabel: "Chi può caricare",
+    titleOf: (agent) => (agent.tools ? "" : tr("senza computer: non può caricare")),
+    tagsOf: (agent) => (agent.tools ? null : tag("Senza computer", "")),
+    onChange: async (chosen, { previous }) => {
+      writers.setDisabled(true);
+      const ok = await save({ writers: chosen }, writersScopeRow);
+      if (!ok) writers.setValue(previous);
+      writers.setDisabled(!editable);
+    },
   });
+  const [scopeRow, writersPickRow] = writers.rows();
+  writersScopeRow = scopeRow;
   const people = (data.people || []).filter((person) => person.id !== folder.ownerId && person.id !== S.data.currentUser?.id);
   const memberAccess = h("div", { class: "artifact-team-access stack-sm" });
   const accessLevels = [["none", "Nessun accesso"], ["read", "Lettura"], ["write", "Caricamento e modifica"]];
@@ -12470,7 +12693,7 @@ function artifactPermissions(data, { settings = false } = {}) {
   } })) : null;
   return settings
     ? panel({ icon: "sliders", title: "Impostazioni" }, setRows(titleRow, descriptionRow, defaultRow, data.encrypted ? null : directRow, removeRow))
-    : panel({ icon: "shield", title: "Permessi", hint: data.encrypted ? "Il permesso non consegna la chiave: completa l’accesso nella scheda Condivisione. Gli agenti ricevono solo accessi temporanei autorizzati." : editable ? null : "Li cambiano il proprietario e i revisori della cartella." }, setRows(data.encrypted ? null : writersRow, memberAccessRow, data.encrypted ? null : reviewersRow));
+    : panel({ icon: "shield", title: "Permessi", hint: data.encrypted ? "Il permesso non consegna la chiave: completa l’accesso nella scheda Condivisione. Gli agenti ricevono solo accessi temporanei autorizzati." : editable ? null : "Li cambiano il proprietario e i revisori della cartella." }, setRows(...(data.encrypted ? [] : [writersScopeRow, writersPickRow]), memberAccessRow, data.encrypted ? null : reviewersRow));
 }
 
 const ARTIFACT_DIFF_EDITS = 2000;
@@ -12751,22 +12974,18 @@ function vaultLink(url, note) {
   return h("div", { class: "vault-link", role: "status" }, h("code", {}, raw(url)), copy, h("small", {}, note));
 }
 
-/** Who may use a secret, as rockers: all agents, or the ones chosen. */
-function vaultAgents(chosen = []) {
-  const all = chosen.includes("*");
-  const list = h("div", { class: "set-switches" },
-    h("label", { class: "switch" }, h("input", { type: "checkbox", value: "*", checked: all }), h("span", { class: "rocker" }), h("span", { class: "switch-text" }, "Tutti gli agenti")),
-    S.data.agents.map((agent) => h("label", { class: "switch" }, h("input", { type: "checkbox", value: agent.id, checked: all || chosen.includes(agent.id), disabled: all }), h("span", { class: "rocker" }),
-      h("span", { class: "switch-text" }, raw(agent.name), agent.tools ? null : h("small", {}, "senza computer: non ha un hush")))));
-  list.addEventListener("change", (event) => {
-    if (event.target.value !== "*") return;
-    for (const input of list.querySelectorAll("input")) if (input.value !== "*") { input.disabled = event.target.checked; if (event.target.checked) input.checked = true; }
+/** Who may use a secret: shared agent picker with scope select and pills. */
+function vaultAgents(chosen = [], { scopeLabel = "Chi può usarlo", scopeHint = "Gli agenti sigillati richiedono la selezione esplicita per nome.", scopeAriaLabel = scopeLabel } = {}) {
+  return agentPicker({
+    selected: chosen,
+    allowAll: true,
+    label: "Agenti",
+    scopeLabel,
+    scopeHint,
+    scopeAriaLabel,
+    titleOf: (agent) => (agent.tools ? "" : tr("senza computer: non ha un hush")),
+    tagsOf: (agent) => (agent.tools ? null : tag("Senza computer", "")),
   });
-  list.value = () => {
-    const inputs = [...list.querySelectorAll("input")];
-    return inputs.find((input) => input.value === "*")?.checked ? ["*"] : inputs.filter((input) => input.value !== "*" && input.checked).map((input) => input.value);
-  };
-  return list;
 }
 
 const secretName = () => {
@@ -12926,11 +13145,11 @@ function renderSecrets() {
     const value = h("input", { type: "password", name: "value", required: true, autocomplete: "new-password", spellcheck: "false", "aria-label": tr("Valore") });
     const multi = h("textarea", { name: "multi", rows: 4, class: "mono vault-multi", hidden: true, spellcheck: "false", "aria-label": tr("Valore") });
     const lines = h("button", { type: "button", class: "btn sm ghost", onclick: () => { const wide = multi.hidden; multi.hidden = !wide; value.hidden = wide; value.parentElement.hidden = wide; value.required = !wide; multi.required = wide; lines.lastChild.textContent = tr(wide ? "Una riga" : "Più righe"); } }, icon("list"), h("span", {}, "Più righe"));
-    const agents = vaultAgents(["*"]);
+    const agents = vaultAgents(["*"], { scopeLabel: "Chi può usarlo", scopeHint: "Gli agenti che possono metterlo nel loro hush. Gli agenti sigillati richiedono la selezione esplicita per nome." });
     const el = h("form", { class: "stack" },
       h("div", { class: "grid2" }, field("Nome", secretName(), "maiuscole, cifre e trattini bassi: è il nome in hush"), field("Cosa è", h("input", { type: "text", name: "description", maxlength: 300, placeholder: tr("Chiave API di Stripe per Acme") }))),
       field("Valore", h("div", { class: "vault-value" }, pasteField(value), multi, lines), "lo vedi solo mentre lo scrivi: poi nessuno lo rilegge dal pannello"),
-      setRows(setRow("Chi può usarlo", "Gli agenti che possono metterlo nel loro hush.", agents, { stack: true })),
+      setRows(...agents.rows()),
       h("div", { class: "row" }, h("span", { class: "spacer" }), btn("Annulla", { cls: "ghost", onclick: toggle("new") }), btn("Metti nella cassaforte", { icon: "check", cls: "primary", type: "submit" })));
     el.addEventListener("submit", async (event) => {
       event.preventDefault();
@@ -12942,11 +13161,11 @@ function renderSecrets() {
   }
 
   function askForm() {
-    const agents = vaultAgents([]);
+    const agents = vaultAgents([], { scopeLabel: "Chi potrà usarlo", scopeHint: "Gli agenti che potranno metterlo nel loro hush quando arriva. Gli agenti sigillati richiedono la selezione esplicita per nome." });
     const hours = h("select", { name: "hours", "aria-label": tr("Scadenza") }, [["24", "Un giorno"], ["72", "Tre giorni"], ["168", "Una settimana"]].map(([key, label]) => h("option", { value: key, selected: key === "72" }, label)));
     const el = h("form", { class: "stack" },
       h("div", { class: "grid2" }, field("Nome", secretName()), field("Cosa è", h("input", { type: "text", name: "description", maxlength: 300, placeholder: tr("La password del pannello di Acme") }), "chi lo inserisce lo legge sulla pagina")),
-      setRows(setRow("Chi potrà usarlo", "Gli agenti che potranno metterlo nel loro hush quando arriva.", agents, { stack: true }), setRow("Il link scade", "", hours)),
+      setRows(...agents.rows(), setRow("Il link scade", "", hours)),
       h("div", { class: "row" }, h("span", { class: "spacer" }), btn("Annulla", { cls: "ghost", onclick: toggle("ask") }), btn("Crea il link", { icon: "link", cls: "primary", type: "submit" })));
     el.addEventListener("submit", async (event) => {
       event.preventDefault();
@@ -12972,7 +13191,7 @@ function renderSecrets() {
         extra.replaceChildren(h("div", { class: "vault-inline" }, pasteField(value, { confirm: replace }), replace));
       } else if (what === "agents") {
         const agents = vaultAgents(secret.agents);
-        extra.replaceChildren(agents, h("div", { class: "row" }, h("span", { class: "spacer" }), btn("Salva", { icon: "check", cls: "sm primary", onclick: async () => {
+        extra.replaceChildren(agents.node, h("div", { class: "row" }, h("span", { class: "spacer" }), btn("Salva", { icon: "check", cls: "sm primary", onclick: async () => {
           if (await guard(api(`/api/secrets/${secret.name}`, { method: "PUT", body: { agents: agents.value() } }), "Salvato")) reload();
         } })));
       }
@@ -14983,36 +15202,26 @@ function paymentsSettingsPane({ onChange = () => {} } = {}) {
           h("div", { class: "row" }, saveEmailBtn)));
 
     // Panel 4: Authorized agents + Stripe skill
-    const allAgents = S.data?.agents || [];
     const selected = new Set(cfg.agents || []);
     const isAll = selected.has("*");
-    const initialMode = isAll ? "all" : (cfg.agents?.length > 0 ? "pick" : "none");
-    const modeSelect = h("select", { "aria-label": tr("Chi usa Stripe") },
-      h("option", { value: "none", selected: initialMode === "none" }, tr("Nessun agente")),
-      h("option", { value: "all", selected: initialMode === "all" }, tr("Tutti gli agenti (non sigillati)")),
-      h("option", { value: "pick", selected: initialMode === "pick" }, tr("Agenti scelti")));
-    modeSelect.value = initialMode;
-    const checksWrap = h("div", { class: "pay-agent-picks", hidden: initialMode !== "pick" });
-    const agentBoxes = allAgents.map((ag) => {
-      const cb = h("input", { type: "checkbox", checked: selected.has(ag.id) });
-      const auth = (cfg.authorizedAgents || []).find((a) => a.id === ag.id);
-      return { id: ag.id, cb, node: h("label", { class: "pay-agent-pick" }, cb, avatar(ag, "xs"), h("span", {}, raw(ag.name)), ag.sealed ? tag("Sigillato", "") : null, auth?.hasSkill ? tag("Skill stripe", "ok") : null) };
-    });
-    checksWrap.append(...agentBoxes.map((item) => item.node));
-    const agentsPickRow = setRow("Agenti", null, checksWrap, { stack: true });
-    agentsPickRow.hidden = initialMode !== "pick";
-    modeSelect.addEventListener("change", () => {
-      const show = modeSelect.value === "pick";
-      checksWrap.hidden = !show;
-      agentsPickRow.hidden = !show;
+    const picker = agentPicker({
+      agents: S.data?.agents || [],
+      selected: cfg.agents || [],
+      allowAll: true,
+      label: "Agenti",
+      scopeLabel: "Accesso agenti",
+      scopeHint: "Gli agenti sigillati richiedono la selezione esplicita per nome.",
+      scopeAriaLabel: "Chi usa Stripe",
+      tagsOf: (ag) => {
+        const auth = (cfg.authorizedAgents || []).find((a) => a.id === ag.id);
+        return auth?.hasSkill ? tag("Skill stripe", "ok") : null;
+      },
     });
 
     const saveAgentsBtn = btn("Salva autorizzazioni", { icon: "check", cls: "sm primary", onclick: async () => {
-      let agents = [];
-      if (modeSelect.value === "all") agents = ["*"];
-      else if (modeSelect.value === "pick") {
-        agents = agentBoxes.filter((item) => item.cb.checked).map((item) => item.id);
-        if (!agents.length) return toast("Seleziona almeno un agente oppure scegli «Nessun agente»", true);
+      const agents = picker.value();
+      if (picker.modeSelect?.value === "pick" && !agents.length) {
+        return toast("Seleziona almeno un agente oppure scegli «Nessun agente»", true);
       }
       saveAgentsBtn.disabled = true;
       try {
@@ -15032,9 +15241,7 @@ function paymentsSettingsPane({ onChange = () => {} } = {}) {
       : selected.size ? badge(raw(tr("{count} scelti", { count: selected.size })), "on", "check")
       : badge("Nessun agente", "", "users");
     const agentsCard = panel({ icon: "users", title: "Agenti autorizzati e skill Stripe", hint: "Gli agenti scelti ricevono gli strumenti stripe_* (link di pagamento, abbonamenti, saldi) e la skill integrata stripe senza mai vedere la chiave API.", actions: agentsBadge },
-      setRows(
-        setRow("Accesso agenti", "Gli agenti sigillati richiedono la selezione esplicita per nome.", modeSelect),
-        agentsPickRow),
+      setRows(...picker.rows()),
       (cfg.authorizedAgents || []).length ? h("div", { class: "badges pay-mt" }, (cfg.authorizedAgents || []).map((ag) => h("span", { class: "badge on" }, icon("check"), raw(ag.name), ag.hasSkill ? raw(" · skill") : null))) : null,
       h("p", { class: "muted pay-mt" }, tr("Strumenti inclusi: stripe_create_payment_link, stripe_create_subscription, stripe_create_checkout_session, stripe_list_*, stripe_status, stripe_balance, stripe_api.")),
       h("div", { class: "row pay-mt" }, saveAgentsBtn, syncSkillBtn));
@@ -15169,25 +15376,27 @@ async function renderPayments() {
       modeSel.addEventListener("change", applyFilters);
 
       const grantForm = showGrantForm ? (() => {
-        const gAgent = h("select", { required: true }, agents.map((a) => h("option", { value: a.id }, raw(a.name))));
+        const gAgent = agentPicker({ agents, selected: agents[0]?.id || "", multiple: false, name: "grantAgentId", label: "Agente" });
         const gEmail = h("input", { type: "email", placeholder: "cliente@esempio.it" });
         const gName = h("input", { type: "text", placeholder: tr("Nome (facoltativo)") });
         const gMode = h("select", {}, h("option", { value: "lifetime" }, tr("Una tantum (permanente)")), h("option", { value: "timed" }, tr("A tempo (ore)")));
         const gHours = h("input", { type: "number", min: "1", max: "8760", value: "24" });
         const gSend = h("input", { type: "checkbox", checked: Boolean(st.emailDelivery?.ready) });
-        const gSubmit = btn("Crea accesso", { icon: "check", cls: "primary sm", type: "submit" });
+        const gSubmit = btn("Crea accesso", { icon: "check", cls: "primary sm", type: "submit", disabled: !agents.length });
         return panel({ icon: "plus", title: "Concedi accesso manuale", hint: "Crea un pass omaggio una tantum o a ore per un agente." },
           h("form", { class: "stack", onsubmit: async (e) => {
             e.preventDefault();
+            if (!gAgent.value()) return;
             gSubmit.disabled = true;
             try {
-              const res = await guard(api("/api/payments/access/grant", { method: "POST", body: { agentId: gAgent.value, email: gEmail.value.trim(), name: gName.value.trim(), mode: gMode.value, durationHours: Number(gHours.value) || 24, sendEmail: gSend.checked } }), "Accesso creato");
+              const res = await guard(api("/api/payments/access/grant", { method: "POST", body: { agentId: gAgent.value(), email: gEmail.value.trim(), name: gName.value.trim(), mode: gMode.value, durationHours: Number(gHours.value) || 24, sendEmail: gSend.checked } }), "Accesso creato");
               if (res) { lastGranted = res; showGrantForm = false; await loadAccess(); renderAccessPane(); }
-            } finally { gSubmit.disabled = false; }
+            } finally { gSubmit.disabled = !agents.length; }
           } },
-            h("div", { class: "grid2" }, field("Agente", gAgent), field("Modalità", gMode)),
+            field("Agente", gAgent.node),
             h("div", { class: "grid2" }, field("Email", gEmail), field("Nome", gName)),
-            h("div", { class: "grid2" }, field("Ore (solo se a tempo)", gHours), h("label", { class: "pay-check-inline" }, gSend, h("span", {}, tr("Invia subito l'email di accesso")))),
+            h("div", { class: "grid2" }, field("Modalità", gMode), field("Ore (solo se a tempo)", gHours)),
+            h("label", { class: "pay-check-inline" }, gSend, h("span", {}, tr("Invia subito l'email di accesso"))),
             h("div", { class: "row" }, gSubmit, btn("Annulla", { cls: "ghost sm", onclick: () => { showGrantForm = false; renderAccessPane(); } }))));
       })() : null;
 
@@ -16529,7 +16738,9 @@ function threadPlansPanel(threadId, apiRoot, refresh) {
   const history = h("div", { class: "thread-plan-history", hidden: true }, h("h3", { class: "label" }, "Storico dei piani"), past);
   const noPlans = empty("list", "Nessun piano in questo thread.");
   const name = h("input", { name: "name", required: true, maxlength: 120 });
-  const agent = h("select", { name: "agentId", required: true });
+  const agentSlot = h("div", { class: "stack-sm" });
+  let planAgentsList = [];
+  let agentPick = null;
   const items = h("textarea", { name: "items", rows: 5, required: true });
   const problem = h("p", { class: "err-text", role: "alert", hidden: true });
   let saving = false;
@@ -16550,8 +16761,9 @@ function threadPlansPanel(threadId, apiRoot, refresh) {
     }
     saving = submit.disabled = true;
     try {
-      await api(`${apiRoot}/plans`, { method: "POST", body: { name: name.value, agentId: agent.value, items: checklist } });
+      await api(`${apiRoot}/plans`, { method: "POST", body: { name: name.value, agentId: agentPick?.value() || "", items: checklist } });
       form.reset();
+      agentPick?.setValue(planAgentsList[0]?.id || "");
       form.hidden = true;
       await refresh();
       toast("Piano creato");
@@ -16560,15 +16772,15 @@ function threadPlansPanel(threadId, apiRoot, refresh) {
       problem.textContent = tr(error.message);
     } finally {
       saving = false;
-      submit.disabled = !agent.options.length;
+      submit.disabled = !planAgentsList.length;
     }
   } },
-  field("Nome del piano", name), field("Agente", agent),
+  field("Nome del piano", name), field("Agente", agentSlot),
   field("Checklist", items, "Scrivi un passo per riga, nell’ordine in cui va eseguito."), problem,
   h("div", { class: "thread-plan-actions" }, btn("Annulla", { cls: "ghost", onclick: () => {
     form.hidden = true;
     noPlans.hidden = Boolean(active.children.length || past.children.length);
-    add.hidden = !agent.options.length;
+    add.hidden = !planAgentsList.length;
     add.focus();
   } }), submit));
   const add = btn("Nuovo piano", { icon: "plus", cls: "sm primary", onclick: () => {
@@ -16651,11 +16863,14 @@ function threadPlansPanel(threadId, apiRoot, refresh) {
     noPlans.hidden = plans.length > 0 || !form.hidden;
     history.hidden = !closed.length;
     const agents = detail.planAgents || [];
+    planAgentsList = agents;
     const options = JSON.stringify(agents);
     if (options !== agentsSignature) {
       agentsSignature = options;
-      const previous = agent.value;
-      agent.replaceChildren(...agents.map(({ id, name }) => h("option", { value: id, selected: previous === id }, raw(name))));
+      const previous = agentPick?.value() || "";
+      const initial = agents.some((item) => item.id === previous) ? previous : (agents[0]?.id || "");
+      agentPick = agentPicker({ agents, selected: initial, multiple: false, name: "agentId", label: "Agente" });
+      agentSlot.replaceChildren(agentPick.node);
     }
     add.hidden = !agents.length || !form.hidden;
     submit.disabled = saving || !agents.length;
