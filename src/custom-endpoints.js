@@ -587,7 +587,7 @@ export function responsesRequestToChatBody(reqBody) {
         const output = typeof item.output === "string"
           ? item.output
           : Array.isArray(item.output)
-            ? item.output.map((part) => (typeof part === "string" ? part : part?.text || JSON.stringify(part))).join("\n")
+            ? item.output.map((part) => (typeof part === "string" ? part : part?.type === "input_image" ? "[image]" : part?.text || JSON.stringify(part))).join("\n")
             : JSON.stringify(item.output ?? "");
         messages.push({ role: "tool", tool_call_id: String(item.call_id || ""), content: output });
         continue;
@@ -699,7 +699,7 @@ export function writeResponsesSseFromChat(res, data, fallbackModel = "", namespa
     const mapped = namespacedTools?.get(rawName);
     const nsFields = mapped ? { namespace: mapped.namespace, name: mapped.name } : { name: rawName };
     const rawArgs = call.function?.arguments ?? call.arguments ?? "{}";
-    const args = typeof rawArgs === "string" ? rawArgs : JSON.stringify(rawArgs);
+    const args = typeof rawArgs === "string" ? (rawArgs.trim() ? rawArgs : "{}") : JSON.stringify(rawArgs);
     emit("response.output_item.added", { output_index: idx, item: { id: itemId, type: "function_call", status: "in_progress", call_id: callId, ...nsFields, arguments: "" } });
     emit("response.function_call_arguments.delta", { item_id: itemId, output_index: idx, delta: args });
     emit("response.function_call_arguments.done", { item_id: itemId, output_index: idx, arguments: args });

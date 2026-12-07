@@ -1,7 +1,7 @@
 import { recoverHarness } from "./thread-sessions.js";
 import { execFile, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { freemem, homedir } from "node:os";
 import { join } from "node:path";
 import { runClaude, runCodex, runDeepSeek, runGemini, runGrok, runHermes, runKimi, runMistral, runMuse, runPi, runQwen } from "./cli.js";
@@ -1244,8 +1244,12 @@ export class LLM {
             if (provider === "hermes") {
               const apiMode = customTarget.protocol === "anthropic" ? "anthropic_messages" : "";
               const baseUrl = customTarget.protocol === "anthropic" ? proxy.url : `${proxy.url}/v1`;
-              const home = `${this.hermes.home}-custom-${customTarget.endpointId}-${createHash("sha256").update(`${customTarget.model}:${customTarget.protocol}:${Boolean(customEndpoint.vision)}`).digest("hex").slice(0, 12)}`;
-              return await runHermes({ bin: this.hermes.bin, ...options, home, baseUrl, model: customTarget.model, apiKey: proxy.token, vision: customEndpoint.vision, apiMode });
+              const home = join(this.cliWorkDir, `hermes-custom-${randomBytes(6).toString("hex")}`);
+              try {
+                return await runHermes({ bin: this.hermes.bin, ...options, home, baseUrl, model: customTarget.model, apiKey: proxy.token, vision: customEndpoint.vision, apiMode, custom: true });
+              } finally {
+                rmSync(home, { recursive: true, force: true });
+              }
             }
             if (provider === "pi") {
               return await runPi({

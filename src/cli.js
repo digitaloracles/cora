@@ -37,6 +37,15 @@ export function childEnv() {
   return env;
 }
 
+const CUSTOM_STRIP_ENV = ["OPENAI_API_KEY", "OPENAI_BASE_URL", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_CUSTOM_HEADERS", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR"];
+
+/** Environment for custom-endpoint CLI turns: prevents ambient OpenAI/Anthropic host variables from overriding Cora's loopback proxy. */
+export function customChildEnv() {
+  const env = childEnv();
+  for (const name of CUSTOM_STRIP_ENV) delete env[name];
+  return env;
+}
+
 function run(bin, args, { input, cwd, timeoutMs, onLine, env = {}, authEnv, signal, interactive }) {
   signal?.throwIfAborted();
   return new Promise((resolve) => {
@@ -459,7 +468,7 @@ export async function runQwen({ bin, model, system, prompt, mcp, toolNames, work
   };
   try {
     const cli = nodeCli(bin);
-    const out = await run(cli.command, [...cli.args, "--acp"], { cwd: directory, timeoutMs, onLine, env, authEnv: customEndpoint ? undefined : authEnv, signal, interactive: start });
+    const out = await run(cli.command, [...cli.args, "--acp"], { cwd: directory, timeoutMs, onLine, env, authEnv: customEndpoint ? customChildEnv() : authEnv, signal, interactive: start });
     signal?.throwIfAborted();
     if (out.timedOut) throw cliFailure(`qwen: no answer within ${Math.round(timeoutMs / 1000)}s`, out);
     flushThought();
@@ -637,7 +646,7 @@ export async function runMistral({ bin, model, system, prompt, mcp, toolNames, w
     }
   };
   try {
-    const out = await run(bin, args, { cwd, timeoutMs, onLine, env, authEnv: customEndpoint ? undefined : authEnv, signal });
+    const out = await run(bin, args, { cwd, timeoutMs, onLine, env, authEnv: customEndpoint ? customChildEnv() : authEnv, signal });
     signal?.throwIfAborted();
     if (out.timedOut) throw cliFailure(`mistral: no answer within ${Math.round(timeoutMs / 1000)}s`, out);
     const report = mistralReport(outDir);
@@ -691,8 +700,7 @@ export async function runClaude({ bin, model, system, prompt, mcp, toolNames, wo
   }
   let customAuthEnv;
   if (customEndpoint) {
-    customAuthEnv = childEnv();
-    for (const key of ["ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY", "ANTHROPIC_BASE_URL", "ANTHROPIC_CUSTOM_HEADERS", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR"]) delete customAuthEnv[key];
+    customAuthEnv = customChildEnv();
     customAuthEnv.HOME = customHome;
     customAuthEnv.CLAUDE_CONFIG_DIR = customCfg;
     customAuthEnv.ANTHROPIC_BASE_URL = String(customEndpoint.baseUrl).replace(/\/v1\/?$/, "");
@@ -868,7 +876,7 @@ function hermesSteps({ home, input, since, onStep }) {
 // Hermes' --reasoning levels; its "none" is Pi's and dsh's "off".
 const HERMES_EFFORTS = new Set(["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]);
 
-export async function runHermes({ bin, model, system, prompt, mcp, toolNames, workDir, timeoutMs, home, baseUrl, apiKey = "", vision = false, apiMode = "", effort = "", onStep, beforeTool, signal }) {
+export async function runHermes({ bin, model, system, prompt, mcp, toolNames, workDir, timeoutMs, home, baseUrl, apiKey = "", vision = false, apiMode = "", custom = false, effort = "", onStep, beforeTool, signal }) {
   mkdirSync(workDir, { recursive: true, mode: 0o700 });
   mkdirSync(home, { recursive: true, mode: 0o700 });
   const configFile = join(home, "config.yaml");
@@ -906,7 +914,7 @@ export async function runHermes({ bin, model, system, prompt, mcp, toolNames, wo
   // Hermes records the turn that calls a tool before running it: its thought comes before the tool.
   if (beforeTool) beforeTool.run = () => steps.read();
   try {
-    const launch = () => run(bin, args(), { input: streamed ? input : undefined, cwd: workDir, timeoutMs, env, signal });
+    const launch = () => run(bin, args(), { input: streamed ? input : undefined, cwd: workDir, timeoutMs, env, authEnv: custom ? customChildEnv() : undefined, signal });
     let out;
     try { out = await launch(); }
     catch (error) {
@@ -1246,7 +1254,7 @@ export async function runDeepSeek({ bin, model, system, prompt, mcp, toolNames, 
     else if (event.type === "final") final = event;
   };
   try {
-    const out = await run(process.execPath, [script, "--profile", "headless", "--patch", patchFile, "--json", "-"], { input, cwd: workDir, timeoutMs, onLine, env, signal });
+    const out = await run(process.execPath, [script, "--profile", "headless", "--patch", patchFile, "--json", "-"], { input, cwd: workDir, timeoutMs, onLine, env, authEnv: route?.place === "custom" ? customChildEnv() : undefined, signal });
     signal?.throwIfAborted();
     if (out.timedOut) throw cliFailure(`deepseek: no answer within ${Math.round(timeoutMs / 1000)}s`, out);
     const text = String(final?.text || "");
@@ -1324,7 +1332,7 @@ export async function runCodex({ bin, model, system, prompt, mcp, toolNames, wor
   };
   try {
     const env = customEndpoint ? { HOME: customHome, CODEX_HOME: codexHome, CORA_CUSTOM_KEY: customEndpoint.apiKey } : {};
-    const out = await run(bin, args, { input, cwd: workDir, timeoutMs, onLine, env, authEnv: customEndpoint ? undefined : authEnv, signal });
+    const out = await run(bin, args, { input, cwd: workDir, timeoutMs, onLine, env, authEnv: customEndpoint ? customChildEnv() : authEnv, signal });
     signal?.throwIfAborted();
     if (out.timedOut) throw cliFailure(`codex: no answer within ${Math.round(timeoutMs / 1000)}s`, out);
     let text = "";
@@ -1424,7 +1432,7 @@ export async function runGrok({ bin, model, system, prompt, mcp, toolNames, work
   };
   const stream = messageStream(onStep);
   try {
-    const out = await run(bin, args, { cwd: workDir, timeoutMs, onLine: stream.onLine, env, authEnv: customEndpoint ? undefined : authEnv, signal });
+    const out = await run(bin, args, { cwd: workDir, timeoutMs, onLine: stream.onLine, env, authEnv: customEndpoint ? customChildEnv() : authEnv, signal });
     signal?.throwIfAborted();
     if (out.timedOut) throw cliFailure(`grok: no answer within ${Math.round(timeoutMs / 1000)}s`, out);
     return stream.answer("grok", out);
@@ -1690,7 +1698,7 @@ async function kimiAttempt({ bin, model, system, prompt, mcp, tools, workDir, ti
   };
   try {
     const cli = nodeCli(bin);
-    const out = await run(cli.command, [...cli.args, ...args], { cwd: workDir, timeoutMs, onLine, env, authEnv: customEndpoint ? undefined : authEnv, signal });
+    const out = await run(cli.command, [...cli.args, ...args], { cwd: workDir, timeoutMs, onLine, env, authEnv: customEndpoint ? customChildEnv() : authEnv, signal });
     signal?.throwIfAborted();
     const toolCount = tools ? kimiFirstStepTools(runHome) : null;
     if (toolCount === 0 && !out.timedOut) return { text: "", toolCount };
@@ -1830,7 +1838,7 @@ export async function runPi({ bin, model, system, prompt, mcp, toolNames, workDi
   try {
     const cli = nodeCli(bin);
     const out = await run(cli.command, [...cli.args, ...args], {
-      cwd: workDir, timeoutMs, onLine, env, signal,
+      cwd: workDir, timeoutMs, onLine, env, authEnv: customEndpoint ? customChildEnv() : undefined, signal,
       interactive: (io) => io.write({ id: "cora-prompt", type: "prompt", message: prompt }),
     });
     signal?.throwIfAborted();

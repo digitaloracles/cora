@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
+import { customChildEnv } from "../src/cli.js";
 import { passKeys, signPass } from "../src/pass.js";
 import http from "node:http";
 import { join } from "node:path";
 import { test } from "node:test";
-import { chmodSync, existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import {
   ANTHROPIC_VERSION,
@@ -19,6 +20,7 @@ import {
   parseCustomModelId,
   responsesRequestToChatBody,
   startCustomEndpointProxy,
+  writeResponsesSseFromChat,
 } from "../src/custom-endpoints.js";
 import { subscriptionProviderOf } from "../src/harnesses.js";
 import { dshPlace, modelKeyBackend } from "../src/hermes-keys.js";
@@ -1042,4 +1044,130 @@ async function callProxy(url, headers, body) {
   const vibeAntRec = records.find((r) => r.flavor === "vibe" && r.isAnt);
   assert.match(vibeAntRec.configBlob, /active_model = "cora-custom"/);
   assert.match(vibeAntRec.configBlob, /api_style = "anthropic"/);
+});
+
+test("customChildEnv strips ambient OpenAI/Anthropic host variables", () => {
+  const prev = {
+    OPENAI_API_KEY: process.env.OPENAI_API_KEY,
+    OPENAI_BASE_URL: process.env.OPENAI_BASE_URL,
+    ANTHROPIC_API_KEY: process.env.ANTHROPIC_API_KEY,
+    ANTHROPIC_BASE_URL: process.env.ANTHROPIC_BASE_URL,
+    ANTHROPIC_AUTH_TOKEN: process.env.ANTHROPIC_AUTH_TOKEN,
+  };
+  try {
+    process.env.OPENAI_API_KEY = "sk-host-oai";
+    process.env.OPENAI_BASE_URL = "https://host.example/v1";
+    process.env.ANTHROPIC_API_KEY = "sk-host-ant";
+    process.env.ANTHROPIC_BASE_URL = "https://host-ant.example";
+    process.env.ANTHROPIC_AUTH_TOKEN = "tok-host-ant";
+    const env = customChildEnv();
+    assert.equal("OPENAI_API_KEY" in env, false);
+    assert.equal("OPENAI_BASE_URL" in env, false);
+    assert.equal("ANTHROPIC_API_KEY" in env, false);
+    assert.equal("ANTHROPIC_BASE_URL" in env, false);
+    assert.equal("ANTHROPIC_AUTH_TOKEN" in env, false);
+  } finally {
+    for (const [k, v] of Object.entries(prev)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  }
+});
+
+test("concurrent Hermes custom turns isolate per-turn homes and clean them up", async (t) => {
+  const oai = await startOpenAiMock({ expectedKey: "sk-hermes-concurrent" });
+  t.after(() => oai.close());
+  const home = mkdtempSync(join(tmpdir(), "cora-hermes-conc-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+
+  const store = new Store(join(home, "cora.db"));
+  const endpoints = new CustomEndpoints({ store, key: "cora-hermes-conc-secret" });
+  const ep = await endpoints.create({ name: "ConcOAI", protocol: "openai", baseUrl: oai.baseUrl, apiKey: "sk-hermes-concurrent" });
+
+  const stub = join(home, "hermes-stub.mjs");
+  const seenHomes = join(home, "seen-homes.txt");
+  const stubCode = [
+    "#!/usr/bin/env node",
+    'import { readFileSync, appendFileSync } from "node:fs";',
+    'import { join } from "node:path";',
+    'const h = process.env.HERMES_HOME || "";',
+    'const cfg = readFileSync(join(h, "config.yaml"), "utf8");',
+    'const base = cfg.match(/base_url:\\s*"([^"]+)"/)?.[1] || "";',
+    'const key = process.env.CORA_ENDPOINT_KEY || "";',
+    `appendFileSync(${JSON.stringify(seenHomes)}, JSON.stringify({ h, base }) + "\\n");`,
+    "await new Promise((r) => setTimeout(r, 80));",
+    'const res = await fetch(base + "/chat/completions", {',
+    '  method: "POST",',
+    '  headers: { "Content-Type": "application/json", Authorization: "Bearer " + key },',
+    '  body: JSON.stringify({ model: "Qwen4-35B-A3B", messages: [{ role: "user", content: "hi" }] }),',
+    "});",
+    'if (!res.ok) { process.stderr.write("status " + res.status); process.exit(1); }',
+    "const data = await res.json();",
+    'process.stdout.write(data.choices[0].message.content + "\\n");',
+  ].join("\n") + "\n";
+  writeFileSync(stub, stubCode, { mode: 0o755 });
+
+  const cliWorkDir = join(home, "cli");
+  const llm = new LLM({
+    customEndpoints: endpoints,
+    cliWorkDir,
+    hermesBin: stub,
+    hermesHome: join(home, "hermes"),
+    ollamaUrl: "",
+  });
+
+  const [a, b] = await Promise.all([
+    llm.runAgent({ model: `hermes/custom/${ep.id}/Qwen4-35B-A3B`, system: "s", prompt: "one", tools: [], execute: async () => "", timeoutMs: 10000 }),
+    llm.runAgent({ model: `hermes/custom/${ep.id}/Qwen4-35B-A3B`, system: "s", prompt: "two", tools: [], execute: async () => "", timeoutMs: 10000 }),
+  ]);
+  assert.equal(a.text, "OpenAI custom reply.");
+  assert.equal(b.text, "OpenAI custom reply.");
+
+  const entries = readFileSync(seenHomes, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  assert.equal(entries.length, 2);
+  assert.notEqual(entries[0].h, entries[1].h, "concurrent turns must use distinct HERMES_HOME");
+  assert.notEqual(entries[0].base, entries[1].base, "concurrent turns must use distinct proxy ports");
+  const leftover = existsSync(cliWorkDir) ? readdirSync(cliWorkDir).filter((n) => n.startsWith("hermes-custom-")) : [];
+  assert.deepEqual(leftover, [], "per-turn Hermes custom homes must be removed after the turn");
+});
+
+test("updating an agent from claude/custom to subscription claude requires a connected subscription", async (t) => {
+  const ant = await startAnthropicMock({ expectedKey: "sk-ant-sub-check" });
+  t.after(() => ant.close());
+  const home = mkdtempSync(join(tmpdir(), "cora-sub-switch-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const store = new Store(join(home, "cora.db"));
+  const endpoints = new CustomEndpoints({ store, key: "cora-sub-switch-secret" });
+  const ep = await endpoints.create({ name: "AntSwitch", protocol: "anthropic", baseUrl: ant.baseUrl, apiKey: "sk-ant-sub-check" });
+
+  const agent = store.createAgent({ name: "SwitchBot", model: `claude/custom/${ep.id}/claude-custom-sonnet` });
+  assert.equal(agent.subscriptionId, "");
+  assert.throws(
+    () => store.updateAgent(agent.id, { model: "claude/claude-opus-4-5" }),
+    /scegli una subscription collegata per questo modello/,
+  );
+});
+
+test("Codex Responses bridge normalizes empty tool arguments and input_image tool outputs", () => {
+  const { chat } = responsesRequestToChatBody({
+    model: "gpt-custom",
+    input: [
+      { type: "function_call", call_id: "c1", namespace: "mcp__cora", name: "screenshot", arguments: "{}" },
+      { type: "function_call_output", call_id: "c1", output: [{ type: "input_text", text: "Captured" }, { type: "input_image", image_url: "data:image/png;base64,AAAA" }] },
+    ],
+  });
+  const toolMsg = chat.messages.find((m) => m.role === "tool");
+  assert.equal(toolMsg.content, "Captured\n[image]");
+
+  let sse = "";
+  const fakeRes = {
+    writeHead() {},
+    write(chunk) { sse += chunk; },
+    end() {},
+  };
+  writeResponsesSseFromChat(fakeRes, {
+    model: "gpt-custom",
+    choices: [{ message: { role: "assistant", content: null, tool_calls: [{ id: "call_empty", type: "function", function: { name: "mcp__cora__ping", arguments: "" } }] } }],
+  }, "gpt-custom", new Map([["mcp__cora__ping", { namespace: "mcp__cora", name: "ping" }]]));
+  assert.match(sse, /"arguments":"\{\}"/);
 });

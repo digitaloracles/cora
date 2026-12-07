@@ -1202,7 +1202,7 @@ CREATE INDEX IF NOT EXISTS thread_sessions_channel ON thread_sessions(channel_id
     const agent = sanitizeAgent(input, this.cachedAgents[index], { avatarBase: this.avatarBase });
     const previous = this.cachedAgents[index];
     if (agent.core !== previous.core) this.assertContentWriteAllowed();
-    this.checkAgentSubscription(agent, { unchanged: (agent.subscriptionId || "") === (previous.subscriptionId || "") && (agent.model || this.settings.defaultModel).split("/")[0] === (previous.model || this.settings.defaultModel).split("/")[0] });
+    this.checkAgentSubscription(agent, { unchanged: (agent.subscriptionId || "") === (previous.subscriptionId || "") && subscriptionProviderOf(agent.model || this.settings.defaultModel) === subscriptionProviderOf(previous.model || this.settings.defaultModel) });
     this.checkAgentCredential(agent);
     this.checkAgentFallbacks(agent, previous);
     if (this.cachedAgents.some((other) => other.id !== id && other.name.toLowerCase() === agent.name.toLowerCase())) {
