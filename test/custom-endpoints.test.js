@@ -1,0 +1,532 @@
+import assert from "node:assert/strict";
+import { passKeys, signPass } from "../src/pass.js";
+import http from "node:http";
+import { join } from "node:path";
+import { test } from "node:test";
+import {
+  ANTHROPIC_VERSION,
+  CustomEndpoints,
+  anthropicUrl,
+  buildAuthHeaders,
+  cleanManualModels,
+  normalizeBaseUrl,
+  openaiUrl,
+  parseCustomModelId,
+} from "../src/custom-endpoints.js";
+import { LLM } from "../src/llm.js";
+import { startCora } from "../src/main.js";
+import { Store } from "../src/store.js";
+import { fakeCli, fakeDocker, tempHome, waitFor } from "./helpers.js";
+import { panelHarness } from "./panel.js";
+
+const TINY_PNG_B64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+X2dIAAAAASUVORK5CYII=";
+
+function listen(handler) {
+  const server = http.createServer(handler);
+  return new Promise((resolve) => server.listen(0, "127.0.0.1", () => resolve(server)));
+}
+
+async function readJsonBody(req) {
+  const chunks = [];
+  for await (const chunk of req) chunks.push(chunk);
+  return chunks.length ? JSON.parse(Buffer.concat(chunks).toString("utf8")) : {};
+}
+
+async function startOpenAiMock({ expectedKey = "sk-custom-openai-9988", exposeModels = true } = {}) {
+  const seen = [];
+  const server = await listen(async (req, res) => {
+    const body = req.method === "POST" ? await readJsonBody(req) : null;
+    seen.push({ method: req.method, url: req.url, headers: req.headers, body });
+    if (expectedKey && req.headers.authorization !== `Bearer ${expectedKey}`) {
+      res.writeHead(401, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ error: { message: "invalid bearer token" } }));
+      return;
+    }
+    if (req.method === "GET" && req.url === "/v1/models") {
+      if (!exposeModels) {
+        res.writeHead(404, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: "not found" }));
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({
+        data: [
+          { id: "Qwen4-35B-A3B", max_context_length: 131072, capabilities: { vision: true } },
+          { id: "small-32k", context_length: 32768 },
+        ],
+      }));
+      return;
+    }
+    if (req.method === "POST" && req.url === "/v1/chat/completions") {
+      const hasToolResult = (body.messages || []).some((m) => m.role === "tool");
+      if (body.tools?.length && !hasToolResult) {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({
+          choices: [{
+            message: {
+              role: "assistant",
+              content: "",
+              reasoning_content: "Need to check weather first.",
+              tool_calls: [{ id: "call_oai_1", type: "function", function: { name: "get_weather", arguments: JSON.stringify({ city: "Ragusa" }) } }],
+            },
+          }],
+          usage: { prompt_tokens: 42, completion_tokens: 17, prompt_tokens_details: { cached_tokens: 10 } },
+        }));
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({
+        choices: [{
+          message: {
+            role: "assistant",
+            content: hasToolResult ? "Ragusa is sunny (22C)." : "OpenAI custom reply.",
+            reasoning: "Final synthesis.",
+          },
+        }],
+        usage: { prompt_tokens: 80, completion_tokens: 12 },
+      }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  return {
+    baseUrl: `http://127.0.0.1:${server.address().port}/v1`,
+    seen,
+    close: () => new Promise((resolve) => server.close(resolve)),
+  };
+}
+
+async function startAnthropicMock({ expectedKey = "sk-ant-custom-7766", authMode = "x-api-key", exposeModels = true } = {}) {
+  const seen = [];
+  const server = await listen(async (req, res) => {
+    const body = req.method === "POST" ? await readJsonBody(req) : null;
+    seen.push({ method: req.method, url: req.url, headers: req.headers, body });
+    if (req.headers["anthropic-version"] !== ANTHROPIC_VERSION) {
+      res.writeHead(400, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ type: "error", error: { message: "missing anthropic-version" } }));
+      return;
+    }
+    if (expectedKey) {
+      const ok = authMode === "bearer"
+        ? req.headers.authorization === `Bearer ${expectedKey}`
+        : req.headers["x-api-key"] === expectedKey;
+      if (!ok) {
+        res.writeHead(401, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ type: "error", error: { message: "invalid api key" } }));
+        return;
+      }
+    }
+    if (req.method === "GET" && req.url === "/v1/models") {
+      if (!exposeModels) {
+        res.writeHead(404, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ type: "error", error: { message: "not found" } }));
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({
+        data: [
+          { id: "claude-custom-sonnet", display_name: "Claude Custom Sonnet" },
+          { id: "Qwen4-35B-A3B" },
+        ],
+      }));
+      return;
+    }
+    if (req.method === "POST" && req.url === "/v1/messages") {
+      // Enforce alternating roles as the real Anthropic API does.
+      const msgs = body.messages || [];
+      for (let i = 1; i < msgs.length; i += 1) {
+        if (msgs[i].role === msgs[i - 1].role) {
+          res.writeHead(400, { "Content-Type": "application/json" });
+          res.end(JSON.stringify({ type: "error", error: { message: "messages must alternate user and assistant roles" } }));
+          return;
+        }
+      }
+      const hasToolResult = msgs.some((m) => Array.isArray(m.content) && m.content.some((b) => b.type === "tool_result"));
+      if (body.tools?.length && !hasToolResult) {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({
+          id: "msg_1",
+          type: "message",
+          role: "assistant",
+          content: [
+            { type: "thinking", thinking: "Call both tools in parallel." },
+            { type: "tool_use", id: "toolu_1", name: "get_weather", input: { city: "Ragusa" } },
+            { type: "tool_use", id: "toolu_2", name: "get_time", input: { tz: "Europe/Rome" } },
+          ],
+          usage: { input_tokens: 55, output_tokens: 28, cache_read_input_tokens: 15, cache_creation_input_tokens: 5 },
+        }));
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({
+        id: "msg_2",
+        type: "message",
+        role: "assistant",
+        content: [
+          { type: "thinking", thinking: "Summarize both tool results." },
+          { type: "text", text: hasToolResult ? "Ragusa 22C at 12:00." : "Anthropic custom reply." },
+        ],
+        usage: { input_tokens: 90, output_tokens: 14 },
+      }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  return {
+    baseUrl: `http://127.0.0.1:${server.address().port}`,
+    seen,
+    close: () => new Promise((resolve) => server.close(resolve)),
+  };
+}
+
+test("custom-endpoints helpers validate URLs, paths, auth headers, and model ids", () => {
+  assert.equal(normalizeBaseUrl("https://gpu.example.com/v1///"), "https://gpu.example.com/v1");
+  assert.equal(openaiUrl("http://127.0.0.1:18080/v1", "/chat/completions"), "http://127.0.0.1:18080/v1/chat/completions");
+  assert.equal(anthropicUrl("https://api.anthropic.com", "/messages"), "https://api.anthropic.com/v1/messages");
+  assert.equal(anthropicUrl("https://api.anthropic.com/v1", "/messages"), "https://api.anthropic.com/v1/messages");
+  assert.throws(() => normalizeBaseUrl("ftp://example.com"), /http:\/\/ o https:\/\//);
+  assert.throws(() => normalizeBaseUrl("https://user:pass@example.com/v1"), /credenziali/);
+  assert.throws(() => normalizeBaseUrl("https://example.com/v1?x=1"), /query string/);
+
+  assert.deepEqual(buildAuthHeaders("openai", "", "tok123"), { Authorization: "Bearer tok123" });
+  assert.deepEqual(buildAuthHeaders("anthropic", "", "ant123"), { "anthropic-version": ANTHROPIC_VERSION, "x-api-key": "ant123" });
+  assert.deepEqual(buildAuthHeaders("anthropic", "bearer", "caddy123"), { "anthropic-version": ANTHROPIC_VERSION, Authorization: "Bearer caddy123" });
+  assert.deepEqual(buildAuthHeaders("anthropic", "", ""), { "anthropic-version": ANTHROPIC_VERSION });
+
+  assert.deepEqual(parseCustomModelId("custom/ep_0123456789ab/Qwen/Qwen4-35B-A3B"), {
+    harness: "custom", endpointId: "ep_0123456789ab", modelName: "Qwen/Qwen4-35B-A3B",
+  });
+  assert.deepEqual(parseCustomModelId("hermes/custom/ep_0123456789ab/Qwen4-35B-A3B"), {
+    harness: "hermes", endpointId: "ep_0123456789ab", modelName: "Qwen4-35B-A3B",
+  });
+  assert.equal(parseCustomModelId("custom/bad/model"), null);
+  assert.deepEqual(cleanManualModels("a, b\na,  c "), ["a", "b", "c"]);
+});
+
+test("CustomEndpoints + LLM drive OpenAI-compatible and Anthropic-compatible servers with tools, vision, thinking, and Hermes", async (t) => {
+  const home = tempHome();
+  const store = new Store(home);
+  const endpoints = new CustomEndpoints({ store, key: "test-vault-key-custom-ep" });
+  const oai = await startOpenAiMock();
+  const ant = await startAnthropicMock();
+  const antBearer = await startAnthropicMock({ expectedKey: "caddy-token-4455", authMode: "bearer", exposeModels: false });
+  t.after(() => Promise.all([oai.close(), ant.close(), antBearer.close()]));
+
+  // Reject wrong key cleanly
+  await assert.rejects(
+    () => endpoints.create({ name: "Bad Key", protocol: "openai", baseUrl: oai.baseUrl, apiKey: "wrong" }),
+    /Autenticazione rifiutata/,
+  );
+
+  // Create OpenAI endpoint with discovery
+  const epOai = await endpoints.create({
+    name: "Colab G4 NInfer",
+    protocol: "openai",
+    baseUrl: oai.baseUrl,
+    apiKey: "sk-custom-openai-9988",
+    models: ["extra-manual-model"],
+  });
+  assert.equal(epOai.status, "ready");
+  assert.equal(epOai.hasKey, true);
+  assert.equal(epOai.keyHint, "•••• 9988");
+  assert.equal("sealed" in epOai, false);
+  assert.deepEqual(epOai.effectiveModels.map((m) => m.id), ["Qwen4-35B-A3B", "small-32k", "extra-manual-model"]);
+
+  // Non-owner view must not expose keyHint or baseUrl
+  const memberView = endpoints.get(epOai.id, { owner: false });
+  assert.equal(memberView.keyHint, "");
+  assert.equal(memberView.baseUrl, "");
+  assert.equal(memberView.hasKey, true);
+
+  // Create Anthropic endpoint with discovery (default x-api-key)
+  const epAnt = await endpoints.create({
+    name: "Anthropic Proxy",
+    protocol: "anthropic",
+    baseUrl: ant.baseUrl,
+    apiKey: "sk-ant-custom-7766",
+  });
+  assert.equal(epAnt.status, "ready");
+  assert.equal(epAnt.authHeader, "x-api-key");
+  assert.deepEqual(epAnt.effectiveModels.map((m) => m.id), ["claude-custom-sonnet", "Qwen4-35B-A3B"]);
+
+  // Anthropic endpoint without /models succeeds when manual model IDs are given, using Bearer auth (e.g. Caddy proxy)
+  const epAntManual = await endpoints.create({
+    name: "Caddy Anthropic",
+    protocol: "anthropic",
+    baseUrl: antBearer.baseUrl,
+    authHeader: "bearer",
+    apiKey: "caddy-token-4455",
+    models: ["Qwen4-35B-A3B"],
+  });
+  assert.equal(epAntManual.status, "ready");
+  assert.deepEqual(epAntManual.effectiveModels.map((m) => m.id), ["Qwen4-35B-A3B"]);
+
+  // Verify LLM catalog, providers, Hermes target, and chat round-trips
+  const cli = fakeCli();
+  const hermesBin = cli.hermes;
+  const llm = new LLM({
+    ollamaUrl: "http://127.0.0.1:1",
+    ollamaKey: "",
+    hermesBin,
+    hermesHome: join(home, "hermes"),
+    customEndpoints: endpoints,
+  });
+  assert.equal(llm.providers().custom, true);
+
+  const models = await llm.listModels({ fresh: true });
+  const oaiModel = models.find((m) => m.id === `custom/${epOai.id}/Qwen4-35B-A3B`);
+  const antModel = models.find((m) => m.id === `custom/${epAnt.id}/claude-custom-sonnet`);
+  const hermesOai = models.find((m) => m.id === `hermes/custom/${epOai.id}/Qwen4-35B-A3B`);
+  const hermesShort = models.find((m) => m.id === `hermes/custom/${epOai.id}/small-32k`);
+  const hermesAnt = models.find((m) => m.id === `hermes/custom/${epAnt.id}/claude-custom-sonnet`);
+  assert.ok(oaiModel && oaiModel.via === "Colab G4 NInfer" && oaiModel.protocol === "openai" && oaiModel.vision === true);
+  assert.ok(antModel && antModel.via === "Anthropic Proxy" && antModel.protocol === "anthropic" && antModel.label === "Claude Custom Sonnet");
+  assert.ok(hermesOai && hermesOai.usable !== false);
+  assert.ok(hermesShort && hermesShort.usable === false, "Hermes rejects models under 64K context");
+  assert.equal(hermesAnt, undefined, "Anthropic endpoints are not listed under Hermes");
+
+  // Hermes run target resolves OpenAI custom endpoint and rejects Anthropic
+  const target = llm.hermesRunTarget(`custom/${epOai.id}/Qwen4-35B-A3B`);
+  assert.equal(target.baseUrl, oai.baseUrl);
+  assert.equal(target.key, "sk-custom-openai-9988");
+  assert.equal(target.model, "Qwen4-35B-A3B");
+  assert.equal(target.custom, true);
+  assert.throws(() => llm.hermesRunTarget(`custom/${epAnt.id}/claude-custom-sonnet`), /OpenAI-compatibili/);
+
+  // 1) OpenAI chat round-trip: vision + tool call + tool screenshot + final reply
+  const tools = [{ name: "get_weather", description: "Get weather", parameters: { type: "object", properties: { city: { type: "string" } } } }];
+  const oaiTurn1 = await llm.chat({
+    model: oaiModel.id,
+    tools,
+    effort: "medium",
+    messages: [
+      { role: "system", content: "Be concise." },
+      { role: "user", content: "Weather in Ragusa?", images: [TINY_PNG_B64] },
+    ],
+  });
+  assert.equal(oaiTurn1.thinking, "Need to check weather first.");
+  assert.equal(oaiTurn1.toolCalls.length, 1);
+  assert.deepEqual(oaiTurn1.toolCalls[0], { id: "call_oai_1", name: "get_weather", args: { city: "Ragusa" } });
+  assert.equal(oaiTurn1.usage.in, 42);
+  assert.equal(oaiTurn1.usage.cacheRead, 10);
+  const firstOaiReq = oai.seen.find((r) => r.url === "/v1/chat/completions");
+  assert.equal(firstOaiReq.body.reasoning_effort, "medium");
+  assert.equal(firstOaiReq.body.messages[1].content[1].type, "image_url");
+
+  const oaiTurn2 = await llm.chat({
+    model: oaiModel.id,
+    tools,
+    messages: [
+      { role: "system", content: "Be concise." },
+      { role: "user", content: "Weather in Ragusa?" },
+      { role: "assistant", content: "", toolCalls: oaiTurn1.toolCalls },
+      { role: "tool", toolCallId: "call_oai_1", name: "get_weather", content: '{"temp":22}', image: TINY_PNG_B64 },
+    ],
+  });
+  assert.equal(oaiTurn2.text, "Ragusa is sunny (22C).");
+
+  // 2) Anthropic chat round-trip: system extraction + vision + parallel tool calls merged into one user turn + thinking + usage
+  const antTools = [
+    ...tools,
+    { name: "get_time", description: "Get time", parameters: { type: "object", properties: { tz: { type: "string" } } } },
+  ];
+  const antTurn1 = await llm.chat({
+    model: antModel.id,
+    tools: antTools,
+    messages: [
+      { role: "system", content: "You are Radix." },
+      { role: "user", content: "Weather and time in Ragusa?", images: [TINY_PNG_B64] },
+    ],
+  });
+  assert.equal(antTurn1.thinking, "Call both tools in parallel.");
+  assert.equal(antTurn1.toolCalls.length, 2);
+  assert.equal(antTurn1.usage.in, 75); // 55 + 15 + 5
+  assert.equal(antTurn1.usage.cacheRead, 15);
+  assert.equal(antTurn1.usage.out, 28);
+  const firstAntReq = ant.seen.find((r) => r.url === "/v1/messages");
+  assert.equal(firstAntReq.body.system, "You are Radix.");
+  assert.equal(firstAntReq.body.messages[0].content[0].type, "image");
+  assert.equal(firstAntReq.body.messages[0].content[0].source.media_type, "image/png");
+  assert.equal(firstAntReq.body.tools[0].input_schema.type, "object");
+
+  // Parallel tool results must merge into a single user message so Anthropic never sees two adjacent user turns
+  const antTurn2 = await llm.chat({
+    model: antModel.id,
+    tools: antTools,
+    messages: [
+      { role: "system", content: "You are Radix." },
+      { role: "user", content: "Weather and time in Ragusa?" },
+      { role: "assistant", content: "", toolCalls: antTurn1.toolCalls },
+      { role: "tool", toolCallId: "toolu_1", name: "get_weather", content: '{"temp":22}', image: TINY_PNG_B64 },
+      { role: "tool", toolCallId: "toolu_2", name: "get_time", content: "12:00" },
+    ],
+  });
+  assert.equal(antTurn2.text, "Ragusa 22C at 12:00.");
+  const secondAntReq = ant.seen.filter((r) => r.url === "/v1/messages")[1];
+  assert.equal(secondAntReq.body.messages.length, 3);
+  assert.equal(secondAntReq.body.messages[2].role, "user");
+  assert.equal(secondAntReq.body.messages[2].content.length, 2);
+  assert.equal(secondAntReq.body.messages[2].content[0].type, "tool_result");
+  assert.equal(secondAntReq.body.messages[2].content[1].type, "tool_result");
+
+  // 3) Anthropic via Bearer proxy works too
+  const caddyReply = await llm.chat({
+    model: `custom/${epAntManual.id}/Qwen4-35B-A3B`,
+    messages: [{ role: "user", content: "ping" }],
+  });
+  assert.equal(caddyReply.text, "Anthropic custom reply.");
+
+  // Update preserves existing key when apiKey is omitted, and clears key when clearKey: true
+  const renamed = await endpoints.update(epOai.id, { name: "Colab G4 Renamed" });
+  assert.equal(renamed.name, "Colab G4 Renamed");
+  assert.equal(renamed.hasKey, true);
+  assert.equal(endpoints.secret(epOai.id), "sk-custom-openai-9988");
+
+  // In-use guard prevents removing an endpoint assigned to an agent
+  const agent = store.createAgent({ name: "Tester", model: oaiModel.id });
+  assert.throws(() => endpoints.remove(epOai.id), /usato da Tester/);
+  store.updateAgent(agent.id, { model: "" });
+  endpoints.remove(epOai.id);
+  assert.equal(endpoints.get(epOai.id), null);
+});
+
+test("Web API and panel UI manage custom OpenAI and Anthropic endpoints with owner isolation and modelChain integration", async (t) => {
+  const home = tempHome();
+  const oai = await startOpenAiMock();
+  const ant = await startAnthropicMock();
+  t.after(() => Promise.all([oai.close(), ant.close()]));
+
+  const keys = passKeys("fixture-custom-endpoints-seed-0123456789abcdef");
+  const cora = startCora({
+    home,
+    host: "127.0.0.1",
+    port: 0,
+    insecureCookies: true,
+    adminPassword: "owner-secret-password",
+    sessionKey: "session-secret-custom-endpoints",
+    discordToken: "",
+    telegramToken: "",
+    cloudUrl: "https://usecora.test",
+    cloudKey: keys.publicKey,
+    cloudSpace: "alpha",
+    docker: fakeDocker().path,
+    startBoxes: false,
+    schedulerTickMs: 3600000,
+    ollamaUrl: "http://127.0.0.1:1",
+    ollamaKey: "",
+    orcaKey: "",
+    claudeBin: "/missing/claude",
+    codexBin: "/missing/codex",
+    grokBin: "/missing/grok",
+    museBin: "/missing/muse",
+    geminiBin: "/missing/agy",
+    kimiBin: "/missing/kimi",
+    qwenBin: "/missing/qwen",
+    mistralBin: "/missing/vibe",
+    piBin: "/missing/pi",
+    hermesBin: "/missing/hermes",
+    deepseekBin: "/missing/dsh",
+    ownerInstructions: "/missing/instructions",
+    sshAuthorizedKeys: "/missing/keys",
+  });
+  await cora.ready;
+  t.after(() => cora.stop());
+  const base = `http://127.0.0.1:${cora.server.address().port}`;
+
+  const login = async (who) => {
+    const pass = signPass(keys.privateKey, { aud: "alpha.usecora.test", emailVerified: true, ...who });
+    return (await fetch(`${base}/auth/cloud?${new URLSearchParams({ pass })}`, { redirect: "manual" })).headers.get("set-cookie")?.split(";")[0] || "";
+  };
+  const ownerCookie = await login({ sub: "ac_owner", role: "owner", name: "Owner", email: "owner@example.test" });
+  cora.store.updateAccessPolicy({ emails: ["member@example.com"] });
+  const memberCookie = await login({ sub: "ac_member", role: "member", name: "Member", email: "member@example.com" });
+  assert.ok(ownerCookie && memberCookie);
+
+  const req = async (cookie, path, { method = "GET", body } = {}) => {
+    const res = await fetch(`${base}${path}`, {
+      method,
+      headers: { Cookie: cookie, "X-Cora": "1", ...(body === undefined ? {} : { "Content-Type": "application/json" }) },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    return { status: res.status, data: await res.json().catch(() => ({})) };
+  };
+
+  // Member cannot probe or create
+  assert.equal((await req(memberCookie, "/api/custom-endpoints/probe", { method: "POST", body: { protocol: "openai", baseUrl: oai.baseUrl } })).status, 403);
+  assert.equal((await req(memberCookie, "/api/custom-endpoints", { method: "POST", body: { name: "X", protocol: "openai", baseUrl: oai.baseUrl } })).status, 403);
+
+  // Owner probes and creates both OpenAI and Anthropic endpoints
+  const probed = await req(ownerCookie, "/api/custom-endpoints/probe", {
+    method: "POST",
+    body: { protocol: "openai", baseUrl: oai.baseUrl, apiKey: "sk-custom-openai-9988" },
+  });
+  assert.equal(probed.status, 200);
+  assert.equal(probed.data.ok, true);
+  assert.equal(probed.data.discoveredModels.length, 2);
+
+  const createdOai = await req(ownerCookie, "/api/custom-endpoints", {
+    method: "POST",
+    body: { name: "GPU OpenAI", protocol: "openai", baseUrl: oai.baseUrl, apiKey: "sk-custom-openai-9988" },
+  });
+  assert.equal(createdOai.status, 201);
+  assert.equal(createdOai.data.keyHint, "•••• 9988");
+  assert.equal("sealed" in createdOai.data, false);
+
+  const createdAnt = await req(ownerCookie, "/api/custom-endpoints", {
+    method: "POST",
+    body: { name: "GPU Anthropic", protocol: "anthropic", baseUrl: ant.baseUrl, apiKey: "sk-ant-custom-7766" },
+  });
+  assert.equal(createdAnt.status, 201);
+
+  // Member sees models and endpoint names, but never keyHint or baseUrl
+  const memberState = await req(memberCookie, "/api/state");
+  assert.equal(memberState.status, 200);
+  assert.equal(memberState.data.customEndpoints.length, 2);
+  assert.equal(memberState.data.customEndpoints[0].keyHint, "");
+  assert.equal(memberState.data.customEndpoints[0].baseUrl, "");
+  assert.ok(memberState.data.models.some((m) => m.id === `custom/${createdOai.data.id}/Qwen4-35B-A3B`));
+  assert.ok(memberState.data.models.some((m) => m.id === `custom/${createdAnt.data.id}/claude-custom-sonnet`));
+
+  // Re-probe existing endpoint via POST /:id/probe
+  const reprobed = await req(ownerCookie, `/api/custom-endpoints/${createdAnt.data.id}/probe`, { method: "POST" });
+  assert.equal(reprobed.status, 200);
+  assert.equal(reprobed.data.probe.ok, true);
+
+  // Assign custom model to an agent and verify DELETE is blocked until reassigned
+  const createdAgent = await req(ownerCookie, "/api/agents", {
+    method: "POST",
+    body: { name: "ColabBot", model: `custom/${createdAnt.data.id}/claude-custom-sonnet` },
+  });
+  assert.equal(createdAgent.status, 201);
+  const blockedDelete = await req(ownerCookie, `/api/custom-endpoints/${createdAnt.data.id}`, { method: "DELETE" });
+  assert.equal(blockedDelete.status, 400);
+
+  // Panel UI check in EN: Settings → Custom endpoints renders both endpoints and modelLabel shows friendly names
+  const panel = panelHarness({
+    language: "en",
+    fetch: (path, init) => fetch(`${base}${path}`, { ...init, headers: { ...init?.headers, Cookie: ownerCookie } }),
+  });
+  await panel.run("boot()");
+  await waitFor(() => panel.run("Boolean(S.data && S.data.customEndpoints && S.data.customEndpoints.length === 2)"));
+  const ui = panel.run(`(() => {
+    globalThis.history = { replaceState() {} };
+    location.hash = "#/settings/endpoint-custom";
+    renderSettings();
+    const page = document.getElementById("app").querySelectorAll(".rail-page").find((node) => node.attributes["data-page"] === "endpoint-custom");
+    const rows = page.querySelectorAll(".custom-endpoint-row").map((row) => row.textContent);
+    const labelOai = modelLabel("custom/${createdOai.data.id}/Qwen4-35B-A3B");
+    const labelAnt = modelLabel("custom/${createdAnt.data.id}/claude-custom-sonnet");
+    const sel = modelSelect("m", "custom/${createdAnt.data.id}/claude-custom-sonnet", { allowDefault: false, harness: "cora", place: "custom" });
+    const optgroups = sel.querySelectorAll("optgroup").map((g) => g.attributes.label);
+    return { hidden: page.hidden, rows, labelOai, labelAnt, optgroups };
+  })()`);
+  assert.equal(ui.hidden, false);
+  assert.equal(ui.rows.length, 2);
+  assert.match(ui.rows[0], /GPU OpenAI/);
+  assert.match(ui.rows[1], /GPU Anthropic/);
+  assert.equal(ui.labelOai, "GPU OpenAI · Qwen4-35B-A3B");
+  assert.equal(ui.labelAnt, "GPU Anthropic · Claude Custom Sonnet");
+  assert.deepEqual(ui.optgroups, ["GPU OpenAI · OpenAI", "GPU Anthropic · Anthropic"]);
+});

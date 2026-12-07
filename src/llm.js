@@ -9,7 +9,8 @@ import { isSubscriptionProvider, subscriptionProviderOf } from "./harnesses.js";
 import { DEEPSEEK_CATALOG, DSH_PLACES, HERMES_ENDS, HERMES_KEY_LABELS, MISTRAL_CATALOG, dshPlace, hermesKeyBackend, hermesRemoteModel, mistralKeyModels, modelKeyBackend } from "./hermes-keys.js";
 import { imageMime } from "./images.js";
 import { LOCAL_CATALOG, machineInfo, ollamaBinary, runOllamaSetup, setupState } from "./ollama-setup.js";
-import { routerUsage } from "./usage.js";
+import { anthropicUrl, openaiUrl, parseCustomModelId } from "./custom-endpoints.js";
+import { emptyMeter, routerUsage } from "./usage.js";
 import { GENERIC_EFFORTS, PI_EFFORTS, clampEffort, codexEfforts, geminiVariant, grokEfforts, mistralEfforts } from "./reasoning.js";
 
 const RESTART_NOTE = "[Cora] Your previous attempt at this turn was stopped halfway to update the harness you run on. Check what you already did (messages, files, tool results) before repeating any action, then continue from where you were.";
@@ -206,6 +207,7 @@ export const PROVIDERS = {
   mistral: "Mistral (abbonamento o chiave)",
   ollama: "Ollama Cloud",
   orcarouter: "OrcaRouter",
+  custom: "Endpoint custom",
   hermes: "Hermes Agent",
   deepseek: "DeepSeek Harness",
   pi: "Pi",
@@ -385,7 +387,7 @@ export function onPath(bin) {
 }
 
 export class LLM {
-  constructor({ ollamaUrl, ollamaKey, orcaUrl = "https://api.orcarouter.ai/v1", orcaKey = "", claudeBin = "claude", codexBin = "codex", grokBin = "grok", museBin = "muse", geminiBin = "agy", kimiBin = "kimi", qwenBin = "qwen", mistralBin = "vibe", piBin = "pi", grokHome = "", hermesBin = "hermes", hermesHome = "", hermesBaseUrl = "http://127.0.0.1:11434/v1", hermesEnds = null, deepseekBin = "dsh", deepseekKey = "", deepseekHome = "", martllmKey = "", mistralKey = "", cliWorkDir, bridge, codexModelsFile, subscriptions, library = null }) {
+  constructor({ ollamaUrl, ollamaKey, orcaUrl = "https://api.orcarouter.ai/v1", orcaKey = "", claudeBin = "claude", codexBin = "codex", grokBin = "grok", museBin = "muse", geminiBin = "agy", kimiBin = "kimi", qwenBin = "qwen", mistralBin = "vibe", piBin = "pi", grokHome = "", hermesBin = "hermes", hermesHome = "", hermesBaseUrl = "http://127.0.0.1:11434/v1", hermesEnds = null, deepseekBin = "dsh", deepseekKey = "", deepseekHome = "", martllmKey = "", mistralKey = "", cliWorkDir, bridge, codexModelsFile, subscriptions, library = null, customEndpoints = null }) {
     this.hermes = { bin: hermesBin, home: hermesHome || join(homedir(), ".cora", "hermes-home"), baseUrl: String(hermesBaseUrl).replace(/\/$/, "") };
     const ollamaEnd = { ...HERMES_ENDS.ollama, ...(hermesEnds?.ollama || {}) };
     // A test (or a private endpoint) that only moves the catalog must check the key there too.
@@ -405,6 +407,7 @@ export class LLM {
     this.mistralKey = mistralKey;
     // A person's own keys, sealed. Empty until the process that owns them attaches them.
     this.credentials = null;
+    this.customEndpoints = customEndpoints;
     // DeepSeek Harness runs on the instance's own DeepSeek key, in a DSH_HOME of Cora's.
     this.deepseek = { bin: deepseekBin, key: deepseekKey, home: deepseekHome || join(homedir(), ".cora", "dsh-home") };
     this.ollamaUrl = ollamaUrl;
@@ -565,6 +568,7 @@ export class LLM {
       ollamaLocal: this.localOllama,
       ollamaCloud: Boolean(this.ollamaKey) || Boolean(this.cloudAccount?.signedIn),
       orcarouter: Boolean(this.routers.orcarouter.key),
+      custom: Boolean(this.customEndpoints?.records().length),
       hermes: onPath(this.hermes.bin),
       // dsh is the harness; which key it runs on is the agent's choice, its own or the space one.
       deepseek: onPath(this.deepseek.bin),
@@ -626,8 +630,13 @@ export class LLM {
    */
   async contextLength(model, host = "") {
     const { provider, name } = splitModel(model);
-    // MartLLM's catalog says how much each of its models holds.
+    // MartLLM's catalog and custom endpoints say how much each of their models holds.
     if (provider !== "ollama") {
+      const custom = parseCustomModelId(model);
+      if (custom && this.customEndpoints) {
+        const ep = this.customEndpoints.record(custom.endpointId);
+        return Number(this.customEndpoints.modelsFor(ep).find((item) => item.id === custom.modelName)?.context) || 0;
+      }
       if (modelKeyBackend(model) !== "martllm") return 0;
       return (await this.martllmCatalog()).find((item) => item.name === hermesRemoteModel(model))?.context || 0;
     }
@@ -746,6 +755,21 @@ export class LLM {
    * Anything else is unchanged: a router with the space key, or this machine's Ollama.
    */
   hermesRunTarget(name, host = "", credentialId = "") {
+    const custom = parseCustomModelId(`hermes/${name}`);
+    if (custom) {
+      const ep = this.customEndpoints?.record(custom.endpointId);
+      if (!ep) throw new Error("endpoint custom non trovato");
+      if (ep.protocol !== "openai") throw new Error(`${ep.name}: Hermes supporta solo endpoint OpenAI-compatibili`);
+      const meta = this.customEndpoints.modelsFor(ep).find((item) => item.id === custom.modelName);
+      return {
+        baseUrl: ep.baseUrl,
+        key: this.customEndpoints.secret(ep.id),
+        model: custom.modelName,
+        home: `${this.hermes.home}-custom-${ep.id}`,
+        custom: true,
+        context: Number(meta?.context) || 0,
+      };
+    }
     const backend = hermesKeyBackend(`hermes/${name}`);
     if (!backend) return this.hermesEndpoint(name, host);
     const apiKey = credentialId ? (this.credentials?.secret(credentialId) || "") : this.spaceKey(backend);
@@ -800,8 +824,11 @@ export class LLM {
 
   async listModels({ fresh = false, host = "" } = {}) {
     if (host && host !== this.ollamaUrl) return this.hostModels(host, { fresh });
-    // A connected or dropped account changes what the providers answer, so the list is asked again.
-    const accounts = JSON.stringify(this.subscriptions?.list().map(({ id, status }) => [id, status]) || []);
+    // A connected or dropped account, or a changed custom endpoint, invalidates the cached list.
+    const accounts = JSON.stringify([
+      ...(this.subscriptions?.list().map(({ id, status }) => [id, status]) || []),
+      ...(this.customEndpoints?.records().map(({ id, updatedAt }) => [id, updatedAt]) || []),
+    ]);
     if (!fresh && this.cache.accounts === accounts && Date.now() - this.cache.at < 5 * 60 * 1000 && this.cache.models.length) return this.cache.models;
     const available = this.providers();
     const models = [];
@@ -890,6 +917,24 @@ export class LLM {
       const auto = ROUTERS[provider].auto;
       if (auto && !ids.has(auto)) models.unshift({ id: `${provider}/${auto}`, provider, label: `${auto} (sceglie il router)`, tools: true, vision: false, thinking: false });
     }
+    for (const ep of this.customEndpoints?.records() || []) {
+      const local = isLocalUrl(ep.baseUrl);
+      for (const item of this.customEndpoints.modelsFor(ep)) {
+        models.push({
+          id: `custom/${ep.id}/${item.id}`,
+          provider: "custom",
+          endpointId: ep.id,
+          protocol: ep.protocol,
+          label: item.label || item.id,
+          via: ep.name,
+          local,
+          tools: true,
+          vision: Boolean(item.vision),
+          thinking: false,
+          ...(item.context ? { context: item.context } : {}),
+        });
+      }
+    }
     // MartLLM and Mistral answer once for Hermes and DeepSeek Harness alike.
     const once = (fn) => { let asked = null; return () => (asked ||= fn()); };
     const martllmListed = once(() => (this.martllmKey ? this.listHermesKeyModels("martllm", this.martllmKey).catch(() => []) : Promise.resolve([])));
@@ -945,6 +990,22 @@ export class LLM {
         if (seen.has(id)) continue;
         seen.add(id);
         models.push({ id, provider: "hermes", label: model.label, via: ROUTERS[model.provider].label, local: false, tools: model.tools, vision: false, thinking: false });
+      }
+      for (const ep of (this.customEndpoints?.records() || []).filter((item) => item.protocol === "openai")) {
+        const local = isLocalUrl(ep.baseUrl);
+        for (const item of this.customEndpoints.modelsFor(ep)) {
+          const id = `hermes/custom/${ep.id}/${item.id}`;
+          if (seen.has(id)) continue;
+          seen.add(id);
+          const shortCtx = item.context && item.context < HERMES_MIN_CONTEXT;
+          models.push({
+            id, provider: "hermes", endpointId: ep.id, protocol: ep.protocol,
+            label: item.label || item.id, via: ep.name, backend: "custom", local,
+            tools: true, vision: Boolean(item.vision), thinking: false,
+            ...(item.context ? { context: item.context } : {}),
+            ...(shortCtx ? { usable: false, reason: HERMES_TOO_SHORT } : {}),
+          });
+        }
       }
     }
     // DeepSeek Harness on the providers Hermes reaches with a key, which often sell DeepSeek's
@@ -1045,6 +1106,19 @@ export class LLM {
     const base = variant && listed.find((item) => item.id === `gemini/${variant.name}`);
     if (base) return { ...base, id: model, variantEffort: variant.effort };
     // A MartLLM model on a person's own key is not in the space's list: its public catalog says what it can do.
+    const custom = parseCustomModelId(model);
+    if (custom && this.customEndpoints) {
+      const ep = this.customEndpoints.record(custom.endpointId);
+      if (ep) {
+        const meta = this.customEndpoints.modelsFor(ep).find((item) => item.id === custom.modelName);
+        return {
+          id: model, provider, endpointId: ep.id, protocol: ep.protocol, via: ep.name,
+          label: meta?.label || custom.modelName,
+          tools: true, vision: typeof meta?.vision === "boolean" ? meta.vision : ep.vision !== false, thinking: false,
+          ...(meta?.context ? { context: meta.context } : {}),
+        };
+      }
+    }
     if (modelKeyBackend(model) === "martllm") {
       const found = (await this.martllmCatalog()).find((item) => item.name === hermesRemoteModel(model));
       if (found) return deriveEfforts([{ id: model, provider, label: found.label, backend: "martllm", tools: found.tools, vision: found.vision, thinking: found.reasoning, reasoning: found.reasoning, ...(found.context ? { context: found.context } : {}) }])[0];
@@ -1152,7 +1226,9 @@ export class LLM {
         }
         if (provider === "hermes") {
           const endpoint = this.hermesRunTarget(name, host, credentialId);
-          if (!endpoint.key) {
+          if (endpoint.custom) {
+            if (endpoint.context && endpoint.context < HERMES_MIN_CONTEXT) throw new Error(`hermes/${endpoint.model}: ${HERMES_TOO_SHORT} (ne ha ${Math.round(endpoint.context / 1024)}K)`);
+          } else if (!endpoint.key) {
             const window = await this.contextLength(`ollama/${endpoint.model}`, endpoint.baseUrl.replace(/\/v1$/, ""));
             if (window && window < HERMES_MIN_CONTEXT) throw new Error(`hermes/${endpoint.model}: ${HERMES_TOO_SHORT} (ne ha ${Math.round(window / 1024)}K)`);
           }
@@ -1264,6 +1340,7 @@ export class LLM {
   async chatOnce({ model, messages, tools = [], effort = "", signal, host = "" }) {
     const { provider, name } = splitModel(model);
     if (this.routers[provider]) return this.routerChat(provider, name, model, { messages, tools, effort, signal });
+    if (provider === "custom") return this.customChat(model, { messages, tools, effort, signal });
     if (provider !== "ollama") throw new Error(`unknown model provider: ${provider}`);
     // An agent put on a card talks to that card's Ollama; everyone else to the instance's own.
     const url = host || this.ollamaUrl;
@@ -1380,6 +1457,172 @@ export class LLM {
       text,
       thinking: message.reasoning_content || message.reasoning || "",
       toolCalls: (message.tool_calls || []).map((call) => ({ id: call.id || callId(), name: call.function?.name, args: parseArgs(call.function?.arguments) })),
+    };
+  }
+
+  async customChat(model, { messages, tools = [], effort = "", signal }) {
+    const parsed = parseCustomModelId(model);
+    if (!parsed || parsed.harness !== "custom") throw new Error(`modello custom non valido: ${model}`);
+    const ep = this.customEndpoints?.record(parsed.endpointId);
+    if (!ep) throw new Error(`endpoint custom non trovato (${parsed.endpointId})`);
+    const headers = this.customEndpoints.headers(ep.id);
+    if (ep.protocol === "anthropic") {
+      return this.anthropicCustomChat(ep, parsed.modelName, model, { messages, tools, effort, signal, headers });
+    }
+    return this.openaiCustomChat(ep, parsed.modelName, model, { messages, tools, effort, signal, headers });
+  }
+
+  async openaiCustomChat(ep, name, model, { messages, tools = [], effort = "", signal, headers }) {
+    const caps = await this.capabilities(model);
+    const picture = (image) => ({ type: "image_url", image_url: { url: String(image).startsWith("data:") ? image : `data:${imageMime(image) || "image/png"};base64,${image}` } });
+    const out = [];
+    for (const message of messages) {
+      if (message.role === "assistant") {
+        const entry = { role: "assistant", content: message.content || "" };
+        if (message.toolCalls?.length) {
+          entry.tool_calls = message.toolCalls.map((call) => ({ id: call.id, type: "function", function: { name: call.name, arguments: JSON.stringify(call.args || {}) } }));
+        }
+        out.push(entry);
+      } else if (message.role === "tool") {
+        out.push({ role: "tool", tool_call_id: message.toolCallId, content: String(message.content ?? "") });
+        if (message.image && caps.vision) out.push({ role: "user", content: [{ type: "text", text: `(immagine restituita da ${message.name})` }, picture(message.image)] });
+      } else if (message.images?.length && caps.vision) {
+        out.push({ role: message.role, content: [{ type: "text", text: String(message.content ?? "") }, ...message.images.map(picture)] });
+      } else {
+        out.push({ role: message.role, content: String(message.content ?? "") });
+      }
+    }
+    const body = { model: name, messages: out, temperature: 0.8 };
+    if (effort) body.reasoning_effort = effort === "off" ? "none" : effort;
+    if (tools.length && caps.tools) {
+      body.tools = tools.map((tool) => ({ type: "function", function: { name: tool.name, description: tool.description, parameters: tool.parameters } }));
+    }
+    const response = await fetch(openaiUrl(ep.baseUrl, "/chat/completions"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...headers },
+      body: JSON.stringify(body),
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]) : AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || data.error) {
+      const reason = data.error?.message || data.error || data.message || response.status;
+      throw new Error(`${ep.name} (${name}): ${String(reason).slice(0, 200)}`);
+    }
+    const message = data.choices?.[0]?.message || {};
+    const text = Array.isArray(message.content) ? message.content.map((part) => part.text || "").join("") : message.content || "";
+    const usage = data.usage || {};
+    const cached = Number(usage.prompt_tokens_details?.cached_tokens) || 0;
+    return {
+      usage: {
+        in: Number(usage.prompt_tokens) || 0,
+        out: Number(usage.completion_tokens) || 0,
+        ...(cached ? { cacheRead: cached } : {}),
+        meter: { ...emptyMeter(), modelSteps: 1, unpriced: 1 },
+      },
+      text,
+      thinking: message.reasoning_content || message.reasoning || "",
+      toolCalls: (message.tool_calls || []).map((call) => ({ id: call.id || callId(), name: call.function?.name, args: parseArgs(call.function?.arguments) })),
+    };
+  }
+
+  async anthropicCustomChat(ep, name, model, { messages, tools = [], signal, headers }) {
+    const caps = await this.capabilities(model);
+    const encodeImage = (image) => {
+      const raw = String(image || "");
+      const match = /^data:([^;]+);base64,(.*)$/s.exec(raw);
+      return {
+        type: "image",
+        source: {
+          type: "base64",
+          media_type: match ? match[1] : (imageMime(raw) || "image/png"),
+          data: match ? match[2] : raw,
+        },
+      };
+    };
+    const systemParts = [];
+    const out = [];
+    const pushTurn = (role, blocks) => {
+      if (!blocks.length) return;
+      const last = out[out.length - 1];
+      if (last && last.role === role) last.content.push(...blocks);
+      else out.push({ role, content: [...blocks] });
+    };
+    for (const message of messages) {
+      if (message.role === "system") {
+        const text = String(message.content || "").trim();
+        if (text) systemParts.push(text);
+        continue;
+      }
+      if (message.role === "assistant") {
+        const blocks = [];
+        const text = String(message.content || "");
+        if (text) blocks.push({ type: "text", text });
+        if (message.toolCalls?.length) {
+          for (const call of message.toolCalls) {
+            blocks.push({ type: "tool_use", id: call.id || callId(), name: call.name, input: call.args && typeof call.args === "object" ? call.args : {} });
+          }
+        }
+        if (!blocks.length) blocks.push({ type: "text", text: " " });
+        pushTurn("assistant", blocks);
+        continue;
+      }
+      if (message.role === "tool") {
+        const toolContent = message.image && caps.vision
+          ? [{ type: "text", text: String(message.content ?? "") }, encodeImage(message.image)]
+          : String(message.content ?? "");
+        pushTurn("user", [{ type: "tool_result", tool_use_id: message.toolCallId, content: toolContent }]);
+        continue;
+      }
+      const blocks = [];
+      if (message.images?.length && caps.vision) {
+        for (const image of message.images) blocks.push(encodeImage(image));
+      }
+      const text = String(message.content ?? "");
+      if (text || !blocks.length) blocks.push({ type: "text", text: text || " " });
+      pushTurn("user", blocks);
+    }
+    const body = { model: name, max_tokens: 8192, messages: out, temperature: 0.8 };
+    if (systemParts.length) body.system = systemParts.join("\n\n");
+    if (tools.length && caps.tools) {
+      body.tools = tools.map((tool) => ({
+        name: tool.name,
+        description: tool.description,
+        input_schema: tool.parameters || { type: "object", properties: {} },
+      }));
+    }
+    const response = await fetch(anthropicUrl(ep.baseUrl, "/messages"), {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...headers },
+      body: JSON.stringify(body),
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]) : AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+    const data = await response.json().catch(() => ({}));
+    if (!response.ok || data.type === "error" || data.error) {
+      const reason = data.error?.message || data.error || data.message || response.status;
+      throw new Error(`${ep.name} (${name}): ${String(reason).slice(0, 200)}`);
+    }
+    const content = Array.isArray(data.content) ? data.content : [];
+    const textParts = [];
+    const thinkingParts = [];
+    const toolCalls = [];
+    for (const block of content) {
+      if (block?.type === "text" && block.text) textParts.push(String(block.text));
+      else if (block?.type === "thinking" && (block.thinking || block.text)) thinkingParts.push(String(block.thinking || block.text));
+      else if (block?.type === "tool_use") toolCalls.push({ id: block.id || callId(), name: block.name, args: parseArgs(block.input) });
+    }
+    const usage = data.usage || {};
+    const cacheRead = Number(usage.cache_read_input_tokens) || 0;
+    const cacheWrite = Number(usage.cache_creation_input_tokens) || 0;
+    return {
+      usage: {
+        in: (Number(usage.input_tokens) || 0) + cacheRead + cacheWrite,
+        out: Number(usage.output_tokens) || 0,
+        ...(cacheRead ? { cacheRead } : {}),
+        meter: { ...emptyMeter(), modelSteps: 1, unpriced: 1 },
+      },
+      text: textParts.join(""),
+      thinking: thinkingParts.join("\n"),
+      toolCalls,
     };
   }
 }

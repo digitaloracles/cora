@@ -35,6 +35,7 @@ import { Discord } from "./discord.js";
 import { LLM } from "./llm.js";
 import { OllamaLibrary } from "./ollama-library.js";
 import { Credentials } from "./credentials.js";
+import { CustomEndpoints } from "./custom-endpoints.js";
 import { CompanyBrain } from "./company-brain.js";
 import { Doc, findDoc } from "./doc.js";
 import { Librarian } from "./librarian.js";
@@ -135,6 +136,8 @@ export function startCora(overrides = {}) {
   llm.harnessInstallation = subscriptions.harnessInstallation = (provider) => harnessUpdates.installation?.(provider);
   const credentials = new Credentials({ store, key: cfg.vaultKey || cfg.sessionKey || cfg.adminPassword });
   llm.credentials = credentials;
+  const customEndpoints = new CustomEndpoints({ store, key: cfg.vaultKey || cfg.sessionKey || cfg.adminPassword, ...(cfg.customEndpointsFetch ? { fetchImpl: cfg.customEndpointsFetch } : {}) });
+  llm.customEndpoints = customEndpoints;
   subscriptions.usage = new SubscriptionUsage({ store, subscriptions, providerRecords: () => providerUsageRecords(llm),
     read: overrides.subscriptionUsageReader || ((record, signal) => record.server ? providerUsageData(record, { llm, config: cfg }, signal) : subscriptions.usageData(record.id, signal)),
     emit: () => { web?.broadcast({ type: "subscription-usage" }); try { quotaAlerts?.check(); } catch (error) { activity({ type: "warning", text: `avvisi quote: ${error.message}` }); } } });
@@ -396,7 +399,7 @@ export function startCora(overrides = {}) {
     log: activity,
   });
   brain.payments = payments;
-  web = createWeb({ storage, config: { ...cfg, filesDir }, store, subscriptions, discord, telegram, slack, channels, boxes, llm, orchestrator, brain, bots, tgBots, skBots, activity, storeSecret, traces, push, voice, companyBrain, librarian, slackApps, syncMainSlackApp, artifacts, vault, functions, credentials, github, mailDomains, email, googleConnector, keyConnectors, knowledge, agentTransfer, voiceCalls, harnessUpdates, serverUpdates, skills, meet, appPages, payments });
+  web = createWeb({ storage, config: { ...cfg, filesDir }, store, subscriptions, discord, telegram, slack, channels, boxes, llm, orchestrator, brain, bots, tgBots, skBots, activity, storeSecret, traces, push, voice, companyBrain, librarian, slackApps, syncMainSlackApp, artifacts, vault, functions, credentials, customEndpoints, github, mailDomains, email, googleConnector, keyConnectors, knowledge, agentTransfer, voiceCalls, harnessUpdates, serverUpdates, skills, meet, appPages, payments });
 
   discord.on("message", (message) => {
     // An agent already receives guild messages on its own gateway.
