@@ -4342,6 +4342,18 @@ img.ico.brand-logo { object-fit: contain; stroke: none; -webkit-user-drag: none;
 .custom-endpoint-status.error { color: var(--red); }
 .custom-endpoint-status[hidden] { display: none; }
 .custom-endpoint-form-actions { flex-wrap: wrap; gap: 8px; }
+.custom-endpoint-join { background: color-mix(in srgb, var(--amber) 3%, var(--well)); padding: 14px; min-width: 0; }
+.custom-endpoint-join .set-rows { margin: 0; }
+.custom-endpoint-proto-lock { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.chain-endpoint-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.chain-endpoint-advanced { border-top: 1px solid var(--line); padding-top: 8px; min-width: 0; }
+.chain-endpoint-advanced > summary { cursor: pointer; font-size: 12px; font-weight: 600; color: var(--muted); list-style: none; display: inline-flex; align-items: center; gap: 6px; padding: 2px 0; }
+.chain-endpoint-advanced > summary::-webkit-details-marker { display: none; }
+.chain-endpoint-advanced > summary::before { content: "▸"; font-size: 11px; color: var(--faint); transition: transform .15s; }
+.chain-endpoint-advanced[open] > summary::before { transform: rotate(90deg); }
+.chain-endpoint-advanced[open] > summary { color: var(--text); margin-bottom: 8px; }
+.chain-endpoint-advanced > summary:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; border-radius: var(--r-sm); }
+@media (prefers-reduced-motion: reduce) { .chain-endpoint-advanced > summary::before { transition: none; } }
 @media (max-width: 720px) {
   .custom-endpoint-row { flex-direction: column; gap: 12px; }
   .custom-endpoint-actions { width: 100%; }

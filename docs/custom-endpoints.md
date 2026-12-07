@@ -1,6 +1,6 @@
 # Custom OpenAI-compatible and Anthropic-compatible endpoints
 
-Cora supports custom HTTP inference endpoints configured by the space owner under **Settings › Intelligence › Custom endpoints** (`#/settings/endpoint-custom`).
+Cora supports custom HTTP inference endpoints configured by the space owner under **Settings › Intelligence › Custom endpoints** (`#/settings/endpoint-custom`) or directly inline inside **Agent › Brain › Model and account** (as well as the Librarian, Decider, and Default model chains) by choosing **Custom endpoints** under *Where it runs* and using **Add a new endpoint** / **New endpoint** — saving immediately selects the discovered model in the chain without reloading the page.
 
 ## Supported protocols
 

@@ -33,6 +33,37 @@ function server(state) {
       return reply({ ok: true });
     }
     if (url === "/api/credentials" && method === "POST") return reply({ id: "key_mine", provider: payload.provider, label: payload.label || "La mia chiave", last4: "1234", models: [] }, 201);
+    if (url === "/api/custom-endpoints/probe" && method === "POST") {
+      return reply({ ok: true, status: "ready", discoveredModels: [{ id: "Qwen4-35B-A3B", label: "Qwen4-35B-A3B", context: 131072 }] });
+    }
+    if (url === "/api/custom-endpoints" && method === "POST") {
+      const id = `ep_${String((state.customEndpoints?.length || 0) + 1).padStart(12, "a")}`;
+      const proto = payload.protocol === "anthropic" ? "anthropic" : "openai";
+      const modelId = proto === "anthropic" ? "claude-custom-1" : "Qwen4-35B-A3B";
+      const ep = {
+        id,
+        name: payload.name || (proto === "anthropic" ? "Anthropic proxy" : "OpenAI server"),
+        protocol: proto,
+        baseUrl: payload.baseUrl,
+        authHeader: payload.authHeader || (proto === "anthropic" ? "x-api-key" : "bearer"),
+        vision: payload.vision !== false,
+        hasKey: Boolean(payload.apiKey),
+        status: "ready",
+        effectiveModels: [{ id: modelId, label: modelId, vision: payload.vision !== false, context: 131072, discovered: true }],
+      };
+      state.customEndpoints = [...(state.customEndpoints || []), ep];
+      state.models = [
+        ...(state.models || []),
+        { id: `custom/${id}/${modelId}`, provider: "custom", endpointId: id, protocol: proto, via: ep.name, label: modelId, tools: true, vision: ep.vision, usable: true },
+        ...(proto === "openai"
+          ? [{ id: `hermes/custom/${id}/${modelId}`, provider: "hermes", backend: "custom", endpointId: id, protocol: "openai", via: ep.name, label: modelId, tools: true, vision: ep.vision, usable: true }]
+          : []),
+      ];
+      return reply(ep, 201);
+    }
+    if (url === "/api/state" && method === "GET") {
+      return reply(state);
+    }
     return reply({});
   };
   return { fetch, calls };
@@ -47,10 +78,11 @@ function shimmed(panel) {
 
 /** An agent's model chain on a page, with the timers the panel sets held until the test runs them. */
 function brain(data, agent) {
-  const state = { subscriptions: JSON.parse(JSON.stringify(data.subscriptions || [])) };
+  const initial = { credentials: [], agents: [], keys: {}, customEndpoints: [], currentUser: { id: "u_1", role: "owner" }, ...data };
+  const state = JSON.parse(JSON.stringify(initial));
   const api = server(state);
   const panel = shimmed(panelHarness({ fetch: api.fetch }));
-  panel.run(`S.data = ${JSON.stringify({ credentials: [], agents: [], keys: {}, currentUser: { id: "u_1", role: "owner" }, ...data })};
+  panel.run(`S.data = ${JSON.stringify(initial)};
     globalThis.__timers = []; globalThis.setTimeout = (fn) => { __timers.push(fn); return __timers.length; };`);
   const chain = panel.run("modelChain")(agent);
   panel.run("document").body.append(chain.node);
@@ -151,7 +183,7 @@ test("where a model runs is a pick list like the model and the account, never a 
   const { chain, list } = brain(HERMES, { id: "ag_1", name: "Seb", model: "hermes/ollama/gpt-oss:120b" });
   assert.equal(chain.node.querySelector(".hermes-places"), null, "no tiles");
   const place = list("Dove gira il modello principale");
-  assert.deepEqual(place.rows().map(text), ["Su questa macchina", "Ollama Cloud", "DeepSeek", "MartLLM", "Mistral"]);
+  assert.deepEqual(place.rows().map(text), ["Su questa macchina", "Ollama Cloud", "DeepSeek", "MartLLM", "Mistral", "Endpoint custom"]);
   assert.equal(place.select.value, "ollama");
   assert.equal(place.actions().length, 0);
   place.rows().find((row) => text(row) === "DeepSeek").click();
@@ -170,7 +202,7 @@ test("each place in «Dove gira» wears its maker's logo, or its own icon where 
   };
   const place = list("Dove gira il modello principale");
   assert.deepEqual(place.rows().map((row) => [text(row), mark(row)]),
-    [["Su questa macchina", "chip"], ["Ollama Cloud", "ollama"], ["DeepSeek", "deepseek"], ["MartLLM", "grid"], ["Mistral", "mistral"]]);
+    [["Su questa macchina", "chip"], ["Ollama Cloud", "ollama"], ["DeepSeek", "deepseek"], ["MartLLM", "grid"], ["Mistral", "mistral"], ["Endpoint custom", "globe"]]);
   assert.equal(mark(place.wrap.querySelector(".search-select-button")), "ollama", "the closed list shows the place chosen");
   const search = place.wrap.querySelector(".search-select-input");
   search.value = "deep";
@@ -254,4 +286,128 @@ test("the Reasoning levels follow the main model picked in the chain, without a 
   models.dispatch("change");
   assert.deepEqual(levels(), ["", "low", "medium", "high"], "Sonnet's levels, as soon as it is picked");
   assert.match(text(all(tab, (node) => node.className.split(" ").includes("effort-note"))[0]), /Sonnet 5\.5/, "and the note names it");
+});
+
+const CORA_LOCAL = {
+  providers: { ollama: true, hermes: true },
+  models: [
+    { id: "ollama/qwen3:8b", provider: "ollama", label: "Qwen3 8B", tools: true, local: false },
+    { id: "hermes/ollama/gpt-oss:120b", provider: "hermes", label: "gpt-oss 120B", tools: true, local: false },
+  ],
+  subscriptions: [],
+  customEndpoints: [],
+  keys: { ollama: true },
+  settings: { defaultModel: "ollama/qwen3:8b" },
+};
+
+test("owner can create a new custom endpoint inline from the agent model chain starting from zero endpoints, and its model is selected immediately without reload", async () => {
+  const { chain, api, list } = brain(CORA_LOCAL, { id: "ag_1", name: "Seb", model: "ollama/qwen3:8b" });
+  const place = list("Dove gira il modello principale");
+  assert.ok(place.rows().some((row) => text(row) === "Endpoint custom"), "owner sees Endpoint custom even with zero endpoints");
+  place.rows().find((row) => text(row) === "Endpoint custom").click();
+
+  const form = chain.node.querySelector(".custom-endpoint-join");
+  assert.ok(form, "selecting Endpoint custom with no endpoints opens the inline form immediately");
+
+  const nameInput = all(form, (node) => node.tagName === "input" && node.getAttribute("aria-label") === "Nome endpoint")[0];
+  const urlInput = all(form, (node) => node.tagName === "input" && node.getAttribute("aria-label") === "URL base")[0];
+  nameInput.value = "Colab G4 NInfer";
+  urlInput.value = "https://gpu.example.test/v1";
+
+  all(form, (node) => node.tagName === "button" && text(node).includes("Salva endpoint"))[0].click();
+  await settle();
+
+  assert.ok(api.calls.some((call) => call.method === "POST" && call.url === "/api/custom-endpoints" && call.body?.name === "Colab G4 NInfer" && call.body?.protocol === "openai"));
+  assert.equal(chain.node.querySelector(".custom-endpoint-join"), null, "inline form closes after saving");
+  assert.equal(chain.primary().model, "custom/ep_aaaaaaaaaaa1/Qwen4-35B-A3B", "the newly created endpoint model is selected immediately");
+  const modelSel = all(chain.node, (node) => node.tagName === "select" && node.getAttribute("aria-label") === "Modello principale")[0];
+  assert.equal(modelSel.selectedOptions[0]?.value, "custom/ep_aaaaaaaaaaa1/Qwen4-35B-A3B");
+});
+
+test("owner can add another custom endpoint from the model dropdown action row and cancel without changing the chosen model", async () => {
+  const existing = {
+    ...CORA_LOCAL,
+    customEndpoints: [{ id: "ep_111111111111", name: "Existing OpenAI", protocol: "openai", status: "ready" }],
+    models: [
+      ...CORA_LOCAL.models,
+      { id: "custom/ep_111111111111/qwen-a", provider: "custom", endpointId: "ep_111111111111", protocol: "openai", via: "Existing OpenAI", label: "qwen-a", tools: true, usable: true },
+    ],
+  };
+  const { chain, api, list } = brain(existing, { id: "ag_1", name: "Seb", model: "custom/ep_111111111111/qwen-a" });
+  const modelsList = list("Modello principale");
+  assert.deepEqual(modelsList.actions().map(text), ["Aggiungi un nuovo endpoint"]);
+  modelsList.actions()[0].click();
+
+  let form = chain.node.querySelector(".custom-endpoint-join");
+  assert.ok(form, "action row opens inline endpoint form");
+  all(form, (node) => node.tagName === "button" && text(node).trim() === "Annulla")[0].click();
+  assert.equal(chain.node.querySelector(".custom-endpoint-join"), null, "Annulla closes the inline form");
+  assert.equal(chain.primary().model, "custom/ep_111111111111/qwen-a", "chosen model stays intact");
+
+  // Reopen via the inline button and save an Anthropic-compatible endpoint
+  all(chain.node, (node) => node.tagName === "button" && text(node).includes("Nuovo endpoint"))[0].click();
+  form = chain.node.querySelector(".custom-endpoint-join");
+  all(form, (node) => node.tagName === "button" && text(node).includes("Anthropic-compatibile"))[0].click();
+  all(form, (node) => node.tagName === "input" && node.getAttribute("aria-label") === "Nome endpoint")[0].value = "Proxy Anthropic";
+  all(form, (node) => node.tagName === "input" && node.getAttribute("aria-label") === "URL base")[0].value = "https://anthropic.example.test";
+  all(form, (node) => node.tagName === "button" && text(node).includes("Salva endpoint"))[0].click();
+  await settle();
+
+  const post = api.calls.find((call) => call.method === "POST" && call.url === "/api/custom-endpoints");
+  assert.equal(post?.body?.protocol, "anthropic");
+  assert.equal(post?.body?.authHeader, "x-api-key");
+  assert.equal(chain.primary().model, "custom/ep_aaaaaaaaaaa2/claude-custom-1", "newly created Anthropic endpoint model is selected immediately");
+});
+
+test("inline custom endpoint creation on Hermes locks protocol to OpenAI and picks the hermes/custom model", async () => {
+  const { chain, api, list } = brain(CORA_LOCAL, { id: "ag_1", name: "Seb", model: "hermes/ollama/gpt-oss:120b" });
+  list("Dove gira il modello principale").rows().find((row) => text(row) === "Endpoint custom").click();
+  const form = chain.node.querySelector(".custom-endpoint-join");
+  assert.ok(form, "inline form opens on Hermes when no OpenAI custom endpoints exist");
+  assert.equal(all(form, (node) => node.tagName === "button" && text(node).includes("Anthropic-compatibile")).length, 0, "Anthropic toggle is hidden on Hermes");
+
+  all(form, (node) => node.tagName === "input" && node.getAttribute("aria-label") === "Nome endpoint")[0].value = "Hermes GPU";
+  all(form, (node) => node.tagName === "input" && node.getAttribute("aria-label") === "URL base")[0].value = "https://hermes-gpu.example.test/v1";
+  all(form, (node) => node.tagName === "button" && text(node).includes("Salva endpoint"))[0].click();
+  await settle();
+
+  const post = api.calls.find((call) => call.method === "POST" && call.url === "/api/custom-endpoints");
+  assert.equal(post?.body?.protocol, "openai");
+  assert.equal(chain.primary().model, "hermes/custom/ep_aaaaaaaaaaa1/Qwen4-35B-A3B");
+});
+
+test("non-owners cannot create custom endpoints inline in the agent model chain", () => {
+  const memberEmpty = brain({ ...CORA_LOCAL, currentUser: { id: "u_2", role: "member" } }, { id: "ag_1", name: "Seb", model: "ollama/qwen3:8b" });
+  assert.equal(memberEmpty.list("Dove gira il modello principale").rows().some((row) => text(row) === "Endpoint custom"), false, "member does not see empty Endpoint custom place");
+
+  const memberWithExisting = brain({
+    ...CORA_LOCAL,
+    currentUser: { id: "u_2", role: "member" },
+    customEndpoints: [{ id: "ep_111111111111", name: "Shared GPU", protocol: "openai", status: "ready" }],
+    models: [
+      ...CORA_LOCAL.models,
+      { id: "custom/ep_111111111111/qwen-a", provider: "custom", endpointId: "ep_111111111111", protocol: "openai", via: "Shared GPU", label: "qwen-a", tools: true, usable: true },
+    ],
+  }, { id: "ag_1", name: "Seb", model: "custom/ep_111111111111/qwen-a" });
+  assert.equal(memberWithExisting.list("Modello principale").actions().length, 0, "member sees no add-endpoint action row");
+  assert.equal(all(memberWithExisting.chain.node, (node) => node.tagName === "button" && text(node).includes("Nuovo endpoint")).length, 0, "member sees no inline button");
+});
+
+test("owner can switch to Cora's harness and add a custom endpoint even when the instance has zero Cora/Ollama models", async () => {
+  const { chain, list } = brain(CLAUDE, SEB);
+  const coraChip = all(chain.node, (node) => node.tagName === "button" && node.className.includes("chain-harness") && text(node).includes("Harness di Cora"))[0];
+  assert.ok(coraChip, "owner sees Cora's harness chip even on a Claude-only instance");
+  coraChip.click();
+
+  const place = list("Dove gira il modello principale");
+  place.rows().find((row) => text(row) === "Endpoint custom").click();
+  const form = chain.node.querySelector(".custom-endpoint-join");
+  assert.ok(form, "inline endpoint form opens directly after switching from Claude to Cora -> Endpoint custom");
+
+  all(form, (node) => node.tagName === "input" && node.getAttribute("aria-label") === "Nome endpoint")[0].value = "First Custom";
+  all(form, (node) => node.tagName === "input" && node.getAttribute("aria-label") === "URL base")[0].value = "https://first.example.test/v1";
+  all(form, (node) => node.tagName === "button" && text(node).includes("Salva endpoint"))[0].click();
+  await settle();
+
+  assert.equal(chain.primary().model, "custom/ep_aaaaaaaaaaa1/Qwen4-35B-A3B");
 });

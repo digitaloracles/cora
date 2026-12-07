@@ -3340,7 +3340,7 @@ function searchSelect(select, { placeholder = "Cerca" } = {}) {
     select.value = option.value;
     if (!action) sync();
     close();
-    if (changed) select.dispatchEvent(new Event("change", { bubbles: true }));
+    if (changed || action) select.dispatchEvent(new Event("change", { bubbles: true }));
     if (action) { select.value = before; sync(); }
   };
   const draw = () => {
@@ -3445,8 +3445,10 @@ function chainAccount(modelId, subscriptionId = "", credentialId = "") {
   return "";
 }
 
-/** The harnesses a fallback can run on here: the ones installed, Cora's own when it has a model. */
-const chainHarnesses = () => Object.keys(HARNESSES).filter((key) => (key === "cora" ? (S.data.models || []).some((model) => harnessOf(model.id) === "cora") : harnessReady(key)));
+/** The harnesses a fallback can run on here: the ones installed, and Cora's own whenever it has a model or the owner can add a custom endpoint. */
+const chainHarnesses = () => Object.keys(HARNESSES).filter((key) => (key === "cora"
+  ? S.data.currentUser?.role === "owner" || (S.data.models || []).some((model) => harnessOf(model.id) === "cora")
+  : harnessReady(key)));
 
 /**
  * The grip that opens a row of an ordered list (the model chain, the backups of the librarian and of
@@ -3559,8 +3561,41 @@ function modelChain(source, {
     });
     return saving;
   };
-  // An account or key still being added for a link is dropped when the link moves elsewhere.
-  const endJoin = (entry) => { entry.join?.abandon(); entry.join = null; };
+  // An account, key, or custom endpoint still being added for a link is dropped when the link moves elsewhere.
+  const canAddCustomEndpoint = () => S.data.currentUser?.role === "owner";
+  const endJoin = (entry) => { entry.join?.abandon(); entry.join = null; entry.endpointJoin = null; };
+  const openEndpointJoin = (entry, harnessKey) => {
+    if (!canAddCustomEndpoint()) return;
+    endJoin(entry);
+    entry.endpointJoin = customEndpointForm({
+      defaultProtocol: "openai",
+      lockedProtocol: harnessKey === "hermes" ? "openai" : "",
+      compact: true,
+      onSaved: (created) => {
+        entry.endpointJoin = null;
+        const matches = (S.data.models || []).filter((model) => (
+          harnessKey === "hermes"
+            ? model.provider === "hermes" && model.backend === "custom" && model.endpointId === created.id
+            : model.provider === "custom" && model.endpointId === created.id
+        ));
+        const picked = matches.find((model) => model.usable !== false) || matches[0] || null;
+        if (picked) {
+          Object.assign(entry, { harness: "", model: picked.id, subscriptionId: "", credentialId: "", place: "custom" });
+          draw();
+          changed();
+        } else {
+          entry.place = "custom";
+          draw();
+          toast(tr("Endpoint salvato: nessun modello utilizzabile per questo harness."), true);
+        }
+      },
+      onCancel: () => {
+        entry.endpointJoin = null;
+        draw();
+      },
+    });
+    draw();
+  };
   // The chain is a list of entries: moving one keeps its own state with it, and the first one answers.
   const move = (from, to) => {
     if (from === to) return false;
@@ -3581,7 +3616,7 @@ function modelChain(source, {
   const lone = reserves === 0;
   const instanceDefault = (index) => (index === 0 && allowDefault ? S.data.settings.defaultModel : "") || "";
   const summary = (index, entry, extra = []) => {
-    const key = harnessOf(entry.model || instanceDefault(index));
+    const key = entry.harness || harnessOf(entry.model || instanceDefault(index));
     return h("span", { class: "chain-summary" },
       lone ? null : h("span", { class: "chain-n", "aria-hidden": "true" }, String(index + 1)),
       harnessMark(key),
@@ -3593,7 +3628,7 @@ function modelChain(source, {
 
   // The same editor for the first link and every reserve: harness, where it runs, model, account.
   const editor = (entry, index, first) => {
-    const key = harnessOf(entry.model || instanceDefault(index));
+    const key = entry.harness || harnessOf(entry.model || instanceDefault(index));
     const ready = chainHarnesses();
     const harnesses = Object.keys(HARNESSES).filter((each) => each === key || ready.includes(each));
     const chips = h("div", { class: "chain-harnesses", role: "radiogroup", "aria-label": tr("Harness") },
@@ -3601,9 +3636,9 @@ function modelChain(source, {
         if (each === key) return;
         const firstModel = (S.data.models || []).find((model) => harnessOf(model.id) === each && model.tools !== false && model.usable !== false);
         endJoin(entry);
-        Object.assign(entry, { model: firstModel?.id || "", subscriptionId: "", credentialId: "", place: "" });
+        Object.assign(entry, { harness: firstModel ? "" : each, model: firstModel?.id || "", subscriptionId: "", credentialId: "", place: "" });
         draw();
-        changed();
+        if (firstModel) changed();
       } }, harnessMark(each), h("span", {}, tr(HARNESSES[each].label)))));
     const placeBook = key === "hermes" ? HERMES_PLACES : key === "pi" ? PI_PLACES : key === "cora" ? CORA_PLACES : key === "deepseek" ? DEEPSEEK_PLACES : null;
     const placeOf = (id) => {
@@ -3622,7 +3657,7 @@ function modelChain(source, {
     const places = placeBook ? Object.keys(placeBook).filter((each) => {
       if (each === "kimi") return Boolean(S.data.providers?.kimi);
       if (each === "orcarouter") return (S.data.models || []).some((model) => (key === "hermes" || key === "deepseek" ? String(model.id).startsWith(`${key}/orcarouter/`) : model.provider === "orcarouter"));
-      if (each === "custom") return (S.data.customEndpoints || []).some((ep) => (key === "hermes" ? ep.protocol === "openai" : true));
+      if (each === "custom") return canAddCustomEndpoint() || (S.data.customEndpoints || []).some((ep) => (key === "hermes" ? ep.protocol === "openai" : true));
       return true;
     }) : [];
     const place = places.includes(entry.place) ? entry.place : places.includes(placeOf(entry.model)) ? placeOf(entry.model) : places[0] || "";
@@ -3659,19 +3694,37 @@ function modelChain(source, {
       if (each === place) return;
       const firstModel = (S.data.models || []).find((model) => model.tools !== false && model.usable !== false && harnessOf(model.id) === key && (key === "hermes" ? hermesPlaceOf(model.id) : key === "pi" ? piPlaceOf(model.id) : placeOf(model.id)) === each);
       endJoin(entry);
-      Object.assign(entry, { model: firstModel?.id || "", subscriptionId: "", credentialId: "", place: each });
+      Object.assign(entry, { harness: firstModel ? "" : key, model: firstModel?.id || "", subscriptionId: "", credentialId: "", place: each });
+      if (each === "custom" && !firstModel && canAddCustomEndpoint()) {
+        openEndpointJoin(entry, key);
+        return;
+      }
       draw();
       changed();
     });
     const models = modelSelect(`model-${first ? "primary" : index}`, entry.model, { allowDefault: first && allowDefault, harness: key, place, models: listed, badges: verdicts });
     models.removeAttribute("name");
     models.setAttribute("aria-label", tr(first ? labels.model : "Modello della riserva {number}", { number: index }));
+    const customModels = place === "custom"
+      ? (S.data.models || []).filter((model) => (key === "hermes" ? model.provider === "hermes" && model.backend === "custom" : model.provider === "custom"))
+      : [];
+    if (place === "custom" && canAddCustomEndpoint()) {
+      if (models.querySelectorAll("option").length === 0) {
+        models.append(h("option", { value: "", disabled: true, selected: true },
+          tr(key === "hermes" ? "Nessun endpoint OpenAI-compatibile" : "Nessun endpoint custom configurato.")));
+      }
+      models.append(h("option", { value: "+custom-endpoint", "data-action": "plus" }, tr("Aggiungi un nuovo endpoint")));
+    }
     // A model of the same harness keeps the account chosen for it; another harness does not.
     const keepsAccount = (before, after) => String(before).split("/")[0] === String(after).split("/")[0] && keyBackendOf(before) === keyBackendOf(after);
     models.addEventListener("change", () => {
+      if (models.value === "+custom-endpoint") {
+        openEndpointJoin(entry, key);
+        return;
+      }
       const same = keepsAccount(entry.model, models.value);
       if (!same) endJoin(entry);
-      Object.assign(entry, { model: models.value, ...(same ? {} : { subscriptionId: "", credentialId: "" }) });
+      Object.assign(entry, { harness: "", model: models.value, ...(same ? {} : { subscriptionId: "", credentialId: "" }) });
       draw();
       changed();
     });
@@ -3702,7 +3755,7 @@ function modelChain(source, {
     });
     const custom = h("input", { type: "text", autocomplete: "off", autocapitalize: "off", spellcheck: "false", placeholder: tr("id del modello, es. orcarouter/deepseek/deepseek-v4.1-flash") });
     custom.value = entry.model && !(S.data.models || []).some((model) => model.id === entry.model) ? entry.model : "";
-    const useCustom = () => { const id = custom.value.trim(); if (!id) return; const same = keepsAccount(entry.model, id); if (!same) endJoin(entry); Object.assign(entry, { model: id, ...(same ? {} : { subscriptionId: "", credentialId: "" }) }); draw(); changed(); };
+    const useCustom = () => { const id = custom.value.trim(); if (!id) return; const same = keepsAccount(entry.model, id); if (!same) endJoin(entry); Object.assign(entry, { harness: "", model: id, ...(same ? {} : { subscriptionId: "", credentialId: "" }) }); draw(); changed(); };
     const shown = (listed || S.data.models || []).find((model) => model.id === entry.model);
     const fit = verdicts && shown ? verdicts(shown)[0] : null;
     const fitLine = fit ? h("div", { class: "badges chain-fit" }, badge(fit[0], fit[1], fit[1] === "on" ? "check" : "alert")) : null;
@@ -3733,6 +3786,20 @@ function modelChain(source, {
         placeList ? null : strip,
         setup, pairing,
         searchSelect(models, { placeholder: "Cerca un modello" }),
+        place === "custom" && !entry.endpointJoin && !customModels.length
+          ? h("small", { class: "muted" }, tr(key === "hermes"
+              ? "Nessun endpoint OpenAI-compatibile configurato. Hermes richiede endpoint OpenAI-compatibili (contesto ≥ 64K)."
+              : "Nessun endpoint custom configurato: aggiungine uno qui sotto."))
+          : null,
+        place === "custom" && canAddCustomEndpoint() && !entry.endpointJoin
+          ? h("div", { class: "chain-endpoint-actions" },
+              btn(customModels.length ? "Nuovo endpoint" : "Aggiungi endpoint", {
+                icon: "plus",
+                cls: customModels.length ? "ghost sm" : "primary sm",
+                onclick: () => openEndpointJoin(entry, key),
+              }))
+          : null,
+        place === "custom" ? entry.endpointJoin : null,
         fitLine, none,
         h("details", { class: "chain-custom" }, h("summary", {}, tr("Scrivi tu l'id")), h("div", { class: "input-row" }, custom, btn("Usa", { cls: "sm", onclick: useCustom }))),
         downloads),
@@ -4112,6 +4179,223 @@ function subscriptionKeyForm(provider, input, { submit, busy = false, cancel = n
  * installed here offers «Collega un altro account» (and «Usa una chiave API» where an account can be
  * a key); a model on a key offers «Aggiungi la tua chiave». Each is [value, label, icon].
  */
+/**
+ * Inline form to create or edit a custom OpenAI-compatible or Anthropic-compatible endpoint.
+ * Shared by Settings › Custom endpoints and inline creation inside modelChain (agent Brain).
+ */
+function customEndpointForm({ target = null, defaultProtocol = "openai", lockedProtocol = "", compact = false, onSaved = () => {}, onCancel = () => {} } = {}) {
+  const isEdit = Boolean(target?.id);
+  let protocol = lockedProtocol || target?.protocol || defaultProtocol || "openai";
+  let authHeader = target?.authHeader || (protocol === "anthropic" ? "x-api-key" : "bearer");
+  let authTouched = Boolean(isEdit);
+  let probeNote = "";
+  let probeError = false;
+  let busy = false;
+
+  const nameInput = h("input", {
+    type: "text", autocomplete: "off", maxlength: 80,
+    value: target?.name || "",
+    placeholder: protocol === "anthropic" ? tr("es. Proxy Anthropic") : tr("es. Colab G4 NInfer"),
+    "aria-label": tr("Nome endpoint"),
+  });
+  const urlInput = h("input", {
+    type: "url", class: "mono", autocomplete: "off", autocapitalize: "off", spellcheck: "false",
+    value: target?.baseUrl || "",
+    placeholder: protocol === "anthropic" ? "https://api.anthropic.com" : "https://gpu.example.com/v1",
+    "aria-label": tr("URL base"),
+  });
+  const urlHint = h("small", { class: "muted" });
+  const keyInput = h("input", {
+    type: "password", autocomplete: "new-password", autocapitalize: "off", spellcheck: "false",
+    placeholder: isEdit && target.hasKey ? tr("Incolla una nuova chiave per sostituirla") : tr("Lascia vuoto se il server non richiede chiave"),
+    "aria-label": tr("Chiave API (facoltativa)"),
+  });
+  const clearKeyWrap = isEdit && target.hasKey ? switchInput("clearEndpointKey", "Rimuovi chiave salvata", false) : null;
+  const clearKeyInput = clearKeyWrap?.querySelector("input") || null;
+  const visionWrap = switchInput("endpointVision", "Supporta immagini (Vision)", target ? target.vision !== false : true);
+  const visionInput = visionWrap.querySelector("input");
+  const modelsInput = h("input", {
+    type: "text", class: "mono", autocomplete: "off", autocapitalize: "off", spellcheck: "false",
+    value: Array.isArray(target?.models) ? target.models.join(", ") : "",
+    placeholder: protocol === "anthropic" ? "claude-sonnet-4-5, Qwen4-35B-A3B" : "Qwen4-35B-A3B, gpt-4.1",
+    "aria-label": tr("Modelli manuali (facoltativi)"),
+  });
+  const statusEl = h("p", { class: "custom-endpoint-status", role: "status", hidden: true });
+
+  const protoBtns = lockedProtocol ? [] : [
+    ["openai", "OpenAI-compatibile"],
+    ["anthropic", "Anthropic-compatibile"],
+  ].map(([value, label]) => h("button", {
+    type: "button", class: protocol === value ? "on" : "", "aria-pressed": String(protocol === value),
+    onclick: () => {
+      protocol = value;
+      if (!authTouched) authHeader = protocol === "anthropic" ? "x-api-key" : "bearer";
+      syncProto();
+    },
+  }, tr(label)));
+  const authBtns = [
+    ["bearer", "Authorization: Bearer"],
+    ["x-api-key", "x-api-key"],
+  ].map(([value, label]) => h("button", {
+    type: "button", class: authHeader === value ? "on" : "", "aria-pressed": String(authHeader === value),
+    onclick: () => {
+      authHeader = value;
+      authTouched = true;
+      syncAuth();
+    },
+  }, raw(label)));
+
+  const syncAuth = () => {
+    authBtns[0].className = authHeader === "bearer" ? "on" : "";
+    authBtns[0].setAttribute("aria-pressed", String(authHeader === "bearer"));
+    authBtns[1].className = authHeader === "x-api-key" ? "on" : "";
+    authBtns[1].setAttribute("aria-pressed", String(authHeader === "x-api-key"));
+  };
+  const syncProto = () => {
+    if (protoBtns.length === 2) {
+      protoBtns[0].className = protocol === "openai" ? "on" : "";
+      protoBtns[0].setAttribute("aria-pressed", String(protocol === "openai"));
+      protoBtns[1].className = protocol === "anthropic" ? "on" : "";
+      protoBtns[1].setAttribute("aria-pressed", String(protocol === "anthropic"));
+    }
+    nameInput.placeholder = protocol === "anthropic" ? tr("es. Proxy Anthropic") : tr("es. Colab G4 NInfer");
+    urlInput.placeholder = protocol === "anthropic" ? "https://api.anthropic.com" : "https://gpu.example.com/v1";
+    modelsInput.placeholder = protocol === "anthropic" ? "claude-sonnet-4-5, Qwen4-35B-A3B" : "Qwen4-35B-A3B, gpt-4.1";
+    urlHint.textContent = protocol === "anthropic"
+      ? tr("Indirizzo base (Cora usa /v1/models e /v1/messages automaticamente).")
+      : tr("Indirizzo base con /v1 se il server lo usa (es. http://127.0.0.1:18080/v1).");
+    syncAuth();
+  };
+  syncProto();
+
+  const payload = () => ({
+    name: nameInput.value.trim(),
+    protocol,
+    baseUrl: urlInput.value.trim(),
+    authHeader,
+    vision: visionInput.checked,
+    models: modelsInput.value.trim(),
+    ...(keyInput.value.trim() ? { apiKey: keyInput.value.trim() } : {}),
+    ...(clearKeyInput?.checked ? { clearKey: true } : {}),
+  });
+
+  const setStatus = (text, isError = false) => {
+    probeNote = text;
+    probeError = isError;
+    statusEl.className = `custom-endpoint-status${isError ? " error" : ""}`;
+    statusEl.textContent = text;
+    statusEl.hidden = !text;
+  };
+
+  let advancedDetails = null;
+
+  const testBtn = btn("Verifica connessione", { icon: "refresh", cls: compact ? "ghost sm" : "ghost", onclick: async () => {
+    if (!urlInput.value.trim()) {
+      setStatus(tr("Inserisci l'URL base dell'endpoint."), true);
+      urlInput.focus();
+      return;
+    }
+    busy = true;
+    testBtn.disabled = true;
+    saveBtn.disabled = true;
+    setStatus(tr("Verifico la connessione…"), false);
+    const result = await guard(api("/api/custom-endpoints/probe", {
+      method: "POST",
+      body: { ...payload(), ...(isEdit ? { endpointId: target.id } : {}) },
+    }));
+    busy = false;
+    testBtn.disabled = false;
+    saveBtn.disabled = false;
+    if (!result) { setStatus("", false); return; }
+    if (result.ok) {
+      const count = (result.discoveredModels || []).length;
+      if (result.manualOnly && advancedDetails) {
+        advancedDetails.open = true;
+        modelsInput.focus();
+      }
+      setStatus(
+        result.manualOnly
+          ? tr("Endpoint raggiungibile: /models non esposto, verranno usati i modelli manuali.")
+          : tr("Connesso: {count} modelli rilevati ({sample}).", {
+              count,
+              sample: (result.discoveredModels || []).slice(0, 3).map((item) => item.id).join(", "),
+            }),
+        false,
+      );
+    } else {
+      setStatus(result.error || tr("Verifica non riuscita."), true);
+    }
+  } });
+
+  const saveBtn = btn(isEdit ? "Salva modifiche" : "Salva endpoint", { icon: "check", cls: compact ? "primary sm" : "primary", onclick: async () => {
+    if (!urlInput.value.trim()) {
+      setStatus(tr("Inserisci l'URL base dell'endpoint."), true);
+      urlInput.focus();
+      return;
+    }
+    busy = true;
+    testBtn.disabled = true;
+    saveBtn.disabled = true;
+    const body = payload();
+    const saved = await guard(
+      api(isEdit ? `/api/custom-endpoints/${target.id}` : "/api/custom-endpoints", { method: isEdit ? "PUT" : "POST", body }),
+      isEdit ? "Endpoint aggiornato" : "Endpoint aggiunto",
+    );
+    busy = false;
+    testBtn.disabled = false;
+    saveBtn.disabled = false;
+    if (!saved) return;
+    await guard(loadState());
+    onSaved(saved);
+  } });
+
+  const cancelBtn = btn("Annulla", { cls: compact ? "ghost sm" : "ghost", onclick: () => {
+    if (busy) return;
+    onCancel();
+  } });
+
+  const protoControl = lockedProtocol
+    ? h("div", { class: "custom-endpoint-proto-lock" },
+        tag(lockedProtocol === "anthropic" ? "Anthropic" : "OpenAI"),
+        h("small", { class: "muted" }, tr("Hermes usa solo endpoint OpenAI-compatibili (contesto ≥ 64K).")))
+    : h("div", { class: "segmented", role: "group", "aria-label": tr("Protocollo") }, ...protoBtns);
+
+  const primaryRows = [
+    setRow("Protocollo", lockedProtocol ? "" : "Scegli il formato HTTP parlato dal server.", protoControl, { stack: true }),
+    setRow("Nome", "Come compare nel selettore dei modelli degli agenti.", nameInput, { stack: true }),
+    setRow("URL base", urlHint, urlInput, { stack: true }),
+    setRow("Chiave API (facoltativa)",
+      isEdit && target.hasKey
+        ? h("span", {}, tr("Chiave salvata e cifrata ({hint}). Lascia vuoto per mantenerla.", { hint: target.keyHint || "••••" }))
+        : tr("Salvata cifrata nel database, non viene mai più mostrata."),
+      h("div", { class: "stack-sm" }, pasteField(keyInput), clearKeyWrap), { stack: true }),
+  ];
+
+  const extraRows = [
+    setRow("Header autenticazione", "Usato solo quando imposti una chiave API. OpenAI usa Bearer; Anthropic usa x-api-key (o Bearer dietro reverse proxy).",
+      h("div", { class: "segmented", role: "group", "aria-label": tr("Header autenticazione") }, ...authBtns), { stack: true }),
+    setRow("Immagini", "Allega immagini e screenshot alle richieste verso questo endpoint.", visionWrap),
+    setRow("Modelli manuali (facoltativi)", "Separati da virgola. Cora legge /models in automatico; usa questo campo se il server non espone /models o per aggiungere altri ID.", modelsInput, { stack: true }),
+  ];
+
+  if (compact) {
+    advancedDetails = h("details", { class: "chain-endpoint-advanced" },
+      h("summary", {}, tr("Opzioni avanzate")),
+      setRows(...extraRows));
+  }
+
+  return h("div", {
+    class: `custom-endpoint-form${compact ? " custom-endpoint-join" : ""} stack-sm`,
+    role: compact ? "group" : null,
+    "aria-label": compact ? tr(isEdit ? "Modifica endpoint" : "Nuovo endpoint") : null,
+  },
+    h("div", { class: "custom-endpoint-form-head" }, h("h3", {}, isEdit ? "Modifica endpoint" : "Nuovo endpoint")),
+    compact ? setRows(...primaryRows) : setRows(...primaryRows, ...extraRows),
+    advancedDetails,
+    statusEl,
+    h("div", { class: "row custom-endpoint-form-actions" }, saveBtn, testBtn, cancelBtn));
+}
+
 function accountWays(modelId) {
   const provider = String(modelId || "").split("/")[0];
   if (CLI_NAMES[provider]) return S.data.providers?.[provider]
@@ -15922,9 +16206,6 @@ function renderSettings() {
     const owner = S.data.currentUser?.role === "owner";
     const root = h("div", { class: "stack" });
     let editing = null; // null = closed, {} = new, endpoint = edit existing
-    let probeNote = "";
-    let probeError = false;
-    let busy = false;
 
     const protocolLabel = (protocol) => (protocol === "anthropic" ? "Anthropic" : "OpenAI");
     const statusBadge = (ep) => ep.status === "ready"
@@ -15934,180 +16215,18 @@ function renderSettings() {
         : badge("Da verificare", "", "info");
 
     function renderForm(target) {
-      const isEdit = Boolean(target?.id);
-      let protocol = target?.protocol || "openai";
-      let authHeader = target?.authHeader || (protocol === "anthropic" ? "x-api-key" : "bearer");
-      let authTouched = Boolean(isEdit);
-
-      const nameInput = h("input", {
-        type: "text", autocomplete: "off", maxlength: 80,
-        value: target?.name || "",
-        placeholder: protocol === "anthropic" ? tr("es. Proxy Anthropic") : tr("es. Colab G4 NInfer"),
-        "aria-label": tr("Nome endpoint"),
-      });
-      const urlInput = h("input", {
-        type: "url", class: "mono", autocomplete: "off", autocapitalize: "off", spellcheck: "false",
-        value: target?.baseUrl || "",
-        placeholder: protocol === "anthropic" ? "https://api.anthropic.com" : "https://gpu.example.com/v1",
-        "aria-label": tr("URL base"),
-      });
-      const urlHint = h("small", { class: "muted" });
-      const keyInput = h("input", {
-        type: "password", autocomplete: "new-password", autocapitalize: "off", spellcheck: "false",
-        placeholder: isEdit && target.hasKey ? tr("Incolla una nuova chiave per sostituirla") : tr("Lascia vuoto se il server non richiede chiave"),
-        "aria-label": tr("Chiave API (facoltativa)"),
-      });
-      const clearKeyWrap = isEdit && target.hasKey ? switchInput("clearEndpointKey", "Rimuovi chiave salvata", false) : null;
-      const clearKeyInput = clearKeyWrap?.querySelector("input") || null;
-      const visionWrap = switchInput("endpointVision", "Supporta immagini (Vision)", target ? target.vision !== false : true);
-      const visionInput = visionWrap.querySelector("input");
-      const modelsInput = h("input", {
-        type: "text", class: "mono", autocomplete: "off", autocapitalize: "off", spellcheck: "false",
-        value: Array.isArray(target?.models) ? target.models.join(", ") : "",
-        placeholder: protocol === "anthropic" ? "claude-sonnet-4-5, Qwen4-35B-A3B" : "Qwen4-35B-A3B, gpt-4.1",
-        "aria-label": tr("Modelli manuali (facoltativi)"),
-      });
-      const statusEl = h("p", { class: `custom-endpoint-status${probeError ? " error" : ""}`, role: "status", hidden: !probeNote }, raw(probeNote));
-
-      const protoBtns = [
-        ["openai", "OpenAI-compatibile"],
-        ["anthropic", "Anthropic-compatibile"],
-      ].map(([value, label]) => h("button", {
-        type: "button", class: protocol === value ? "on" : "", "aria-pressed": String(protocol === value),
-        onclick: () => {
-          protocol = value;
-          if (!authTouched) authHeader = protocol === "anthropic" ? "x-api-key" : "bearer";
-          syncProto();
+      return customEndpointForm({
+        target,
+        onSaved: () => {
+          editing = null;
+          draw();
+          onChange();
         },
-      }, tr(label)));
-      const authBtns = [
-        ["bearer", "Authorization: Bearer"],
-        ["x-api-key", "x-api-key"],
-      ].map(([value, label]) => h("button", {
-        type: "button", class: authHeader === value ? "on" : "", "aria-pressed": String(authHeader === value),
-        onclick: () => {
-          authHeader = value;
-          authTouched = true;
-          syncAuth();
+        onCancel: () => {
+          editing = null;
+          draw();
         },
-      }, raw(label)));
-
-      const syncAuth = () => {
-        authBtns[0].className = authHeader === "bearer" ? "on" : "";
-        authBtns[0].setAttribute("aria-pressed", String(authHeader === "bearer"));
-        authBtns[1].className = authHeader === "x-api-key" ? "on" : "";
-        authBtns[1].setAttribute("aria-pressed", String(authHeader === "x-api-key"));
-      };
-      const syncProto = () => {
-        protoBtns[0].className = protocol === "openai" ? "on" : "";
-        protoBtns[0].setAttribute("aria-pressed", String(protocol === "openai"));
-        protoBtns[1].className = protocol === "anthropic" ? "on" : "";
-        protoBtns[1].setAttribute("aria-pressed", String(protocol === "anthropic"));
-        nameInput.placeholder = protocol === "anthropic" ? tr("es. Proxy Anthropic") : tr("es. Colab G4 NInfer");
-        urlInput.placeholder = protocol === "anthropic" ? "https://api.anthropic.com" : "https://gpu.example.com/v1";
-        modelsInput.placeholder = protocol === "anthropic" ? "claude-sonnet-4-5, Qwen4-35B-A3B" : "Qwen4-35B-A3B, gpt-4.1";
-        urlHint.textContent = protocol === "anthropic"
-          ? tr("Indirizzo base (Cora usa /v1/models e /v1/messages automaticamente).")
-          : tr("Indirizzo base con /v1 se il server lo usa (es. http://127.0.0.1:18080/v1).");
-        syncAuth();
-      };
-      syncProto();
-
-      const payload = () => ({
-        name: nameInput.value.trim(),
-        protocol,
-        baseUrl: urlInput.value.trim(),
-        authHeader,
-        vision: visionInput.checked,
-        models: modelsInput.value.trim(),
-        ...(keyInput.value.trim() ? { apiKey: keyInput.value.trim() } : {}),
-        ...(clearKeyInput?.checked ? { clearKey: true } : {}),
       });
-
-      const testBtn = btn("Verifica connessione", { icon: "refresh", cls: "ghost", onclick: async () => {
-        if (!urlInput.value.trim()) { urlInput.focus(); return; }
-        busy = true;
-        testBtn.disabled = true;
-        saveBtn.disabled = true;
-        probeError = false;
-        probeNote = tr("Verifico la connessione…");
-        statusEl.className = "custom-endpoint-status";
-        statusEl.textContent = probeNote;
-        statusEl.hidden = false;
-        const result = await guard(api("/api/custom-endpoints/probe", {
-          method: "POST",
-          body: { ...payload(), ...(isEdit ? { endpointId: target.id } : {}) },
-        }));
-        busy = false;
-        testBtn.disabled = false;
-        saveBtn.disabled = false;
-        if (!result) { statusEl.hidden = true; return; }
-        if (result.ok) {
-          probeError = false;
-          const count = (result.discoveredModels || []).length;
-          probeNote = result.manualOnly
-            ? tr("Endpoint raggiungibile: /models non esposto, verranno usati i modelli manuali.")
-            : tr("Connesso: {count} modelli rilevati ({sample}).", {
-                count,
-                sample: (result.discoveredModels || []).slice(0, 3).map((item) => item.id).join(", "),
-              });
-        } else {
-          probeError = true;
-          probeNote = result.error || tr("Verifica non riuscita.");
-        }
-        statusEl.className = `custom-endpoint-status${probeError ? " error" : ""}`;
-        statusEl.textContent = probeNote;
-        statusEl.hidden = false;
-      } });
-
-      const saveBtn = btn(isEdit ? "Salva modifiche" : "Salva endpoint", { icon: "check", cls: "primary", onclick: async () => {
-        if (!urlInput.value.trim()) { urlInput.focus(); return; }
-        busy = true;
-        testBtn.disabled = true;
-        saveBtn.disabled = true;
-        const body = payload();
-        const saved = await guard(
-          api(isEdit ? `/api/custom-endpoints/${target.id}` : "/api/custom-endpoints", { method: isEdit ? "PUT" : "POST", body }),
-          isEdit ? "Endpoint aggiornato" : "Endpoint aggiunto",
-        );
-        busy = false;
-        testBtn.disabled = false;
-        saveBtn.disabled = false;
-        if (!saved) return;
-        editing = null;
-        probeNote = "";
-        probeError = false;
-        await guard(loadState());
-        draw();
-        onChange();
-      } });
-
-      const cancelBtn = btn("Annulla", { cls: "ghost", onclick: () => {
-        if (busy) return;
-        editing = null;
-        probeNote = "";
-        probeError = false;
-        draw();
-      } });
-
-      return h("div", { class: "custom-endpoint-form stack-sm" },
-        h("div", { class: "custom-endpoint-form-head" }, h("h3", {}, isEdit ? "Modifica endpoint" : "Nuovo endpoint")),
-        setRows(
-          setRow("Protocollo", "Scegli il formato HTTP parlato dal server.", h("div", { class: "segmented", role: "group", "aria-label": tr("Protocollo") }, ...protoBtns), { stack: true }),
-          setRow("Nome", "Come compare nel selettore dei modelli degli agenti.", nameInput, { stack: true }),
-          setRow("URL base", urlHint, urlInput, { stack: true }),
-          setRow("Chiave API (facoltativa)",
-            isEdit && target.hasKey
-              ? h("span", {}, tr("Chiave salvata e cifrata ({hint}). Lascia vuoto per mantenerla.", { hint: target.keyHint || "••••" }))
-              : tr("Salvata cifrata nel database, non viene mai più mostrata."),
-            h("div", { class: "stack-sm" }, pasteField(keyInput), clearKeyWrap), { stack: true }),
-          setRow("Header autenticazione", "Usato solo quando imposti una chiave API. OpenAI usa Bearer; Anthropic usa x-api-key (o Bearer dietro reverse proxy).",
-            h("div", { class: "segmented", role: "group", "aria-label": tr("Header autenticazione") }, ...authBtns), { stack: true }),
-          setRow("Immagini", "Allega immagini e screenshot alle richieste verso questo endpoint.", visionWrap),
-          setRow("Modelli manuali (facoltativi)", "Separati da virgola. Cora legge /models in automatico; usa questo campo se il server non espone /models o per aggiungere altri ID.", modelsInput, { stack: true }),
-        ),
-        statusEl,
-        h("div", { class: "row custom-endpoint-form-actions" }, saveBtn, testBtn, cancelBtn));
     }
 
     function renderRow(ep) {
@@ -16126,8 +16245,6 @@ function renderSettings() {
       } }) : null;
       const editBtn = owner ? btn("Modifica", { icon: "edit", cls: "ghost sm", onclick: () => {
         editing = ep;
-        probeNote = "";
-        probeError = false;
         draw();
       } }) : null;
       const removeBtn = owner ? btn("Rimuovi", { icon: "trash", cls: "ghost sm", onclick: async () => {
@@ -16167,8 +16284,6 @@ function renderSettings() {
       const list = S.data.customEndpoints || [];
       const addAction = owner && !editing ? btn("Aggiungi endpoint", { icon: "plus", cls: list.length ? "sm" : "primary", onclick: () => {
         editing = {};
-        probeNote = "";
-        probeError = false;
         draw();
       } }) : null;
       const body = [];

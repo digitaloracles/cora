@@ -4808,4 +4808,12 @@ Object.assign(EN, {
   "Solo testo": "Text only",
   "1 modello": "1 model",
   "{count} modelli": "{count} models",
+  "Aggiungi un nuovo endpoint": "Add a new endpoint",
+  "Opzioni avanzate": "Advanced options",
+  "Nessun endpoint OpenAI-compatibile": "No OpenAI-compatible endpoints",
+  "Nessun endpoint custom configurato: aggiungine uno qui sotto.": "No custom endpoints configured: add one below.",
+  "Nessun endpoint OpenAI-compatibile configurato. Hermes richiede endpoint OpenAI-compatibili (contesto ≥ 64K).": "No OpenAI-compatible endpoints configured. Hermes requires OpenAI-compatible endpoints (context ≥ 64K).",
+  "Hermes usa solo endpoint OpenAI-compatibili (contesto ≥ 64K).": "Hermes only supports OpenAI-compatible endpoints (context ≥ 64K).",
+  "Inserisci l'URL base dell'endpoint.": "Enter the endpoint base URL.",
+  "Endpoint salvato: nessun modello utilizzabile per questo harness.": "Endpoint saved: no usable models for this harness.",
 });
