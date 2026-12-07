@@ -30,7 +30,7 @@ const CORE = [
 const NONE = [/^docs\//, /\.md$/, /^LICENSE$/, /^\.gitignore$/, /^deploy\//, /^bin\/(icons|login-link|cli-smoke|hermes-smoke)\.mjs$/, /^web\/.*\.(png|svg|webmanifest)$/, /^scripts\/test-affected\.mjs$/, /^node_modules$/];
 
 const PANEL = {
-  files: ["panel-discord", "connections", "key-connectors", "hermes-keys", "access", "permissions", "agent-roles", "appearance"],
+  files: ["agent-picker", "panel-discord", "connections", "key-connectors", "hermes-keys", "access", "permissions", "agent-roles", "appearance"],
   cora: ["Meet setup stops", "agent remote access", "security seal autosaves", "external configuration MCP", "shared owner controls", "panel auth", "routine workspaces", "subscription preparation", "manual subscription codes", "connector setup", "Linear workspace", "Claude OAuth", "device-code"],
 };
 

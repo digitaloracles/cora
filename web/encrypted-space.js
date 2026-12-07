@@ -203,7 +203,9 @@ export async function encryptedFolderPanel(ui, folder, current, agents, reload) 
     ] });
     methods.replaceChildren(methodWorkspace);
     methods.selectSection = section => methodWorkspace.selectSection(section, false);
-    const agent = h("select", { "aria-label": tr("Agente") }, agents.map((a) => h("option", { value: a.id }, raw(a.name))));
+    const agentPick = ui.agentPicker ? ui.agentPicker({ agents, selected: agents[0]?.id || "", multiple: false, name: "encryptedAgent", label: "Agente" }) : null;
+    const agentFallback = agentPick ? null : h("select", { "aria-label": tr("Agente") }, agents.map((a) => h("option", { value: a.id }, raw(a.name))));
+    const agentValue = () => (agentPick ? agentPick.value() : agentFallback.value);
     const operation = h("select", { "aria-label": tr("Operazione") }, h("option", { value: "read" }, "Lettura e analisi"), h("option", { value: "edit" }, "Proposta di modifica"));
     const instruction = h("textarea", { rows: 3, "aria-label": tr("Istruzione privata"), placeholder: tr("Istruzione privata per questa sessione…") });
     const requestList = h("div", { class: "rows" });
@@ -240,9 +242,14 @@ export async function encryptedFolderPanel(ui, folder, current, agents, reload) 
     const result = h("div", { class: "stack-sm" }, h("h3", { class: "label" }, "Risultato privato"), answer, h("details", {}, h("summary", {}, "Ragionamento"), reasoning));
     requests.replaceChildren(panel({ icon: "shield", title: "Accessi temporanei", hint: "Durante l’accesso autorizzato worker e modello ricevono il contenuto selezionato in chiaro. La revoca impedisce gli accessi futuri, ma non ritira ciò che hanno già ricevuto." },
       h("p", { class: "muted" }, "Sessione separata, senza strumenti né uscite in chat. Risultato e ragionamento restano cifrati. Modelli Ollama e OrcaRouter; documenti dell’editor e file UTF-8 di testo fino a 1 MiB."),
-      h("div", { class: "row" }, agent, operation, requestButton = btn("Richiedi accesso", { icon: "plus", disabled: !selected, onclick: () => run(async () => {
-        await api(`/api/encrypted/folders/${folder.id}/requests`, { method: "POST", body: { agent: agent.value, document: selected.id, version: selected.version, operation: operation.value } }); await refresh();
-      }) })), instruction, requestList, result));
+      ...(agentPick
+        ? [ui.field ? ui.field("Agente", agentPick.node) : h("div", { class: "stack-sm" }, h("span", { class: "label" }, "Agente"), agentPick.node),
+           h("div", { class: "row" }, operation, requestButton = btn("Richiedi accesso", { icon: "plus", disabled: !selected || !agents.length, onclick: () => run(async () => {
+             await api(`/api/encrypted/folders/${folder.id}/requests`, { method: "POST", body: { agent: agentValue(), document: selected.id, version: selected.version, operation: operation.value } }); await refresh();
+           }) }))]
+        : [h("div", { class: "row" }, agentFallback, operation, requestButton = btn("Richiedi accesso", { icon: "plus", disabled: !selected, onclick: () => run(async () => {
+             await api(`/api/encrypted/folders/${folder.id}/requests`, { method: "POST", body: { agent: agentValue(), document: selected.id, version: selected.version, operation: operation.value } }); await refresh();
+           }) }))]), instruction, requestList, result));
     const accept = h("input", { type: "checkbox", checked: data.folder.acceptShares, disabled: !data.canManage, onchange: () => run(async () => {
       await api(`/api/encrypted/folders/${folder.id}/methods`, { method: "PUT", body: { acceptShares: accept.checked, proof: await proof("methods") } }); lock(); reload();
     }) });
