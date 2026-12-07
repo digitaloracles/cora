@@ -2,6 +2,19 @@
 
 Release entries are copied into GitHub Releases. See the [public changelog](https://usecora.space/docs/changelog).
 
+## 0.18.0
+
+All changes since 0.17.0: [v0.17.0...v0.18.0](https://github.com/digitaloracles/cora/compare/v0.17.0...v0.18.0).
+
+### New
+
+- **Automatic Stripe webhook provisioning with permission detection and manual fallback (NOT-263).** When connecting or checking a Stripe API key on a space with a public HTTPS URL under **Settings → Payments**, Cora checks `/v1/webhook_endpoints` (shown in the 6-pill capability strip without degrading restricted keys that omit webhook permissions). If the key can manage webhook endpoints (`sk_…` or `rk_…` with *Webhook Endpoints: Write*), Cora creates `/webhooks/stripe` with the 7 required events, stores the returned `whsec_…` signing secret encrypted at rest, and lets you verify, regenerate, replace or remove the managed endpoint in one click (cleaning it up on Stripe when removed or disconnected). If webhook permissions are missing (`403`) or the space is not on public HTTPS, Cora explains why and opens the manual setup flow; pre-existing external endpoints on the same URL are never overwritten automatically. Also adds `POST /api/payments/stripe/webhook/auto` and the Panel MCP tool `cora_payments_stripe_webhook_auto`. See [Stripe payments and Embed paywalls](https://usecora.space/docs/payments).
+- **App snapshot version handshake (NOT-168).** `GET /app/v1/snapshot` now includes `server: { version, build, minAppVersion }` (with `CORA_MIN_APP_VERSION` override, default `0.3.7`) so the native Cora apps detect new space builds on resume and show targeted update notices when either the app or the space is too old. See [Versioning](https://usecora.space/docs/versioning) and [The iOS app](https://usecora.space/docs/ios-app#updates).
+
+### Fixed
+
+- **Settings → Payments agent picker visibility and saved-state clarity (NOT-263).** Fixed the CSS `[hidden]` override on `.set-row` and `.pay-agent-picks` so agent checkboxes stay hidden when *No agents* or *All agents* is selected, prevented saving *Selected agents* with zero agents checked from silently reverting to *No agents*, collapsed the API key password input behind *Replace API key* once a healthy key is saved, and added status badges to the Webhook, Access email and Authorized agents card headers.
+
 ## 0.17.0
 
 All changes since 0.16.0: [v0.16.0...v0.17.0](https://github.com/digitaloracles/cora/compare/v0.16.0...v0.17.0).
