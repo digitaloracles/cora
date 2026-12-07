@@ -75,7 +75,7 @@ test("Il bibliotecario edits its model and backups with the agent's chain, and e
   assert.match(text(links()[0].querySelector(".chain-head")), /Predefinito dell'istanza.*Principale/, "on a fresh space the librarian runs on the instance's default");
   assert.deepEqual(steps(chain), ["1 · Harness", "2 · Dove gira", "3 · Modello"], "the first link opens on the agent's steps: the Ollama models have no account to pick");
   assert.deepEqual(text(chain.querySelector(".chain-harnesses")), "Harness di Cora");
-  assert.deepEqual(pickList(chain, "Dove gira il modello del bibliotecario").rows().map(text), ["Su questa macchina", "Ollama Cloud"]);
+  assert.deepEqual(pickList(chain, "Dove gira il modello del bibliotecario").rows().map(text), ["Su questa macchina", "Ollama Cloud", "Endpoint custom"]);
 
   pickModel(chain, "Modello del bibliotecario", LOCAL);
   await waitFor(() => f.app.store.settings.brainModel === LOCAL, { what: "picked: saved, no Salva" });
@@ -177,7 +177,7 @@ const THREE = [{ model: "ollama/gpt-oss:20b" }, { model: "ollama/qwen3:14b" }, {
 test("the librarian's Account step is the agent's: the server's account, the connected ones, then «Collega un altro account»", async () => {
   const page = librarian({ brainModel: "claude/claude-opus-5-5" });
   page.links()[0].querySelector(".chain-head").click();
-  assert.deepEqual(steps(page.chain.node), ["1 · Harness", "2 · Modello", "3 · Account"]);
+  assert.deepEqual(steps(page.chain.node), ["1 · Harness", "2 · Dove gira", "3 · Modello", "4 · Account"]);
   const account = pickList(page.chain.node, "Account del bibliotecario");
   assert.deepEqual(account.rows().map(text), ["Account del server", "seb@example.test · Collegata", "buzz@example.test · Collegata"]);
   assert.deepEqual(account.actions().map(text), ["Collega un altro account"]);

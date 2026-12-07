@@ -37,6 +37,15 @@ export function childEnv() {
   return env;
 }
 
+const CUSTOM_STRIP_ENV = ["OPENAI_API_KEY", "OPENAI_BASE_URL", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_CUSTOM_HEADERS", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_CONFIG_DIR"];
+
+/** Environment for custom-endpoint CLI turns: prevents ambient OpenAI/Anthropic host variables from overriding Cora's loopback proxy. */
+export function customChildEnv() {
+  const env = childEnv();
+  for (const name of CUSTOM_STRIP_ENV) delete env[name];
+  return env;
+}
+
 function run(bin, args, { input, cwd, timeoutMs, onLine, env = {}, authEnv, signal, interactive }) {
   signal?.throwIfAborted();
   return new Promise((resolve) => {
@@ -283,14 +292,32 @@ const QWEN_EFFORTS = new Set(["none", "low", "medium", "high", "xhigh", "max"]);
  * account's: Cora's MCP server with every tool declared up front (no tool search), the CLI's
  * own tools, memory, skills and telemetry off.
  */
-export function qwenSettings({ mcp = null, toolNames = [] } = {}) {
+export function qwenSettings({ mcp = null, toolNames = [], customEndpoint = null } = {}) {
   const tools = Boolean(mcp && toolNames.length);
+  const custom = customEndpoint ? (() => {
+    const proto = customEndpoint.protocol === "anthropic" ? "anthropic" : "openai";
+    const baseUrl = proto === "anthropic" ? String(customEndpoint.baseUrl).replace(/\/v1\/?$/, "") : `${String(customEndpoint.baseUrl).replace(/\/+$/, "")}/v1`;
+    return {
+      security: { auth: { selectedType: proto } },
+      model: { name: customEndpoint.model, baseUrl },
+      modelProviders: {
+        [proto]: [{
+          id: customEndpoint.model,
+          name: customEndpoint.model,
+          baseUrl,
+          envKey: "CORA_CUSTOM_KEY",
+          ...(customEndpoint.context > 0 ? { contextWindowSize: customEndpoint.context } : {}),
+        }],
+      },
+    };
+  })() : {};
   return {
     general: { enableAutoUpdate: false, chatRecording: false },
     privacy: { usageStatisticsEnabled: false },
     telemetry: { enabled: false },
     memory: { enableAutoSkill: false },
     tools: { disabled: QWEN_BUILTIN_TOOLS, toolSearch: { enabled: false } },
+    ...custom,
     mcpServers: tools ? {
       cora: { command: process.execPath, args: [MCP_SCRIPT], env: { CORA_BRIDGE_URL: mcp.url, CORA_BRIDGE_TOKEN: mcp.token }, includeTools: toolNames, trust: true, alwaysLoadTools: true },
     } : {},
@@ -338,19 +365,22 @@ export function qwenQuotaOf(value) {
  * own with Cora's system prompt (QWEN_SYSTEM_MD) and settings; the account's home stays the
  * login's, and an empty HOME keeps the owner's ~/.agents and ~/.qwen out.
  */
-export async function runQwen({ bin, model, system, prompt, mcp, toolNames, workDir, timeoutMs, onStep, effort = "", authEnv, residentAuth = false, signal }) {
-  if (!authEnv || (!authEnv.QWEN_HOME && !residentAuth)) throw new Error("subscription da collegare");
+export async function runQwen({ bin, model, system, prompt, mcp, toolNames, workDir, timeoutMs, onStep, effort = "", authEnv, residentAuth = false, customEndpoint = null, signal }) {
+  if (!customEndpoint && (!authEnv || (!authEnv.QWEN_HOME && !residentAuth))) throw new Error("subscription da collegare");
   const directory = join(workDir, `qwen-${randomBytes(6).toString("hex")}`);
   const home = join(directory, "home");
+  const qwenHome = customEndpoint ? join(directory, "qwen-home") : "";
   mkdirSync(home, { recursive: true, mode: 0o700 });
+  if (qwenHome) mkdirSync(qwenHome, { recursive: true, mode: 0o700 });
   const systemFile = join(directory, "system.md");
   const settingsFile = join(directory, "settings.json");
   const tools = qwenTools(mcp ? toolNames : []);
   const missing = tools.left.length ? `\n\n## Strumenti non disponibili in questo turno\nQwen accetta al massimo ${QWEN_MAX_TOOLS} strumenti per richiesta: in questo turno non hai ${tools.left.join(", ")}. Se ti servono, dillo a chi te lo chiede.` : "";
   writeFileSync(systemFile, `${system}${missing}`, { mode: 0o600 });
-  writeFileSync(settingsFile, JSON.stringify(qwenSettings({ mcp, toolNames: tools.names })), { mode: 0o600 });
+  writeFileSync(settingsFile, JSON.stringify(qwenSettings({ mcp, toolNames: tools.names, customEndpoint })), { mode: 0o600 });
   const env = {
-    HOME: home, ...(authEnv.QWEN_HOME ? {} : { QWEN_HOME: join(homedir(), ".qwen") }),
+    HOME: home,
+    ...(customEndpoint ? { QWEN_HOME: qwenHome, CORA_CUSTOM_KEY: customEndpoint.apiKey } : authEnv.QWEN_HOME ? {} : { QWEN_HOME: join(homedir(), ".qwen") }),
     QWEN_SYSTEM_MD: systemFile, QWEN_CODE_SYSTEM_SETTINGS_PATH: settingsFile,
   };
   const level = effort === "off" ? "none" : effort;
@@ -394,8 +424,10 @@ export async function runQwen({ bin, model, system, prompt, mcp, toolNames, work
         request(io, "session/set_config_option", { sessionId, configId: "reasoning_effort", value: level }, (error) => (error ? fail(io, error) : ask()));
       };
       const modelOption = (session.configOptions || []).find((item) => item.id === "model");
-      const value = qwenModelValue(modelOption, model);
-      if (!value) return fail(io, new Error(`model ${model} is not offered by this account`));
+      if (customEndpoint && !modelOption) return reason(session.configOptions);
+      const targetModel = customEndpoint ? customEndpoint.model : model;
+      const value = qwenModelValue(modelOption, targetModel);
+      if (!value) return fail(io, new Error(`model ${targetModel} is not offered by this ${customEndpoint ? "endpoint" : "account"}`));
       if (value === modelOption.currentValue) return reason(session.configOptions);
       request(io, "session/set_config_option", { sessionId, configId: "model", value }, (error, changed) => (error ? fail(io, error) : reason(changed?.configOptions)));
     });
@@ -436,7 +468,7 @@ export async function runQwen({ bin, model, system, prompt, mcp, toolNames, work
   };
   try {
     const cli = nodeCli(bin);
-    const out = await run(cli.command, [...cli.args, "--acp"], { cwd: directory, timeoutMs, onLine, env, authEnv, signal, interactive: start });
+    const out = await run(cli.command, [...cli.args, "--acp"], { cwd: directory, timeoutMs, onLine, env, authEnv: customEndpoint ? customChildEnv() : authEnv, signal, interactive: start });
     signal?.throwIfAborted();
     if (out.timedOut) throw cliFailure(`qwen: no answer within ${Math.round(timeoutMs / 1000)}s`, out);
     flushThought();
@@ -473,9 +505,10 @@ const MISTRAL_CORA_INSTRUCTIONS = [
  * Vibe 3.2 sometimes hangs closing an HTTP MCP session at startup. Updates, telemetry,
  * connectors, subagents, project context and the commit signature are off.
  */
-export function mistralConfig({ mcp = null, toolNames = [], timeoutMs = 600000 } = {}) {
+export function mistralConfig({ mcp = null, toolNames = [], timeoutMs = 600000, customEndpoint = null } = {}) {
   const tools = Boolean(mcp && toolNames.length);
   const lines = [
+    ...(customEndpoint ? ['active_model = "cora-custom"'] : []),
     "include_project_context = false",
     "include_commit_signature = false",
     "enable_update_checks = false",
@@ -498,6 +531,26 @@ export function mistralConfig({ mcp = null, toolNames = [], timeoutMs = 600000 }
     "[experiments]",
     "enable = false",
   ];
+  if (customEndpoint) {
+    const proto = customEndpoint.protocol === "anthropic" ? "anthropic" : "openai";
+    const apiBase = proto === "anthropic"
+      ? String(customEndpoint.baseUrl).replace(/\/v1\/?$/, "")
+      : `${String(customEndpoint.baseUrl).replace(/\/+$/, "")}/v1`;
+    lines.push(
+      "",
+      "[[providers]]",
+      'name = "cora-custom"',
+      `api_base = ${tomlString(apiBase)}`,
+      'api_key_env_var = "CORA_CUSTOM_KEY"',
+      'backend = "generic"',
+      `api_style = ${tomlString(proto)}`,
+      "",
+      "[[models]]",
+      `name = ${tomlString(customEndpoint.model)}`,
+      'provider = "cora-custom"',
+      'alias = "cora-custom"',
+    );
+  }
   if (tools) {
     lines.push(
       "",
@@ -546,24 +599,24 @@ export function mistralFailure(report, out) {
  * reasoning, tool effects and messages; the report it leaves in --output-dir gives the usage and,
  * on a failure, why.
  */
-export async function runMistral({ bin, model, system, prompt, mcp, toolNames, workDir, timeoutMs, onStep, effort = "", authEnv, residentAuth = false, signal }) {
-  if (!authEnv || (!authEnv.VIBE_HOME && !residentAuth)) throw new Error("subscription da collegare");
-  const account = authEnv.VIBE_HOME || join(homedir(), ".vibe");
-  if (!mistralKey(account)) throw new Error("mistral: not signed in, collega la subscription");
+export async function runMistral({ bin, model, system, prompt, mcp, toolNames, workDir, timeoutMs, onStep, effort = "", authEnv, residentAuth = false, customEndpoint = null, signal }) {
+  if (!customEndpoint && (!authEnv || (!authEnv.VIBE_HOME && !residentAuth))) throw new Error("subscription da collegare");
+  const account = customEndpoint ? "" : authEnv.VIBE_HOME || join(homedir(), ".vibe");
+  if (!customEndpoint && !mistralKey(account)) throw new Error("mistral: not signed in, collega la subscription");
   const directory = join(workDir, `mistral-${randomBytes(6).toString("hex")}`);
   const home = join(directory, "home");
   const vibeHome = join(directory, "vibe");
   const cwd = join(directory, "work");
   const outDir = join(directory, "out");
   for (const folder of [home, vibeHome, cwd, outDir]) mkdirSync(folder, { recursive: true, mode: 0o700 });
-  symlinkSync(join(account, ".env"), join(vibeHome, ".env"));
-  writeFileSync(join(vibeHome, "config.toml"), mistralConfig({ mcp, toolNames, timeoutMs }), { mode: 0o600 });
+  if (!customEndpoint) symlinkSync(join(account, ".env"), join(vibeHome, ".env"));
+  writeFileSync(join(vibeHome, "config.toml"), mistralConfig({ mcp, toolNames, timeoutMs, customEndpoint }), { mode: 0o600 });
   const tools = Boolean(mcp && toolNames.length);
   writeFileSync(join(directory, "system.md"), tools ? `${system}\n\n${MISTRAL_CORA_INSTRUCTIONS}` : system, { mode: 0o600 });
   writeFileSync(join(directory, "prompt.md"), prompt, { mode: 0o600 });
   const args = [
     "--prompt-file", join(directory, "prompt.md"), "--output", "streaming",
-    "--system-prompt-file", join(directory, "system.md"), "--model", model,
+    "--system-prompt-file", join(directory, "system.md"), "--model", customEndpoint ? "cora-custom" : model,
     "--auto-approve", "--output-dir", outDir,
     ...(MISTRAL_THINKING.has(effort) ? ["--thinking", effort] : []),
   ];
@@ -571,6 +624,7 @@ export async function runMistral({ bin, model, system, prompt, mcp, toolNames, w
     HOME: home, VIBE_HOME: vibeHome,
     PYTHON_KEYRING_BACKEND: "keyring.backends.null.Keyring",
     VIBE_ENABLE_TELEMETRY: "false", VIBE_ENABLE_UPDATE_CHECKS: "false", VIBE_ENABLE_AUTO_UPDATE: "false",
+    ...(customEndpoint ? { CORA_CUSTOM_KEY: customEndpoint.apiKey } : {}),
   };
   const texts = textSteps(onStep);
   let answer = null;
@@ -592,14 +646,14 @@ export async function runMistral({ bin, model, system, prompt, mcp, toolNames, w
     }
   };
   try {
-    const out = await run(bin, args, { cwd, timeoutMs, onLine, env, authEnv, signal });
+    const out = await run(bin, args, { cwd, timeoutMs, onLine, env, authEnv: customEndpoint ? customChildEnv() : authEnv, signal });
     signal?.throwIfAborted();
     if (out.timedOut) throw cliFailure(`mistral: no answer within ${Math.round(timeoutMs / 1000)}s`, out);
     const report = mistralReport(outDir);
     if (out.code !== 0 || (report && report.outcome !== "finished")) {
       let words = mistralFailure(report, out);
       // A refused key shows as "Unknown model": without the account's catalog Vibe knows only its built-in models.
-      if (report?.outcome === "usage_error" && /unknown model/i.test(words)) {
+      if (!customEndpoint && report?.outcome === "usage_error" && /unknown model/i.test(words)) {
         const refused = await mistralCheckKey(mistralKey(account)).then(() => false, (error) => error.code === "MISTRAL_AUTH");
         if (refused) words = "mistral: not signed in, collega la subscription (Mistral non accetta la chiave dell'account)";
       }
@@ -616,14 +670,22 @@ export async function runMistral({ bin, model, system, prompt, mcp, toolNames, w
 }
 
 /** One agent turn on Claude Code with the owner's subscription; cora's tools arrive over MCP. */
-export async function runClaude({ bin, model, system, prompt, mcp, toolNames, workDir, timeoutMs, onStep, effort = "", goal = "", authEnv, residentAuth = false, signal }) {
-  if (!authEnv || (!authEnv.CLAUDE_CONFIG_DIR && !residentAuth)) throw new Error("subscription da collegare");
+export async function runClaude({ bin, model, system, prompt, mcp, toolNames, workDir, timeoutMs, onStep, effort = "", goal = "", authEnv, residentAuth = false, customEndpoint = null, signal }) {
+  if (!customEndpoint && (!authEnv || (!authEnv.CLAUDE_CONFIG_DIR && !residentAuth))) throw new Error("subscription da collegare");
   mkdirSync(workDir, { recursive: true, mode: 0o700 });
   const id = randomBytes(6).toString("hex");
   const mcpFile = join(workDir, `mcp-${id}.json`);
+  const customDir = customEndpoint ? join(workDir, `claude-custom-${id}`) : "";
+  const customHome = customDir ? join(customDir, "home") : "";
+  const customCfg = customDir ? join(customDir, "config") : "";
+  if (customDir) {
+    mkdirSync(customHome, { recursive: true, mode: 0o700 });
+    mkdirSync(customCfg, { recursive: true, mode: 0o700 });
+  }
+  const effectiveModel = customEndpoint ? customEndpoint.model : model;
   // The owner's own hooks stay out: the Cora harness runs doc's checks itself, for every model.
   // Thinking arrives empty unless the session asks for summaries with --thinking-display.
-  const args = ["-p", "--output-format", "stream-json", "--verbose", ...(effort ? ["--effort", effort] : []), "--model", model, "--system-prompt", system, "--tools", "", "--no-session-persistence", "--thinking-display", "summarized", "--strict-mcp-config", "--settings", JSON.stringify({ disableAllHooks: true })];
+  const args = ["-p", ...(customEndpoint ? ["--bare"] : []), "--output-format", "stream-json", "--verbose", ...(effort ? ["--effort", effort] : []), "--model", effectiveModel, "--system-prompt", system, "--tools", "", "--no-session-persistence", "--thinking-display", "summarized", "--strict-mcp-config", "--settings", JSON.stringify({ disableAllHooks: true })];
   // Claude Code has a goal mode of its own: `/goal <condition>` makes it check after each
   // turn whether the condition holds and go back to work until it does, inside one session.
   // Sent as two streamed messages, the goal first, so the task keeps all its context.
@@ -636,14 +698,23 @@ export async function runClaude({ bin, model, system, prompt, mcp, toolNames, wo
     }), { mode: 0o600 });
     args.push("--mcp-config", mcpFile, "--allowedTools", toolNames.map((name) => `mcp__cora__${name}`).join(","));
   }
+  let customAuthEnv;
+  if (customEndpoint) {
+    customAuthEnv = customChildEnv();
+    customAuthEnv.HOME = customHome;
+    customAuthEnv.CLAUDE_CONFIG_DIR = customCfg;
+    customAuthEnv.ANTHROPIC_BASE_URL = String(customEndpoint.baseUrl).replace(/\/v1\/?$/, "");
+    customAuthEnv.ANTHROPIC_API_KEY = customEndpoint.apiKey;
+  }
   const stream = messageStream(onStep);
   try {
-    const out = await run(bin, args, { input, cwd: workDir, timeoutMs, onLine: stream.onLine, authEnv, signal });
+    const out = await run(bin, args, { input, cwd: workDir, timeoutMs, onLine: stream.onLine, authEnv: customEndpoint ? customAuthEnv : authEnv, signal });
     signal?.throwIfAborted();
     if (out.timedOut) throw cliFailure(`claude: no answer within ${Math.round(timeoutMs / 1000)}s`, out);
     return stream.answer("claude", out);
   } finally {
     rmSync(mcpFile, { force: true });
+    if (customDir) rmSync(customDir, { recursive: true, force: true });
   }
 }
 
@@ -697,18 +768,20 @@ function messageStream(onStep) {
  * whose session arrives per run through ${...} placeholders Hermes fills in
  * from the environment. Runs in parallel share it.
  */
-export function hermesConfig({ baseUrl, model, keyed = false, vision = false }) {
+export function hermesConfig({ baseUrl, model, keyed = false, vision = false, apiMode = "" }) {
   return [
     "# Written by Cora: Hermes runs Cora's agents with Cora's tools only.",
     "model:",
     "  provider: cora-endpoint",
     `  base_url: ${JSON.stringify(baseUrl)}`,
+    ...(apiMode ? [`  api_mode: ${JSON.stringify(apiMode)}`] : []),
     `  default: ${JSON.stringify(model)}`,
     `  supports_vision: ${Boolean(vision)}`,
     "providers:",
     "  cora-endpoint:",
     `    api: ${JSON.stringify(baseUrl)}`,
     `    base_url: ${JSON.stringify(baseUrl)}`,
+    ...(apiMode ? [`    api_mode: ${JSON.stringify(apiMode)}`] : []),
     // The key never lands in the file: Hermes expands the variable the run gives it.
     ...(keyed ? ["    api_key: \"${CORA_ENDPOINT_KEY}\""] : []),
     `    default_model: ${JSON.stringify(model)}`,
@@ -803,7 +876,7 @@ function hermesSteps({ home, input, since, onStep }) {
 // Hermes' --reasoning levels; its "none" is Pi's and dsh's "off".
 const HERMES_EFFORTS = new Set(["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"]);
 
-export async function runHermes({ bin, model, system, prompt, mcp, toolNames, workDir, timeoutMs, home, baseUrl, apiKey = "", vision = false, effort = "", onStep, beforeTool, signal }) {
+export async function runHermes({ bin, model, system, prompt, mcp, toolNames, workDir, timeoutMs, home, baseUrl, apiKey = "", vision = false, apiMode = "", custom = false, effort = "", onStep, beforeTool, signal }) {
   mkdirSync(workDir, { recursive: true, mode: 0o700 });
   mkdirSync(home, { recursive: true, mode: 0o700 });
   const configFile = join(home, "config.yaml");
@@ -817,7 +890,7 @@ export async function runHermes({ bin, model, system, prompt, mcp, toolNames, wo
     copyFileSync(source, temporary);
     renameSync(temporary, target);
   }
-  const config = hermesConfig({ baseUrl, model, keyed: Boolean(apiKey), vision });
+  const config = hermesConfig({ baseUrl, model, keyed: Boolean(apiKey), vision, apiMode });
   let current = "";
   try { current = readFileSync(configFile, "utf8"); } catch {}
   // Only the default model changes between runs, and -m overrides it: rewrite when anything else differs.
@@ -841,7 +914,7 @@ export async function runHermes({ bin, model, system, prompt, mcp, toolNames, wo
   // Hermes records the turn that calls a tool before running it: its thought comes before the tool.
   if (beforeTool) beforeTool.run = () => steps.read();
   try {
-    const launch = () => run(bin, args(), { input: streamed ? input : undefined, cwd: workDir, timeoutMs, env, signal });
+    const launch = () => run(bin, args(), { input: streamed ? input : undefined, cwd: workDir, timeoutMs, env, authEnv: custom ? customChildEnv() : undefined, signal });
     let out;
     try { out = await launch(); }
     catch (error) {
@@ -930,15 +1003,29 @@ export const DSH_OFF = [
 const DSH_EFFORTS = new Set(["off", "low", "high", "max"]);
 
 /** The route dsh knows each provider besides DeepSeek by: Mistral is one pi-ai ships, the others are declared here. */
-export const DSH_ROUTES = { ollama: "cora-ollama-cloud", martllm: "cora-martllm", orcarouter: "cora-orcarouter", mistral: "mistral" };
+export const DSH_ROUTES = { ollama: "cora-ollama-cloud", martllm: "cora-martllm", orcarouter: "cora-orcarouter", mistral: "mistral", custom: "cora-custom" };
 
 /**
  * A provider besides DeepSeek as a route of dsh's pi-ai adapter: its endpoint, the key read from
  * the environment (never written in the file), and the model with the context it holds. Mistral
  * keeps pi-ai's own protocol for it; the others speak OpenAI's Chat Completions.
  */
-export function dshRouteLines({ place, label, baseUrl, model, vision = false, context = 0 }) {
+export function dshRouteLines({ place, label, baseUrl, model, vision = false, context = 0, protocol = "openai" }) {
   const window = context > 0 ? context : 131072;
+  const protocolLines = place === "mistral"
+    ? [`        baseURL: ${JSON.stringify(String(baseUrl).replace(/\/v1\/?$/, ""))}`]
+    : protocol === "anthropic"
+      ? [
+        "        api: anthropic-messages",
+        `        baseURL: ${JSON.stringify(String(baseUrl).replace(/\/v1\/?$/, ""))}`,
+      ]
+      : [
+        "        api: openai-completions",
+        `        baseURL: ${JSON.stringify(baseUrl)}`,
+        "        compat:",
+        "          supportsStore: false",
+        "          maxTokensField: max_tokens",
+      ];
   return [
     "- id: llm-pi-ai",
     "  config:",
@@ -946,13 +1033,7 @@ export function dshRouteLines({ place, label, baseUrl, model, vision = false, co
     `      ${DSH_ROUTES[place]}:`,
     `        displayName: ${JSON.stringify(label)}`,
     "        apiKeyEnv: CORA_DSH_KEY",
-    ...(place === "mistral" ? [`        baseURL: ${JSON.stringify(String(baseUrl).replace(/\/v1\/?$/, ""))}`] : [
-      "        api: openai-completions",
-      `        baseURL: ${JSON.stringify(baseUrl)}`,
-      "        compat:",
-      "          supportsStore: false",
-      "          maxTokensField: max_tokens",
-    ]),
+    ...protocolLines,
     "        models:",
     `          - id: ${JSON.stringify(model)}`,
     `            contextWindow: ${window}`,
@@ -1129,7 +1210,7 @@ export async function runDeepSeek({ bin, model, system, prompt, mcp, toolNames, 
   mkdirSync(home, { recursive: true, mode: 0o700 });
   const tools = Boolean(mcp && toolNames.length);
   const patchFile = join(workDir, `dsh-${randomBytes(6).toString("hex")}.yml`);
-  const proxy = route && route.place !== "mistral" ? await startDshRouteProxy(route.baseUrl, { signal }) : null;
+  const proxy = route && route.place !== "mistral" && !route.proxied ? await startDshRouteProxy(route.baseUrl, { signal }) : null;
   const effectiveRoute = proxy ? { ...route, baseUrl: proxy.url } : route;
   try {
     writeFileSync(patchFile, dshPatch({ model, effort, mcp: tools, workDir, route: effectiveRoute }), { mode: 0o600 });
@@ -1173,7 +1254,7 @@ export async function runDeepSeek({ bin, model, system, prompt, mcp, toolNames, 
     else if (event.type === "final") final = event;
   };
   try {
-    const out = await run(process.execPath, [script, "--profile", "headless", "--patch", patchFile, "--json", "-"], { input, cwd: workDir, timeoutMs, onLine, env, signal });
+    const out = await run(process.execPath, [script, "--profile", "headless", "--patch", patchFile, "--json", "-"], { input, cwd: workDir, timeoutMs, onLine, env, authEnv: route?.place === "custom" ? customChildEnv() : undefined, signal });
     signal?.throwIfAborted();
     if (out.timedOut) throw cliFailure(`deepseek: no answer within ${Math.round(timeoutMs / 1000)}s`, out);
     const text = String(final?.text || "");
@@ -1188,17 +1269,30 @@ export async function runDeepSeek({ bin, model, system, prompt, mcp, toolNames, 
 }
 
 /** One agent turn on the Codex CLI with the owner's ChatGPT subscription; its own shell and browser tools are off. */
-export async function runCodex({ bin, model, system, prompt, mcp, toolNames, workDir, timeoutMs, onStep, effort = "", authEnv, residentAuth = false, signal }) {
-  if (!authEnv || (!authEnv.CODEX_HOME && !residentAuth)) throw new Error("subscription da collegare");
+export async function runCodex({ bin, model, system, prompt, mcp, toolNames, workDir, timeoutMs, onStep, effort = "", authEnv, residentAuth = false, customEndpoint = null, signal }) {
+  if (!customEndpoint && (!authEnv || (!authEnv.CODEX_HOME && !residentAuth))) throw new Error("subscription da collegare");
   mkdirSync(workDir, { recursive: true, mode: 0o700 });
   const id = randomBytes(6).toString("hex");
   const outFile = join(workDir, `codex-${id}.txt`);
+  const customDir = customEndpoint ? join(workDir, `codex-custom-${id}`) : "";
+  const customHome = customDir ? join(customDir, "home") : "";
+  const codexHome = customDir ? join(customDir, "codex-home") : "";
+  if (customDir) {
+    mkdirSync(customHome, { recursive: true, mode: 0o700 });
+    mkdirSync(codexHome, { recursive: true, mode: 0o700 });
+  }
+  const effectiveModel = customEndpoint ? customEndpoint.model : model;
+  const customProviderConfig = customEndpoint
+    ? `model_providers.cora_custom={ name = "Cora custom", base_url = ${tomlString(`${String(customEndpoint.baseUrl).replace(/\/+$/, "")}/v1`)}, wire_api = "responses", env_key = "CORA_CUSTOM_KEY", requires_openai_auth = false }`
+    : "";
   const args = [
     "exec", "--skip-git-repo-check", "--ephemeral", "--ignore-user-config", "--ignore-rules", "--color", "never",
-    "-s", "read-only", "-C", workDir, "-m", model, "-o", outFile, "--json",
+    "-s", "read-only", "-C", workDir, "-m", effectiveModel, "-o", outFile, "--json",
     "-c", "approval_policy=\"never\"", "-c", "model_reasoning_summary=\"detailed\"",
     "-c", `developer_instructions=${tomlString(CODEX_CORA_INSTRUCTIONS)}`,
-    "-c", codexCredentialStore(residentAuth), "-c", 'forced_login_method="chatgpt"',
+    ...(customEndpoint
+      ? ["-c", 'model_provider="cora_custom"', "-c", customProviderConfig]
+      : ["-c", codexCredentialStore(residentAuth), "-c", 'forced_login_method="chatgpt"']),
     ...(effort ? ["-c", `model_reasoning_effort=${tomlString(effort)}`] : []),
   ];
   for (const feature of CODEX_DISABLED_FEATURES) args.push("--disable", feature);
@@ -1237,7 +1331,8 @@ export async function runCodex({ bin, model, system, prompt, mcp, toolNames, wor
     }
   };
   try {
-    const out = await run(bin, args, { input, cwd: workDir, timeoutMs, onLine, authEnv, signal });
+    const env = customEndpoint ? { HOME: customHome, CODEX_HOME: codexHome, CORA_CUSTOM_KEY: customEndpoint.apiKey } : {};
+    const out = await run(bin, args, { input, cwd: workDir, timeoutMs, onLine, env, authEnv: customEndpoint ? customChildEnv() : authEnv, signal });
     signal?.throwIfAborted();
     if (out.timedOut) throw cliFailure(`codex: no answer within ${Math.round(timeoutMs / 1000)}s`, out);
     let text = "";
@@ -1250,6 +1345,7 @@ export async function runCodex({ bin, model, system, prompt, mcp, toolNames, wor
     return { text, usage: used };
   } finally {
     rmSync(outFile, { force: true });
+    if (customDir) rmSync(customDir, { recursive: true, force: true });
   }
 }
 
@@ -1261,15 +1357,29 @@ const GROK_IMPORTS = ["CLAUDE", "CURSOR"].flatMap((source) => ["AGENTS", "HOOKS"
  * per run through ${...} placeholders Grok fills in from the environment, so
  * runs in parallel share it.
  */
-export function grokConfig() {
-  return [
+export function grokConfig({ customEndpoint = null } = {}) {
+  const lines = [
     "# Written by Cora: Grok Build runs Cora's agents with Cora's tools only.",
     "[mcp_servers.cora]",
     `command = ${tomlString(process.execPath)}`,
     `args = [${tomlString(MCP_SCRIPT)}]`,
     'env = { CORA_BRIDGE_URL = "${CORA_BRIDGE_URL}", CORA_BRIDGE_TOKEN = "${CORA_BRIDGE_TOKEN}" }',
-    "",
-  ].join("\n");
+  ];
+  if (customEndpoint) {
+    const apiBackend = customEndpoint.protocol === "anthropic" ? "messages" : "chat_completions";
+    const baseUrl = `${String(customEndpoint.baseUrl).replace(/\/+$/, "")}/v1`;
+    lines.push(
+      "",
+      "[model.cora-custom]",
+      `model = ${tomlString(customEndpoint.model)}`,
+      `base_url = ${tomlString(baseUrl)}`,
+      `api_backend = ${tomlString(apiBackend)}`,
+      'env_key = "CORA_CUSTOM_KEY"',
+      ...(customEndpoint.context > 0 ? [`context_window = ${Math.floor(customEndpoint.context)}`] : []),
+    );
+  }
+  lines.push("");
+  return lines.join("\n");
 }
 
 /**
@@ -1297,18 +1407,18 @@ function miseFolders() {
  * and use_tool are its only tools: through them the model reaches Cora's and nothing
  * else. `home` keeps what Grok last said it can run, for the model list.
  */
-export async function runGrok({ bin, model, system, prompt, mcp, toolNames, workDir, timeoutMs, onStep, effort = "", authEnv, residentAuth = false, home, signal }) {
-  if (!authEnv || (!authEnv.GROK_HOME && !residentAuth)) throw new Error("subscription da collegare");
-  const auth = join(authEnv.GROK_HOME || join(homedir(), ".grok"), "auth.json");
+export async function runGrok({ bin, model, system, prompt, mcp, toolNames, workDir, timeoutMs, onStep, effort = "", authEnv, residentAuth = false, home, customEndpoint = null, signal }) {
+  if (!customEndpoint && (!authEnv || (!authEnv.GROK_HOME && !residentAuth))) throw new Error("subscription da collegare");
   const id = randomBytes(6).toString("hex");
   const runHome = join(workDir, `grok-${id}`);
+  const auth = customEndpoint ? join(runHome, "no-auth.json") : join(authEnv.GROK_HOME || join(homedir(), ".grok"), "auth.json");
   const empty = join(runHome, "home");
   mkdirSync(empty, { recursive: true, mode: 0o700 });
-  writeFileSync(join(runHome, "config.toml"), grokConfig(), { mode: 0o600 });
+  writeFileSync(join(runHome, "config.toml"), grokConfig({ customEndpoint }), { mode: 0o600 });
   const promptFile = join(runHome, "prompt.md");
   writeFileSync(promptFile, prompt, { mode: 0o600 });
   const args = [
-    "--prompt-file", promptFile, "--output-format", "streaming-messages-json", "-m", model,
+    "--prompt-file", promptFile, "--output-format", "streaming-messages-json", "-m", customEndpoint ? "cora-custom" : model,
     "--system-prompt-override", system, "--tools", "search_tool,use_tool", "--always-approve",
     "--no-auto-update", "--no-memory", "--no-subagents", "--disable-web-search",
     ...(effort ? ["--effort", effort] : []),
@@ -1317,16 +1427,17 @@ export async function runGrok({ bin, model, system, prompt, mcp, toolNames, work
   const env = {
     HOME: empty, GROK_HOME: runHome, GROK_AUTH_PATH: auth, GROK_DISABLE_AUTOUPDATER: "1", GROK_MEMORY: "0", ...miseFolders(),
     ...Object.fromEntries(GROK_IMPORTS.map((name) => [name, "0"])),
+    ...(customEndpoint ? { CORA_CUSTOM_KEY: customEndpoint.apiKey } : {}),
     CORA_BRIDGE_URL: tools ? mcp.url : "", CORA_BRIDGE_TOKEN: tools ? mcp.token : "",
   };
   const stream = messageStream(onStep);
   try {
-    const out = await run(bin, args, { cwd: workDir, timeoutMs, onLine: stream.onLine, env, authEnv, signal });
+    const out = await run(bin, args, { cwd: workDir, timeoutMs, onLine: stream.onLine, env, authEnv: customEndpoint ? customChildEnv() : authEnv, signal });
     signal?.throwIfAborted();
     if (out.timedOut) throw cliFailure(`grok: no answer within ${Math.round(timeoutMs / 1000)}s`, out);
     return stream.answer("grok", out);
   } finally {
-    if (home) {
+    if (home && !customEndpoint) {
       try {
         mkdirSync(home, { recursive: true, mode: 0o700 });
         copyFileSync(join(runHome, "models_cache.json"), join(home, "models_cache.json"));
@@ -1502,37 +1613,65 @@ const KIMI_TOOL_ATTEMPTS = 3;
  */
 const KIMI_EFFORTS = new Set(["low", "medium", "high", "max"]);
 
-export async function runKimi({ bin, model, system, prompt, mcp, toolNames, workDir, timeoutMs, onStep, effort = "", authEnv, residentAuth = false, signal }) {
-  if (!authEnv || (!authEnv.KIMI_CODE_HOME && !residentAuth)) throw new Error("subscription da collegare");
+export function kimiCustomConfig({ protocol, baseUrl, model, context = 0, vision = false }) {
+  const type = protocol === "anthropic" ? "anthropic" : "openai";
+  const endpointUrl = type === "anthropic"
+    ? String(baseUrl).replace(/\/v1\/?$/, "")
+    : `${String(baseUrl).replace(/\/+$/, "")}/v1`;
+  const caps = vision ? '["tool_use", "image_in"]' : '["tool_use"]';
+  return [
+    'default_model = "cora-custom"',
+    "",
+    "[providers.cora-custom]",
+    `type = ${tomlString(type)}`,
+    `base_url = ${tomlString(endpointUrl)}`,
+    'api_key_env = "CORA_CUSTOM_KEY"',
+    "",
+    "[models.cora-custom]",
+    'provider = "cora-custom"',
+    `model = ${tomlString(model)}`,
+    `max_context_size = ${context > 0 ? Math.floor(context) : 131072}`,
+    `capabilities = ${caps}`,
+    "",
+  ].join("\n");
+}
+
+export async function runKimi({ bin, model, system, prompt, mcp, toolNames, workDir, timeoutMs, onStep, effort = "", authEnv, residentAuth = false, customEndpoint = null, signal }) {
+  if (!customEndpoint && (!authEnv || (!authEnv.KIMI_CODE_HOME && !residentAuth))) throw new Error("subscription da collegare");
   const tools = Boolean(mcp && toolNames.length);
   for (let attempt = 1; ; attempt += 1) {
-    const result = await kimiAttempt({ bin, model, system, prompt, mcp, tools, workDir, timeoutMs, onStep, effort, authEnv, signal });
+    const result = await kimiAttempt({ bin, model, system, prompt, mcp, tools, workDir, timeoutMs, onStep, effort, authEnv, customEndpoint, signal });
     if (!tools || result.toolCount !== 0) return { text: result.text, usage: { in: 0, out: 0 } };
     if (attempt >= KIMI_TOOL_ATTEMPTS) throw new Error("kimi: Cora's tools did not load in Kimi Code");
     onStep?.({ type: "note", text: "Kimi Code è partito senza gli strumenti di Cora: riparto il turno." });
   }
 }
 
-async function kimiAttempt({ bin, model, system, prompt, mcp, tools, workDir, timeoutMs, onStep, effort = "", authEnv, signal }) {
-  const account = authEnv.KIMI_CODE_HOME || join(homedir(), ".kimi-code");
+async function kimiAttempt({ bin, model, system, prompt, mcp, tools, workDir, timeoutMs, onStep, effort = "", authEnv, customEndpoint = null, signal }) {
   const id = randomBytes(6).toString("hex");
   const runHome = join(workDir, `kimi-${id}`);
   const empty = join(runHome, "home");
   const skills = join(runHome, "skills-none");
   mkdirSync(empty, { recursive: true, mode: 0o700 });
   mkdirSync(skills, { recursive: true, mode: 0o700 });
-  mkdirSync(join(account, "oauth"), { recursive: true, mode: 0o700 });
-  for (const name of KIMI_SHARED) if (existsSync(join(account, name))) symlinkSync(join(account, name), join(runHome, name));
+  if (customEndpoint) {
+    writeFileSync(join(runHome, "config.toml"), kimiCustomConfig(customEndpoint), { mode: 0o600 });
+  } else {
+    const account = authEnv.KIMI_CODE_HOME || join(homedir(), ".kimi-code");
+    mkdirSync(join(account, "oauth"), { recursive: true, mode: 0o700 });
+    for (const name of KIMI_SHARED) if (existsSync(join(account, name))) symlinkSync(join(account, name), join(runHome, name));
+  }
   if (tools) writeFileSync(join(runHome, "mcp.json"), kimiMcpConfig(mcp.url), { mode: 0o600 });
   const inline = Buffer.byteLength(prompt, "utf8") <= KIMI_ARG_LIMIT;
   const agentFile = join(runHome, "cora-agent.md");
   writeFileSync(agentFile, kimiAgentFile({ system, tools, request: inline ? "" : prompt }), { mode: 0o600 });
   const request = inline ? prompt : "Esegui la richiesta corrente riportata alla fine delle tue istruzioni, in <richiesta_corrente>.";
-  const args = ["-p", request, "--output-format", "stream-json", "-m", `kimi-code/${model}`, "--agent-file", agentFile, "--skills-dir", skills];
+  const args = ["-p", request, "--output-format", "stream-json", "-m", customEndpoint ? "cora-custom" : `kimi-code/${model}`, "--agent-file", agentFile, "--skills-dir", skills];
   const env = {
     HOME: empty, KIMI_CODE_HOME: runHome, KIMI_DISABLE_TELEMETRY: "1", KIMI_CODE_NO_AUTO_UPDATE: "1",
     KIMI_CODE_WATCH: "0", KIMI_CODE_BUILTIN_PRODUCT_SKILLS: "0", KIMI_CODE_GLOBAL_SEARCH: "0",
     CORA_BRIDGE_URL: tools ? mcp.url : "", CORA_BRIDGE_TOKEN: tools ? mcp.token : "",
+    ...(customEndpoint ? { CORA_CUSTOM_KEY: customEndpoint.apiKey } : {}),
     // Kimi Code reads the level from its environment; which ones a model has, /models says.
     ...(KIMI_EFFORTS.has(effort) ? { KIMI_MODEL_THINKING_EFFORT: effort } : {}),
   };
@@ -1559,7 +1698,7 @@ async function kimiAttempt({ bin, model, system, prompt, mcp, tools, workDir, ti
   };
   try {
     const cli = nodeCli(bin);
-    const out = await run(cli.command, [...cli.args, ...args], { cwd: workDir, timeoutMs, onLine, env, authEnv, signal });
+    const out = await run(cli.command, [...cli.args, ...args], { cwd: workDir, timeoutMs, onLine, env, authEnv: customEndpoint ? customChildEnv() : authEnv, signal });
     signal?.throwIfAborted();
     const toolCount = tools ? kimiFirstStepTools(runHome) : null;
     if (toolCount === 0 && !out.timedOut) return { text: "", toolCount };
@@ -1590,7 +1729,7 @@ const PI_THINKING = { off: "off", none: "off", minimal: "minimal", low: "low", m
  * OpenAI-compatible endpoint Pi has no provider for; Kimi's subscription goes through
  * Cora's relay, which adds the account's token.
  */
-export function piFiles({ backend, model, tools = true, bridgeUrl = "", relayUrl = "", ollamaUrl = "https://ollama.com/v1", vision = false, contextWindow = 0 }) {
+export function piFiles({ backend, model, tools = true, bridgeUrl = "", relayUrl = "", ollamaUrl = "https://ollama.com/v1", vision = false, contextWindow = 0, customEndpoint = null }) {
   // Cora's tools over HTTP from the run's own bridge, as for Kimi Code: no server process to start, its key from the environment.
   const mcp = tools ? { autoEnableCodemode: false, mcpServers: { cora: { url: `${bridgeUrl}/mcp`, headers: { Authorization: "Bearer ${CORA_BRIDGE_TOKEN}" }, exposure: "direct", timeout: 3600 } } } : { autoEnableCodemode: false, mcpServers: {} };
   const providers = {};
@@ -1602,12 +1741,22 @@ export function piFiles({ backend, model, tools = true, bridgeUrl = "", relayUrl
     const window = contextWindow > 0 ? contextWindow : 131072;
     providers["ollama-local"] = { baseUrl: ollamaUrl, api: "openai-completions", apiKey: "${CORA_PI_KEY}", models: [{ id: model, name: model, input: vision ? ["text", "image"] : ["text"], reasoning: true, contextWindow: window, maxTokens: Math.min(32768, Math.floor(window / 2)) }] };
   }
+  if (backend === "custom" && customEndpoint) {
+    const window = contextWindow > 0 ? contextWindow : (customEndpoint.context > 0 ? customEndpoint.context : 131072);
+    const isAnthropic = customEndpoint.protocol === "anthropic";
+    providers["cora-custom"] = {
+      baseUrl: isAnthropic ? String(customEndpoint.baseUrl).replace(/\/v1\/?$/, "") : `${String(customEndpoint.baseUrl).replace(/\/+$/, "")}/v1`,
+      api: isAnthropic ? "anthropic-messages" : "openai-completions",
+      apiKey: "${CORA_PI_KEY}",
+      models: [{ id: model, name: model, input: vision ? ["text", "image"] : ["text"], reasoning: true, contextWindow: window, maxTokens: Math.min(32768, Math.floor(window / 2)) }],
+    };
+  }
   if (backend === "kimi") providers["kimi-coding"] = { baseUrl: `${relayUrl}/v1` };
   return { "mcp.json": mcp, "models.json": { providers }, "settings.json": { quietStartup: true, telemetry: false } };
 }
 
 /** The provider Pi knows each Cora end by. */
-const PI_PROVIDERS = { deepseek: "deepseek", ollama: "ollama", local: "ollama-local", kimi: "kimi-coding", anthropic: "anthropic", "openai-codex": "openai-codex" };
+const PI_PROVIDERS = { deepseek: "deepseek", ollama: "ollama", local: "ollama-local", kimi: "kimi-coding", anthropic: "anthropic", "openai-codex": "openai-codex", custom: "cora-custom" };
 /** The services a Pi account signs in to itself: their login lives in the account's auth.json. */
 const PI_ACCOUNT_SERVICES = ["anthropic", "openai-codex"];
 
@@ -1617,7 +1766,7 @@ const PI_ACCOUNT_SERVICES = ["anthropic", "openai-codex"];
  * run (never the owner's ~/.pi), no session, extensions, skills, templates or context files,
  * and only Cora's tools. The key reaches only this child.
  */
-export async function runPi({ bin, model, system, prompt, mcp, toolNames, workDir, timeoutMs, onStep, onUsage, effort = "", apiKey = "", relay = null, agentDir: accountDir = "", vision = false, ollamaUrl, contextWindow = 0, signal }) {
+export async function runPi({ bin, model, system, prompt, mcp, toolNames, workDir, timeoutMs, onStep, onUsage, effort = "", apiKey = "", relay = null, agentDir: accountDir = "", vision = false, ollamaUrl, contextWindow = 0, customEndpoint = null, signal }) {
   const slash = String(model).indexOf("/");
   const backend = slash > 0 ? model.slice(0, slash) : "";
   const name = slash > 0 ? model.slice(slash + 1) : "";
@@ -1634,7 +1783,7 @@ export async function runPi({ bin, model, system, prompt, mcp, toolNames, workDi
   mkdirSync(agentDir, { recursive: true, mode: 0o700 });
   mkdirSync(empty, { recursive: true, mode: 0o700 });
   const tools = Boolean(mcp && toolNames.length);
-  for (const [file, value] of Object.entries(piFiles({ backend, model: name, tools, bridgeUrl: tools ? mcp.url : "", relayUrl: relay?.url || "", ollamaUrl, vision, contextWindow }))) {
+  for (const [file, value] of Object.entries(piFiles({ backend, model: name, tools, bridgeUrl: tools ? mcp.url : "", relayUrl: relay?.url || "", ollamaUrl, vision, contextWindow, customEndpoint }))) {
     writeFileSync(join(agentDir, file), `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
   }
   // The account's login is linked, not copied: Pi refreshes it in place under a lock on the real file.
@@ -1689,7 +1838,7 @@ export async function runPi({ bin, model, system, prompt, mcp, toolNames, workDi
   try {
     const cli = nodeCli(bin);
     const out = await run(cli.command, [...cli.args, ...args], {
-      cwd: workDir, timeoutMs, onLine, env, signal,
+      cwd: workDir, timeoutMs, onLine, env, authEnv: customEndpoint ? customChildEnv() : undefined, signal,
       interactive: (io) => io.write({ id: "cora-prompt", type: "prompt", message: prompt }),
     });
     signal?.throwIfAborted();

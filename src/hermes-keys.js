@@ -84,6 +84,7 @@ export const DSH_PLACES = ["ollama", "martllm", "mistral", "orcarouter"];
 export function dshPlace(model) {
   const parts = String(model || "").split("/");
   if (parts[0] !== "deepseek") return "";
+  if (parts[1] === "custom" && parts.length >= 4 && /^ep_[a-f0-9]{12}$/.test(parts[2])) return "custom";
   return parts.length > 2 && DSH_PLACES.includes(parts[1]) ? parts[1] : "deepseek";
 }
 
@@ -98,5 +99,5 @@ export function modelKeyBackend(model) {
   const backend = hermesKeyBackend(model);
   if (backend) return backend;
   const place = dshPlace(model);
-  return place === "orcarouter" ? "" : place;
+  return place === "orcarouter" || place === "custom" ? "" : place;
 }

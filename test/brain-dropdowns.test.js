@@ -52,12 +52,14 @@ function server(state) {
         effectiveModels: [{ id: modelId, label: modelId, vision: payload.vision !== false, context: 131072, discovered: true }],
       };
       state.customEndpoints = [...(state.customEndpoints || []), ep];
+      const cliHarnesses = [
+        "hermes", "pi", "deepseek", "qwen", "kimi", "grok", "mistral",
+        ...(proto === "anthropic" ? ["claude"] : ["codex"]),
+      ];
       state.models = [
         ...(state.models || []),
         { id: `custom/${id}/${modelId}`, provider: "custom", endpointId: id, protocol: proto, via: ep.name, label: modelId, tools: true, vision: ep.vision, usable: true },
-        ...(proto === "openai"
-          ? [{ id: `hermes/custom/${id}/${modelId}`, provider: "hermes", backend: "custom", endpointId: id, protocol: "openai", via: ep.name, label: modelId, tools: true, vision: ep.vision, usable: true }]
-          : []),
+        ...cliHarnesses.map((h) => ({ id: `${h}/custom/${id}/${modelId}`, provider: h, backend: "custom", endpointId: id, protocol: proto, via: ep.name, label: modelId, tools: true, vision: ep.vision, usable: true })),
       ];
       return reply(ep, 201);
     }
@@ -215,8 +217,8 @@ test("each place in «Dove gira» wears its maker's logo, or its own icon where 
   const pi = brain({ providers: { pi: true }, models: [{ id: "pi/deepseek/deepseek-flash", provider: "pi", label: "DeepSeek Flash", tools: true }], subscriptions: [], keys: {}, settings: { defaultModel: "pi/deepseek/deepseek-flash" } },
     { id: "ag_2", name: "Pi", model: "pi/deepseek/deepseek-flash" });
   assert.deepEqual(pi.list("Dove gira il modello principale").rows().map((row) => [text(row), mark(row)]),
-    [["Su questa macchina", "chip"], ["DeepSeek", "deepseek"], ["Ollama Cloud", "ollama"], ["Claude", "claude"], ["ChatGPT", "openai"]],
-    "Pi runs on this machine's Ollama too, first as for Hermes");
+    [["Su questa macchina", "chip"], ["DeepSeek", "deepseek"], ["Ollama Cloud", "ollama"], ["Endpoint custom", "globe"], ["Claude", "claude"], ["ChatGPT", "openai"]],
+    "Pi runs on this machine's Ollama, keyed ends, custom endpoints, and its subscriptions");
 });
 
 test("a model on a key ends its Account list with «Aggiungi la tua chiave», and the key added there is picked", async () => {
@@ -359,21 +361,113 @@ test("owner can add another custom endpoint from the model dropdown action row a
   assert.equal(chain.primary().model, "custom/ep_aaaaaaaaaaa2/claude-custom-1", "newly created Anthropic endpoint model is selected immediately");
 });
 
-test("inline custom endpoint creation on Hermes locks protocol to OpenAI and picks the hermes/custom model", async () => {
+test("inline custom endpoint creation on Hermes supports both OpenAI and Anthropic and avoids showing default Ollama label when empty", async () => {
   const { chain, api, list } = brain(CORA_LOCAL, { id: "ag_1", name: "Seb", model: "hermes/ollama/gpt-oss:120b" });
   list("Dove gira il modello principale").rows().find((row) => text(row) === "Endpoint custom").click();
   const form = chain.node.querySelector(".custom-endpoint-join");
-  assert.ok(form, "inline form opens on Hermes when no OpenAI custom endpoints exist");
-  assert.equal(all(form, (node) => node.tagName === "button" && text(node).includes("Anthropic-compatibile")).length, 0, "Anthropic toggle is hidden on Hermes");
+  assert.ok(form, "inline form opens on Hermes when no custom endpoints exist");
+  const modelOptions = list("Modello principale").rows().map(text);
+  assert.equal(modelOptions.some((label) => label.includes("Predefinito")), false, "empty custom endpoint select never shows Predefinito Ollama");
+  assert.equal(all(form, (node) => node.tagName === "button" && text(node).includes("Anthropic-compatibile")).length, 1, "Anthropic toggle is available on Hermes");
 
-  all(form, (node) => node.tagName === "input" && node.getAttribute("aria-label") === "Nome endpoint")[0].value = "Hermes GPU";
-  all(form, (node) => node.tagName === "input" && node.getAttribute("aria-label") === "URL base")[0].value = "https://hermes-gpu.example.test/v1";
+  all(form, (node) => node.tagName === "button" && text(node).includes("Anthropic-compatibile"))[0].click();
+  all(form, (node) => node.tagName === "input" && node.getAttribute("aria-label") === "Nome endpoint")[0].value = "Hermes Anthropic";
+  all(form, (node) => node.tagName === "input" && node.getAttribute("aria-label") === "URL base")[0].value = "https://hermes-anth.example.test";
   all(form, (node) => node.tagName === "button" && text(node).includes("Salva endpoint"))[0].click();
   await settle();
 
   const post = api.calls.find((call) => call.method === "POST" && call.url === "/api/custom-endpoints");
-  assert.equal(post?.body?.protocol, "openai");
-  assert.equal(chain.primary().model, "hermes/custom/ep_aaaaaaaaaaa1/Qwen4-35B-A3B");
+  assert.equal(post?.body?.protocol, "anthropic");
+  assert.equal(chain.primary().model, "hermes/custom/ep_aaaaaaaaaaa1/claude-custom-1");
+});
+
+test("all compatible CLI harnesses expose Endpoint custom, lock protocol only on Claude Code (Anthropic) and Codex (OpenAI), and hide Account on custom models", async () => {
+  const ALL = {
+    providers: { claude: true, codex: true, grok: true, kimi: true, qwen: true, mistral: true, pi: true, deepseek: true, hermes: true, muse: true, gemini: true },
+    models: [
+      { id: "claude/claude-opus-5-5", provider: "claude", label: "Opus 5.5", tools: true },
+      { id: "codex/gpt-6-sol", provider: "codex", label: "gpt-6-sol", tools: true },
+      { id: "grok/grok-4.7", provider: "grok", label: "Grok 4.7", tools: true },
+      { id: "kimi/kimi-for-coding", provider: "kimi", label: "Kimi", tools: true },
+      { id: "qwen/qwen4-max", provider: "qwen", label: "Qwen 4 Max", tools: true },
+      { id: "mistral/mistral-large-4-0", provider: "mistral", label: "Mistral Large 4", tools: true },
+      { id: "pi/deepseek/deepseek-flash", provider: "pi", label: "DeepSeek Flash", tools: true },
+      { id: "deepseek/deepseek-flash", provider: "deepseek", label: "DeepSeek Flash", tools: true },
+      { id: "muse/muse-wonder-1.0", provider: "muse", label: "Muse Wonder", tools: true },
+      { id: "gemini/claude-opus-5-5", provider: "gemini", label: "Claude Opus", tools: true },
+    ],
+    subscriptions: [],
+    keys: {},
+    settings: { defaultModel: "claude/claude-opus-5-5" },
+  };
+
+  // Claude Code: locks protocol to Anthropic, selects claude/custom/..., hides Account picker
+  {
+    const { chain, api, list } = brain(ALL, { id: "ag_c", name: "C", model: "claude/claude-opus-5-5" });
+    assert.deepEqual(list("Dove gira il modello principale").rows().map(text), ["Abbonamento Claude", "Endpoint custom"]);
+    list("Dove gira il modello principale").rows().find((r) => text(r) === "Endpoint custom").click();
+    const form = chain.node.querySelector(".custom-endpoint-join");
+    assert.ok(form, "Claude opens inline form when no Anthropic endpoint exists");
+    assert.equal(all(form, (n) => n.tagName === "button" && text(n).includes("OpenAI-compatibile")).length, 0, "Claude locks out OpenAI");
+    all(form, (n) => n.tagName === "input" && n.getAttribute("aria-label") === "Nome endpoint")[0].value = "Anth Claude";
+    all(form, (n) => n.tagName === "input" && n.getAttribute("aria-label") === "URL base")[0].value = "https://anth.example.test";
+    all(form, (n) => n.tagName === "button" && text(n).includes("Salva endpoint"))[0].click();
+    await settle();
+    assert.equal(api.calls.find((c) => c.method === "POST" && c.url === "/api/custom-endpoints")?.body?.protocol, "anthropic");
+    assert.equal(chain.primary().model, "claude/custom/ep_aaaaaaaaaaa1/claude-custom-1");
+    assert.equal(chain.primary().subscriptionId, "");
+    assert.equal(all(chain.node, (n) => n.tagName === "select" && n.getAttribute("aria-label") === "Account del modello principale").length, 0, "no Account picker on custom Claude model");
+    assert.match(text(chain.node.querySelector(".chain-head")), /Anth Claude · Anthropic/);
+  }
+
+  // Codex: locks protocol to OpenAI, selects codex/custom/..., hides Account picker
+  {
+    const { chain, api, list } = brain(ALL, { id: "ag_x", name: "X", model: "codex/gpt-6-sol" });
+    assert.deepEqual(list("Dove gira il modello principale").rows().map(text), ["Account ChatGPT", "Endpoint custom"]);
+    list("Dove gira il modello principale").rows().find((r) => text(r) === "Endpoint custom").click();
+    const form = chain.node.querySelector(".custom-endpoint-join");
+    assert.ok(form, "Codex opens inline form when no OpenAI endpoint exists");
+    assert.equal(all(form, (n) => n.tagName === "button" && text(n).includes("Anthropic-compatibile")).length, 0, "Codex locks out Anthropic");
+    all(form, (n) => n.tagName === "input" && n.getAttribute("aria-label") === "Nome endpoint")[0].value = "OAI Codex";
+    all(form, (n) => n.tagName === "input" && n.getAttribute("aria-label") === "URL base")[0].value = "https://oai.example.test/v1";
+    all(form, (n) => n.tagName === "button" && text(n).includes("Salva endpoint"))[0].click();
+    await settle();
+    assert.equal(api.calls.find((c) => c.method === "POST" && c.url === "/api/custom-endpoints")?.body?.protocol, "openai");
+    assert.equal(chain.primary().model, "codex/custom/ep_aaaaaaaaaaa1/Qwen4-35B-A3B");
+    assert.equal(all(chain.node, (n) => n.tagName === "select" && n.getAttribute("aria-label") === "Account del modello principale").length, 0, "no Account picker on custom Codex model");
+  }
+
+  // Dual-protocol harnesses (Pi, DeepSeek, Qwen, Kimi, Grok, Mistral) all expose Endpoint custom with both protocols
+  for (const [model, harness] of [
+    ["pi/deepseek/deepseek-flash", "pi"],
+    ["deepseek/deepseek-flash", "deepseek"],
+    ["qwen/qwen4-max", "qwen"],
+    ["kimi/kimi-for-coding", "kimi"],
+    ["grok/grok-4.7", "grok"],
+    ["mistral/mistral-large-4-0", "mistral"],
+  ]) {
+    const { chain, list } = brain(ALL, { id: `ag_${harness}`, name: harness, model });
+    const placeRows = list("Dove gira il modello principale").rows();
+    const customRow = placeRows.find((r) => text(r) === "Endpoint custom");
+    assert.ok(customRow, `${harness} exposes Endpoint custom`);
+    customRow.click();
+    const form = chain.node.querySelector(".custom-endpoint-join");
+    assert.ok(form, `${harness} opens inline endpoint form`);
+    assert.equal(all(form, (n) => n.tagName === "button" && text(n).includes("OpenAI-compatibile")).length, 1, `${harness} allows OpenAI`);
+    assert.equal(all(form, (n) => n.tagName === "button" && text(n).includes("Anthropic-compatibile")).length, 1, `${harness} allows Anthropic`);
+  }
+
+  // Muse and Antigravity stay subscription-only (no Dove gira place picker)
+  for (const model of ["muse/muse-wonder-1.0", "gemini/claude-opus-5-5"]) {
+    const { chain } = brain(ALL, { id: "ag_sub", name: "Sub", model });
+    assert.equal(all(chain.node, (n) => n.tagName === "select" && n.getAttribute("aria-label") === "Dove gira il modello principale").length, 0, `${model} has no custom place`);
+  }
+
+  // Non-owner on Claude with 0 Anthropic endpoints sees no Dove gira step at all
+  {
+    const { chain } = brain({ ...ALL, currentUser: { id: "u_m", role: "member" } }, { id: "ag_m", name: "M", model: "claude/claude-opus-5-5" });
+    assert.equal(all(chain.node, (n) => n.tagName === "select" && n.getAttribute("aria-label") === "Dove gira il modello principale").length, 0, "member with no compatible custom endpoints sees no Dove gira on Claude");
+  }
 });
 
 test("non-owners cannot create custom endpoints inline in the agent model chain", () => {

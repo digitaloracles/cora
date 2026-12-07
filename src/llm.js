@@ -1,7 +1,7 @@
 import { recoverHarness } from "./thread-sessions.js";
 import { execFile, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { freemem, homedir } from "node:os";
 import { join } from "node:path";
 import { runClaude, runCodex, runDeepSeek, runGemini, runGrok, runHermes, runKimi, runMistral, runMuse, runPi, runQwen } from "./cli.js";
@@ -9,7 +9,7 @@ import { isSubscriptionProvider, subscriptionProviderOf } from "./harnesses.js";
 import { DEEPSEEK_CATALOG, DSH_PLACES, HERMES_ENDS, HERMES_KEY_LABELS, MISTRAL_CATALOG, dshPlace, hermesKeyBackend, hermesRemoteModel, mistralKeyModels, modelKeyBackend } from "./hermes-keys.js";
 import { imageMime } from "./images.js";
 import { LOCAL_CATALOG, machineInfo, ollamaBinary, runOllamaSetup, setupState } from "./ollama-setup.js";
-import { anthropicUrl, openaiUrl, parseCustomModelId } from "./custom-endpoints.js";
+import { CUSTOM_CLI_HARNESSES, CUSTOM_HARNESS_LABELS, anthropicUrl, defaultAuthHeader, harnessSupportsCustomProtocol, openaiUrl, parseCustomModelId, startCustomEndpointProxy } from "./custom-endpoints.js";
 import { emptyMeter, routerUsage } from "./usage.js";
 import { GENERIC_EFFORTS, PI_EFFORTS, clampEffort, codexEfforts, geminiVariant, grokEfforts, mistralEfforts } from "./reasoning.js";
 
@@ -754,20 +754,45 @@ export class LLM {
    * uses that endpoint and either the person's key or the space key.
    * Anything else is unchanged: a router with the space key, or this machine's Ollama.
    */
+  customRunTarget(model) {
+    const parsed = parseCustomModelId(model);
+    if (!parsed || parsed.harness === "custom") return null;
+    const ep = this.customEndpoints?.record(parsed.endpointId);
+    if (!ep) throw new Error("endpoint custom non trovato");
+    if (!harnessSupportsCustomProtocol(parsed.harness, ep.protocol)) {
+      const label = CUSTOM_HARNESS_LABELS[parsed.harness] || parsed.harness;
+      const expected = ep.protocol === "openai" ? "Anthropic-compatibili" : "OpenAI-compatibili";
+      throw new Error(`${ep.name}: ${label} supporta solo endpoint ${expected}`);
+    }
+    const meta = this.customEndpoints.modelsFor(ep).find((item) => item.id === parsed.modelName);
+    return {
+      harness: parsed.harness,
+      endpointId: ep.id,
+      endpointName: ep.name,
+      protocol: ep.protocol,
+      baseUrl: ep.baseUrl,
+      authHeader: ep.authHeader || defaultAuthHeader(ep.protocol),
+      apiKey: this.customEndpoints.secret(ep.id),
+      model: parsed.modelName,
+      vision: typeof meta?.vision === "boolean" ? meta.vision : ep.vision !== false,
+      context: Number(meta?.context) || 0,
+    };
+  }
+
   hermesRunTarget(name, host = "", credentialId = "") {
     const custom = parseCustomModelId(`hermes/${name}`);
     if (custom) {
-      const ep = this.customEndpoints?.record(custom.endpointId);
-      if (!ep) throw new Error("endpoint custom non trovato");
-      if (ep.protocol !== "openai") throw new Error(`${ep.name}: Hermes supporta solo endpoint OpenAI-compatibili`);
-      const meta = this.customEndpoints.modelsFor(ep).find((item) => item.id === custom.modelName);
+      const target = this.customRunTarget(`hermes/${name}`);
       return {
-        baseUrl: ep.baseUrl,
-        key: this.customEndpoints.secret(ep.id),
-        model: custom.modelName,
-        home: `${this.hermes.home}-custom-${ep.id}`,
+        baseUrl: target.baseUrl,
+        key: target.apiKey,
+        authHeader: target.authHeader,
+        protocol: target.protocol,
+        endpointName: target.endpointName,
+        model: target.model,
+        home: `${this.hermes.home}-custom-${target.endpointId}`,
         custom: true,
-        context: Number(meta?.context) || 0,
+        context: target.context,
       };
     }
     const backend = hermesKeyBackend(`hermes/${name}`);
@@ -991,22 +1016,6 @@ export class LLM {
         seen.add(id);
         models.push({ id, provider: "hermes", label: model.label, via: ROUTERS[model.provider].label, local: false, tools: model.tools, vision: false, thinking: false });
       }
-      for (const ep of (this.customEndpoints?.records() || []).filter((item) => item.protocol === "openai")) {
-        const local = isLocalUrl(ep.baseUrl);
-        for (const item of this.customEndpoints.modelsFor(ep)) {
-          const id = `hermes/custom/${ep.id}/${item.id}`;
-          if (seen.has(id)) continue;
-          seen.add(id);
-          const shortCtx = item.context && item.context < HERMES_MIN_CONTEXT;
-          models.push({
-            id, provider: "hermes", endpointId: ep.id, protocol: ep.protocol,
-            label: item.label || item.id, via: ep.name, backend: "custom", local,
-            tools: true, vision: Boolean(item.vision), thinking: false,
-            ...(item.context ? { context: item.context } : {}),
-            ...(shortCtx ? { usable: false, reason: HERMES_TOO_SHORT } : {}),
-          });
-        }
-      }
     }
     // DeepSeek Harness on the providers Hermes reaches with a key, which often sell DeepSeek's
     // models for less than DeepSeek: the same models, run by dsh through a route of its own.
@@ -1065,6 +1074,30 @@ export class LLM {
       // And the services a Pi account signed in to: Claude, ChatGPT.
       const listed = await this.subscriptions?.piModels?.({ fresh }).catch(() => []) || [];
       for (const model of listed) models.push({ id: `pi/${model.name}`, provider: "pi", label: model.label, via: model.via, service: model.service, local: false, tools: true, vision: true, thinking: true });
+    }
+    const customRecords = this.customEndpoints?.records() || [];
+    if (customRecords.length) {
+      for (const harness of CUSTOM_CLI_HARNESSES) {
+        if (!available[harness]) continue;
+        const seen = new Set();
+        for (const ep of customRecords) {
+          if (!harnessSupportsCustomProtocol(harness, ep.protocol)) continue;
+          const local = isLocalUrl(ep.baseUrl);
+          for (const item of this.customEndpoints.modelsFor(ep)) {
+            const id = `${harness}/custom/${ep.id}/${item.id}`;
+            if (seen.has(id)) continue;
+            seen.add(id);
+            const shortCtx = harness === "hermes" && item.context && item.context < HERMES_MIN_CONTEXT;
+            models.push({
+              id, provider: harness, endpointId: ep.id, protocol: ep.protocol,
+              label: item.label || item.id, via: ep.name, backend: "custom", local,
+              tools: true, vision: Boolean(item.vision), thinking: false,
+              ...(item.context ? { context: item.context } : {}),
+              ...(shortCtx ? { usable: false, reason: HERMES_TOO_SHORT } : {}),
+            });
+          }
+        }
+      }
     }
     deriveEfforts(models);
     this.cache = { at: Date.now(), models, accounts };
@@ -1185,6 +1218,73 @@ export class LLM {
         model: name, system, prompt: restarted ? `${RESTART_NOTE}\n\n${prompt}` : prompt, mcp: run, toolNames: tools.map((tool) => tool.name), workDir: this.cliWorkDir, timeoutMs, onStep, onUsage, effort, goal, signal: turnSignal, beforeTool,
       };
       try {
+        const customTarget = this.customRunTarget(model);
+        if (customTarget) {
+          if (provider === "hermes" && customTarget.context && customTarget.context < HERMES_MIN_CONTEXT) {
+            throw new Error(`hermes/${customTarget.model}: ${HERMES_TOO_SHORT} (ne ha ${Math.round(customTarget.context / 1024)}K)`);
+          }
+          const proxy = await startCustomEndpointProxy({
+            protocol: customTarget.protocol,
+            baseUrl: customTarget.baseUrl,
+            authHeader: customTarget.authHeader,
+            apiKey: customTarget.apiKey,
+            stripReasoningDetails: provider === "deepseek" || provider === "pi",
+            translateResponses: provider === "codex",
+            signal: turnSignal,
+          });
+          const customEndpoint = {
+            protocol: customTarget.protocol,
+            baseUrl: proxy.url,
+            apiKey: proxy.token,
+            model: customTarget.model,
+            context: customTarget.context,
+            vision: Boolean(vision && customTarget.vision),
+          };
+          try {
+            if (provider === "hermes") {
+              const apiMode = customTarget.protocol === "anthropic" ? "anthropic_messages" : "";
+              const baseUrl = customTarget.protocol === "anthropic" ? proxy.url : `${proxy.url}/v1`;
+              const home = join(this.cliWorkDir, `hermes-custom-${randomBytes(6).toString("hex")}`);
+              try {
+                return await runHermes({ bin: this.hermes.bin, ...options, home, baseUrl, model: customTarget.model, apiKey: proxy.token, vision: customEndpoint.vision, apiMode, custom: true });
+              } finally {
+                rmSync(home, { recursive: true, force: true });
+              }
+            }
+            if (provider === "pi") {
+              return await runPi({
+                bin: this.piBin, ...options, model: `custom/${customTarget.model}`,
+                apiKey: proxy.token, vision: customEndpoint.vision, contextWindow: customTarget.context, customEndpoint,
+              });
+            }
+            if (provider === "deepseek") {
+              const route = {
+                place: "custom",
+                label: customTarget.endpointName,
+                protocol: customTarget.protocol,
+                baseUrl: customTarget.protocol === "anthropic" ? proxy.url : `${proxy.url}/v1`,
+                model: customTarget.model,
+                vision: customEndpoint.vision,
+                context: customTarget.context,
+                proxied: true,
+              };
+              return await runDeepSeek({ bin: this.deepseek.bin, ...options, model: customTarget.model, home: this.deepseek.home, apiKey: proxy.token, route });
+            }
+            const cli = {
+              claude: { run: runClaude, bin: this.claudeBin },
+              codex: { run: runCodex, bin: this.codexBin },
+              grok: { run: runGrok, bin: this.grokBin },
+              kimi: { run: runKimi, bin: this.kimiBin },
+              qwen: { run: runQwen, bin: this.qwenBin },
+              mistral: { run: runMistral, bin: this.mistralBin },
+            }[provider];
+            if (cli) {
+              return await cli.run({ bin: cli.bin, ...options, model: customTarget.model, home: this.grokHome, customEndpoint });
+            }
+          } finally {
+            await proxy.close();
+          }
+        }
         if (isSubscriptionProvider(provider) && provider !== "pi") {
           const cli = {
             claude: { run: runClaude, bin: this.claudeBin },
