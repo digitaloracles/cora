@@ -2,6 +2,14 @@
 
 Release entries are copied into GitHub Releases. See the [public changelog](https://usecora.space/docs/changelog).
 
+## 0.20.0
+
+All changes since 0.19.0: [v0.19.0...v0.20.0](https://github.com/digitaloracles/cora/compare/v0.19.0...v0.20.0).
+
+### New
+
+- **Custom OpenAI-compatible and Anthropic-compatible HTTP endpoints (NOT-267).** Space owners can connect any OpenAI-compatible (`/v1/models`, `/v1/chat/completions`) or Anthropic-compatible (`/v1/models`, `/v1/messages`) inference server — such as NInfer, vLLM, `llama.cpp`, SGLang, Ollama `/v1`, LiteLLM, or a dedicated GPU host — from **Settings → Intelligence → Custom endpoints** (`#/settings/endpoint-custom`) or directly inline inside **Agent → Brain → Model and account** (as well as Librarian, Decider, and Default model chains) by choosing **Custom endpoints** under *Where it runs* and saving immediately without reloading the page. Supports optional AES-256-GCM encrypted API keys (redacted for non-owners), configurable `Authorization: Bearer` or `x-api-key` auth headers, live connection testing and `/models` discovery with manual model ID fallback, vision toggle, in-use deletion/protocol guards, **Cora's harness** (`custom/<endpointId>/<model>`, also in encrypted spaces), and **Hermes** (`hermes/custom/<endpointId>/<model>` on OpenAI-compatible endpoints with ≥ 64K context). See [Harnesses and models](https://usecora.space/docs/models#custom-endpoints).
+
 ## 0.19.0
 
 All changes since 0.18.0: [v0.18.0...v0.19.0](https://github.com/digitaloracles/cora/compare/v0.18.0...v0.19.0).
