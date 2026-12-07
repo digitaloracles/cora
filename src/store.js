@@ -17,7 +17,7 @@ import { EFFORTS } from "./reasoning.js";
 export const SHARED = "_shared";
 export const CONTEXT_LIMITS = { fileChars: 30000, totalChars: 60000, files: 20 };
 /** The providers a model id can name (provider/model). */
-export const MODEL_PROVIDERS = [...new Set([...SUBSCRIPTION_PROVIDERS, "ollama", "orcarouter", "hermes", "deepseek", "pi"])];
+export const MODEL_PROVIDERS = [...new Set([...SUBSCRIPTION_PROVIDERS, "ollama", "orcarouter", "custom", "hermes", "deepseek", "pi"])];
 
 function checkModel(value) {
   const model = cleanText(value, 160).trim();
@@ -25,6 +25,9 @@ function checkModel(value) {
   const slash = model.indexOf("/");
   if (slash <= 0 || slash === model.length - 1 || !MODEL_PROVIDERS.includes(model.slice(0, slash)) || /\s/.test(model)) {
     throw new ValidationError(`modello non valido: usa provider/modello, con provider fra ${MODEL_PROVIDERS.join(", ")}`);
+  }
+  if (model.startsWith("custom/") && !/^custom\/ep_[a-f0-9]{12}\/\S+$/.test(model)) {
+    throw new ValidationError("modello custom non valido: usa custom/<endpoint>/<modello>");
   }
   return model;
 }
@@ -132,6 +135,7 @@ CREATE TABLE IF NOT EXISTS agents (id TEXT PRIMARY KEY, position INTEGER NOT NUL
 CREATE TABLE IF NOT EXISTS avatars (agent_id TEXT PRIMARY KEY, data BLOB NOT NULL, updated_at TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS subscriptions (id TEXT PRIMARY KEY, provider TEXT NOT NULL, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS credentials (id TEXT PRIMARY KEY, provider TEXT NOT NULL, data TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS custom_endpoints (id TEXT PRIMARY KEY, protocol TEXT NOT NULL, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS context_documents (
   id TEXT PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE UNIQUE, content TEXT NOT NULL,
   enabled INTEGER NOT NULL DEFAULT 1, revision INTEGER NOT NULL DEFAULT 1, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
@@ -1058,6 +1062,25 @@ CREATE INDEX IF NOT EXISTS thread_sessions_channel ON thread_sessions(channel_id
 
   deleteCredential(id) {
     return this.stmt("DELETE FROM credentials WHERE id = ?").run(id).changes > 0;
+  }
+
+  /* ---------- custom OpenAI- and Anthropic-compatible endpoints ---------- */
+  customEndpoints() {
+    return this.stmt("SELECT data FROM custom_endpoints ORDER BY rowid").all().map((row) => JSON.parse(row.data));
+  }
+
+  customEndpoint(id) {
+    const row = this.stmt("SELECT data FROM custom_endpoints WHERE id = ?").get(id);
+    return row ? JSON.parse(row.data) : null;
+  }
+
+  saveCustomEndpoint(record) {
+    this.stmt("INSERT INTO custom_endpoints(id, protocol, data) VALUES (?, ?, ?) ON CONFLICT(id) DO UPDATE SET protocol = excluded.protocol, data = excluded.data")
+      .run(record.id, record.protocol, JSON.stringify(record));
+  }
+
+  deleteCustomEndpoint(id) {
+    return this.stmt("DELETE FROM custom_endpoints WHERE id = ?").run(id).changes > 0;
   }
 
   /** A keyed model (Hermes on an end, or DeepSeek Harness) may name one of that provider's keys, or none: none means the space key. */

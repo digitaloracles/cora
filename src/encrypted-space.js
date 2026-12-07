@@ -444,7 +444,7 @@ export class EncryptedSpace {
     if (request.state !== "pending" || request.expires <= Date.now() || request.folderRevision !== folder.revision) fail(409, "Richiesta già usata, scaduta o revocata.");
     const agent = this.store.agent(request.agent);
     if (!agent || !this.knowledge.canManage(agent, user) || request.model !== (agent.model || this.store.settings.defaultModel) || request.host !== (agent.ollamaHost || "")) fail(409, "L'agente è cambiato. Crea una nuova richiesta.");
-    if (!/^(ollama|orcarouter)\//.test(request.model)) fail(409, "Questa sessione richiede un modello Ollama o OrcaRouter: gli harness CLI salvano contesto su disco.");
+    if (!/^(ollama|orcarouter|custom)\//.test(request.model)) fail(409, "Questa sessione richiede un modello Ollama, OrcaRouter o endpoint custom: gli harness CLI salvano contesto su disco.");
     if (this.document(folder.id, request.document).version !== request.version) fail(409, "Il documento è cambiato. Crea una nuova richiesta.");
     if (typeof input.content !== "string" || Buffer.byteLength(input.content) > MAX_BYTES || typeof input.instruction !== "string" || !input.instruction.trim() || input.instruction.length > 12000) fail(400, "Contenuto o istruzione non validi.");
     const approved = this.prove(folder, user, input.proof, `approve:${requestId}`);

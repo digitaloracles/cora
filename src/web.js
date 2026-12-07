@@ -252,7 +252,7 @@ async function readJson(req, limit = 256 * 1024) {
   }
 }
 
-export function createWeb({ storage, config, store, subscriptions, discord, telegram, slack = null, channels, boxes, llm, orchestrator, brain, bots, tgBots, skBots = null, activity, storeSecret, traces, push = null, voice = null, companyBrain = null, librarian = null, slackApps = null, syncMainSlackApp = null, artifacts = null, vault = null, functions = null, credentials = null, github = null, mailDomains = null, email = null, googleConnector = null, keyConnectors = null, knowledge = null, agentTransfer = null, voiceCalls = null, harnessUpdates = null, serverUpdates = null, skills = null, meet = null, appPages = null, payments = null }) {
+export function createWeb({ storage, config, store, subscriptions, discord, telegram, slack = null, channels, boxes, llm, orchestrator, brain, bots, tgBots, skBots = null, activity, storeSecret, traces, push = null, voice = null, companyBrain = null, librarian = null, slackApps = null, syncMainSlackApp = null, artifacts = null, vault = null, functions = null, credentials = null, customEndpoints = null, github = null, mailDomains = null, email = null, googleConnector = null, keyConnectors = null, knowledge = null, agentTransfer = null, voiceCalls = null, harnessUpdates = null, serverUpdates = null, skills = null, meet = null, appPages = null, payments = null }) {
   // Tries of a doc rule across the brains in use: they take a while, so the panel follows them.
   const ruleTests = new Map();
   const encrypted = encryptedSpaceFor(store, { llm, knowledge, artifacts, publicOrigin: config.publicHost ? `https://${config.publicHost}` : "" });
@@ -1735,6 +1735,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
         doc: { installed: Boolean(brain.doc?.installed), ...(brain.doc?.installed ? brain.doc.activity() : {}) },
         subscriptions: subscriptions.list().filter((entry) => !knowledge?.ownerMemory || entry.connectedBy?.id === user.id),
         credentials: credentials ? credentials.list(user) : [],
+        customEndpoints: customEndpoints ? customEndpoints.list({ owner: user.role === "owner" }) : [],
         quotaAccounts: quotaAccountsFor(user),
         providerUsage: providerQuotasFor(user),
         boxImage: { name: config.boxImage, ready: imageReady },
@@ -1871,6 +1872,61 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       if (["ollama", "deepseek", "martllm"].includes(provider)) subscriptions.usage.invalidate(`provider_${provider}`);
       llm.cache = { at: 0, models: [] };
       return send(res, 200, { provider, configured: true, keyHint: keyHint(key) });
+    }
+    if (path === "/api/custom-endpoints" && method === "GET") {
+      return send(res, 200, customEndpoints ? customEndpoints.list({ owner: user.role === "owner" }) : []);
+    }
+    if (path === "/api/custom-endpoints/probe" && method === "POST") {
+      if (user.role !== "owner") throw new HttpError(403, "Solo il proprietario gestisce gli endpoint custom.");
+      if (!customEndpoints) throw new HttpError(409, "endpoint custom non disponibili");
+      const body = await readJson(req, 16384);
+      const outcome = await customEndpoints.probeInput(body);
+      return send(res, 200, outcome);
+    }
+    if (path === "/api/custom-endpoints" && method === "POST") {
+      if (user.role !== "owner") throw new HttpError(403, "Solo il proprietario gestisce gli endpoint custom.");
+      if (!customEndpoints) throw new HttpError(409, "endpoint custom non disponibili");
+      const body = await readJson(req, 16384);
+      const created = await customEndpoints.create(body);
+      llm.forgetModels();
+      broadcast({ type: "models" });
+      activity({ type: "settings", text: `endpoint custom «${created.name}» (${created.protocol}) aggiunto` });
+      return send(res, 201, created);
+    }
+    const customEndpointMatch = /^\/api\/custom-endpoints\/(ep_[a-f0-9]{12})(?:\/(probe))?$/.exec(path);
+    if (customEndpointMatch && customEndpoints) {
+      const [, id, action] = customEndpointMatch;
+      if (action === "probe" && method === "POST") {
+        if (user.role !== "owner") throw new HttpError(403, "Solo il proprietario gestisce gli endpoint custom.");
+        const result = await customEndpoints.probeExisting(id);
+        llm.forgetModels();
+        broadcast({ type: "models" });
+        return send(res, 200, result);
+      }
+      if (!action && method === "GET") {
+        const view = customEndpoints.get(id, { owner: user.role === "owner" });
+        if (!view) throw new HttpError(404, "endpoint custom non trovato");
+        return send(res, 200, view);
+      }
+      if (!action && method === "PUT") {
+        if (user.role !== "owner") throw new HttpError(403, "Solo il proprietario gestisce gli endpoint custom.");
+        const body = await readJson(req, 16384);
+        const updated = await customEndpoints.update(id, body);
+        llm.forgetModels();
+        broadcast({ type: "models" });
+        activity({ type: "settings", text: `endpoint custom «${updated.name}» aggiornato` });
+        return send(res, 200, updated);
+      }
+      if (!action && method === "DELETE") {
+        if (user.role !== "owner") throw new HttpError(403, "Solo il proprietario gestisce gli endpoint custom.");
+        const existing = customEndpoints.get(id, { owner: true });
+        customEndpoints.remove(id);
+        llm.forgetModels();
+        broadcast({ type: "models" });
+        if (existing) activity({ type: "settings", text: `endpoint custom «${existing.name}» rimosso` });
+        return send(res, 200, { ok: true });
+      }
+      throw new HttpError(404, "not found");
     }
     if (path === "/api/credentials" && method === "GET") return send(res, 200, credentials ? credentials.list(user) : []);
     if (path === "/api/credentials" && method === "POST") {
