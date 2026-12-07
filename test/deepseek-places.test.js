@@ -50,7 +50,7 @@ test("DeepSeek Harness runs where Hermes runs with a key: DeepSeek, Ollama Cloud
   const { chain, select, options, pick, steps } = brain({ agent: { id: "ag_1", model: "deepseek/deepseek-flash" } });
   assert.deepEqual(steps(), ["1 · Harness", "2 · Dove gira", "3 · Modello", "4 · Account"]);
   assert.deepEqual(options("Dove gira il modello principale").map((option) => [option.value, text(option)]),
-    [["deepseek", "DeepSeek"], ["ollama", "Ollama Cloud"], ["martllm", "MartLLM"], ["mistral", "Mistral"], ["orcarouter", "OrcaRouter"]]);
+    [["deepseek", "DeepSeek"], ["ollama", "Ollama Cloud"], ["martllm", "MartLLM"], ["mistral", "Mistral"], ["orcarouter", "OrcaRouter"], ["custom", "Endpoint custom"]]);
   assert.equal(select("Dove gira il modello principale").value, "deepseek", "an agent on DeepSeek's API opens there");
   assert.deepEqual(options("Modello principale").filter((option) => option.value).map((option) => option.value), ["deepseek/deepseek-flash", "deepseek/deepseek-v4-pro"]);
   assert.deepEqual(options("Account del modello principale").map((option) => text(option)), ["Chiave dello space", "La mia DeepSeek", "Aggiungi la tua chiave"]);
@@ -76,7 +76,7 @@ test("a DeepSeek Harness link opens on the place it runs on, and OrcaRouter is a
     assert.equal(select("Dove gira il modello principale").value, place, model);
   }
   const { options } = brain({ agent: { id: "ag_1", model: "deepseek/deepseek-flash" }, models: MODELS.filter((model) => model.backend !== "orcarouter") });
-  assert.deepEqual(options("Dove gira il modello principale").map((option) => option.value), ["deepseek", "ollama", "martllm", "mistral"], "no OrcaRouter key, no OrcaRouter");
+  assert.deepEqual(options("Dove gira il modello principale").map((option) => option.value), ["deepseek", "ollama", "martllm", "mistral", "custom"], "no OrcaRouter key, no OrcaRouter");
 });
 
 test("in the panel's usage DeepSeek Harness counts under the provider whose space key it spends", () => {
@@ -88,6 +88,7 @@ test("in the panel's usage DeepSeek Harness counts under the provider whose spac
     { id: "a4", name: "Su MartLLM con la sua chiave", model: "deepseek/martllm/deepseek/deepseek-v4.1-flash", credentialId: "key_1" },
     { id: "a5", name: "Hermes su MartLLM", model: "hermes/martllm/qwen/qwen3-coder" },
     { id: "a6", name: "Su Ollama Cloud", model: "deepseek/ollama/deepseek-v4.1-flash" },
+    { id: "a7", name: "Su Endpoint custom", model: "deepseek/custom/ep_1/qwen4" },
   ] })};`);
   const ids = (record) => plain(panel.run("quotaAgents")(record).map((agent) => agent.id));
   assert.deepEqual(ids({ server: true, provider: "deepseek" }), ["a1"], "dsh on Mistral or MartLLM spends no DeepSeek balance");
