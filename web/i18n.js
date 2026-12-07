@@ -4557,6 +4557,7 @@ Object.assign(EN, {
   "Agenti scelti": "Selected agents",
   "Nessun agente disponibile.": "No agents available.",
   "Skill stripe": "Stripe skill",
+  "Chi usa Stripe": "Who uses Stripe",
   "Gli agenti che possono fare un commit qui. Gli agenti sigillati richiedono la selezione esplicita per nome.": "Agents allowed to commit here. Sealed agents require explicit selection by name.",
   "Gli agenti che possono metterlo nel loro hush. Gli agenti sigillati richiedono la selezione esplicita per nome.": "Agents allowed to import it into their hush. Sealed agents require explicit selection by name.",
   "Gli agenti che potranno metterlo nel loro hush quando arriva. Gli agenti sigillati richiedono la selezione esplicita per nome.": "Agents allowed to import it into their hush when it arrives. Sealed agents require explicit selection by name.",
