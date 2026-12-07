@@ -223,6 +223,64 @@ function normalizeUrl(raw) {
   }
 }
 
+const TAX_CODE_RE = /^txcd_\d{6,16}$/;
+
+function cleanTaxCode(raw) {
+  const value = String(raw || "").trim();
+  if (!value) return "";
+  if (!TAX_CODE_RE.test(value)) {
+    throw new PaymentsError("tax_code Stripe non valido (usa il formato txcd_…, es. txcd_10000000).", 400);
+  }
+  return value;
+}
+
+function parseManagedPaymentsOption(input = {}) {
+  const raw = input?.managed_payments !== undefined ? input.managed_payments : input?.managedPayments;
+  if (raw === undefined || raw === null || raw === "") return null;
+  if (typeof raw === "boolean") return { enabled: raw };
+  if (typeof raw === "object" && typeof raw.enabled === "boolean") return { enabled: raw.enabled };
+  return null;
+}
+
+export function isManagedPaymentsRejection(error) {
+  if (!(error instanceof StripeApiError) || error.status !== 400) return false;
+  const msg = String(error.message || "");
+  const param = String(error.param || "");
+  if (/managed[\s_-]?payments/i.test(msg) || /managed_payments/i.test(param)) return true;
+  if (/tax[\s_-]?code/i.test(msg) && /(managed|eligible|required)/i.test(msg)) return true;
+  return false;
+}
+
+function normalizeStripeApiPath(rawPath) {
+  let clean = String(rawPath || "").trim();
+  const q = clean.indexOf("?");
+  if (q >= 0) clean = clean.slice(0, q);
+  if (!clean.startsWith("/")) clean = `/${clean}`;
+  if (clean.startsWith("/v1/")) clean = clean.slice(3);
+  if (clean.length > 1) clean = clean.replace(/\/+$/, "");
+  return clean;
+}
+
+function withCoraMetadata(params, actor) {
+  if (!actor?.name) return params;
+  const next = params && typeof params === "object" && !Array.isArray(params) ? { ...params } : {};
+  const hasFlatMeta = Object.keys(next).some((k) => k.startsWith("metadata["));
+  if (hasFlatMeta) {
+    if (!Object.prototype.hasOwnProperty.call(next, "metadata[cora_created_by]")) {
+      next["metadata[cora_created_by]"] = String(actor.name).slice(0, 120);
+    }
+    if (actor.id && !Object.prototype.hasOwnProperty.call(next, "metadata[cora_actor_id]")) {
+      next["metadata[cora_actor_id]"] = String(actor.id);
+    }
+    return next;
+  }
+  const meta = next.metadata && typeof next.metadata === "object" && !Array.isArray(next.metadata) ? { ...next.metadata } : {};
+  if (!meta.cora_created_by) meta.cora_created_by = String(actor.name).slice(0, 120);
+  if (actor.id && !meta.cora_actor_id) meta.cora_actor_id = String(actor.id);
+  next.metadata = meta;
+  return next;
+}
+
 export class Payments {
   constructor({
     store,
@@ -465,6 +523,24 @@ export class Payments {
         throw error;
       }
       throw new StripeApiError(error?.message || "Stripe error", { status: 502 });
+    }
+  }
+
+  async stripeCreateWithManagedFallback(path, params, { allowFallback = true, idempotencyKey = "" } = {}) {
+    try {
+      const data = await this.stripe(path, { method: "POST", params, idempotencyKey });
+      return { data, managedPaymentsFallback: false };
+    } catch (error) {
+      if (allowFallback && params?.managed_payments === undefined && isManagedPaymentsRejection(error)) {
+        const retryKey = idempotencyKey ? `${idempotencyKey}-nomp`.slice(0, 255) : "";
+        const data = await this.stripe(path, {
+          method: "POST",
+          params: { ...params, managed_payments: { enabled: false } },
+          idempotencyKey: retryKey,
+        });
+        return { data, managedPaymentsFallback: true };
+      }
+      throw error;
     }
   }
 
@@ -1126,7 +1202,10 @@ export class Payments {
       cancel_url: `${base}${path}?paywall=cancel`,
     };
 
-    const session = await this.stripe("/checkout/sessions", { method: "POST", params, idempotencyKey: `cora-pw-${paymentId}` });
+    const { data: session } = await this.stripeCreateWithManagedFallback("/checkout/sessions", params, {
+      allowFallback: true,
+      idempotencyKey: `cora-pw-${paymentId}`,
+    });
     if (!session?.id || !session?.url) throw new PaymentsError("Stripe non ha restituito l'URL di pagamento.", 502);
 
     this.store.db.prepare(`
@@ -1585,15 +1664,25 @@ export class Payments {
 
   // ==================== PAYMENT RECORDS, LINKS & SUBSCRIPTIONS ====================
 
-  recordPaymentObject({ kind, stripeId = "", url = "", title = "", amountCents = 0, currency = "eur", interval = "", customerEmail = "", status = "active", livemode = false, actor = null, metadata = {} }) {
+  recordPaymentObject({ kind, stripeId = "", url = "", title = "", amountCents = 0, currency = "eur", interval = "", customerEmail = "", status = "active", livemode = false, actor = null, metadata = {}, createdAt = 0 }) {
     const id = `pr_${randomBytes(8).toString("hex")}`;
     const now = this.now();
+    const ts = Number(createdAt) > 0 ? Math.round(Number(createdAt)) : now;
     this.store.db.prepare(`
       INSERT INTO payment_records (id, kind, stripe_id, url, title, amount_cents, currency, interval, customer_email, status, livemode, created_by_kind, created_by_id, created_by_name, metadata, created_at, updated_at)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT (kind, stripe_id) WHERE stripe_id != '' DO UPDATE SET
         url = CASE WHEN excluded.url != '' THEN excluded.url ELSE payment_records.url END,
+        title = CASE WHEN excluded.title != '' AND (payment_records.title = '' OR payment_records.title = payment_records.stripe_id) THEN excluded.title ELSE payment_records.title END,
+        amount_cents = CASE WHEN excluded.amount_cents > 0 THEN excluded.amount_cents ELSE payment_records.amount_cents END,
+        currency = CASE WHEN excluded.amount_cents > 0 AND excluded.currency != '' THEN excluded.currency ELSE payment_records.currency END,
+        interval = CASE WHEN excluded.interval != '' THEN excluded.interval ELSE payment_records.interval END,
+        customer_email = CASE WHEN excluded.customer_email != '' THEN excluded.customer_email ELSE payment_records.customer_email END,
         status = excluded.status,
+        livemode = excluded.livemode,
+        created_by_kind = CASE WHEN payment_records.created_by_name = '' AND excluded.created_by_name != '' THEN excluded.created_by_kind ELSE payment_records.created_by_kind END,
+        created_by_id = CASE WHEN payment_records.created_by_name = '' AND excluded.created_by_name != '' THEN excluded.created_by_id ELSE payment_records.created_by_id END,
+        created_by_name = CASE WHEN payment_records.created_by_name = '' AND excluded.created_by_name != '' THEN excluded.created_by_name ELSE payment_records.created_by_name END,
         updated_at = excluded.updated_at
     `).run(
       id,
@@ -1611,7 +1700,7 @@ export class Payments {
       String(actor?.id || ""),
       String(actor?.name || "").slice(0, 120),
       JSON.stringify(metadata || {}),
-      now,
+      ts,
       now,
     );
   }
@@ -1639,15 +1728,19 @@ export class Payments {
   }
 
   /** Helper: ensures a Stripe Price id from either an existing price_id or inline name + amount + currency (+ optional recurring interval). */
-  async resolveOrCreatePrice({ priceId = "", name = "", description = "", amount = null, amountCents = null, currency = "", interval = "", intervalCount = 1 }) {
+  async resolveOrCreatePrice({ priceId = "", name = "", description = "", amount = null, amountCents = null, currency = "", interval = "", intervalCount = 1, taxCode = "" }) {
     if (priceId) {
-      const price = await this.stripe(`/prices/${encodeURIComponent(String(priceId).trim())}`);
+      const price = await this.stripe(`/prices/${encodeURIComponent(String(priceId).trim())}`, {
+        method: "GET",
+        params: { expand: ["product"] },
+      });
+      const productName = typeof price.product === "object" && price.product ? String(price.product.name || "") : "";
       return {
         priceId: price.id,
         amountCents: Number(price.unit_amount) || 0,
         currency: String(price.currency || "eur").toLowerCase(),
         interval: price.recurring?.interval || "",
-        title: name || price.nickname || price.id,
+        title: name || productName || price.nickname || price.id,
       };
     }
     const cleanName = String(name || "").trim().slice(0, 120);
@@ -1663,9 +1756,14 @@ export class Payments {
       throw new PaymentsError(`Intervallo non valido: scegli uno tra ${INTERVALS.join(", ")}.`, 400);
     }
     const count = Math.max(1, Math.min(365, Math.round(Number(intervalCount) || 1)));
+    const validTaxCode = cleanTaxCode(taxCode);
     const product = await this.stripe("/products", {
       method: "POST",
-      params: { name: cleanName, ...(description ? { description: String(description).trim().slice(0, 400) } : {}) },
+      params: {
+        name: cleanName,
+        ...(description ? { description: String(description).trim().slice(0, 400) } : {}),
+        ...(validTaxCode ? { tax_code: validTaxCode } : {}),
+      },
     });
     const price = await this.stripe("/prices", {
       method: "POST",
@@ -1689,15 +1787,18 @@ export class Payments {
       currency: input.currency || "",
       interval: input.interval || "",
       intervalCount: input.interval_count ?? input.intervalCount ?? 1,
+      taxCode: input.tax_code || input.taxCode || "",
     });
     const quantity = Math.max(1, Math.min(999, Math.round(Number(input.quantity) || 1)));
     const redirectUrl = normalizeUrl(input.after_completion_url || input.redirectUrl || "");
+    const managedOpt = parseManagedPaymentsOption(input);
     const params = {
       line_items: [{
         price: resolved.priceId,
         quantity,
         ...(input.adjustable_quantity ? { adjustable_quantity: { enabled: true, minimum: 1, maximum: 99 } } : {}),
       }],
+      ...(managedOpt ? { managed_payments: managedOpt } : {}),
       ...(input.allow_promotion_codes ? { allow_promotion_codes: true } : {}),
       ...(input.collect_phone ? { phone_number_collection: { enabled: true } } : {}),
       ...(input.collect_billing_address ? { billing_address_collection: "required" } : {}),
@@ -1708,7 +1809,9 @@ export class Payments {
         ...(input.metadata && typeof input.metadata === "object" ? Object.fromEntries(Object.entries(input.metadata).slice(0, 10).map(([k, v]) => [String(k).slice(0, 40), String(v).slice(0, 200)])) : {}),
       },
     };
-    const created = await this.stripe("/payment_links", { method: "POST", params });
+    const { data: created, managedPaymentsFallback } = await this.stripeCreateWithManagedFallback("/payment_links", params, {
+      allowFallback: !managedOpt,
+    });
     this.recordPaymentObject({
       kind: "payment_link",
       stripeId: created.id,
@@ -1732,6 +1835,7 @@ export class Payments {
       interval: resolved.interval,
       priceId: resolved.priceId,
       livemode: Boolean(created.livemode),
+      ...(managedPaymentsFallback ? { managedPayments: false } : {}),
     };
   }
 
@@ -1748,18 +1852,33 @@ export class Payments {
       const local = localMap.get(item.id);
       const firstLine = item.line_items?.data?.[0];
       const price = firstLine?.price;
-      return {
+      const createdBy = local?.createdBy || (item.metadata?.cora_created_by ? { kind: "cora", id: item.metadata?.cora_actor_id || "", name: item.metadata.cora_created_by } : null);
+      const localTitle = local?.title && local.title !== item.id ? local.title : "";
+      const mapped = {
         id: item.id,
         url: item.url,
         active: Boolean(item.active),
-        title: local?.title || firstLine?.description || price?.nickname || item.id,
+        title: localTitle || firstLine?.description || price?.nickname || item.id,
         amountCents: Number(price?.unit_amount ?? local?.amountCents ?? 0),
         currency: String(price?.currency || local?.currency || "eur").toLowerCase(),
         interval: price?.recurring?.interval || local?.interval || "",
         livemode: Boolean(item.livemode),
-        createdBy: local?.createdBy || (item.metadata?.cora_created_by ? { kind: "cora", id: item.metadata?.cora_actor_id || "", name: item.metadata.cora_created_by } : null),
+        createdBy,
         createdAt: local?.createdAt || 0,
       };
+      this.recordPaymentObject({
+        kind: "payment_link",
+        stripeId: mapped.id,
+        url: mapped.url,
+        title: mapped.title,
+        amountCents: mapped.amountCents,
+        currency: mapped.currency,
+        interval: mapped.interval,
+        status: mapped.active ? "active" : "inactive",
+        livemode: mapped.livemode,
+        actor: createdBy,
+      });
+      return mapped;
     });
     return { configured: true, links };
   }
@@ -1784,6 +1903,7 @@ export class Payments {
       currency: input.currency || "",
       interval: input.interval || (isSub && !input.price_id && !input.priceId ? "month" : ""),
       intervalCount: input.interval_count ?? input.intervalCount ?? 1,
+      taxCode: input.tax_code || input.taxCode || "",
     });
     const mode = isSub || resolved.interval ? "subscription" : "payment";
     const email = input.customer_email || input.customerEmail ? cleanEmail(input.customer_email || input.customerEmail) : "";
@@ -1792,11 +1912,13 @@ export class Payments {
     const successUrl = normalizeUrl(input.success_url || input.successUrl) || `${base}/#/pagamenti?checkout=success`;
     const cancelUrl = normalizeUrl(input.cancel_url || input.cancelUrl) || `${base}/#/pagamenti?checkout=cancel`;
     const trialDays = Math.max(0, Math.min(730, Math.round(Number(input.trial_period_days ?? input.trialDays) || 0)));
+    const managedOpt = parseManagedPaymentsOption(input);
     const params = {
       mode,
       ...(email ? { customer_email: email } : {}),
       ...(input.customer_id ? { customer: String(input.customer_id).trim() } : {}),
       line_items: [{ price: resolved.priceId, quantity: Math.max(1, Math.min(999, Math.round(Number(input.quantity) || 1))) }],
+      ...(managedOpt ? { managed_payments: managedOpt } : {}),
       ...(mode === "subscription" && trialDays > 0 ? { subscription_data: { trial_period_days: trialDays } } : {}),
       ...(input.allow_promotion_codes ? { allow_promotion_codes: true } : {}),
       success_url: successUrl,
@@ -1806,7 +1928,9 @@ export class Payments {
         ...(actor?.id ? { cora_actor_id: String(actor.id) } : {}),
       },
     };
-    const session = await this.stripe("/checkout/sessions", { method: "POST", params });
+    const { data: session, managedPaymentsFallback } = await this.stripeCreateWithManagedFallback("/checkout/sessions", params, {
+      allowFallback: !managedOpt,
+    });
     this.recordPaymentObject({
       kind: mode === "subscription" ? "subscription_checkout" : "checkout",
       stripeId: session.id,
@@ -1831,6 +1955,7 @@ export class Payments {
       interval: resolved.interval,
       customerEmail: email,
       livemode: Boolean(session.livemode),
+      ...(managedPaymentsFallback ? { managedPayments: false } : {}),
     };
   }
 
@@ -1864,6 +1989,7 @@ export class Payments {
       currency: input.currency || "",
       interval,
       intervalCount: input.interval_count ?? input.intervalCount ?? 1,
+      taxCode: input.tax_code || input.taxCode || "",
     });
     if (!resolved.interval) throw new PaymentsError("Per un abbonamento serve un prezzo ricorrente (interval: day, week, month o year).", 400);
     const customer = await this.findOrCreateCustomer({
@@ -1939,22 +2065,38 @@ export class Payments {
       const item = sub.items?.data?.[0];
       const price = item?.price;
       const cust = typeof sub.customer === "object" && sub.customer ? sub.customer : null;
-      return {
+      const createdBy = local?.createdBy || (sub.metadata?.cora_created_by ? { kind: "cora", id: sub.metadata?.cora_actor_id || "", name: sub.metadata.cora_created_by } : null);
+      const localTitle = local?.title && local.title !== sub.id ? local.title : "";
+      const mapped = {
         id: sub.id,
         status: sub.status,
         cancelAtPeriodEnd: Boolean(sub.cancel_at_period_end),
         customerId: cust?.id || (typeof sub.customer === "string" ? sub.customer : ""),
         customerEmail: cust?.email || local?.customerEmail || "",
         customerName: cust?.name || "",
-        title: local?.title || price?.nickname || price?.id || sub.id,
+        title: localTitle || price?.nickname || price?.id || sub.id,
         amountCents: Number(price?.unit_amount ?? local?.amountCents ?? 0),
         currency: String(price?.currency || local?.currency || "eur").toLowerCase(),
         interval: price?.recurring?.interval || local?.interval || "",
         currentPeriodEnd: sub.current_period_end ? sub.current_period_end * 1000 : 0,
         createdAt: sub.created ? sub.created * 1000 : (local?.createdAt || 0),
         livemode: Boolean(sub.livemode),
-        createdBy: local?.createdBy || (sub.metadata?.cora_created_by ? { kind: "cora", id: sub.metadata?.cora_actor_id || "", name: sub.metadata.cora_created_by } : null),
+        createdBy,
       };
+      this.recordPaymentObject({
+        kind: "subscription",
+        stripeId: mapped.id,
+        title: mapped.title,
+        amountCents: mapped.amountCents,
+        currency: mapped.currency,
+        interval: mapped.interval,
+        customerEmail: mapped.customerEmail,
+        status: mapped.status || "active",
+        livemode: mapped.livemode,
+        actor: createdBy,
+        createdAt: mapped.createdAt,
+      });
+      return mapped;
     });
     return { configured: true, subscriptions };
   }
@@ -1989,6 +2131,7 @@ export class Payments {
   async createProduct(input = {}) {
     const name = String(input.name || "").trim().slice(0, 120);
     if (!name) throw new PaymentsError("name is required", 400);
+    const taxCode = cleanTaxCode(input.tax_code || input.taxCode || "");
     const hasPrice = input.amount !== undefined || input.amount_cents !== undefined;
     if (hasPrice) {
       const resolved = await this.resolveOrCreatePrice({
@@ -1999,11 +2142,19 @@ export class Payments {
         currency: input.currency || "",
         interval: input.interval || "",
         intervalCount: input.interval_count || 1,
+        taxCode,
       });
       return { id: resolved.productId, name, priceId: resolved.priceId, amountCents: resolved.amountCents, currency: resolved.currency, interval: resolved.interval };
     }
-    const product = await this.stripe("/products", { method: "POST", params: { name, ...(input.description ? { description: String(input.description).trim().slice(0, 400) } : {}) } });
-    return { id: product.id, name: product.name, description: product.description || "" };
+    const product = await this.stripe("/products", {
+      method: "POST",
+      params: {
+        name,
+        ...(input.description ? { description: String(input.description).trim().slice(0, 400) } : {}),
+        ...(taxCode ? { tax_code: taxCode } : {}),
+      },
+    });
+    return { id: product.id, name: product.name, description: product.description || "", ...(product.tax_code ? { taxCode: product.tax_code } : {}) };
   }
 
   async listCustomers({ email = "", limit = 25 } = {}) {
@@ -2054,10 +2205,30 @@ export class Payments {
     return { id: refund.id, status: refund.status, amountCents: refund.amount, currency: refund.currency };
   }
 
-  /** Dashboard overview aggregating local embed paywall KPIs, paywalled agents, and recent activity. */
-  overview({ embeds = null, origin = "" } = {}) {
+  /** Dashboard overview aggregating embed paywall KPIs, live-reconciled Stripe links/subscriptions, paywalled agents, and recent activity. */
+  async overview({ embeds = null, origin = "", syncStripe = true } = {}) {
     const now = this.now();
     this.expireTimedPasses(now);
+    const cfg = this.rawConfig();
+    const stripeSynced = { links: false, subscriptions: false };
+    let syncedLinks = null;
+    let syncedSubs = null;
+
+    if (syncStripe && this.configured && cfg.health?.status !== "error") {
+      const [linksRes, subsRes] = await Promise.allSettled([
+        this.listPaymentLinks({ limit: 100 }),
+        this.listSubscriptions({ status: "all", limit: 100 }),
+      ]);
+      if (linksRes.status === "fulfilled" && linksRes.value?.configured) {
+        stripeSynced.links = true;
+        syncedLinks = linksRes.value.links || [];
+      }
+      if (subsRes.status === "fulfilled" && subsRes.value?.configured) {
+        stripeSynced.subscriptions = true;
+        syncedSubs = subsRes.value.subscriptions || [];
+      }
+    }
+
     const since30d = now - 30 * 86400000;
     const paidRows = this.store.db.prepare("SELECT amount_cents, currency, status, mode, paid_at FROM embed_payments WHERE paid_at > 0 AND status != 'refunded'").all();
     const revenueByCurrency = {};
@@ -2071,8 +2242,43 @@ export class Payments {
     const lifetimeActive = this.store.db.prepare("SELECT COUNT(*) AS count FROM embed_payments WHERE status = 'active' AND mode = 'lifetime'").get().count;
     const timedActive = this.store.db.prepare("SELECT COUNT(*) AS count FROM embed_payments WHERE status = 'active' AND mode = 'timed'").get().count;
     const totalPaid = paidRows.length;
-    const activeLinks = this.store.db.prepare("SELECT COUNT(*) AS count FROM payment_records WHERE kind = 'payment_link' AND status = 'active'").get().count;
-    const trackedSubscriptions = this.store.db.prepare("SELECT COUNT(*) AS count FROM payment_records WHERE kind IN ('subscription', 'subscription_checkout')").get().count;
+
+    const filterMode = this.configured && (cfg.mode === "live" || cfg.mode === "test");
+    const liveVal = cfg.mode === "live" ? 1 : 0;
+    const modeSql = filterMode ? " AND livemode = ?" : "";
+    const modeArgs = filterMode ? [liveVal] : [];
+
+    const activeLinks = syncedLinks
+      ? syncedLinks.filter((l) => l.active).length
+      : this.store.db.prepare(`SELECT COUNT(*) AS count FROM payment_records WHERE kind = 'payment_link' AND status = 'active'${modeSql}`).get(...modeArgs).count;
+    const totalLinks = syncedLinks
+      ? syncedLinks.length
+      : this.store.db.prepare(`SELECT COUNT(*) AS count FROM payment_records WHERE kind = 'payment_link'${modeSql}`).get(...modeArgs).count;
+    const coraLinks = syncedLinks
+      ? syncedLinks.filter((l) => l.active && l.createdBy?.name).length
+      : this.store.db.prepare(`SELECT COUNT(*) AS count FROM payment_records WHERE kind = 'payment_link' AND status = 'active' AND created_by_name != ''${modeSql}`).get(...modeArgs).count;
+    const activeSubscriptions = syncedSubs
+      ? syncedSubs.filter((s) => s.status === "active" || s.status === "trialing").length
+      : this.store.db.prepare(`SELECT COUNT(*) AS count FROM payment_records WHERE kind = 'subscription' AND status IN ('active', 'trialing')${modeSql}`).get(...modeArgs).count;
+    const totalSubscriptions = syncedSubs
+      ? syncedSubs.length
+      : this.store.db.prepare(`SELECT COUNT(*) AS count FROM payment_records WHERE kind = 'subscription'${modeSql}`).get(...modeArgs).count;
+    const trackedSubscriptions = this.store.db.prepare(`SELECT COUNT(*) AS count FROM payment_records WHERE kind IN ('subscription', 'subscription_checkout')${modeSql}`).get(...modeArgs).count;
+
+    const recentLinks = syncedLinks
+      ? [...syncedLinks].sort((a, b) => Number(b.active) - Number(a.active)).slice(0, 6)
+      : this.store.db.prepare(`SELECT * FROM payment_records WHERE kind = 'payment_link'${modeSql} ORDER BY CASE status WHEN 'active' THEN 0 ELSE 1 END, updated_at DESC, created_at DESC LIMIT 6`).all(...modeArgs).map((row) => ({
+          id: row.stripe_id || row.id,
+          url: row.url,
+          active: row.status === "active",
+          title: row.title || row.stripe_id || row.id,
+          amountCents: row.amount_cents,
+          currency: row.currency,
+          interval: row.interval,
+          livemode: Boolean(row.livemode),
+          createdBy: row.created_by_name ? { kind: row.created_by_kind, id: row.created_by_id, name: row.created_by_name } : null,
+          createdAt: row.created_at,
+        }));
 
     const paywalledAgents = [];
     if (embeds) {
@@ -2102,6 +2308,7 @@ export class Payments {
 
     return {
       stripe: this.publicStripeConfig(origin),
+      stripeSynced,
       summary: {
         revenueByCurrency,
         revenue30dByCurrency,
@@ -2110,12 +2317,106 @@ export class Payments {
         lifetimeActive,
         timedActive,
         activeLinks,
+        totalLinks,
+        coraLinks,
+        activeSubscriptions,
+        totalSubscriptions,
         trackedSubscriptions,
       },
       paywalledAgents,
+      recentLinks,
       recentAccess: this.listAccess({ limit: 15 }),
       recentRecords: this.localRecords("", 15),
     };
+  }
+
+  /** Executes a fallback stripe_api call while automatically tagging creator metadata and recording payment links, checkouts, and subscriptions. */
+  async callStripeApi({ path = "", method = "GET", params = null } = {}, actor = null) {
+    const upper = String(method || "GET").toUpperCase();
+    const clean = normalizeStripeApiPath(path);
+    const isCreateLink = upper === "POST" && clean === "/payment_links";
+    const isCreateSession = upper === "POST" && clean === "/checkout/sessions";
+    const isCreateSub = upper === "POST" && clean === "/subscriptions";
+    const reqParams = (isCreateLink || isCreateSession || isCreateSub) ? withCoraMetadata(params, actor) : params;
+    const data = await this.stripe(path, { method: upper, params: reqParams });
+    try {
+      await this.trackStripeApiResult({ method: upper, cleanPath: clean, params: reqParams, data, actor });
+    } catch {
+      // Never fail a successful Stripe API call if local tracking lookup fails.
+    }
+    return data;
+  }
+
+  async trackStripeApiResult({ method, cleanPath, params, data, actor }) {
+    if (!data || typeof data !== "object") return;
+    const id = String(data.id || "");
+    const isCreate = method === "POST" && (cleanPath === "/payment_links" || cleanPath === "/checkout/sessions" || cleanPath === "/subscriptions");
+    const recActor = isCreate
+      ? actor
+      : (data.metadata?.cora_created_by ? { kind: "cora", id: data.metadata?.cora_actor_id || "", name: data.metadata.cora_created_by } : null);
+
+    if (data.object === "payment_link" || /^plink_/.test(id)) {
+      const firstLine = data.line_items?.data?.[0];
+      let price = firstLine?.price || null;
+      let title = firstLine?.description || price?.nickname || "";
+      if (!price && params && typeof params === "object") {
+        const priceId = params.line_items?.[0]?.price || params["line_items[0][price]"] || "";
+        if (typeof priceId === "string" && /^price_[A-Za-z0-9_]+$/.test(priceId)) {
+          try {
+            price = await this.stripe(`/prices/${encodeURIComponent(priceId)}`, { method: "GET", params: { expand: ["product"] } });
+            if (!title) title = (typeof price.product === "object" && price.product?.name) || price.nickname || "";
+          } catch {}
+        }
+      }
+      this.recordPaymentObject({
+        kind: "payment_link",
+        stripeId: id,
+        url: data.url || "",
+        title: title || id,
+        amountCents: Number(price?.unit_amount) || 0,
+        currency: String(price?.currency || "eur").toLowerCase(),
+        interval: price?.recurring?.interval || "",
+        status: data.active === false ? "inactive" : "active",
+        livemode: Boolean(data.livemode),
+        actor: recActor,
+      });
+      return;
+    }
+
+    if (data.object === "checkout.session" || /^cs_/.test(id)) {
+      this.recordPaymentObject({
+        kind: data.mode === "subscription" ? "subscription_checkout" : "checkout",
+        stripeId: id,
+        url: data.url || "",
+        title: String(data.metadata?.title || id),
+        amountCents: Number(data.amount_total) || 0,
+        currency: String(data.currency || "eur").toLowerCase(),
+        customerEmail: data.customer_email || data.customer_details?.email || "",
+        status: data.status || "open",
+        livemode: Boolean(data.livemode),
+        actor: recActor,
+      });
+      return;
+    }
+
+    if (data.object === "subscription" || /^sub_/.test(id)) {
+      const price = data.items?.data?.[0]?.price || null;
+      const cust = typeof data.customer === "object" && data.customer ? data.customer : null;
+      this.recordPaymentObject({
+        kind: "subscription",
+        stripeId: id,
+        url: data.latest_invoice?.hosted_invoice_url || "",
+        title: price?.nickname || id,
+        amountCents: Number(price?.unit_amount) || 0,
+        currency: String(price?.currency || "eur").toLowerCase(),
+        interval: price?.recurring?.interval || "",
+        customerEmail: cust?.email || "",
+        status: data.status || "active",
+        livemode: Boolean(data.livemode),
+        actor: recActor,
+        createdAt: data.created ? data.created * 1000 : 0,
+      });
+    }
   }
 
   // ==================== AGENT MCP TOOLS (stripe_*) ====================
@@ -2200,7 +2501,7 @@ export class Payments {
           data = await this.createRefund(args, actor);
           break;
         case "stripe_api":
-          data = await this.stripe(args.path, { method: args.method || "GET", params: args.params || null });
+          data = await this.callStripeApi({ path: args.path, method: args.method || "GET", params: args.params || null }, actor);
           break;
         default:
           return { text: `error: unknown Stripe tool ${name}` };
@@ -2246,6 +2547,7 @@ export const STRIPE_TOOLS = [
         currency: { type: "string", description: "3-letter ISO currency code (e.g. eur, usd)." },
         interval: { type: "string", enum: INTERVALS, description: "Optional billing interval for a recurring price." },
         interval_count: { type: "integer", description: "Intervals between billings (default 1)." },
+        tax_code: { type: "string", description: "Optional Stripe tax_code (e.g. txcd_10000000)." },
       },
       required: ["name"],
     },
@@ -2269,6 +2571,8 @@ export const STRIPE_TOOLS = [
         collect_phone: { type: "boolean", description: "Collect phone number on checkout." },
         collect_billing_address: { type: "boolean", description: "Require billing address." },
         after_completion_url: { type: "string", description: "Optional https:// URL to redirect after payment." },
+        tax_code: { type: "string", description: "Optional Stripe product tax_code (e.g. txcd_10000000)." },
+        managed_payments: { type: "boolean", description: "Explicitly enable or disable Stripe Managed Payments (omit to use account default with automatic fallback when ineligible)." },
       },
     },
   },
@@ -2314,6 +2618,8 @@ export const STRIPE_TOOLS = [
         allow_promotion_codes: { type: "boolean", description: "Allow promo codes." },
         success_url: { type: "string", description: "Optional https:// redirect URL on success." },
         cancel_url: { type: "string", description: "Optional https:// redirect URL on cancel." },
+        tax_code: { type: "string", description: "Optional Stripe product tax_code (e.g. txcd_10000000)." },
+        managed_payments: { type: "boolean", description: "Explicitly enable or disable Stripe Managed Payments (omit to use account default with automatic fallback when ineligible)." },
       },
     },
   },
@@ -2336,6 +2642,8 @@ export const STRIPE_TOOLS = [
         customer_id: { type: "string", description: "Existing cus_… ID." },
         trial_period_days: { type: "integer", description: "Optional free trial days." },
         days_until_due: { type: "integer", description: "Days until invoice due date (invoice mode, default 7)." },
+        tax_code: { type: "string", description: "Optional Stripe product tax_code (e.g. txcd_10000000)." },
+        managed_payments: { type: "boolean", description: "Explicitly enable or disable Stripe Managed Payments for checkout mode." },
       },
     },
   },

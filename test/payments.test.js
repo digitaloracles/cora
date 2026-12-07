@@ -4,8 +4,8 @@ import { createServer } from "node:http";
 import { test } from "node:test";
 import { startCora } from "../src/main.js";
 import { passKeys, signPass } from "../src/pass.js";
-import { isPublicWebhookUrl, STRIPE_WEBHOOK_EVENTS } from "../src/payments.js";
-import { classifyStripeKey, encodeStripeForm, toMinorUnits, verifyStripeSignature } from "../src/stripe-api.js";
+import { isManagedPaymentsRejection, isPublicWebhookUrl, STRIPE_WEBHOOK_EVENTS } from "../src/payments.js";
+import { classifyStripeKey, encodeStripeForm, StripeApiError, toMinorUnits, verifyStripeSignature } from "../src/stripe-api.js";
 import { fakeDocker, fakeOllama, tempHome } from "./helpers.js";
 
 const keys = passKeys("fixture-payments-signing-seed-0123456789abcdef");
@@ -28,6 +28,8 @@ async function fakeStripe() {
     validKeys: new Set([TEST_SK, TEST_RK, TEST_RK_RO_WH]),
     revokedKeys: new Set(),
     chargesEnabled: true,
+    requireManagedPaymentsFallback: false,
+    eligibleTaxCodes: new Set(["txcd_10000000"]),
     restrictedDeny: new Set(["/subscriptions", "/webhook_endpoints"]),
     readOnlyWebhookKeys: new Set([TEST_RK_RO_WH]),
     webhookEndpoints: new Map(),
@@ -92,7 +94,25 @@ async function fakeStripe() {
     if (path === "/checkout/sessions" && req.method === "GET") {
       return reply(200, { object: "list", data: [...state.sessions.values()].slice(0, Number(form.limit) || 10) });
     }
+    const checkManagedPayments = (form) => {
+      if (!state.requireManagedPaymentsFallback) return null;
+      if (form["managed_payments[enabled]"] === "false") return null;
+      const priceId = form["line_items[0][price]"] || "";
+      const price = priceId ? state.prices.get(priceId) : null;
+      const prod = price ? state.products.get(price.product) : null;
+      const taxCode = prod?.tax_code || form["line_items[0][price_data][product_data][tax_code]"] || "";
+      if (!taxCode) {
+        return { error: { type: "invalid_request_error", param: "line_items[0][price]", message: "This product cannot be used with Managed Payments because it is missing a tax_code." } };
+      }
+      if (!state.eligibleTaxCodes.has(taxCode)) {
+        return { error: { type: "invalid_request_error", param: "managed_payments", message: `The product's tax code (${taxCode}) is not eligible for Managed Payments.` } };
+      }
+      return null;
+    };
+
     if (path === "/checkout/sessions" && req.method === "POST") {
+      const mpErr = checkManagedPayments(form);
+      if (mpErr) return reply(400, mpErr);
       const id = `cs_test_${String(seq++).padStart(12, "0")}`;
       const metadata = {};
       for (const [k, v] of Object.entries(form)) {
@@ -129,7 +149,7 @@ async function fakeStripe() {
     }
     if (path === "/products" && req.method === "POST") {
       const id = `prod_test_${seq++}`;
-      const prod = { id, object: "product", name: form.name, description: form.description || "", active: true };
+      const prod = { id, object: "product", name: form.name, description: form.description || "", tax_code: form.tax_code || "", active: true };
       state.products.set(id, prod);
       return reply(200, prod);
     }
@@ -149,7 +169,10 @@ async function fakeStripe() {
     const priceMatch = /^\/prices\/(price_[A-Za-z0-9_]+)$/.exec(path);
     if (priceMatch && req.method === "GET") {
       const found = state.prices.get(priceMatch[1]);
-      return found ? reply(200, found) : reply(404, { error: { message: "No such price" } });
+      if (!found) return reply(404, { error: { message: "No such price" } });
+      const wantsProduct = form["expand[0]"] === "product" || url.searchParams.getAll("expand[]").includes("product");
+      const out = wantsProduct ? { ...found, product: state.products.get(found.product) || found.product } : found;
+      return reply(200, out);
     }
     if (path === "/payment_links" && req.method === "GET") {
       let data = [...state.paymentLinks.values()];
@@ -158,6 +181,8 @@ async function fakeStripe() {
       return reply(200, { object: "list", data });
     }
     if (path === "/payment_links" && req.method === "POST") {
+      const mpErr = checkManagedPayments(form);
+      if (mpErr) return reply(400, mpErr);
       const id = `plink_test_${seq++}`;
       const price = state.prices.get(form["line_items[0][price]"]);
       const prod = price ? state.products.get(price.product) : null;
@@ -168,7 +193,10 @@ async function fakeStripe() {
         livemode: false,
         url: `https://buy.stripe.test/${id}`,
         line_items: { data: [{ description: prod?.name || id, price }] },
-        metadata: { cora_created_by: form["metadata[cora_created_by]"] || "" },
+        metadata: {
+          ...(form["metadata[cora_created_by]"] ? { cora_created_by: form["metadata[cora_created_by]"] } : {}),
+          ...(form["metadata[cora_actor_id]"] ? { cora_actor_id: form["metadata[cora_actor_id]"] } : {}),
+        },
       };
       state.paymentLinks.set(id, link);
       return reply(200, link);
@@ -214,7 +242,10 @@ async function fakeStripe() {
         created: Math.floor(Date.now() / 1000),
         livemode: false,
         latest_invoice: { id: `in_test_${seq++}`, hosted_invoice_url: `https://invoice.stripe.test/i/${id}` },
-        metadata: { cora_created_by: form["metadata[cora_created_by]"] || "" },
+        metadata: {
+          ...(form["metadata[cora_created_by]"] ? { cora_created_by: form["metadata[cora_created_by]"] } : {}),
+          ...(form["metadata[cora_actor_id]"] ? { cora_actor_id: form["metadata[cora_actor_id]"] } : {}),
+        },
       };
       state.subscriptions.set(id, sub);
       return reply(200, sub);
@@ -814,4 +845,290 @@ test("Stripe webhook auto-provisioning falls back to manual_required on non-publ
   assert.equal(data.webhook.urlIsPublic, false);
   assert.equal(data.webhook.canAutoManage, false);
   assert.equal(stripe.state.webhookEndpoints.size, 0, "never calls POST /webhook_endpoints for a local non-HTTPS origin");
+});
+
+test("isManagedPaymentsRejection recognizes Managed Payments and tax code errors only on HTTP 400", () => {
+  assert.equal(isManagedPaymentsRejection(new StripeApiError("Product not eligible for Managed Payments", { status: 400 })), true);
+  assert.equal(isManagedPaymentsRejection(new StripeApiError("Invalid managed_payments config", { status: 400, param: "managed_payments" })), true);
+  assert.equal(isManagedPaymentsRejection(new StripeApiError("The product tax code is not eligible", { status: 400 })), true);
+  assert.equal(isManagedPaymentsRejection(new StripeApiError("Invalid amount", { status: 400, param: "amount" })), false);
+  assert.equal(isManagedPaymentsRejection(new StripeApiError("Managed Payments outage", { status: 502 })), false);
+  assert.equal(isManagedPaymentsRejection(new Error("Managed Payments")), false);
+});
+
+test("Managed Payments fallback, tax_code, stripe_api auto-tracking, and live Stripe reconciliation in Overview", async (t) => {
+  const stripe = await fakeStripe();
+  stripe.state.requireManagedPaymentsFallback = true;
+  const ollama = await fakeOllama(async () => ({ content: "ok" }));
+  const docker = fakeDocker();
+
+  const app = startCora({
+    home: tempHome(),
+    host: "127.0.0.1",
+    port: 0,
+    insecureCookies: true,
+    adminPassword: "fixture-password",
+    useResidentSubscriptions: false,
+    cloudUrl: "https://usecora.test",
+    cloudKey: keys.publicKey,
+    cloudSpace: "mp-sync",
+    sessionKey: "fixture-mp-sync-session-key-0123456789",
+    telegramToken: "",
+    ollamaKey: "test-ollama-key",
+    ollamaUrl: ollama.url,
+    orcaKey: "",
+    claudeBin: "/missing/claude",
+    codexBin: "/missing/codex",
+    hermesBin: "/missing/hermes",
+    grokBin: "/missing/grok",
+    museBin: "/missing/muse",
+    botTokenFor: () => "",
+    docker: docker.path,
+    startBoxes: false,
+    schedulerTickMs: 3600000,
+    ownerInstructions: "/missing/instructions",
+    sshAuthorizedKeys: "/missing/keys",
+    discordToken: "",
+    stripeApi: stripe.url,
+    paymentsEmailSender: async () => {},
+    embedMailDomain: async () => true,
+  });
+  await app.ready;
+  t.after(async () => { await app.stop(); await ollama.close(); await stripe.close(); });
+
+  const base = `http://127.0.0.1:${app.server.address().port}`;
+  const ownerPass = signPass(keys.privateKey, {
+    aud: "mp-sync.usecora.test",
+    emailVerified: true,
+    sub: "owner-mp",
+    email: "owner@mp.test",
+    name: "Seb",
+    role: "owner",
+  });
+  const loginRes = await fetch(`${base}/auth/cloud?${new URLSearchParams({ pass: ownerPass })}`, { redirect: "manual" });
+  const owner = loginRes.headers.get("set-cookie")?.split(";")[0] || "";
+  const api = async (path, { method = "GET", body } = {}) => {
+    const res = await fetch(`${base}${path}`, {
+      method,
+      headers: { Cookie: owner, "X-Cora": "1", ...(body !== undefined ? { "Content-Type": "application/json" } : {}) },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+    const text = await res.text();
+    let data = null;
+    try { data = text ? JSON.parse(text) : null; } catch { data = text; }
+    return { status: res.status, data };
+  };
+
+  // Seed a pre-existing Stripe Payment Link (like the €5 link created externally) and pre-existing Stripe Subscription BEFORE Cora connects
+  stripe.state.products.set("prod_existing_5eur", { id: "prod_existing_5eur", object: "product", name: "Link 5 euro", description: "", tax_code: "", active: true });
+  stripe.state.prices.set("price_existing_5eur", { id: "price_existing_5eur", object: "price", product: "prod_existing_5eur", currency: "eur", unit_amount: 500, recurring: null });
+  stripe.state.paymentLinks.set("plink_existing_5eur", {
+    id: "plink_existing_5eur",
+    object: "payment_link",
+    active: true,
+    livemode: false,
+    url: "https://buy.stripe.test/plink_existing_5eur",
+    line_items: { data: [{ description: "Link 5 euro", price: stripe.state.prices.get("price_existing_5eur") }] },
+    metadata: {},
+  });
+  stripe.state.customers.set("cus_existing_1", { id: "cus_existing_1", object: "customer", email: "cliente@esempio.it", name: "Cliente", created: Math.floor(Date.now() / 1000) });
+  stripe.state.prices.set("price_existing_sub", { id: "price_existing_sub", object: "price", product: "prod_existing_5eur", currency: "eur", unit_amount: 2900, nickname: "Pro Mensile", recurring: { interval: "month", interval_count: 1 } });
+  stripe.state.subscriptions.set("sub_existing_1", {
+    id: "sub_existing_1",
+    object: "subscription",
+    status: "active",
+    cancel_at_period_end: false,
+    customer: "cus_existing_1",
+    items: { data: [{ price: stripe.state.prices.get("price_existing_sub") }] },
+    current_period_end: Math.floor(Date.now() / 1000) + 30 * 86400,
+    created: Math.floor(Date.now() / 1000),
+    livemode: false,
+    metadata: {},
+  });
+
+  // Connect Stripe and authorize agent Primo
+  assert.equal((await api("/api/payments/stripe", { method: "PUT", body: { apiKey: TEST_SK } })).status, 200);
+  const agRes = await api("/api/agents", { method: "POST", body: { name: "Primo", model: "ollama/test", enabled: true, tools: false } });
+  assert.equal(agRes.status, 201);
+  const primo = app.store.agent(agRes.data.id);
+  assert.equal((await api("/api/payments/agents", { method: "PATCH", body: { agents: [primo.id], syncSkill: true } })).status, 200);
+
+  // 1. Overview immediately reconciles pre-existing Stripe payment link & subscription even with an empty local payment_records table
+  const ov0 = await api("/api/payments");
+  assert.equal(ov0.status, 200);
+  assert.deepEqual(ov0.data.stripeSynced, { links: true, subscriptions: true });
+  assert.equal(ov0.data.summary.activeLinks, 1);
+  assert.equal(ov0.data.summary.totalLinks, 1);
+  assert.equal(ov0.data.summary.activeSubscriptions, 1);
+  assert.equal(ov0.data.summary.totalSubscriptions, 1);
+  assert.equal(ov0.data.recentLinks.length, 1);
+  assert.equal(ov0.data.recentLinks[0].id, "plink_existing_5eur");
+  assert.equal(ov0.data.recentLinks[0].title, "Link 5 euro");
+  assert.equal(ov0.data.recentLinks[0].amountCents, 500);
+
+  // 2. stripe_create_payment_link without tax_code on a Managed Payments account automatically retries with managed_payments[enabled]=false
+  const callsBeforeLink = stripe.state.calls.length;
+  const autoFallbackLink = await app.brain.payments.runTool(primo, "stripe_create_payment_link", {
+    name: "Consulenza lampo",
+    amount: 50,
+    currency: "eur",
+  });
+  assert.ok(!autoFallbackLink.text.startsWith("error:"), autoFallbackLink.text);
+  const autoFallbackData = JSON.parse(autoFallbackLink.text);
+  assert.equal(autoFallbackData.managedPayments, false);
+  const linkPostCalls = stripe.state.calls.slice(callsBeforeLink).filter((c) => c.method === "POST" && c.path === "/payment_links");
+  assert.equal(linkPostCalls.length, 2, "first try hits Managed Payments error, retry passes managed_payments[enabled]=false");
+  assert.equal(linkPostCalls[1].form["managed_payments[enabled]"], "false");
+
+  // 3. stripe_create_payment_link WITH eligible tax_code succeeds on first attempt without fallback
+  const callsBeforeEligible = stripe.state.calls.length;
+  const eligibleLink = await app.brain.payments.runTool(primo, "stripe_create_payment_link", {
+    name: "Software SaaS",
+    amount: 19,
+    currency: "eur",
+    tax_code: "txcd_10000000",
+  });
+  assert.ok(!eligibleLink.text.startsWith("error:"), eligibleLink.text);
+  const eligibleData = JSON.parse(eligibleLink.text);
+  assert.equal(eligibleData.managedPayments, undefined);
+  const eligiblePostCalls = stripe.state.calls.slice(callsBeforeEligible).filter((c) => c.method === "POST" && c.path === "/payment_links");
+  assert.equal(eligiblePostCalls.length, 1, "eligible tax_code succeeds on first attempt");
+
+  // 4. Explicit managed_payments: true with ineligible tax_code is NOT silently overridden; invalid tax_code fails validation
+  const explicitFail = await app.brain.payments.runTool(primo, "stripe_create_payment_link", {
+    name: "Servizio non idoneo",
+    amount: 10,
+    currency: "eur",
+    tax_code: "txcd_20030000",
+    managed_payments: true,
+  });
+  assert.match(explicitFail.text, /^error:.*not eligible for Managed Payments/i);
+  const invalidTax = await app.brain.payments.runTool(primo, "stripe_create_payment_link", {
+    name: "Bad tax",
+    amount: 10,
+    currency: "eur",
+    tax_code: "not_a_tax_code",
+  });
+  assert.match(invalidTax.text, /^error:.*tax_code/i);
+
+  // 5. stripe_create_checkout_session and Embed Paywall checkout automatically fall back when Managed Payments rejects
+  const chkRes = await app.brain.payments.runTool(primo, "stripe_create_checkout_session", {
+    name: "Sessione singola",
+    amount: 25,
+    currency: "eur",
+    customer_email: "buyer@mp.test",
+  });
+  assert.ok(!chkRes.text.startsWith("error:"), chkRes.text);
+  assert.equal(JSON.parse(chkRes.text).managedPayments, false);
+
+  const embedRes = await api(`/api/agents/${primo.id}/embed`, {
+    method: "PUT",
+    body: { enabled: true, paywall: { enabled: true, mode: "lifetime", amountCents: 900, currency: "eur" } },
+  });
+  assert.equal(embedRes.status, 200);
+  const embedToken = embedRes.data.token;
+  const pwCheckout = await fetch(`${base}/embed/${embedToken}/paywall/checkout`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Cora": "1", "X-Cora-Visitor": VISITOR_A },
+    body: JSON.stringify({ email: "visitor@mp.test" }),
+  });
+  assert.equal(pwCheckout.status, 201);
+  const pwData = await pwCheckout.json();
+  assert.match(pwData.checkoutUrl, /^https:\/\/checkout\.stripe\.test\//);
+
+  // 6. stripe_api fallback (POST /payment_links with flat bracket keys, POST /payment_links/:id deactivate, POST /checkout/sessions, POST & DELETE /subscriptions) auto-tags & tracks in payment_records
+  const prodUsd = await app.brain.payments.runTool(primo, "stripe_create_product", { name: "USD Pack", amount: 15, currency: "usd" });
+  const prodUsdData = JSON.parse(prodUsd.text);
+  const rawLinkRes = await app.brain.payments.runTool(primo, "stripe_api", {
+    method: "POST",
+    path: "/payment_links",
+    params: {
+      "line_items[0][price]": prodUsdData.priceId,
+      "line_items[0][quantity]": 1,
+      "managed_payments[enabled]": false,
+    },
+  });
+  assert.ok(!rawLinkRes.text.startsWith("error:"), rawLinkRes.text);
+  const rawLink = JSON.parse(rawLinkRes.text);
+  assert.equal(rawLink.metadata.cora_created_by, "Primo");
+  assert.equal(rawLink.metadata.cora_actor_id, primo.id);
+  const localRawLink = app.store.db.prepare("SELECT * FROM payment_records WHERE kind = 'payment_link' AND stripe_id = ?").get(rawLink.id);
+  assert.ok(localRawLink, "stripe_api POST /payment_links persisted locally");
+  assert.equal(localRawLink.title, "USD Pack");
+  assert.equal(localRawLink.amount_cents, 1500);
+  assert.equal(localRawLink.currency, "usd");
+  assert.equal(localRawLink.created_by_name, "Primo");
+  assert.equal(localRawLink.status, "active");
+
+  // Deactivating via stripe_api updates status without wiping USD currency or amount
+  const rawDeact = await app.brain.payments.runTool(primo, "stripe_api", {
+    method: "POST",
+    path: `/payment_links/${rawLink.id}`,
+    params: { active: false },
+  });
+  assert.ok(!rawDeact.text.startsWith("error:"), rawDeact.text);
+  const afterDeact = app.store.db.prepare("SELECT * FROM payment_records WHERE kind = 'payment_link' AND stripe_id = ?").get(rawLink.id);
+  assert.equal(afterDeact.status, "inactive");
+  assert.equal(afterDeact.amount_cents, 1500);
+  assert.equal(afterDeact.currency, "usd");
+
+  // Checkout session created via stripe_api is tagged and recorded locally
+  const rawChkRes = await app.brain.payments.runTool(primo, "stripe_api", {
+    method: "POST",
+    path: "/checkout/sessions",
+    params: {
+      mode: "payment",
+      customer_email: "chkapi@mp.test",
+      "line_items[0][price]": prodUsdData.priceId,
+      "line_items[0][quantity]": 1,
+      "managed_payments[enabled]": false,
+      success_url: "https://example.test/ok",
+      cancel_url: "https://example.test/ko",
+    },
+  });
+  assert.ok(!rawChkRes.text.startsWith("error:"), rawChkRes.text);
+  const rawChk = JSON.parse(rawChkRes.text);
+  assert.equal(rawChk.metadata.cora_created_by, "Primo");
+  const localRawChk = app.store.db.prepare("SELECT kind, customer_email, created_by_name FROM payment_records WHERE stripe_id = ?").get(rawChk.id);
+  assert.equal(localRawChk.kind, "checkout");
+  assert.equal(localRawChk.customer_email, "chkapi@mp.test");
+  assert.equal(localRawChk.created_by_name, "Primo");
+
+  // Subscriptions created & deleted via stripe_api are tracked and updated
+  const custRes = await app.brain.payments.runTool(primo, "stripe_create_customer", { email: "subapi@mp.test", name: "Sub Api" });
+  const custData = JSON.parse(custRes.text);
+  const rawSubCreate = await app.brain.payments.runTool(primo, "stripe_api", {
+    method: "POST",
+    path: "/subscriptions",
+    params: { customer: custData.id, items: [{ price: "price_existing_sub" }] },
+  });
+  assert.ok(!rawSubCreate.text.startsWith("error:"), rawSubCreate.text);
+  const rawSub = JSON.parse(rawSubCreate.text);
+  assert.equal(rawSub.metadata.cora_created_by, "Primo");
+  assert.equal(app.store.db.prepare("SELECT status, created_by_name FROM payment_records WHERE kind = 'subscription' AND stripe_id = ?").get(rawSub.id).status, "active");
+
+  const rawSubDel = await app.brain.payments.runTool(primo, "stripe_api", {
+    method: "DELETE",
+    path: `/subscriptions/${rawSub.id}`,
+  });
+  assert.ok(!rawSubDel.text.startsWith("error:"), rawSubDel.text);
+  assert.equal(app.store.db.prepare("SELECT status FROM payment_records WHERE kind = 'subscription' AND stripe_id = ?").get(rawSub.id).status, "canceled");
+
+  // Overview reflects exact reconciled active/total counts after all creations & deactivations
+  const ov1 = await api("/api/payments");
+  assert.equal(ov1.status, 200);
+  assert.equal(ov1.data.summary.activeLinks, 3, "existing 5eur + fallback + eligible (USD Pack deactivated)");
+  assert.equal(ov1.data.summary.totalLinks, 4);
+  assert.equal(ov1.data.summary.coraLinks, 2);
+  assert.equal(ov1.data.summary.activeSubscriptions, 1, "existing sub active; rawSub canceled");
+  assert.equal(ov1.data.summary.totalSubscriptions, 2);
+
+  // 7. Graceful degradation with restricted key lacking /subscriptions permission
+  assert.equal((await api("/api/payments/stripe", { method: "PUT", body: { apiKey: TEST_RK } })).status, 200);
+  const ovDegraded = await api("/api/payments");
+  assert.equal(ovDegraded.status, 200);
+  assert.equal(ovDegraded.data.stripeSynced.links, true);
+  assert.equal(ovDegraded.data.stripeSynced.subscriptions, false);
+  assert.equal(ovDegraded.data.summary.activeLinks, 3);
+  assert.equal(ovDegraded.data.summary.activeSubscriptions, 1, "falls back cleanly to local payment_records when Stripe denies /subscriptions");
 });

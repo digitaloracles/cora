@@ -33,7 +33,10 @@ product and price separately unless you want to reuse an existing `price_id`:
 - `amount`: amount in major currency units (e.g. `50` for €50.00, `19.90` for €19.90).
 - `currency`: 3-letter ISO code (`eur`, `usd`, `gbp`, `chf`, …; defaults to the account currency).
 - Optional: `description`, `quantity`, `adjustable_quantity`, `allow_promotion_codes`,
-  `collect_phone`, `collect_billing_address`, `after_completion_url`.
+  `collect_phone`, `collect_billing_address`, `after_completion_url`, `tax_code` (e.g.
+  `txcd_10000000`), `managed_payments` (boolean; omit to use the account default with
+  automatic fallback to `managed_payments[enabled]=false` if Stripe rejects Managed
+  Payments eligibility).
 
 When you need a single-use checkout link prefilled with a specific customer's email
 (so the customer does not have to retype it), use **`stripe_create_checkout_session`**
@@ -66,6 +69,9 @@ the exact amount, currency, mode (`LIVE` or `TEST`), and link back to the owner.
 - `stripe_list_customers` / `stripe_create_customer` — customer lookup by email and creation.
 - `stripe_list_payments` — recent payment intents and statuses.
 - `stripe_api` — fallback for other `/v1/...` Stripe REST endpoints not covered above.
+  Payment links, checkout sessions, and subscriptions created or updated through
+  `stripe_api` are automatically tagged with Cora creator metadata and tracked in
+  **Pagamenti → Panoramica**.
 
 ## Safety rules
 
