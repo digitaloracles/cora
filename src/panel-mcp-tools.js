@@ -25,7 +25,7 @@ const SUBSCRIPTION = { subscription_id: str("Subscription id (sub_…), from cor
 const PAGE = { slug: str("Brain page slug, from cora_brain_pages_list.", { pattern: "^[a-z0-9-]{2,60}$" }) };
 const BRAIN_OWNER = { ownerId: str("Optional Brain owner id when you hold an authorized Brain scope; default your own.") };
 const CONNECTION = { connection: str("Optional connection id when a connector has several (Linear workspaces).") };
-const SERVICE = { service: str("Connector id from cora_connectors_list (linear, asana, canva, lovable, firecrawl, earendil, higgsfield, monid).", { pattern: "^[a-z][a-z0-9-]{1,40}$" }) };
+const SERVICE = { service: str("Connector id from cora_connectors_list (linear, asana, canva, lovable, firecrawl, earendil, higgsfield, monid, juice).", { pattern: "^[a-z][a-z0-9-]{1,40}$" }) };
 
 const MODEL = str("Model id as listed by cora_models_list (e.g. claude/sonnet, ollama/qwen3:14b, codex/gpt-5). Empty uses the space default.");
 const CHARACTER = obj("Character sheet. enabled turns it into the prompt; scores are 1-20 for initiative, speed, endurance, analysis, prudence, warmth; method and focus are the two style axes. Partial updates keep the scores not given.", {
