@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { blockQuery, declaresBlock, toolFailure } from "../src/brain-procedures.js";
+import { blockQuery, declaresBlock, findProcedures, issueKeys, toolFailure } from "../src/brain-procedures.js";
 import { startCora } from "../src/main.js";
 import { Store } from "../src/store.js";
 import { GUILD, MAIN_TOKEN, OWNER, fakeDiscord, fakeDocker, fakeOllama, tempHome, waitFor } from "./helpers.js";
@@ -31,6 +31,42 @@ test("what counts as a failure worth a lookup, and what as a declared block", ()
   assert.equal(declaresBlock("Dobi chiudeva con «UNVERIFIED» e Cora l'ha fatto tornare indietro; il rilascio di `blocked` è verificato."), false);
   assert.equal(declaresBlock("> Costi Refracto: UNVERIFIED\nIl rilascio è verificato."), false);
   assert.ok(declaresBlock("L'impatto dello spazio sulle attività resta **UNVERIFIED**."), "the agent's own words still count");
+});
+
+// 9/12 16:20 in #rb-aw: Dobi's report, held as a declared block for its counts and sent back with a closed REF-68 decision.
+const RBAW_REPORT = "**RB/AW, 9/12.** Feed di Ragusa Buzz e Alien Watch in production, prismanews_app su staging allineato. Pipeline: 14 briefing pubblicati nelle nove lingue, 9 blocked sulle valutazioni (0 briefing bloccati). Login Google e feed rispondono 200.";
+const REF68 = { slug: "regola-ref68-una-generazione-staging-11-11", kind: "decision", title: "REF-68: solo l’interfaccia in nove lingue; production Room 00009-24s, issue chiusa (11/11)",
+  summary: "Sebastiano restringe REF-68 all’interfaccia di Room nelle nove lingue; production 00009-24s, REF-68 Done.", body: "Pipeline, Feed e login Google fuori dal criterio. Staging Room, scheduler, briefing." };
+const FEED = { slug: "refracto-feed-accesso-mac-pro-24-11", kind: "procedure", title: "Refracto Feed: il repo SenzaRisposta/refracto-feed si usa dal Mac Pro con l'account di Seb (24/11)",
+  summary: "Quando l'app GitHub non vede il repo del Feed, il lavoro sul codice del Feed si fa dal Mac Pro con l'account di Seb.", body: "Repository not found: si passa dal Mac Pro." };
+
+test("counts, list values and negations of blocks are not a declared block", () => {
+  assert.equal(declaresBlock(RBAW_REPORT), false, "9/12 #rb-aw");
+  assert.equal(declaresBlock("Valutazioni: 5 blocked sulle valutazioni, 12 published."), false, "8/12 #rb-aw");
+  for (const text of ["- blocked: 9", "Nessun blocco: tutto pubblicato.", "Il deploy non è bloccato.", "Non ci sono blocchi.", "not blocked anymore", "no blockers today", "3 articoli bloccati dal filtro, 0 unverified."]) {
+    assert.equal(declaresBlock(text), false, text);
+  }
+  for (const text of ["Sono bloccato: il pannello di Acme non mi fa accedere.", "Senza accesso sono bloccato.", "Ho 2 deploy bloccati e sono bloccato anche io.", "Lo stato resta UNVERIFIED.", "Non posso proseguire: sono bloccato."]) {
+    assert.ok(declaresBlock(text), text);
+  }
+});
+
+test("a page tied to an issue or to a project is offered only where that issue or project is named", async () => {
+  const brain = (pages) => ({ enabled: true, search: async () => pages,
+    pages: async ({ kind }) => [{ slug: "refracto", kind: "project", title: "Refracto" }, { slug: "prisma-news", kind: "project", title: "PrismaNews" }, { slug: "acme", kind: "client", title: "Acme" }].filter((page) => page.kind === kind) });
+  const offered = async (query, scope = "", pages = [REF68, FEED]) => (await findProcedures(brain(pages), query, { scope })).map((page) => page.slug).sort();
+  const block = "Sono bloccato: production e staging delle nove lingue non rispondono, il Feed è fermo e il repo non si apre dal Mac Pro.";
+  assert.deepEqual(issueKeys(REF68), ["ref68"]);
+  assert.deepEqual(await offered(block, "rb-aw"), [], "neither the closed REF-68 decision nor Refracto's procedure, in #rb-aw");
+  assert.deepEqual(await offered(`${block} Riguarda REF-68.`, "rb-aw"), [REF68.slug], "the issue named in the problem");
+  assert.deepEqual(await offered(block, "REF-68 · Tradurre newsroom"), [REF68.slug], "the issue named by the thread");
+  assert.deepEqual(await offered(block, "refracto"), [FEED.slug], "the project named by the channel");
+  assert.deepEqual(await offered(`${block} Repo refracto-feed.`, "rb-aw"), [FEED.slug], "the project named in the problem");
+  const general = { slug: "github-app-repo-non-trovato", kind: "procedure", title: "GitHub: repo non trovato dall'app dell'agente", summary: "Se l'app non vede il repo, si usa il Mac Pro.", body: "Feed, repo, Mac Pro." };
+  assert.deepEqual(await offered(block, "rb-aw", [REF68, FEED, general]), [general.slug], "a page of no project or issue still counts");
+  const acmeRule = { slug: "regola-acme-login-pannello", kind: "decision", title: "Acme: il login del pannello si rinnova da soli", summary: "Login del pannello Acme rinnovato dagli agenti.", body: "Pannello, login." };
+  assert.deepEqual(await offered("Sono bloccato: il login del pannello è scaduto.", "rb-aw", [acmeRule]), [], "a client's rule, elsewhere");
+  assert.deepEqual(await offered("Sono bloccato: il login del pannello Acme è scaduto.", "rb-aw", [acmeRule]), [acmeRule.slug], "a client's rule, where the client is named");
 });
 
 test("a blocked agent is shown the owner's Brain procedures before it gives up, once, and only when they match", async (t) => {
@@ -145,6 +181,19 @@ test("a blocked agent is shown the owner's Brain procedures before it gives up, 
   await posted(/Sono bloccato: il pannello di Acme/);
   assert.equal(turns.length - before, 1, "one model call: nothing matched, nothing sent back");
   assert.doesNotMatch(lastUser(turns.at(-1)), /Risposta non ancora pubblicata/);
+
+  // 3b. 9/12 #rb-aw: a report with counts of blocked items is not a block; another project's pages stay out of it.
+  await write({ ...REF68 });
+  await write({ ...FEED });
+  await write({ slug: "prisma-news", kind: "project", title: "PrismaNews", summary: "Piattaforma PrismaNews: Room, Feed, briefing.", body: "- prismanews_app." });
+  const report = turns.length;
+  script = () => ({ content: RBAW_REPORT });
+  discord.say({ content: "@Dobi report RB/AW di oggi" });
+  await posted(/9 blocked sulle valutazioni/);
+  assert.equal(turns.length - report, 1, "one model call: the report is posted as written");
+  assert.doesNotMatch(lastUser(turns.at(-1)), /Risposta non ancora pubblicata/);
+  const posts = discord.state.webhookPosts.filter((post) => post.username === "Dobi");
+  assert.equal(posts.at(-1).content.trim(), RBAW_REPORT, "nothing about PrismaNews or REF-68 added to it");
 
   // 4. ask_owner about credentials, with the procedure unread: held once, then sent if the agent insists.
   step = 0;

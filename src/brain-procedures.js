@@ -26,6 +26,24 @@ export const ownWords = (text) => String(text || "")
   .replace(/«[^»\n]*»|“[^”\n]*”|"[^"\n]*"/g, " ")
   .replace(/^\s*>.*$/gm, " ");
 
+/** The words that name a block, in a report as in a declaration. */
+const BLOCK_TERM = String.raw`(?:blocked|blockers?|unverified|bloccat[oaie]|blocc(?:o|hi))(?![\p{L}\p{N}])`;
+
+/**
+ * Where those words name a state or a quantity, not the agent's own stop: a count
+ * ("9 blocked", "0 briefing bloccati"), a value in a list ("- blocked: 9") or a negation
+ * ("nessun blocco", "non è bloccato", "not blocked").
+ */
+const NOT_A_BLOCK = [
+  new RegExp(String.raw`(?<![\p{L}\p{N}])\d+(?:[.,]\d+)?%?\s+(?:[\p{L}_-]+\s+){0,2}${BLOCK_TERM}`, "giu"),
+  new RegExp(String.raw`(?:^|[,;(|]|[-*•]\s)\s*${BLOCK_TERM}\s*[:=]\s*\d+`, "gimu"),
+  new RegExp(String.raw`(?<![\p{L}\p{N}])(?:nessun[oa]?|alcun[oa]?|zero|senza|niente|no|not|never|isn't|aren't|wasn't)\s+(?:[\p{L}'’]+\s+)?${BLOCK_TERM}`, "giu"),
+  new RegExp(String.raw`(?<![\p{L}\p{N}])non\s+(?:[\p{L}'’]+\s+){0,2}${BLOCK_TERM}`, "giu"),
+];
+
+/** The agent's own words with the counts, states and negations of blocks taken out. */
+const blockWords = (text) => NOT_A_BLOCK.reduce((words, pattern) => words.replace(pattern, " "), ownWords(text));
+
 const PROCEDURE_KINDS = new Set(["procedure", "decision"]);
 const MIN_SCORE = 2;
 const STOP = new Set(("error errore errori failed fallito fallita please run command comando output exit with from that this have there your when what will into then than were been only also more none null true false " +
@@ -47,18 +65,67 @@ export function procedureScore(words, page) {
   return { score: hits.length, title: hits.filter((word) => has(head, word)).length, hits };
 }
 
+/** The issues a page is tied to: REF-68 in its title, ref68 in its slug. */
+export function issueKeys(page) {
+  const keys = new Set();
+  for (const match of String(page?.title || "").matchAll(/(?<![A-Za-z0-9])([A-Z]{2,6})-(\d{1,5})(?![0-9])/g)) keys.add(`${match[1].toLowerCase()}${match[2]}`);
+  for (const token of String(page?.slug || "").split("-")) if (/^[a-z]{2,6}\d{1,5}$/.test(token)) keys.add(token);
+  return [...keys];
+}
+
+/** Words a page's slug may open with before the project it belongs to: regola-refracto-… is Refracto's. */
+const LEADING = /^(?:regola|regole|rule|rules|procedura|procedure|decisione|decision)\s+/;
+
+/** The projects and clients a page belongs to: its slug or its title opens with their name. */
+export function pageProjects(page, projects) {
+  const slug = searchText(String(page?.slug || "").replace(/-/g, " ")).replace(LEADING, "");
+  const title = searchText(page?.title || "");
+  const opens = (text, name) => Boolean(name) && (text === name || text.startsWith(`${name} `));
+  return projects.filter((project) => opens(slug, project.slug) || (project.title.length >= 4 && opens(title, project.title)));
+}
+
+/** Whether a text names a project or an issue: as words, or run together (PrismaNews for prisma-news, REF-68 for ref68). */
+const names = (text, name) => {
+  const compact = name.replace(/ /g, "");
+  return ` ${text} `.includes(` ${name} `) || (compact.length >= 5 && text.replace(/ /g, "").includes(compact));
+};
+const namesIssue = (text, key) => {
+  const [, letters, digits] = /^([a-z]+)(\d+)$/.exec(key) || [];
+  return letters ? ` ${text} `.includes(` ${letters} ${digits} `) || ` ${text} `.includes(` ${key} `) : false;
+};
+
+/** The owner's projects and clients, as their pages name them. */
+async function brainProjects(brain) {
+  if (typeof brain.pages !== "function") return [];
+  const lists = await Promise.all(["project", "client"].map((kind) => Promise.resolve(brain.pages({ kind })).catch(() => [])));
+  return lists.flat().filter((page) => page?.slug)
+    .map((page) => ({ slug: searchText(String(page.slug).replace(/-/g, " ")), title: searchText(page.title || "") }));
+}
+
 /**
  * The procedure and rule pages that answer a problem, best first: a page counts with at least
- * two distinctive words of the problem, one of them in its slug or title. Nothing above the bar,
- * nothing returned: a normal error adds no noise.
+ * two distinctive words of the problem, one of them in its slug or title. A page tied to an
+ * issue counts only where that issue is named, and a page of a project or client only where
+ * that project is: in the problem, or in the channel and thread it happens in (scope).
+ * Nothing above the bar, nothing returned: a normal error adds no noise.
  */
-export async function findProcedures(brain, query, { exclude = new Set(), limit = 3 } = {}) {
+export async function findProcedures(brain, query, { exclude = new Set(), limit = 3, scope = "" } = {}) {
   if (!brain?.enabled || typeof brain.search !== "function") return [];
   const words = salientWords(query);
   if (words.length < MIN_SCORE) return [];
-  const pages = await brain.search(String(query).slice(0, 1500), { limit: 12 });
+  const pages = (await brain.search(String(query).slice(0, 1500), { limit: 12 }))
+    .filter((page) => page?.slug && PROCEDURE_KINDS.has(page.kind) && !exclude.has(page.slug));
+  if (!pages.length) return [];
+  const context = searchText(String(query), String(scope || ""));
+  const projects = await brainProjects(brain);
+  const inScope = (page) => {
+    const keys = issueKeys(page);
+    if (keys.length && !keys.some((key) => namesIssue(context, key))) return false;
+    const owners = pageProjects(page, projects);
+    return !owners.length || owners.some((project) => names(context, project.slug) || (project.title.length >= 4 && names(context, project.title)));
+  };
   return pages
-    .filter((page) => page?.slug && PROCEDURE_KINDS.has(page.kind) && !exclude.has(page.slug))
+    .filter(inScope)
     .map((page) => ({ page, ...procedureScore(words, page) }))
     .filter((match) => match.score >= MIN_SCORE && match.title >= 1)
     .sort((a, b) => b.score - a.score || (a.page.kind === "procedure" ? -1 : 1) - (b.page.kind === "procedure" ? -1 : 1) || (a.page.pending ? 1 : 0) - (b.page.pending ? 1 : 0))
@@ -83,12 +150,12 @@ export function toolFailure(name, args, text) {
   return { query: failureQuery(name, args, output), signature: `${name}:${searchText(output).slice(0, 160)}` };
 }
 
-/** Whether a reply declares that the work stopped on a block. */
-export const declaresBlock = (text) => BLOCK_WORDS.test(ownWords(text));
+/** Whether a reply declares that the work stopped on a block: a count or a negation of blocks does not. */
+export const declaresBlock = (text) => BLOCK_WORDS.test(blockWords(text));
 
 /** The sentences of a reply that carry the block: the query for the lookup. */
 export function blockQuery(text) {
-  const sentences = ownWords(text).split(/(?<=[.!?:])\s+|\n+/).filter((sentence) => BLOCK_WORDS.test(sentence) || ACCESS_ERROR.test(sentence));
+  const sentences = blockWords(text).split(/(?<=[.!?:])\s+|\n+/).filter((sentence) => BLOCK_WORDS.test(sentence) || ACCESS_ERROR.test(sentence));
   const topic = String(text || "").replace(/\s+/g, " ").slice(0, 200);
   return `${topic} ${sentences.slice(0, 4).join(" ")}`.slice(0, 1000);
 }
