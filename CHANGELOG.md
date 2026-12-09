@@ -2,6 +2,14 @@
 
 Release entries are copied into GitHub Releases. See the [public changelog](https://usecora.space/docs/changelog).
 
+## 0.21.1
+
+All changes since 0.21.0: [v0.21.0...v0.21.1](https://github.com/digitaloracles/cora/compare/v0.21.0...v0.21.1).
+
+### Fixed
+
+- **Scoped Brain procedure check with fewer false blocks (NOT-278).** The pre-send Brain procedure check (`declaresBlock` and `findProcedures`) no longer treats counts, Markdown table cells, list values (such as `blocked: 9` or `blocked (9)`), or negations (such as *no longer a blocker* / *nessun blocco*) as declared blockers. Brain pages tied to a specific issue (especially closed `decision` entries) or scoped to a project are only suggested when that issue or project appears in the problem text, channel, thread, or parent channel—while excluding generic technical tokens (`oauth2`, `wsl2`, `node22`, `sha256`) from issue-key matching and supporting alphanumeric issue prefixes. When suggested pages do not apply, `procedureVerdict` and `ask_owner` no longer ask the agent to explain why in the channel, letting the clean original reply go through untouched. See [Cora's harness](https://usecora.space/docs/harness#procedures-from-the-brain).
+
 ## 0.21.0
 
 All changes since 0.20.0: [v0.20.0...v0.21.0](https://github.com/digitaloracles/cora/compare/v0.20.0...v0.21.0).
