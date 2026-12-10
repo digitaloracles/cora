@@ -6796,10 +6796,34 @@ function appDevice() {
 }
 
 const APP_DEVICE_TEXT = {
-  iphone: { authorize: "Autorizza questo iPhone", asking: "L’app Cora sul tuo iPhone chiede di collegarsi a questo spazio con l’account qui sotto." },
-  ipad: { authorize: "Autorizza questo iPad", asking: "L’app Cora sul tuo iPad chiede di collegarsi a questo spazio con l’account qui sotto." },
-  mac: { authorize: "Autorizza questo Mac", asking: "L’app Cora sul tuo Mac chiede di collegarsi a questo spazio con l’account qui sotto." },
-  other: { authorize: "Autorizza questo dispositivo", asking: "L’app Cora chiede di collegarsi a questo spazio con l’account qui sotto." },
+  iphone: {
+    authorize: "Autorizza questo iPhone",
+    asking: "L’app Cora sul tuo iPhone chiede di collegarsi a questo spazio con l’account qui sotto.",
+    panelTitle: "App per iPhone",
+    panelAuthorize: "Autorizza il pannello su iPhone",
+    panelBody: "Questo iPhone potrà aprire il pannello con il tuo account e i tuoi permessi.",
+  },
+  ipad: {
+    authorize: "Autorizza questo iPad",
+    asking: "L’app Cora sul tuo iPad chiede di collegarsi a questo spazio con l’account qui sotto.",
+    panelTitle: "App per iPad",
+    panelAuthorize: "Autorizza il pannello su iPad",
+    panelBody: "Questo iPad potrà aprire il pannello con il tuo account e i tuoi permessi.",
+  },
+  mac: {
+    authorize: "Autorizza questo Mac",
+    asking: "L’app Cora sul tuo Mac chiede di collegarsi a questo spazio con l’account qui sotto.",
+    panelTitle: "App Cora",
+    panelAuthorize: "Autorizza il pannello su questo Mac",
+    panelBody: "Questo Mac potrà aprire il pannello con il tuo account e i tuoi permessi.",
+  },
+  other: {
+    authorize: "Autorizza questo dispositivo",
+    asking: "L’app Cora chiede di collegarsi a questo spazio con l’account qui sotto.",
+    panelTitle: "App Cora",
+    panelAuthorize: "Autorizza il pannello su questo dispositivo",
+    panelBody: "Questo dispositivo potrà aprire il pannello con il tuo account e i tuoi permessi.",
+  },
 };
 
 /** Who the app will act as: the name, the address or the password login, and a warning when that account sees no agent. */
@@ -6821,13 +6845,13 @@ function appAccountNotice(validState) {
 function macAppPane() {
   const parameters = new URLSearchParams(location.hash.split("?")[1] || "");
   const state = parameters.get("state") || "";
-  const challenge = parameters.get("panel_challenge") || "";
+  const challenge = parameters.get("panel_challenge") || parameters.get("panelChallenge") || "";
   const validState = /^[A-Za-z0-9_-]{16,128}$/.test(state);
   const opensPanel = validState && /^[A-Za-z0-9_-]{43}$/.test(challenge);
   const device = appDevice(), text = APP_DEVICE_TEXT[device];
   const feedback = h("p", { role: "status", class: "muted" });
   const rows = h("div", { class: "mcp-token-list" }, h("p", { class: "muted", role: "status" }, "Carico i dispositivi collegati…"));
-  const open = btn(opensPanel ? "Autorizza il pannello su iPhone" : validState ? text.authorize : "Apri nell’app", { icon: "link", cls: "primary", onclick: async () => {
+  const open = btn(opensPanel ? text.panelAuthorize : validState ? text.authorize : "Apri nell’app", { icon: "link", cls: "primary", onclick: async () => {
     open.disabled = true; feedback.className = "muted"; feedback.textContent = tr("Apro l’app…");
     try {
       const data = await api("/api/app/pairings", { method: "POST", body: opensPanel ? { state, panelChallenge: challenge } : validState ? { state } : {} });
@@ -6837,8 +6861,8 @@ function macAppPane() {
     } catch (error) { feedback.className = "err-text"; feedback.textContent = tr(error.message); }
     finally { open.disabled = false; }
   } });
-  if (opensPanel) return panel({ icon: "monitor", title: "App per iPhone" },
-    h("p", {}, "Questo iPhone potrà aprire il pannello con il tuo account e i tuoi permessi."), open, feedback);
+  if (opensPanel) return panel({ icon: device === "iphone" || device === "ipad" ? "phone" : "monitor", title: text.panelTitle },
+    h("p", {}, text.panelBody), appAccountNotice(validState), open, feedback);
   const phone = device === "iphone" || device === "ipad";
   const root = h("div", { class: "stack panel-mcp mac-app" },
     panel({ icon: phone ? "phone" : "monitor", title: "App Cora", hint: phone ? "Agenti, quote e ragionamento dal vivo sul telefono." : "Agenti, quote e ragionamento dal vivo nella barra dei menu del Mac." },
