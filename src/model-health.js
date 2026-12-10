@@ -1,4 +1,5 @@
-// Shared cooldown tracker for auxiliary models (disengagement, progress review,
+// Shared cooldown tracker for auxiliary models (disengagement, message evaluation,
+// goal generation/check, work-block check, voice reply format, progress review,
 // harness recovery, librarian, and nightly sleep). A model whose account is
 // missing, whose quota is exhausted, or that hangs until timeout is moved
 // behind healthy backups until its cooldown or reset window passes.

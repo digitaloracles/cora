@@ -44,7 +44,7 @@ async function handle(message) {
       const out = await bridge("/tools/call", { name: message.params?.name, arguments: message.params?.arguments || {} });
       const content = [{ type: "text", text: out.text }];
       if (out.image) content.push({ type: "image", data: out.image, mimeType: out.mimeType || imageMime(out.image) || "image/jpeg" });
-      return { content, isError: String(out.text).startsWith("error:") };
+      return { content, isError: typeof out.isError === "boolean" ? out.isError : String(out.text).startsWith("error:") };
     }
     default: {
       const error = new Error(`method not found: ${message.method}`);

@@ -72,7 +72,7 @@ export class ToolBridge {
       if (!run.tools.some((tool) => tool.name === name)) return reply(200, { text: `error: the tool ${name} is not available now` });
       try {
         const out = await run.execute(name, body.arguments && typeof body.arguments === "object" ? body.arguments : {});
-        return reply(200, { text: out.text, image: out.image || null, ...(out.image ? { mimeType: out.mimeType || imageMime(out.image) } : {}) });
+        return reply(200, { text: out.text, image: out.image || null, ...(out.image ? { mimeType: out.mimeType || imageMime(out.image) } : {}), ...(typeof out.isError === "boolean" ? { isError: out.isError } : {}) });
       } catch (error) {
         return reply(200, { text: `error: ${error.message}` });
       }
@@ -109,7 +109,7 @@ export class ToolBridge {
       try { out = await run.execute(name, args); } catch (error) { out = { text: `error: ${error.message}` }; }
       const content = [{ type: "text", text: String(out.text ?? "") }];
       if (out.image) content.push({ type: "image", data: out.image, mimeType: out.mimeType || imageMime(out.image) || "image/jpeg" });
-      return answer({ content, isError: String(out.text).startsWith("error:") });
+      return answer({ content, isError: typeof out.isError === "boolean" ? out.isError : String(out.text).startsWith("error:") });
     }
     return fail(-32601, `method not found: ${message.method}`);
   }
