@@ -2,6 +2,15 @@
 
 Release entries are copied into GitHub Releases. See the [public changelog](https://usecora.space/docs/changelog).
 
+## 0.21.4
+
+All changes since 0.21.3: [v0.21.3...v0.21.4](https://github.com/digitaloracles/cora/compare/v0.21.3...v0.21.4).
+
+### Fixed
+
+- **Preserve `PASS` in `goalCheck`, reminder verification, and agentic retries (NOT-292).** Extracted `stripReply(text, agent)` in `src/brain.js` to strip `<think>` blocks, timestamps, agent name prefixes, and outer quotes without turning `PASS` into `null`, while keeping `cleanReply(text, agent)` unchanged so `PASS` is still suppressed from chat publication and chat-facing checks. `goalVerdict()` now passes `stripReply(raw, agent)` as `answer` to `goalCheck()`, `verifyReminder()` falls back to `stripReply(evidence?.output, agent)` when `result.text` is `null`, the agentic retry prompt surfaces `PASS` instead of `(niente)`, and `goalCheck`'s system prompt clarifies that `PASS` indicates no additional message to publish (when expected by the routine or after delivering the result via `say`). Completed turns and routines closing with `PASS` no longer fail `goalCheck` repeatedly until hitting `GOAL_ROUNDS`, while genuinely empty outputs still render as `(niente)`. See [Cora's harness](https://usecora.space/docs/harness).
+- **Device-aware copy and legacy fallback for `panel_challenge` pairing (NOT-284).** Updated the panel authorization screen (`web/app.js`) to display device-appropriate title, button, and body copy for iPhone, iPad, Mac, and other devices when opening a `panel_challenge` pairing flow instead of hardcoding iPhone labels, and added a fallback for the legacy camelCase `panelChallenge` query parameter. See [Linux app](https://usecora.space/docs/linux-app).
+
 ## 0.21.3
 
 All changes since 0.21.2: [v0.21.2...v0.21.3](https://github.com/digitaloracles/cora/compare/v0.21.2...v0.21.3).
