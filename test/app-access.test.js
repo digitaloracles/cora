@@ -335,3 +335,10 @@ test("an explicitly approved iPhone pairing opens a device-bound panel session f
   assert.equal((await f.request(f.alice, "/api/app/devices/" + device.id, { method: "DELETE" })).status, 200);
   assert.equal((await me()).data.authed, false);
 });
+
+test("panel app pairing accepts panel_challenge and legacy panelChallenge with device-aware copy", () => {
+  const webApp = readFileSync(new URL("../web/app.js", import.meta.url), "utf8");
+  assert.match(webApp, /parameters\.get\("panel_challenge"\)\s*\|\|\s*parameters\.get\("panelChallenge"\)/);
+  assert.match(webApp, /panelAuthorize:\s*"Autorizza il pannello su questo dispositivo"/);
+  assert.doesNotMatch(webApp, /if \(opensPanel\) return panel\(\{ icon: "monitor", title: "App per iPhone" \}/);
+});
