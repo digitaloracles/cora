@@ -2,6 +2,15 @@
 
 Release entries are copied into GitHub Releases. See the [public changelog](https://usecora.space/docs/changelog).
 
+## 0.21.3
+
+All changes since 0.21.2: [v0.21.2...v0.21.3](https://github.com/digitaloracles/cora/compare/v0.21.2...v0.21.3).
+
+### Fixed
+
+- **Turn controls routed through the decision model chain and prepended mid-turn notices (NOT-287).** Mid-turn message evaluation (`evaluateMessage`), goal creation and checks (`goalFor`, `goalCheck`), work-block reviews (`workBlockCheck`), and voice reply format (`voiceReplyMode`) now run on the configured **decision model** and its backups (`decisionChain`) ordered through shared `modelHealth` cooldown state rather than calling `defaultModel` directly. They support both chat and agentic models (isolated from `recoverHarness` and `noteChildPid`), enforce per-attempt timeouts and structured JSON validation, log failures instead of silently returning `continue`, and record an explicit trace note when every evaluator fails; strict routine verification (`goalCheck`) tries the agent model first and falls back to `decisionChain`. In `runToolBody`, mid-turn chat messages (`[Nel frattempo nella chat]`), colleague notices, update reminders, progress reviews, and Brain procedure hints are now prepended **before** `output.text` so tail truncation by CLI harnesses can never discard them, while preserving exact MCP `isError` semantics computed from the raw tool output across `/tools/call`, `/mcp`, and `mcp-server.js`. See [Harnesses and models](https://usecora.space/docs/models) and [Cora's harness](https://usecora.space/docs/harness).
+- **Resolved past access notes and unconditional internal-check privacy in Brain procedures (NOT-283).** `declaresBlock()` now ignores past access, login, or renewal failures that were already re-authenticated, renewed, restored, or resolved in the same sentence or the next sentence—while binding the recovery check to the same failing access subject across `:`, `—`, `,`, and `e`/`and` clauses so recovering a different profile or host (or reporting an unresolved failure, failed retry, or mixed block) still triggers the check, and timestamp colons/ports do not truncate subjects. `procedureVerdict()` (in IT/EN/ES/DE), `procedureRefusal()`, and `procedureNote()` now unconditionally forbid mentioning suggested Brain pages, indicated procedures, or Cora's internal check in public replies in both branches, including when the procedure was already applied. See [Cora's harness](https://usecora.space/docs/harness#procedures-from-the-brain).
+
 ## 0.21.2
 
 All changes since 0.21.1: [v0.21.1...v0.21.2](https://github.com/digitaloracles/cora/compare/v0.21.1...v0.21.2).
