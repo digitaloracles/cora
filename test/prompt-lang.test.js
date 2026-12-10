@@ -80,6 +80,13 @@ test("outside an agent's turn, and in Italian, the text is the one written in th
   assert.equal(withPromptLanguage("de", () => tf("{0} e {1}", "A", "B")), "A und B");
   assert.equal(withPromptLanguage("fr", () => L`Tu (${"Mara"})`), "Tu (Mara)", "a language Cora does not speak keeps Italian");
   assert.deepEqual(PROMPT_LANGUAGES, ["it", "en", "es", "de"]);
+  const verdict = (lang) => withPromptLanguage(lang, () => L`[Cora] Risposta non ancora pubblicata: dichiari un blocco, ma il Brain del proprietario ha procedure o regole che in questo turno non hai letto:
+${"- [p] Procedura"}
+Leggile con brain_page e applicale adesso con gli strumenti. Se risolvono il blocco, completa il lavoro e scrivi solo il risultato; se non si applicano o le hai già applicate, scrivi di nuovo la stessa risposta di prima. In entrambi i casi non nominare nel canale queste pagine, la procedura indicata né questo controllo: è un controllo interno di Cora e nel canale non va spiegato né commentato.`);
+  assert.match(verdict("it"), /In entrambi i casi non nominare nel canale queste pagine, la procedura indicata né questo controllo/);
+  assert.match(verdict("en"), /In either case, never mention these pages, the suggested procedure or this check in the channel/);
+  assert.match(verdict("es"), /En ambos casos no menciones en el canal estas páginas, el procedimiento indicado ni este control/);
+  assert.match(verdict("de"), /In beiden Fällen erwähne im Kanal weder diese Seiten noch das angegebene Verfahren oder diese Prüfung/);
 });
 
 test("the character sheet reads in the agent's language for every trait, tie and style", () => {

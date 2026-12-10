@@ -47,8 +47,71 @@ const NOT_A_BLOCK = [
   new RegExp(String.raw`(?<![\p{L}\p{N}])non\s+(?:${IT_NEG_BRIDGE}\s+){0,4}${BLOCK_TERM}`, "giu"),
 ];
 
-/** The agent's own words with the counts, states and negations of blocks taken out. */
-const blockWords = (text) => NOT_A_BLOCK.reduce((words, pattern) => words.replace(pattern, " "), ownWords(text));
+/** Negated need to restore auth/access ("non serve ripristinare l'autenticazione", "non serve più il tuo login"). */
+const NEGATED_NEED = /(?<![\p{L}\p{N}])(?:non\s+(?:serve|serviva|è\s+servit[oa]|e'\s+servit[oa]|occorre|occorreva|bisogna|bisognava)\s+(?:(?:più|nemmeno|neanche)\s+)?(?:(?:ripristinare|riattivare)(?:\s+(?:l['’]|il\s+|la\s+)?(?:autenticazione|accesso|login|profilo))?|rifare|il\s+tuo|un\s+tuo|la\s+tua|che\s+tu)|(?:non\s+(?:ho|abbiamo)\s+dovuto|senza\s+(?:dover\s+)?)\s*(?:ripristinare|riattivare)\s+(?:l['’]|il\s+|la\s+)?(?:autenticazione|accesso|login|profilo))(?![\p{L}\p{N}])/giu;
+
+/** Access/auth failure phrases from BLOCK_WORDS that may describe a past issue already cleared in the same turn. */
+const ACCESS_ISSUE = /(?<![\p{L}\p{N}])(?:(?:accesso|autenticazione|login|rinnovo)[^.\n]{0,60}(?<![\p{L}\p{N}])(?:fallit[oa]|negat[oa]|rifiutat[oa]|scadut[oa])|(?:ripristinare|riattivare)\s+(?:l['’])?(?:autenticazione|accesso|login|profilo)|(?:(?:was|were|had\s+been|initially|previously)\s+)?unable\s+to\s+(?:access|authenticate|log ?in))(?![\p{L}\p{N}])/giu;
+const ACTIVE_NEED_BEFORE = /(?<![\p{L}\p{N}])(?:serve|occorre|bisogna|va|deve)\s+$/iu;
+const COMPLETED_HAD_TO_BEFORE = /(?<![\p{L}\p{N}])(?:ho|abbiamo)\s+dovuto\s+$/iu;
+
+const AUTH_NOUN = String.raw`(?:autenticazione|accesso|login|token|profilo|progetto|sessione|credenziali|proxy|hush|devo|auth\w*|access|profile|session|credentials)`;
+const RECOVERY_PARTICIPLE = String.raw`(?:riattivat[oaie]|ripristinat[oaie]|rinnovat[oaie]|recuperat[oaie]|riparat[oaie]|rifatt[oaie]|sbloccat[oaie]|sostituit[oaie]|re-?activated|restored|renewed|refreshed|recovered|repaired|unblocked|replaced)`;
+const RECOVERY_FOLLOW = String.raw`(?=$|\s*[,;.:—–\-)\]]|\s+(?:(?:l['’]|il|la|i|gli|le|un|una|the|a|an)\s+)?${AUTH_NOUN}(?![\p{L}\p{N}])|\s+(?:con|via|da|dal|dalla|in|tramite|attraverso|grazie|automaticamente|subito|poi|ora|e|ed|ma|quindi|così|with|via|by|using|through|automatically|immediately|now|and|then|so)(?![\p{L}\p{N}]))`;
+const ACCESS_RECOVERY = new RegExp(
+  String.raw`(?<![\p{L}\p{N}])(?:riautenticat[oaie]|re-?authenticated|${AUTH_NOUN}\s+(?:(?:è|e'|ora|now|is)\s+){0,2}(?:ok|attiv[oa]|active|valid[oa]?|funzionante|working|ripristinat[oaie]|riattivat[oaie]|rinnovat[oaie]|recuperat[oaie]|riparat[oaie]|rifatt[oaie]|restored|renewed|refreshed|repaired|recovered)|${RECOVERY_PARTICIPLE}${RECOVERY_FOLLOW}|(?:^|[,;:—–\-]\s*|(?<![\p{L}\p{N}])(?:poi|ora|ma|quindi|e|ed|and|then|now)\s+)(?:(?:l['’]ho|lo\s+ho|ho|si\s+è|è\s+stat[oa]|was|has\s+been|been)\s+)?(?:risolt[oaie]|resolved|fixed)${RECOVERY_FOLLOW}|(?:^|[,;:—–\-]\s*|(?<![\p{L}\p{N}])(?:e|ed|and)\s+)(?:ora\s+(?:è|e')\s+(?:ok|attiv[oa]|valid[oa]|funzionante)|ora\s+funziona|now\s+(?:ok|active|valid|working)))(?![\p{L}\p{N}])`,
+  "giu"
+);
+const NEXT_SENTENCE_LEAD = /^(?:(?:poi|ora|quindi|subito|successivamente|then|now),?\s+)?(?:(?:l['’]ho|lo\s+ho|l['’]abbiamo|ho|abbiamo|si\s+è|è\s+stat[oa]|i\s+have|i|we|it\s+was|it\s+is|it['’]s)\s+)?(?:(?:già|poi|subito|already|then)\s+)?(?:(?:il|la|l['’]|the)\s+)?/iu;
+const UNCONFIRMED_RECOVERY = /(?<![\p{L}\p{N}])(?:non|mai|senza|not|never|without|fail(?:ed|s)?\s+to|unable\s+to|cannot|can['’]t|va|vanno|deve|devono|dovrebbe|dovrebbero|andrebbe|andrebbero|bisogna|occorre|serve|una\s+volta|quando|se|purch[eé]|finch[eé]|prima\s+di|sarà|saranno|verrà|verranno|venga|vengano|once|when|if|until|needs?\s+to|must|should|has\s+to|have\s+to|will|would|could|may|might|to\s+be|before)\s+(?:(?:che|il|la|lo|l['’]|i|gli|le|un|una|the|a|an|è|e'|era|sono|siamo|sia|ho|ha|abbiamo|hanno|l['’]ho|l['’]ha|si\s+è|si\s+era|stato|stata|stati|state|essere|venire|viene|been|be|get|got|aver(?:e|lo|la|li|le)?|having|yet|still|ancora|mai|più|riuscit[oaie]\s+ad?|potut[oaie])\s+){0,4}$/iu;
+const STILL_FAILED = /(?<![\p{L}\p{N}])(?:ma|però|tuttavia|eppure|but|yet|however|still|ancora)(?![\p{L}\p{N}])[^.;\n]{0,50}(?<![\p{L}\p{N}])(?:fallit[oaie]|falli(?:sce|va|re)|negat[oaie]|rifiutat[oaie]|scadut[oaie]|bloccat[oaie]|blocco|unverified|failing|failed|fails?|denied|refused|rejected|expired|blocked|unauthorized|forbidden|invalid_grant|401|403|non\s+(?:funziona|risponde|riesco|posso|valido|attivo|basta)|doesn['’]t\s+work)(?![\p{L}\p{N}])/iu;
+
+function hasRecovery(text, { anchored = false } = {}) {
+  if (!text) return false;
+  let offset = 0;
+  let target = text;
+  if (anchored) {
+    const lead = NEXT_SENTENCE_LEAD.exec(text);
+    offset = lead ? lead[0].length : 0;
+    target = text.slice(offset);
+    if (UNCONFIRMED_RECOVERY.test(text.slice(0, offset))) return false;
+  }
+  ACCESS_RECOVERY.lastIndex = 0;
+  let match;
+  while ((match = ACCESS_RECOVERY.exec(target))) {
+    if (anchored && match.index !== 0) break;
+    const before = text.slice(Math.max(0, offset + match.index - 60), offset + match.index);
+    const after = target.slice(match.index + match[0].length);
+    if (!UNCONFIRMED_RECOVERY.test(before) && !STILL_FAILED.test(after)) return true;
+  }
+  return false;
+}
+
+/** Take out past access/auth failures whose own sentence (or direct continuation) states they were already cleared. */
+function stripResolvedAccess(text) {
+  return text.split("\n").map((line) => {
+    const sentences = line.split(/(?<=[.!?])\s+/);
+    return sentences.map((sentence, i) => {
+      ACCESS_ISSUE.lastIndex = 0;
+      if (!ACCESS_ISSUE.test(sentence)) return sentence;
+      ACCESS_ISSUE.lastIndex = 0;
+      return sentence.replace(ACCESS_ISSUE, (match, offset) => {
+        const before = sentence.slice(Math.max(0, offset - 30), offset);
+        const tail = sentence.slice(offset + match.length);
+        if (/^(?:ripristinare|riattivare)/i.test(match)) {
+          if (ACTIVE_NEED_BEFORE.test(before)) return match;
+          if (COMPLETED_HAD_TO_BEFORE.test(before) && !STILL_FAILED.test(tail)) return " ";
+        }
+        if (hasRecovery(tail)) return " ";
+        if (!STILL_FAILED.test(tail) && sentences[i + 1] && hasRecovery(sentences[i + 1], { anchored: true })) return " ";
+        return match;
+      });
+    }).join(" ");
+  }).join("\n");
+}
+
+/** The agent's own words with counts, states, negations and already-resolved access issues taken out. */
+const blockWords = (text) => stripResolvedAccess(NOT_A_BLOCK.reduce((words, pattern) => words.replace(pattern, " "), ownWords(text)).replace(NEGATED_NEED, " "));
 
 const PROCEDURE_KINDS = new Set(["procedure", "decision"]);
 const MIN_SCORE = 2;
@@ -178,7 +241,7 @@ export function toolFailure(name, args, text) {
   return { query: failureQuery(name, args, output), signature: `${name}:${searchText(output).slice(0, 160)}` };
 }
 
-/** Whether a reply declares that the work stopped on a block: a count, table cell or negation of blocks does not. */
+/** Whether a reply declares that the work stopped on a block: counts, table cells, list values, negations and already-resolved access issues do not. */
 export const declaresBlock = (text) => BLOCK_WORDS.test(blockWords(text));
 
 /** The sentences of a reply that carry the block: the query for the lookup. */

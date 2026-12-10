@@ -78,6 +78,55 @@ test("counts, table cells, list values and negations of blocks are not a declare
   }
 });
 
+// 10/12 08:11 in #rb-aw: Dobi reported an expired gcloud profile that it had already re-authenticated in the same turn.
+const RBAW_RESOLVED_REPORT = "**RB/AW, 10/12.** Accesso: il profilo refracto era scaduto dalle 23:27Z di ieri; riautenticato con `devo auth repair` e la password da hush — progetto ACTIVE, token OK, DB production letto con proxy fresco e il secret come prismanews_app.";
+
+test("past access issues already cleared in the same report are not a declared block, while unresolved or failed recoveries still are", () => {
+  assert.equal(declaresBlock(RBAW_RESOLVED_REPORT), false, "10/12 08:11 #rb-aw resolved access");
+  for (const text of [
+    "Accesso: token scaduto, rinnovato subito.",
+    "Accesso: il profilo refracto era scaduto; ora è attivo.",
+    "Accesso: il login era scaduto, l'ho ripristinato con hush.",
+    "Accesso: il profilo era scaduto, risolto.",
+    "Accesso: il profilo refracto era scaduto, ma l'ho riattivato con hush.",
+    "Accesso: il profilo refracto era scaduto; appena riattivato con hush, token OK.",
+    "Accesso: il profilo refracto era scaduto; il token è stato rinnovato.",
+    "Ho dovuto ripristinare l'autenticazione del profilo refracto (ora attivo).",
+    "Initially unable to authenticate; re-authenticated via hush and token is now valid.",
+    "Accesso: il profilo refracto era scaduto alle 23.27. Riautenticato con devo auth repair, token OK.",
+    "Accesso: il profilo era scaduto. Ho poi ripristinato le credenziali con hush.",
+    "Non serve ripristinare l'autenticazione.",
+    "Non serve più il tuo login.",
+    "Non ho dovuto ripristinare il profilo.",
+    "Senza dover riattivare l'accesso.",
+  ]) {
+    assert.equal(declaresBlock(text), false, text);
+  }
+  for (const text of [
+    DOBI_RESULT,
+    "Accesso: il profilo refracto era scaduto; ho provato a riautenticare ma è fallito.",
+    "Accesso: il profilo refracto era scaduto; riautenticato con hush, ma il DB production risponde ancora 403.",
+    "Accesso: il profilo refracto era scaduto; riautenticato con hush, ma il login è ancora scaduto.",
+    "Accesso: il profilo refracto era scaduto; non ancora riattivato.",
+    "Accesso: il profilo refracto era scaduto; senza aver riautenticato.",
+    "Accesso: il profilo refracto era scaduto; il token va rinnovato.",
+    "Accesso: il profilo refracto era scaduto; il profilo deve essere riattivato.",
+    "Accesso: il profilo refracto era scaduto; una volta rinnovato il token potremo proseguire.",
+    "Accesso: il profilo refracto era scaduto; serve che sia riattivato.",
+    "Accesso al DB production fallito; lo staging invece ora è attivo.",
+    "Accesso al DB production fallito. Lo staging invece ha il token OK.",
+    "Serve ripristinare l'autenticazione del profilo refracto.",
+    "Accesso: il profilo refracto era scaduto; riautenticato, token OK. Il DB staging però è UNVERIFIED.",
+    "Accesso: il profilo refracto era scaduto; riautenticato, token OK. Sono comunque bloccato sul deploy.",
+    "Accesso al DB fallito: ho ripristinato la cache ma non il profilo.",
+    "Unable to authenticate with gcloud.",
+    "Ho dovuto ripristinare l'autenticazione ma il login è ancora scaduto.",
+    "Ho provato a ripristinare l'autenticazione del profilo refracto.",
+  ]) {
+    assert.ok(declaresBlock(text), text);
+  }
+});
+
 test("a page tied to an issue or to a project is offered only where that issue or project is named", async () => {
   const brain = (pages) => ({ enabled: true, search: async () => pages,
     pages: async ({ kind }) => [
@@ -195,13 +244,13 @@ test("a blocked agent is shown the owner's Brain procedures before it gives up, 
   const replay = turns.at(-1);
   const failed = toolResults(replay).find((text) => text.startsWith("[exit 1]"));
   assert.ok(failed.includes(GCLOUD_ERROR.split("\n")[0]), "the real error is still there");
-  assert.match(failed, /\[Cora\] The owner's Brain has procedures or rules for this error/);
+  assert.match(failed, /\[Cora\] The owner's Brain has procedures or rules for this error[\s\S]*do not mention these pages or this internal check in the channel/);
   assert.ok(failed.includes(`[${PROCEDURE}]`) && failed.includes(`[${RULE}]`), "the procedure and the autonomy rule, on the failed call");
   assert.ok(!failed.includes("[fatturazione-acme]") && !failed.includes("[refracto] "), "neither unrelated procedures nor non-procedure pages");
   const nudges = replay.filter((message) => message.role === "user" && /Risposta non ancora pubblicata: dichiari un blocco/.test(String(message.content)));
   assert.equal(nudges.length, 1, "the UNVERIFIED reply goes back exactly once");
   assert.ok(String(nudges[0].content).includes(`[${PROCEDURE}]`) && String(nudges[0].content).includes(`[${RULE}]`));
-  assert.match(String(nudges[0].content), /senza nominare queste pagine né questo controllo/);
+  assert.match(String(nudges[0].content), /se non si applicano o le hai già applicate[\s\S]*In entrambi i casi non nominare nel canale queste pagine, la procedura indicata né questo controllo/);
   assert.doesNotMatch(String(nudges[0].content), /di' perché/);
   assert.ok(!discord.state.webhookPosts.some((post) => post.username === "Dobi" && /UNVERIFIED/.test(post.content)), "the block was never posted");
   const replayTrace = await traceOf();
@@ -244,6 +293,16 @@ test("a blocked agent is shown the owner's Brain procedures before it gives up, 
   const posts = discord.state.webhookPosts.filter((post) => post.username === "Dobi");
   assert.equal(posts.at(-1).content.trim(), RBAW_REPORT, "nothing about PrismaNews or REF-68 added to it");
 
+  // 3c. 10/12 08:11 #rb-aw: reporting an expired profile already re-authenticated in the same turn is not a block.
+  const resolved = turns.length;
+  script = () => ({ content: RBAW_RESOLVED_REPORT });
+  discord.say({ content: "@Dobi report RB/AW del 10/12" });
+  await posted(/riautenticato con `devo auth repair`/);
+  assert.equal(turns.length - resolved, 1, "one model call: already-resolved access is posted without holding the reply");
+  assert.doesNotMatch(lastUser(turns.at(-1)), /Risposta non ancora pubblicata/);
+  const resolvedPosts = discord.state.webhookPosts.filter((post) => post.username === "Dobi");
+  assert.equal(resolvedPosts.at(-1).content.trim(), RBAW_RESOLVED_REPORT, "posted verbatim, with no comment on the internal check");
+
   // 4. ask_owner about credentials, with the procedure unread: held once, then sent if the agent insists.
   step = 0;
   script = (messages) => {
@@ -256,7 +315,7 @@ test("a blocked agent is shown the owner's Brain procedures before it gives up, 
   const asks = toolResults(turns.at(-1));
   assert.match(asks[0], /^error: not sent yet\. The owner's Brain has procedures/);
   assert.ok(asks[0].includes(`[${PROCEDURE}]`));
-  assert.match(asks[0], /without mentioning these pages/);
+  assert.match(asks[0], /if they do not apply or you already applied them[\s\S]*In either case, do not mention these pages, the suggested procedure or this check/);
   assert.doesNotMatch(asks[0], /and say why/);
   assert.doesNotMatch(asks[1], /^error:/, "the second ask goes through: one extra round, no loop");
 });
