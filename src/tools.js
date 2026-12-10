@@ -219,13 +219,14 @@ export const TOOL_DEFS = [
   { name: "voice_leave", description: "Leave the Discord voice channel you are talking in.", parameters: { type: "object", properties: {} } },
   {
     name: "thread_open",
-    description: "Open a Discord thread through Cora, under this conversation's channel (beside this thread, when you are in one) or under channel_id from list_channels, for a topic that deserves its own conversation, such as an issue. It opens as you, and you can write in it at once with say({text, channel_id}); set a reminder about it with that channel_id so its result is posted there. Never use grog or another bot to open threads or write on Discord: you would speak as someone else.",
+    description: "Open a Discord thread through Cora, under this conversation's channel (beside this thread, when you are in one) or under channel_id from list_channels, for a topic that deserves its own conversation, such as an issue. It opens as you, and you can write in it at once with say({text, channel_id}). To move work immediately into the new thread (instead of doing it in the old thread or setting a future reminder), pass task: Cora starts your real turn in the new thread right away, inheriting this turn's authorization, and returns a Cora thread handoff receipt. Never use grog or another bot to open threads or write on Discord: you would speak as someone else.",
     parameters: {
       type: "object",
       properties: {
         name: { type: "string", description: "the thread's title, e.g. REF-55 cluster production OOM" },
         channel_id: { type: "string", description: "optional: the channel to open it under; default this conversation's" },
         text: { type: "string", description: "optional: your first message in the thread" },
+        task: { type: "string", description: "optional: work to hand off and start immediately as a real turn in the new thread (inherits this turn's authorization; use when moving work into a dedicated thread instead of a reminder)" },
       },
       required: ["name"],
     },
@@ -584,7 +585,7 @@ export function summarizeArgs(name, args) {
   if (name === "app_browser") return [args.action, args.tab !== undefined ? `#${args.tab}` : "", args.url || "", args.ref !== undefined ? `[${args.ref}]` : "", args.text ? String(args.text).slice(0, 60) : "", args.key || ""].filter(Boolean).join(" ");
   if (name === "notify") return String(args.message || "").slice(0, 200);
   if (name === "say") return String(args.text || "").slice(0, 200);
-  if (name === "thread_open") return String(args.name || "").slice(0, 100);
+  if (name === "thread_open") return `${String(args.name || "").slice(0, 80)}${args.task ? ` · handoff: ${String(args.task).replace(/\s+/g, " ").trim().slice(0, 120)}` : ""}`;
   if (name === "channel_read") return String(args.channel || "").slice(0, 200);
   if (name === "brain_search") return String(args.query || "").slice(0, 200);
   if (name === "brain_page") return String(args.slug || "");
@@ -1040,10 +1041,41 @@ export async function executeTool(call, ctx) {
       }
       case "thread_open": {
         if (!ctx.openThread) return { text: "error: threads cannot be opened here" };
+        const handoffTask = String(args.task || "").trim();
+        if (handoffTask) {
+          if (!ctx.handoffThread) return { text: "error: thread handoff requires an authorized chat turn" };
+          if (ctx.canHandoffThread) {
+            try { ctx.canHandoffThread(); }
+            catch (error) { return { text: `error: ${error.message}` }; }
+          }
+        }
         const thread = await ctx.openThread({ name: args.name, channelId: args.channel_id });
         ctx.postingChannels?.push({ id: thread.id, name: thread.name, kind: thread.kind, thread: true, parent_id: thread.parentId || "", parent_name: ctx.postingChannels.find((channel) => channel.id === thread.parentId)?.name || "" });
-        if (String(args.text || "").trim() && ctx.say) await ctx.say(String(args.text).trim().slice(0, 4000), thread.id);
-        return { text: `opened thread ${thread.id} «${thread.name}» under ${thread.parentId}${String(args.text || "").trim() ? ", with your first message in it" : ""}. Write in it with say({text, channel_id: "${thread.id}"}); a reminder about it goes there with channel_id "${thread.id}".` };
+        const openingText = String(args.text || "").trim();
+        if (openingText && ctx.say) await ctx.say(openingText.slice(0, 4000), thread.id);
+        if (!handoffTask) {
+          return { text: `opened thread ${thread.id} «${thread.name}» under ${thread.parentId}${openingText ? ", with your first message in it" : ""}. Write in it with say({text, channel_id: "${thread.id}"}); a reminder about it goes there with channel_id "${thread.id}".` };
+        }
+        try {
+          const handoff = await ctx.handoffThread({ thread, task: handoffTask, announced: Boolean(openingText && ctx.say) });
+          const receipt = {
+            handoff_started: true,
+            thread_id: thread.id,
+            thread_name: thread.name,
+            parent_id: thread.parentId || "",
+            from_channel_id: channelId || "",
+            message_id: handoff.messageId,
+            agent: agent.name,
+            task: handoff.task,
+            ...(handoff.url ? { url: handoff.url } : {}),
+          };
+          return {
+            text: `opened thread ${thread.id} «${thread.name}» under ${thread.parentId}${openingText ? ", with your first message in it" : ""}, and started your turn there. Do not duplicate that work in the current conversation; finish or link to the new thread here.\nCora thread handoff receipt: ${JSON.stringify(receipt)}`,
+            handoff: receipt,
+          };
+        } catch (error) {
+          return { text: `error: opened thread ${thread.id} «${thread.name}» under ${thread.parentId}, but failed to start the handoff turn: ${error.message}` };
+        }
       }
       case "ask_owner": {
         if (!ctx.ask) return { text: "error: requests are not available" };

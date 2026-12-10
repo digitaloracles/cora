@@ -231,6 +231,8 @@ export function startCora(overrides = {}) {
   brain.ask = (agent, request, where) => orchestrator.askOwner(agent, request, where);
   // Threads opened and written in through Cora, never through another bot.
   brain.openThread = (agent, currentId, options) => orchestrator.openThread(agent, currentId, options);
+  brain.canHandoffThread = (options) => orchestrator.canHandoffThread(options);
+  brain.handoffThread = (options) => orchestrator.handoffThread(options);
   brain.threadFor = (agent, threadId) => orchestrator.threadFor(agent, threadId);
   brain.readChannel = (agent, target, options) => orchestrator.readChannel(agent, target, options);
   brain.conversationAgents = (channelId) => orchestrator.conversationAgents(channelId);

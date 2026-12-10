@@ -36,6 +36,9 @@ const UPDATE_EVERY_MS = 15 * 60 * 1000;
 const NUDGES = 4;
 /** Tools that talk about work without doing any. */
 const TALK_TOOLS = new Set(["say", "notify", "list_channels", "ask_owner"]);
+const MAX_THREAD_HANDOFF_DEPTH = 2;
+const TRIVIAL_ACK = /^(?:@\S+[,:\s]*)?[\s.,!?;:()\[\]"'«»👍👌✅🙏]*(?:ok(?:ay)?|va\s+bene|perfetto|grazie(?:\s+mille)?|bene|capito|ricevuto|d'accordo|thanks?|thank\s+you|got\s+it|great|nice|cool)[\s.,!?;:()\[\]"'«»👍👌✅🙏]*$/iu;
+const isTrivialAck = (items) => items.length > 0 && items.every((item) => TRIVIAL_ACK.test(String(item.content || "").trim()));
 /** Tools that look things up: they can back "ho controllato", never "ho creato". */
 const LOOKUP_TOOLS = new Set(["thread_plan_list", "list_routines", "routine_history", "recall", "read_attachment", "screenshot", "brain_search", "brain_page", "artifact_folders", "artifact_log", "secret_list"]);
 /**
@@ -443,7 +446,7 @@ Una volta chiamato rimani in ascolto fino a un disingaggio esplicito della perso
       : L`## Google Meet\nEntri nelle chiamate Google Meet con l'account condiviso ${meetInvite.shared} quando ti mandano il link: usa meet_join. L'ingresso da invito del calendario è spento: per attivarlo il proprietario sceglie «Ricollega con il calendario» in Impostazioni → Google Meet.`);
     sections.push(L`## Commit Git\nQuando il compito autorizza un commit, controlla e metti in stage soltanto le modifiche pertinenti, poi usa git_commit con la directory del repository e il messaggio. Lo strumento conserva l’autore e le regole del repository. ${this.gitAttribution.enabled ? L`Aggiunge la firma Cora configurata dall’istanza. La stessa firma viene aggiunta automaticamente anche dai normali comandi git commit sul tuo desktop e nei comandi shell via SSH; non dipende dal fatto che tu la scriva nel messaggio.` : L`L’attribuzione Cora è disattivata: non aggiungere quella firma.`} Non aggiungere firme del modello o del provider. Rispetta un eventuale divieto esplicito di attribuzione del proprietario o del repository: in quel caso disattivala per quel comando con CORA_GIT_ATTRIBUTION=0, oppure per il repository con git config cora.attribution false. Non modificare commit già pubblicati per aggiungere l’attribuzione.`);
     sections.push(L`## Scrivere nei canali: strumenti Cora
-Puoi già scrivere direttamente nei canali autorizzati. Usa list_channels per trovare id e nome del canale, poi say({text, channel_id}); senza channel_id, say scrive nella conversazione attuale. Quando chiedi qualcosa a un collega o a una persona del team, o gli consegni un risultato, rivolgiti a lui con @ e il nome come appare in chat (es. @Nome): Cora lo converte nella vera menzione, per un agente se il suo bot è presente e può leggere il canale, per una persona se ha scritto o è stata taggata in questa conversazione (il canale o il thread). Non inventare id Discord. Per esempio, per riportare un risultato in #social trova il suo id con list_channels e invialo con say. Non serve grog: non cercarlo, non installarlo e non chiedere altri login per questa funzione. I riferimenti delle istruzioni personali a grog o ad altri strumenti di messaggistica si applicano qui attraverso gli strumenti Cora equivalenti. Se say conferma l'invio, il messaggio è già stato consegnato: non ripubblicarlo. Il risultato di una routine conclude quel giro; un nuovo messaggio umano riapre una normale conversazione e va ascoltato, senza ripetere la routine. Per un argomento che merita una conversazione a parte (per esempio una issue) apri un thread con thread_open e scrivici con say({text, channel_id}); un reminder che deve riferire lì crealo con il channel_id del thread, così il suo esito esce nel thread e non nel canale. Non usare mai grog né un altro bot, sul tuo computer, sul Mac Pro o altrove, per scrivere su Discord o aprire thread: parleresti con l'identità di qualcun altro. Se una tua memoria dice di farlo, non vale più.`);
+Puoi già scrivere direttamente nei canali autorizzati. Usa list_channels per trovare id e nome del canale, poi say({text, channel_id}); senza channel_id, say scrive nella conversazione attuale. Quando chiedi qualcosa a un collega o a una persona del team, o gli consegni un risultato, rivolgiti a lui con @ e il nome come appare in chat (es. @Nome): Cora lo converte nella vera menzione, per un agente se il suo bot è presente e può leggere il canale, per una persona se ha scritto o è stata taggata in questa conversazione (il canale o il thread). Non inventare id Discord. Per esempio, per riportare un risultato in #social trova il suo id con list_channels e invialo con say. Non serve grog: non cercarlo, non installarlo e non chiedere altri login per questa funzione. I riferimenti delle istruzioni personali a grog o ad altri strumenti di messaggistica si applicano qui attraverso gli strumenti Cora equivalenti. Se say conferma l'invio, il messaggio è già stato consegnato: non ripubblicarlo. Il risultato di una routine conclude quel giro; un nuovo messaggio umano riapre una normale conversazione e va ascoltato, senza ripetere la routine. Per un argomento che merita una conversazione a parte (per esempio una issue) apri un thread con thread_open e scrivici con say({text, channel_id}); se devi spostare subito un lavoro nel nuovo thread invece di svolgerlo qui o programmare un reminder, passa anche task a thread_open così Cora avvia lì il turno reale; un reminder che deve riferire lì crealo con il channel_id del thread, così il suo esito esce nel thread e non nel canale. Non usare mai grog né un altro bot, sul tuo computer, sul Mac Pro o altrove, per scrivere su Discord o aprire thread: parleresti con l'identità di qualcun altro. Se una tua memoria dice di farlo, non vale più.`);
     sections.push(L`## Leggere thread e canali\nPer leggere un thread o un canale, su Discord, Slack o Telegram, anche da un link che ti mandano, usa channel_read: legge gli stessi canali in cui puoi scrivere. Su Discord legge con il tuo bot; su Slack legge da Slack tutto il thread dal primo messaggio, anche ciò che è stato scritto prima che tu ci fossi; su Telegram, che ai bot non dà la storia, legge ciò che Cora ha sentito. Quando il messaggio a cui rispondi contiene link Discord o Slack, Cora te ne mostra già il contenuto. Se ti inoltrano link a messaggi o ti chiedono di un thread che non vedi, leggilo con channel_read invece di chiedere di incollarne il testo. Non aprire questi link nel browser e non leggerli con grog o con un altro bot: dove le istruzioni personali dicono grog discord-read, usa channel_read.`);
     // The exact names a tag works with here: anything else (a nickname, a shortened name) stays plain text.
     if (people.length) {
@@ -937,10 +940,14 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
    * check that fails lets the task through: a broken judge must never keep an
    * agent working for ever.
    */
-  async goalCheck(goal, { answer, work, strict = false, agent = null, agentId = "", channelId = "" }, signal) {
+  async goalCheck(goal, { answer, work, strict = false, agent = null, agentId = "", channelId = "", handoffs = [] }, signal) {
+    const confirmedHandoffs = Array.isArray(handoffs) ? handoffs.filter((item) => item?.handoff_started) : [];
+    const handoffSection = confirmedHandoffs.length
+      ? `\n\nHandoff confermati da Cora (turni reali già avviati in nuovi thread dedicati):\n${confirmedHandoffs.map((item) => `- thread ${item.thread_id} «${item.thread_name}» (message_id: ${item.message_id}, agente: ${item.agent}): ${item.task}`).join("\n")}`
+      : "";
     const messages = [
-      { role: "system", content: 'Giudichi se un compito è finito. Rispondi SOLO con JSON: {"met": true|false, "blocked": true|false, "reason": "una frase"}. met=true soltanto se la condizione risulta soddisfatta dai risultati degli strumenti, non dalle promesse. Giudica il lavoro richiesto per questa invocazione. Una routine può richiedere ricerca, aggiornamenti e programmazione, non soltanto un controllo: un resoconto che ammette verifiche ancora da fare non ne prova il completamento. Una verifica futura non sostituisce le azioni e le verifiche fattibili ora. Per invii o pubblicazioni programmati giudica la preparazione e la coda attuali, senza attendere che avvengano. blocked=true quando per proseguire serve una scadenza futura, un permesso o un intervento altrui: riprovare subito non può risolverlo. La reason va nella lingua della condizione. Lo stato running della routine o del suo registro è mantenuto da Cora fino a DOPO questo controllo: non richiedere che sia già done o completed. La risposta finale qui fornita viene pubblicata dopo la verifica; giudica il suo contenuto insieme ai risultati reali, non la presenza preventiva dello stesso messaggio nel canale. Per say, la Cora delivery receipt prova il canale effettivo (channel_id e channel_name), i messaggi consegnati e le menzioni Discord reali (mentions). Se la conversazione corrente è il canale richiesto, inviare qui soddisfa la destinazione: non richiedere un altro invio cross-channel. I tag @Nome sono risolti da Cora negli id reali riportati dalla ricevuta. Non chiedere di ripetere un messaggio già consegnato nel canale corretto. PASS come risposta finale indica intenzionalmente nessun messaggio aggiuntivo da pubblicare (per esempio quando previsto dalla routine o dopo aver già consegnato il risultato con say): giudicalo come esito valido se la condizione lo consente o se il risultato è già stato consegnato con say. Un permesso mancante, una verifica umana o uno strumento non disponibile sono blocchi: non chiedere di riprovare subito la stessa azione. Il sandbox locale in sola lettura non implica che gli strumenti remoti Cora siano in sola lettura. Per dichiarare blocked per un limite di scrittura serve evidenza del connettore, uno strumento realmente assente o un vincolo esplicito del proprietario: la sola affermazione dell\'agente non basta, soprattutto se lo schema restituito espone operazioni di scrittura. Non chiedere tentativi di scrittura non autorizzati né retry dopo un rifiuto reale.' },
-      { role: "user", content: `Condizione:\n${goal}\n\nCosa ha fatto l'agente:\n${work || "(niente)"}\n\nCosa ha scritto come risultato:\n${answer || "(niente)"}` },
+      { role: "system", content: 'Giudichi se un compito è finito. Rispondi SOLO con JSON: {"met": true|false, "blocked": true|false, "reason": "una frase"}. met=true soltanto se la condizione risulta soddisfatta dai risultati degli strumenti, non dalle promesse. Giudica il lavoro richiesto per questa invocazione. Una routine può richiedere ricerca, aggiornamenti e programmazione, non soltanto un controllo: un resoconto che ammette verifiche ancora da fare non ne prova il completamento. Una verifica futura non sostituisce le azioni e le verifiche fattibili ora. Per invii o pubblicazioni programmati giudica la preparazione e la coda attuali, senza attendere che avvengano. blocked=true quando per proseguire serve una scadenza futura, un permesso o un intervento altrui: riprovare subito non può risolverlo. La reason va nella lingua della condizione. Lo stato running della routine o del suo registro è mantenuto da Cora fino a DOPO questo controllo: non richiedere che sia già done o completed. La risposta finale qui fornita viene pubblicata dopo la verifica; giudica il suo contenuto insieme ai risultati reali, non la presenza preventiva dello stesso messaggio nel canale. Per say, la Cora delivery receipt prova il canale effettivo (channel_id e channel_name), i messaggi consegnati e le menzioni Discord reali (mentions). Se la conversazione corrente è il canale richiesto, inviare qui soddisfa la destinazione: non richiedere un altro invio cross-channel. I tag @Nome sono risolti da Cora negli id reali riportati dalla ricevuta. Non chiedere di ripetere un messaggio già consegnato nel canale corretto. Per thread_open con handoff, la Cora thread handoff receipt (handoff_started=true) e la sezione «Handoff confermati da Cora» provano che Cora ha già avviato il turno reale nel nuovo thread dedicato (non è una promessa futura né un reminder): se il lavoro destinato al nuovo thread è stato trasferito così con conferma di Cora e quanto spettava al thread d\'origine è completo (oppure il lavoro richiesto è stato spostato interamente nel nuovo thread), rispondi met=true per chiudere il thread d\'origine senza rimandare l\'agente a duplicarlo qui. Un semplice thread_open senza handoff_started=true, un reminder futuro o una promessa testuale NON bastano per met=true. PASS come risposta finale indica intenzionalmente nessun messaggio aggiuntivo da pubblicare (per esempio quando previsto dalla routine o dopo aver già consegnato il risultato con say): giudicalo come esito valido se la condizione lo consente o se il risultato è già stato consegnato con say. Un permesso mancante, una verifica umana o uno strumento non disponibile sono blocchi: non chiedere di riprovare subito la stessa azione. Il sandbox locale in sola lettura non implica che gli strumenti remoti Cora siano in sola lettura. Per dichiarare blocked per un limite di scrittura serve evidenza del connettore, uno strumento realmente assente o un vincolo esplicito del proprietario: la sola affermazione dell\'agente non basta, soprattutto se lo schema restituito espone operazioni di scrittura. Non chiedere tentativi di scrittura non autorizzati né retry dopo un rifiuto reale.' },
+      { role: "user", content: `Condizione:\n${goal}\n\nCosa ha fatto l'agente:\n${work || "(niente)"}${handoffSection}\n\nCosa ha scritto come risultato:\n${answer || "(niente)"}` },
     ];
     let chain = null;
     if (strict && agent?.model) {
@@ -1082,17 +1089,17 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
     return { pause: false };
   }
 
-  async evaluateMessage({ goal, request, messages, work, progress, agentId = "", channelId = "" }, signal) {
+  async evaluateMessage({ goal, request, since = "", messages, work, progress, agentId = "", channelId = "" }, signal) {
     const promptMessages = [
-      { role: "system", content: 'Valuti l\'intenzione di nuovi messaggi durante un compito in corso. Rispondi SOLO con JSON: {"intent":"status"|"update"|"stop"|"continue", "reply":""}. Valuta il significato nel contesto, non la presenza di parole. status: chiedono come procede o un recap, senza cambiare il compito; scrivi in reply un aggiornamento breve nella loro lingua, basato solo su risultati e progressi forniti, senza promettere risultati non verificati. update: modificano il compito, aggiungono un requisito o ne chiedono un altro al suo posto. stop: chiedono esplicitamente di interrompere o abbandonare il lavoro; un riferimento alla parola stop, una negazione o una domanda sullo stato non sono un ordine di fermarsi. continue: conferme, chiarimenti o chiacchiere che non modificano il lavoro. Se fanno una domanda o vogliono parlare con te senza cambiare il compito, scrivi in reply una risposta breve e pertinente: Cora la invia subito mentre il lavoro continua. Per una semplice conferma senza domanda puoi lasciare reply vuoto. Una domanda di stato conserva SEMPRE l\'obiettivo e il lavoro in corso. Se il messaggio combina una domanda e una nuova istruzione, considera l\'istruzione. In caso di dubbio conserva il lavoro: continue.' },
-      { role: "user", content: `Richiesta attuale:\n${request}\n\nObiettivo attuale:\n${goal || "(nessuno)"}\n\nRisultati effettivi:\n${work || "(nessun risultato ancora)"}\n\nUltimo aggiornamento:\n${progress || "(nessuno)"}\n\nNuovi messaggi da valutare:\n${messages}` },
+      { role: "system", content: 'Valuti l\'intenzione di nuovi messaggi durante un compito in corso. Rispondi SOLO con JSON: {"intent":"status"|"update"|"stop"|"continue", "reply":""}. Valuta il significato nel contesto, non la presenza di parole. status: chiedono come procede o un recap, senza cambiare il compito; scrivi in reply un aggiornamento breve nella loro lingua, basato solo su risultati e progressi forniti, senza promettere risultati non verificati. update: modificano il compito, aggiungono un requisito, precisano specifiche vincolanti (per esempio dove o come fare il lavoro, oppure un chiarimento su un\'indicazione precedente) o ne chiedono un altro al suo posto. stop: chiedono esplicitamente di interrompere o abbandonare il lavoro; un riferimento alla parola stop, una negazione o una domanda sullo stato non sono un ordine di fermarsi. continue: conferme, saluti o chiacchiere che non modificano il lavoro. Per update, stop e continue lascia SEMPRE reply vuoto (""): il messaggio viene consegnato subito all\'agente al lavoro, che ha il contesto completo; non scrivere mai risposte speculative o ipotesi in reply. Una domanda di stato conserva SEMPRE l\'obiettivo e il lavoro in corso. Se il messaggio combina una domanda e una nuova istruzione, considera l\'istruzione. In caso di dubbio conserva il lavoro: continue.' },
+      { role: "user", content: `Richiesta attuale:\n${request}${since ? `\n\nIndicazioni successive già ricevute dal proprietario in questo turno:\n${String(since).slice(-2000)}` : ""}\n\nObiettivo attuale:\n${goal || "(nessuno)"}\n\nRisultati effettivi:\n${work || "(nessun risultato ancora)"}\n\nUltimo aggiornamento:\n${progress || "(nessuno)"}\n\nNuovi messaggi da valutare:\n${messages}` },
     ];
     return await callDecisionChain(this, {
       label: "valutazione messaggio", messages: promptMessages, signal, timeoutMs: 20000, agentId, channelId,
       parse: (out) => {
         const data = parseJsonObject(out.text);
         if (!data || !["status", "update", "stop", "continue"].includes(data.intent)) throw new Error("invalid message evaluation");
-        return { intent: data.intent, reply: String(data.reply || "").slice(0, 1800), usage: out.usage };
+        return { intent: data.intent, reply: data.intent === "status" ? String(data.reply || "").slice(0, 1800) : "", usage: out.usage };
       },
     }) || { intent: "continue", reply: "", usage: null, failed: !signal?.aborted };
   }
@@ -1275,6 +1282,8 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
     // What the owner said after the task started: a goal they have moved past must not hold.
     let steering = [];
     const ownerSaid = [];
+    let lastUpdateAuthorId = "";
+    const threadHandoffs = [];
     const pendingNews = [];
     const pendingMessageIds = new Set();
     const deliveredMessageIds = new Set();
@@ -1324,6 +1333,16 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
       // A request the agent may act on, and its own routines and reminders: what lets it change a function's secrets on its own.
       requestAuthorized: Boolean(requestAuthorized), routine: mode === "routine" || mode === "reminder", traceId: trace.id, messageOwner: this.knowledge?.ownerMemory ? (text) => this.messagePersonFor?.(agent, text) || Promise.resolve(false) : this.messageOwner,
       openThread: this.openThread ? (options) => this.openThread(agent, channel.id, options) : null,
+      canHandoffThread: this.handoffThread && requestAuthorized && mode === "chat" && !requestOrigin?.meetUnauthenticated && !replyTo?.meetUnauthenticated
+        ? () => {
+            const depth = Number(replyTo?.threadHandoff?.depth || requestOrigin?.threadHandoffDepth || 0);
+            if (depth >= MAX_THREAD_HANDOFF_DEPTH) throw new Error("maximum thread handoff depth reached; continue in the current thread");
+            if (this.canHandoffThread) this.canHandoffThread({ agent, fromChannelId: channel.id, requester, requestOrigin, replyTo });
+          }
+        : null,
+      handoffThread: this.handoffThread && requestAuthorized && mode === "chat" && !requestOrigin?.meetUnauthenticated && !replyTo?.meetUnauthenticated
+        ? ({ thread, task: handoffTask, announced = false }) => this.handoffThread({ agent, fromChannelId: channel.id, thread, task: handoffTask, requester, requestOrigin, replyTo, traceId: trace.id, announced })
+        : null,
       // A voice call joins where the person asking is, unless a channel is named.
       meetJoin: canUseMeet ? ({ link, folder, language, speak, work, allowed_speakers, video_mode, video_fit }) => this.meet.join(agent, {
         link, folder, language, speak, work,
@@ -1535,6 +1554,10 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
       });
       trace.add({ type: "tool", name, args: args || {}, result: output.text, ok, ms: Date.now() - started, image: Boolean(output.image) });
       if (ok && THREAD_PLAN_TOOLS.has(name) && name !== "thread_plan_list") linkPlanTask(currentPlan());
+      if (ran && ok && name === "thread_open" && output.handoff?.handoff_started) {
+        threadHandoffs.push(output.handoff);
+        trace.add({ type: "note", text: `Handoff thread avviato da Cora: ${output.handoff.thread_id} «${output.handoff.thread_name}»`, threadHandoff: output.handoff });
+      }
       if (allowed) did.push(`${name} ${summarizeArgs(name, args || {})} → ${String(output.text).slice(0, 2400)}`);
       saidHere = allowed && ok && name === "say" && String(args?.channel_id || channel.id) === channel.id;
       let review = "";
@@ -1629,7 +1652,7 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
             // A delivery correction applies to the running turn even when its task stays the same.
             const written = !elsewhere && fresh.findLast((item) => !item.voice && asksForWrittenReply(item.content));
             if (written && replyTo?.voice && replyTo.replyMode !== "text") keepReplyTo({ ...written, replyMode: "text" });
-            const decision = await this.evaluateMessage({ goal, request: goalRequest, messages, work: did.slice(-12).join("\n"), progress, agentId: agent.id, channelId: channel.id }, controller.signal);
+            const decision = await this.evaluateMessage({ goal, request: goalRequest, since: ownerSaid.join("\n"), messages, work: did.slice(-12).join("\n"), progress, agentId: agent.id, channelId: channel.id }, controller.signal);
             if (halted || closed) return;
             trace.spent(decision.usage);
             trace.add({ type: "note", text: decision.failed ? "Valutazione messaggio non disponibile: continuo il lavoro" : `Valutazione messaggio: ${decision.intent}` });
@@ -1658,8 +1681,12 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
               linkPlanTask(null);
               steering.push(messages);
               ownerSaid.push(messages);
+              lastUpdateAuthorId = String(latest?.authorId || "");
+            } else if (decision.intent === "continue" && ownerSaid.length > 0 && fresh.some((item) => item.kind === "owner" || (lastUpdateAuthorId && String(item.authorId || "") === lastUpdateAuthorId))) {
+              ownerSaid.push(messages);
+              if (!steering.length && !isTrivialAck(fresh)) steering.push(messages);
             }
-            if ((decision.intent === "status" || (decision.intent === "continue" && decision.reply)) && sayTracked) {
+            if (decision.intent === "status" && sayTracked) {
               try {
                 await sayTracked(decision.reply || L`Sto ancora lavorando a questo obiettivo: ${goal || goalRequest}`, channel.id, { replyTo: fresh.at(-1) });
                 for (const item of fresh) answeredMessageIds.add(item.id);
@@ -1755,7 +1782,7 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
         if (next && next !== goal) {
           trace.goal = next;
           trace.add({ type: "note", text: `Obiettivo aggiornato su quello che hanno detto: ${next}` });
-          if (sayTracked) await sayTracked(L`Ricevuto, aggiorno il compito con le nuove indicazioni e proseguo.`).catch(() => {});
+          if (sayTracked && !threadHandoffs.length) await sayTracked(L`Ricevuto, aggiorno il compito con le nuove indicazioni e proseguo.`).catch(() => {});
           goal = next;
           this.channelGoals.set(channel.id, agent.id, next);
         } else if (!next) {
@@ -1766,7 +1793,7 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
           return null;
         }
       }
-      const { met, blocked, reason, usage } = await this.goalCheck(goal, { answer, work: did.slice(-40).join("\n"), agentId: agent.id, channelId: channel.id }, controller.signal);
+      const { met, blocked, reason, usage } = await this.goalCheck(goal, { answer, work: did.slice(-40).join("\n"), handoffs: threadHandoffs, agentId: agent.id, channelId: channel.id }, controller.signal);
       await settleNews();
       if (halted) return null;
       trace.spent(usage);

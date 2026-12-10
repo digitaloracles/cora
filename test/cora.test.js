@@ -3060,7 +3060,7 @@ describe("panel auth", () => {
     assert.equal(app.orchestrator.threadWork.has(room), false);
   });
 
-  test("status and side questions get immediate answers while the same routine goal continues", async (t) => {
+  test("status gets an immediate answer while speculative continue replies are suppressed until the agent handles them", async (t) => {
     const previous = app.store.settings.goalMode;
     app.store.updateSettings({ goalMode: true });
     const agent = app.store.createAgent({ name: "Dialogo", model: "ollama/test-model", tools: true, chattiness: 0 });
@@ -3068,8 +3068,13 @@ describe("panel auth", () => {
     let release, started = false, calls = 0;
     const gate = new Promise((resolve) => { release = resolve; });
     goals = () => "Il report è stato controllato";
-    intentions = (body) => JSON.stringify(lastUserText(body).includes("che significa") ? { intent: "continue", reply: "Significa che il controllo è ancora in corso." } : { intent: "status", reply: "Sto controllando il report; il lavoro continua." });
-    replies.set(agent.name, async () => { calls += 1; started = true; await gate; return { content: "Report controllato." }; });
+    intentions = (body) => JSON.stringify(lastUserText(body).includes("che significa") ? { intent: "continue", reply: "Risposta speculativa non verificata." } : { intent: "status", reply: "Sto controllando il report; il lavoro continua." });
+    replies.set(agent.name, async (body) => {
+      calls += 1;
+      if (calls === 1) { started = true; await gate; return { content: "Report controllato." }; }
+      assert.match(lastUserText(body), /che significa questo stato/);
+      return { content: "Ecco la spiegazione completa dallo stato reale." };
+    });
     t.after(() => { release(); app.store.updateSettings({ goalMode: previous }); app.store.deleteAgent(agent.id); replies.delete(agent.name); });
     const routine = app.store.createRoutine(agent.id, { name: "Dialogo durante il lavoro", schedule: "0 9 * * *", channelId: room, prompt: "Controlla il report." });
     const running = app.orchestrator.runRoutine(routine);
@@ -3077,14 +3082,17 @@ describe("panel auth", () => {
     await app.orchestrator.onWebMessage({ room, text: "@Dialogo, come andiamo?" });
     await waitFor(() => state.history.some((item) => item.content === "Sto controllando il report; il lavoro continua."));
     await app.orchestrator.onWebMessage({ room, text: "@Dialogo, che significa questo stato?" });
-    await waitFor(() => state.history.some((item) => item.content === "Significa che il controllo è ancora in corso."));
+    await sleep(250);
+    assert.ok(!state.history.some((item) => item.content === "Risposta speculativa non verificata."), "speculative continue reply from evaluateMessage must never be posted");
     assert.equal(app.brain.channelGoals.get(room), "Il report è stato controllato");
     assert.equal(app.orchestrator.threadWork.get(room), agent.id);
-    assert.equal(state.humanQueue.size, 0);
+    assert.equal(state.humanQueue.size, 1, "unconsumed continue message stays queued for the agent instead of being swallowed");
     release();
     await running;
+    await waitFor(() => state.history.some((item) => item.content === "Ecco la spiegazione completa dallo stato reale."));
     await quiet();
-    assert.equal(calls, 1);
+    assert.equal(calls, 2);
+    assert.equal(state.humanQueue.size, 0);
     assert.equal(app.store.routine(routine.id).enabled, true);
     assert.equal(app.store.routineHistory({ agentId: agent.id }).items.length, 1);
   });
