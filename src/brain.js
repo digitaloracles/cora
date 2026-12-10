@@ -1442,7 +1442,7 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
       procedureAskChecked = true;
       const pages = await lookupProcedures("ask_owner", [question, ...failureQueries.slice(-2)].join(" "), readPages);
       if (!pages.length) return "";
-      return `error: not sent yet. The owner's Brain has procedures or rules for this, not read in this turn:\n${procedureLines(pages)}\nRead them with brain_page and apply them with your tools now. If they do not apply, call ask_owner again with your question as it was, without mentioning these pages: this check is Cora's, not the owner's.`;
+      return `error: not sent yet. The owner's Brain has procedures or rules for this, not read in this turn:\n${procedureLines(pages)}\nRead them with brain_page and apply them with your tools now. If they clear the block, finish the work and write only the final result; if they do not apply or you already applied them, call ask_owner again with your question as it was. In either case, do not mention these pages, the suggested procedure or this check to the owner or in the channel: it is Cora's internal check, not the owner's.`;
     };
     const procedureNote = async (name, args, text) => {
       if (!procedureBrain || procedureLookups >= 4 || MEMORY_TOOLS.has(name) || LOOKUP_TOOLS.has(name) || THREAD_PLAN_TOOLS.has(name) || TALK_TOOLS.has(name)) return "";
@@ -1452,7 +1452,7 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
       if (failureSignatures.has(failure.signature)) return "";
       failureSignatures.add(failure.signature);
       const pages = await lookupProcedures(`tool ${name}`, failure.query, new Set([...offeredProcedures, ...readPages]));
-      return pages.length ? `[Cora] The owner's Brain has procedures or rules for this error. Read them with brain_page and apply them before you declare yourself blocked or ask the owner:\n${procedureLines(pages)}` : "";
+      return pages.length ? `[Cora] The owner's Brain has procedures or rules for this error. Read them with brain_page and apply them before you declare yourself blocked or ask the owner (do not mention these pages or this internal check in the channel):\n${procedureLines(pages)}` : "";
     };
     const checkPlanClosure = () => {
       if (followedPlan && currentPlan()?.id !== followedPlan) {
@@ -1806,7 +1806,7 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
       procedureBlockChecked = true;
       const pages = await lookupProcedures("reply", [blockQuery(text), ...failureQueries.slice(-2)].join(" "), readPages);
       if (!pages.length || halted) return null;
-      return { kind: "procedure", text, prompt: L`[Cora] Risposta non ancora pubblicata: dichiari un blocco, ma il Brain del proprietario ha procedure o regole che in questo turno non hai letto:\n${procedureLines(pages)}\nLeggile con brain_page e applicale adesso con gli strumenti. Se risolvono il blocco, completa il lavoro e scrivi il risultato; se non si applicano, scrivi di nuovo la stessa risposta di prima, senza nominare queste pagine né questo controllo: è un controllo interno di Cora e nel canale non va spiegato.` };
+      return { kind: "procedure", text, prompt: L`[Cora] Risposta non ancora pubblicata: dichiari un blocco, ma il Brain del proprietario ha procedure o regole che in questo turno non hai letto:\n${procedureLines(pages)}\nLeggile con brain_page e applicale adesso con gli strumenti. Se risolvono il blocco, completa il lavoro e scrivi solo il risultato; se non si applicano o le hai già applicate, scrivi di nuovo la stessa risposta di prima. In entrambi i casi non nominare nel canale queste pagine, la procedura indicata né questo controllo: è un controllo interno di Cora e nel canale non va spiegato né commentato.` };
     };
     /** A final reply carrying another thread's work is written again, twice at most; after that done() posts a pointer instead. */
     let threadChecks = 0;
