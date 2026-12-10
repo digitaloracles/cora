@@ -2666,7 +2666,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       const origin = connectorOrigin(req);
       const actor = { kind: "user", id: user.id, name: user.name || user.email || "Owner" };
       try {
-        if (path === "/api/payments" && method === "GET") return send(res, 200, payments.overview({ embeds, origin }));
+        if (path === "/api/payments" && method === "GET") return send(res, 200, await payments.overview({ embeds, origin }));
         if (path === "/api/payments/stripe") {
           if (method === "GET") return send(res, 200, payments.publicStripeConfig(origin));
           if (method === "PUT") return send(res, 200, await payments.connectStripe(await readJson(req, 16384), user, origin));
