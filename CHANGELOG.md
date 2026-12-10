@@ -2,6 +2,14 @@
 
 Release entries are copied into GitHub Releases. See the [public changelog](https://usecora.space/docs/changelog).
 
+## 0.21.2
+
+All changes since 0.21.1: [v0.21.1...v0.21.2](https://github.com/digitaloracles/cora/compare/v0.21.1...v0.21.2).
+
+### Fixed
+
+- **Payments overview KPI layout, Managed Payments fallback, and live Stripe tracking (NOT-271).** Fixed the `.pay-kpis` grid in **Payments → Overview** so KPI cards render cleanly in 4 columns on wide desktop (`> 1280px`), 2×2 on medium screens (`601px–1280px`), and 1 horizontal column on mobile (`≤ 600px`) with no orphan card, empty column gap, or truncated subtitles. Added the **Recent payment links** panel with quick Copy URL / Open actions, sidebar active-count hints, and live Overview refresh after mutations. Added optional `tax_code` and `managed_payments` support to Stripe product, payment link, checkout, subscription, Panel MCP, and Embed paywall flows with automatic retry on `managed_payments[enabled]=false` when Stripe rejects default Managed Payments eligibility. `stripe_api` now tags `metadata.cora_created_by` and persists/updates `payment_records` for payment links, checkout sessions, and subscriptions, while `GET /api/payments` reconciles live Stripe payment links and subscriptions on load (recovering pre-existing links immediately and degrading gracefully to local records on restricted keys). See [Payments](https://usecora.space/docs/payments).
+
 ## 0.21.1
 
 All changes since 0.21.0: [v0.21.0...v0.21.1](https://github.com/digitaloracles/cora/compare/v0.21.0...v0.21.1).
