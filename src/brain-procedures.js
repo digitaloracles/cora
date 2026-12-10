@@ -55,7 +55,7 @@ const ACCESS_ISSUE = /(?<![\p{L}\p{N}])(?:(?:accesso|autenticazione|login|rinnov
 const ACTIVE_NEED_BEFORE = /(?<![\p{L}\p{N}])(?:serve|occorre|bisogna|va|deve)\s+$/iu;
 const COMPLETED_HAD_TO_BEFORE = /(?<![\p{L}\p{N}])(?:ho|abbiamo)\s+dovuto\s+$/iu;
 
-const AUTH_NOUN = String.raw`(?:autenticazione|accesso|login|token|profilo|progetto|sessione|credenziali|proxy|hush|devo|auth\w*|access|profile|session|credentials)`;
+const AUTH_NOUN = String.raw`(?:autenticazione|accesso|login|token|profilo|progetto|sessione|credenziali|password|proxy|hush|devo|auth\w*|access|profile|session|credentials)`;
 const RECOVERY_PARTICIPLE = String.raw`(?:riattivat[oaie]|ripristinat[oaie]|rinnovat[oaie]|recuperat[oaie]|riparat[oaie]|rifatt[oaie]|sbloccat[oaie]|sostituit[oaie]|re-?activated|restored|renewed|refreshed|recovered|repaired|unblocked|replaced)`;
 const RECOVERY_FOLLOW = String.raw`(?=$|\s*[,;.:—–\-)\]]|\s+(?:l['’]|(?:il|lo|la|i|gli|le|un|una|the|a|an)\s+)?${AUTH_NOUN}(?![\p{L}\p{N}])|\s+(?:con|via|da|dal|dalla|in|tramite|attraverso|grazie|automaticamente|subito|poi|ora|e|ed|ma|quindi|così|with|via|by|using|through|automatically|immediately|now|and|then|so)(?![\p{L}\p{N}]))`;
 const ACCESS_RECOVERY = new RegExp(
@@ -69,9 +69,9 @@ const STILL_FAILED = /(?<![\p{L}\p{N}])(?:ma|però|tuttavia|eppure|but|yet|howev
 const SUBJECT_ALIAS = { database: "db", prod: "production", produzione: "production" };
 const SUBJECT_IGNORE = new Set((
   "autenticazione accesso login signin token tokens profilo profili progetto progetti sessione sessioni credenziali credenziale proxy " +
-  "auth authentication reauth reauthentication access profile profiles project projects session sessions credential credentials " +
+  "auth authentication reauth reauthentication access profile profiles project projects session sessions credential credentials account accounts " +
   "password passwords passwd secret secrets segreto segreti chiave chiavi key keys permesso permessi permission permissions rinnovo renewal refresh " +
-  "hush devo repair keychain vault cassaforte totp otp 2fa mfa cli procedura procedure " +
+  "hush devo repair keychain vault cassaforte totp otp 2fa mfa cli procedura procedure browser authenticator oauth oauth2 sso oidc comando command script terminale terminal " +
   "fallito fallita falliti fallite negato negata negati negate rifiutato rifiutata rifiutati rifiutate scaduto scaduta scaduti scadute " +
   "bloccato bloccata bloccati bloccate blocco blocchi " +
   "riautenticato riautenticata riautenticati riautenticate riattivato riattivata riattivati riattivate riattivare " +
@@ -89,8 +89,8 @@ const SUBJECT_IGNORE = new Set((
   "active valid working works ready fresh new same now then already just immediately automatically successfully manually locally directly cleanly properly again initially previously " +
   "had has have been being was were is are am be get got did does do can could will would should must need needs may might proceed continue " +
   "isn aren wasn weren doesn don didn hasn haven hadn won wouldn couldn shouldn ll ve " +
-  "il lo la gli le un uno una di del dello della dei degli delle al allo alla ai agli alle da dal dallo dalla dai dagli dalle " +
-  "in nel nello nella nei negli nelle con col coi su sul sullo sulla sui sugli sulle per tra fra ad ed che cui chi come dove quando mentre durante " +
+  "il lo la gli le un uno una di del dello della dei degli delle dell al allo alla ai agli alle da dal dallo dalla dai dagli dalle dall " +
+  "in nel nello nella nei negli nelle nell con col coi su sul sullo sulla sui sugli sulle sull per tra fra ad ed che cui chi come dove quando mentre durante " +
   "perche poiche siccome quindi cosi ma pero tuttavia eppure invece oppure anche solo non mai senza nessun nessuno nessuna alcun alcuno alcuna " +
   "tutto tutta tutti tutte questo questa questi queste quello quella quelli quelle suo sua suoi sue mio mia nostro nostra tuo tua loro si ci vi ne mi ti li " +
   "via tramite attraverso usando utilizzando grazie " +
@@ -99,13 +99,20 @@ const SUBJECT_IGNORE = new Set((
 ).split(" "));
 
 const ISSUE_BEFORE_BREAK = /[;,—–()]|(?<![\p{L}\p{N}])(?:ma|però|tuttavia|mentre|invece|e|ed|but|however|while|whereas|and)(?![\p{L}\p{N}])/giu;
-const ISSUE_AFTER_BREAK = /[;,:—–()!?\n]|\.(?=$|\s)|(?<![\p{L}\p{N}])(?:ma|però|tuttavia|mentre|invece|quando|durante|dopo|prima|perché|poiché|quindi|così|poi|ora|e|ed|dalle|alle|but|however|while|whereas|when|during|after|before|because|so|then|now|and|since)(?![\p{L}\p{N}])/iu;
+const ISSUE_AFTER_BREAK = /[;,—–()!?\n]|[:.](?=$|\s)|(?<![\p{L}\p{N}])(?:ma|però|tuttavia|mentre|invece|quando|durante|dopo|prima|perché|poiché|quindi|così|poi|ora|e|ed|dalle|alle|but|however|while|whereas|when|during|after|before|because|so|then|now|and|since)(?![\p{L}\p{N}])/iu;
 const RECOVERY_TAIL_STOP = new RegExp(
-  String.raw`[;,:—–!?\n]|\.(?=$|\s)|\s+(?:ma|però|tuttavia|mentre|invece|quindi|così|poi|but|yet|however|while|whereas|so|then)(?![\p{L}\p{N}])|\s+(?:e|ed|and)(?![\p{L}\p{N}])(?!\s+(?:l['’]|(?:il|lo|la|i|gli|le|un|una|the|a|an)\s+)?${AUTH_NOUN}(?![\p{L}\p{N}]))`,
+  String.raw`[;,—–!?\n]|[:.](?=$|\s)|\s+(?:ma|però|tuttavia|mentre|invece|quindi|così|poi|but|yet|however|while|whereas|so|then)(?![\p{L}\p{N}])|\s+(?:e|ed|and)(?![\p{L}\p{N}])(?!\s+(?:l['’]|(?:il|lo|la|i|gli|le|un|una|the|a|an)\s+)?${AUTH_NOUN}(?![\p{L}\p{N}]))`,
   "iu"
 );
-const FIRST_CLAUSE_SEP = /[;,—–:(]/;
+const LAST_CLAUSE_SEP = /[;,—–(]|:(?=$|\s)/g;
+const PRIOR_SHIFT_START = /[;,—–(]|:(?=$|\s)|(?<![\p{L}\p{N}])(?:ma|però|tuttavia|mentre|invece|but|however|while|whereas)(?![\p{L}\p{N}])/iu;
 const LEADING_RECOVERY_SEP = /^[,;:—–\-]\s*/;
+const ELABORATION_SEP = /^(?:\s*([:—–,])\s*|\s+(e|ed|and)(?![\p{L}\p{N}])\s+)/iu;
+const RECOVERY_OR_STATUS = new RegExp(
+  String.raw`(?<![\p{L}\p{N}])(?:riautenticat[oaie]|re-?authenticated|${RECOVERY_PARTICIPLE}|risolt[oaie]|resolved|fixed|ok|attiv[oaie]|active|valid[oaie]?|funzion\w*|working)(?![\p{L}\p{N}])`,
+  "iu"
+);
+const AUTH_NOUN_RE = new RegExp(String.raw`(?<![\p{L}\p{N}])${AUTH_NOUN}(?![\p{L}\p{N}])`, "iu");
 
 function subjectTokens(text) {
   const out = new Set();
@@ -135,10 +142,23 @@ function recoveryClauseSuffix(after) {
   return stop ? after.slice(0, stop.index) : after;
 }
 
+function hasForeignSubject(tokens, issue) {
+  for (const token of tokens) if (!issue.has(token)) return true;
+  return false;
+}
+
 function matchesSubject(recovery, issue, { requireExplicit = false } = {}) {
   if (!recovery.size) return !requireExplicit;
-  for (const token of recovery) if (!issue.has(token)) return false;
-  return true;
+  return !hasForeignSubject(recovery, issue);
+}
+
+function elaborationSubject(remainder) {
+  const lead = ELABORATION_SEP.exec(remainder);
+  if (!lead) return null;
+  const sep = lead[1] || lead[2];
+  const nextClause = recoveryClauseSuffix(remainder.slice(lead[0].length));
+  const isAuthOrStatus = RECOVERY_OR_STATUS.test(nextClause) || (/^[:—–]$/.test(sep) && AUTH_NOUN_RE.test(nextClause));
+  return isAuthOrStatus ? subjectTokens(nextClause) : null;
 }
 
 function hasRecovery(text, { anchored = false, issueSubject = null, issueEnd = 0 } = {}) {
@@ -165,16 +185,27 @@ function hasRecovery(text, { anchored = false, issueSubject = null, issueEnd = 0
       const leadSep = LEADING_RECOVERY_SEP.exec(match[0]);
       const effectiveStart = absStart + (leadSep ? leadSep[0].length : 0);
       let zoneStart = 0;
+      let priorForeign = false;
       if (!anchored) {
         const beforeMatch = text.slice(0, effectiveStart);
-        const firstSep = FIRST_CLAUSE_SEP.exec(beforeMatch);
-        const clauseStart = firstSep ? firstSep.index + 1 : Math.min(issueEnd, effectiveStart);
-        const lastSemi = beforeMatch.lastIndexOf(";");
-        zoneStart = Math.max(clauseStart, lastSemi >= 0 ? lastSemi + 1 : 0);
+        zoneStart = Math.min(issueEnd, effectiveStart);
+        LAST_CLAUSE_SEP.lastIndex = 0;
+        let sep;
+        while ((sep = LAST_CLAUSE_SEP.exec(beforeMatch))) zoneStart = sep.index + 1;
+        const firstShift = PRIOR_SHIFT_START.exec(beforeMatch);
+        if (firstShift && firstShift.index + firstShift[0].length < zoneStart) {
+          const preClause = beforeMatch.slice(firstShift.index + firstShift[0].length, zoneStart);
+          priorForeign = hasForeignSubject(subjectTokens(preClause), issueSubject);
+        }
       }
-      const clause = text.slice(zoneStart, absEnd) + recoveryClauseSuffix(after);
-      const recovery = subjectTokens(clause);
-      if (!matchesSubject(recovery, issueSubject, { requireExplicit: shiftedSubject })) {
+      const suffix = recoveryClauseSuffix(after);
+      const clause = text.slice(zoneStart, absEnd) + suffix;
+      let recovery = subjectTokens(clause);
+      if (!recovery.size) {
+        const elab = elaborationSubject(after.slice(suffix.length));
+        if (elab && elab.size) recovery = elab;
+      }
+      if (!matchesSubject(recovery, issueSubject, { requireExplicit: shiftedSubject || priorForeign })) {
         if (recovery.size) shiftedSubject = true;
         continue;
       }
