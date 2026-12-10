@@ -2,6 +2,18 @@
 
 Release entries are copied into GitHub Releases. See the [public changelog](https://usecora.space/docs/changelog).
 
+## 0.22.0
+
+All changes since 0.21.4: [v0.21.4...v0.22.0](https://github.com/digitaloracles/cora/compare/v0.21.4...v0.22.0).
+
+### New
+
+- **Native thread handoff on `thread_open` (NOT-294).** `thread_open` now accepts an optional `task` parameter so an agent in an authorized chat turn can open a dedicated Discord thread and immediately start a real turn there—inheriting requester authorization, enforcing preflight auth checks and a bounded handoff depth (`MAX_THREAD_HANDOFF_DEPTH = 2`) before opening the thread, targeting only the handing-off agent without waking unrelated colleagues mentioned in `task` or triggering false disengagement, and returning a structured `Cora thread handoff receipt` (`handoff_started: true`). Plain `thread_open` calls without `task` preserve existing behavior. See [Agent tools](https://usecora.space/docs/agent-tools) and [Cora's harness](https://usecora.space/docs/harness).
+
+### Fixed
+
+- **Handoff-aware `goalCheck` and mid-turn `ownerSaid` / `evaluateMessage` fixes (NOT-294).** `goalVerdict` / `goalCheck` now receive Cora-verified thread handoffs recorded strictly from `thread_open` tool execution (`handoff_started: true`) in a dedicated trusted section, allowing the origin thread to close cleanly once dedicated-thread work has been handed off and origin-thread obligations are met (while continuing to reject plain `thread_open` without handoff, future reminders, and text promises, and suppressing redundant origin-thread continuation notices after a confirmed handoff). In mid-turn handling, `evaluateMessage` now receives prior mid-turn `ownerSaid` context, routes binding specifications to `update`, and suppresses speculative `reply` messages on all non-`status` intents (`continue`, `update`, `stop`), while `collectNews` keeps consecutive owner/updater `continue` clarifications after an `update` in `ownerSaid` (triggering a goal refresh on non-trivial clarifications) so `goalFor` retains the full owner intent. Prompt translations remain synchronized across EN/IT/ES/DE. See [Cora's harness](https://usecora.space/docs/harness).
+
 ## 0.21.4
 
 All changes since 0.21.3: [v0.21.3...v0.21.4](https://github.com/digitaloracles/cora/compare/v0.21.3...v0.21.4).
