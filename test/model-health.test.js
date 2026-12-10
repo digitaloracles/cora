@@ -75,6 +75,11 @@ test("Muse 429 quota exhaustion on librarian immediately cools disengagement, pr
       calls.push(model);
       const sys = String(messages[0]?.content || "");
       if (sys.startsWith("Valuti il disingaggio")) return { text: '{"leave":[]}' };
+      if (sys.startsWith("Valuti l'intenzione")) return { text: '{"intent":"continue","reply":""}' };
+      if (sys.startsWith("Scrivi la condizione")) return { text: "Compito verificato." };
+      if (sys.startsWith("Giudichi se un compito")) return { text: '{"met":true,"blocked":false,"reason":"OK"}' };
+      if (sys.startsWith("Controlli un agente mentre lavora")) return { text: '{"blocked":false,"reason":""}' };
+      if (sys.startsWith("Decidi come consegnare")) return { text: '{"mode":"voice","evidence":""}' };
       if (sys.includes("Valuti i progressi")) return { text: '{"loop":false,"reason":"Avanza.","evidence":[]}' };
       if (sys.includes("sostituire un harness")) return { text: '{"restart":false,"reason":"Non serve."}' };
       if (sys.includes("consolidamento della memoria")) return { text: '{"core":"","add":[],"update":[],"remove":[],"diary":"ok"}' };
@@ -94,7 +99,8 @@ test("Muse 429 quota exhaustion on librarian immediately cools disengagement, pr
 
   // 2. Disengagement immediately skips muse/muse-spark-1.3 (same exhausted Muse subscription) with zero 429 and zero timeout.
   const brain = Object.assign(Object.create(Brain.prototype), {
-    store: { settings, markSlept() {}, agent() { return null; } },
+    store: { settings: { ...settings, goalMode: true }, markSlept() {}, agent() { return null; } },
+    timezone: "Europe/Rome",
     llm,
     modelHealth: health,
     log: () => {},
@@ -102,6 +108,31 @@ test("Muse 429 quota exhaustion on librarian immediately cools disengagement, pr
   const leave = await brain.disengagement({ message: "continua pure", agents: [{ id: "ag_1", name: "Radix" }] });
   assert.deepEqual(leave, []);
   assert.deepEqual(calls, ["deepseek/deepseek-flash"], "disengagement jumps straight to healthy backup");
+  calls.length = 0;
+
+  const evalRes = await brain.evaluateMessage({ goal: "G", request: "R", messages: "ok", work: "", progress: "" });
+  assert.equal(evalRes.intent, "continue");
+  assert.deepEqual(calls, ["deepseek/deepseek-flash"], "evaluateMessage jumps straight to healthy backup");
+  calls.length = 0;
+
+  const goalRes = await brain.goalFor("Controlla il deploy");
+  assert.equal(goalRes.goal, "Compito verificato.");
+  assert.deepEqual(calls, ["deepseek/deepseek-flash"], "goalFor jumps straight to healthy backup");
+  calls.length = 0;
+
+  const checkRes = await brain.goalCheck("Compito verificato.", { answer: "Fatto", work: "ok" });
+  assert.equal(checkRes.met, true);
+  assert.deepEqual(calls, ["deepseek/deepseek-flash"], "goalCheck jumps straight to healthy backup");
+  calls.length = 0;
+
+  const blockRes = await brain.workBlockCheck("Compito verificato.", { answer: "In corso", work: "ok" });
+  assert.equal(blockRes.blocked, false);
+  assert.deepEqual(calls, ["deepseek/deepseek-flash"], "workBlockCheck jumps straight to healthy backup");
+  calls.length = 0;
+
+  const voiceMode = await brain.voiceReplyMode("Controlla il deploy");
+  assert.equal(voiceMode, "voice");
+  assert.deepEqual(calls, ["deepseek/deepseek-flash"], "voiceReplyMode jumps straight to healthy backup");
   calls.length = 0;
 
   // 3. Progress review immediately skips muse/muse-spark-1.3.

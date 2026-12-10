@@ -728,7 +728,7 @@ export class Orchestrator {
     }
     item.voice = true;
     item.content = item.content.includes(placeholder) ? item.content.replace(placeholder, () => line) : `${item.content} ${line}`.trim();
-    item.replyMode = await this.brain.voiceReplyMode(item.content);
+    item.replyMode = await this.brain.voiceReplyMode(item.content, { channelId: state?.id || "" });
   }
 
   /** A Discord voice message, or an audio file uploaded to a message. */

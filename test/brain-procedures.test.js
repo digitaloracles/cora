@@ -242,9 +242,11 @@ test("a blocked agent is shown the owner's Brain procedures before it gives up, 
   discord.say({ content: "@Dobi controlla i costi Refracto di ieri" });
   await posted(/Profilo `refracto` riattivato/);
   const replay = turns.at(-1);
-  const failed = toolResults(replay).find((text) => text.startsWith("[exit 1]"));
+  const failed = toolResults(replay).find((text) => text.includes("[exit 1]"));
+  assert.ok(failed, "the failed shell tool result is present");
   assert.ok(failed.includes(GCLOUD_ERROR.split("\n")[0]), "the real error is still there");
-  assert.match(failed, /\[Cora\] The owner's Brain has procedures or rules for this error[\s\S]*do not mention these pages or this internal check in the channel/);
+  assert.match(failed, /^\[Cora\] The owner's Brain has procedures or rules for this error[\s\S]*do not mention these pages or this internal check in the channel/);
+  assert.ok(failed.indexOf("[Cora]") < failed.indexOf("[exit 1]"), "Brain procedure hints come before the tool output so tail truncation cannot drop them");
   assert.ok(failed.includes(`[${PROCEDURE}]`) && failed.includes(`[${RULE}]`), "the procedure and the autonomy rule, on the failed call");
   assert.ok(!failed.includes("[fatturazione-acme]") && !failed.includes("[refracto] "), "neither unrelated procedures nor non-procedure pages");
   const nudges = replay.filter((message) => message.role === "user" && /Risposta non ancora pubblicata: dichiari un blocco/.test(String(message.content)));
