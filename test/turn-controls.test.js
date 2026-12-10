@@ -456,3 +456,267 @@ test("Brain.loop tool failure with prepended in-flight notice keeps isError:true
   assert.equal(executedOutput.isError, true, "prepended notice preserves isError:true for failed tool");
   assert.match(executedOutput.text, /^\[Nel frattempo nella chat\][\s\S]*fermati sul DB e controlla il link[\s\S]*error: permission denied on host/);
 });
+
+
+test("goalVerdict passes PASS to goalCheck instead of (niente), finishes in one round, and keeps chat publication silent", async (t) => {
+  const home = tempHome();
+  const store = new Store(home);
+  const traces = new Traces({ store });
+  t.after(() => store.close());
+
+  store.updateSettings({
+    goalMode: true,
+    defaultModel: "ollama/missing-default:1017",
+    decisionModel: "ollama/decider",
+    decisionBackups: [],
+  });
+  const agent = store.createAgent({ name: "Marta", model: "deepseek/deepseek-flash", tools: true, chattiness: 0 });
+  const routine = store.createRoutine(agent.id, {
+    name: "Controllo silenzioso",
+    schedule: "0 * * * *",
+    channelId: `web-${agent.id}`,
+    prompt: "Controlla lo stato e se non ci sono novità rispondi solo PASS.",
+  });
+
+  let runCalls = 0;
+  let goalChecks = 0;
+  let observedGoalUserPrompt = "";
+  let observedGoalSystemPrompt = "";
+  const llm = {
+    capabilities: () => ({ tools: true, vision: false }),
+    compactAt: async () => 500000,
+    isAgentic: (model) => !String(model).startsWith("ollama/"),
+    chat: async ({ model, messages }) => {
+      assert.equal(model, "ollama/decider");
+      const sys = messages[0].content;
+      if (sys.startsWith("Scrivi la condizione")) {
+        return { text: "Controllo eseguito; nessuna novità -> risposta PASS.", usage: { in: 10, out: 5 } };
+      }
+      if (sys.startsWith("Giudichi se un compito")) {
+        goalChecks += 1;
+        observedGoalSystemPrompt = sys;
+        observedGoalUserPrompt = messages[1].content;
+        const sawPass = /Cosa ha scritto come risultato:\nPASS\b/.test(messages[1].content);
+        return {
+          text: JSON.stringify(
+            sawPass
+              ? { met: true, blocked: false, reason: "Controllo eseguito e verdetto PASS conforme." }
+              : { met: false, blocked: false, reason: "Risultato finale vuoto." },
+          ),
+          usage: { in: 15, out: 6 },
+        };
+      }
+      throw new Error(`unexpected chat prompt: ${sys.slice(0, 60)}`);
+    },
+    runAgent: async ({ execute }) => {
+      runCalls += 1;
+      await execute("list_routines", {});
+      return { text: "<think>Nessuna anomalia trovata.</think>\n[11:36] Marta: PASS" };
+    },
+  };
+  const boxes = { ensure: async () => {} };
+  const brain = new Brain({ store, llm, boxes, timezone: "Europe/Rome", log: () => {}, traces, modelHealth: new ModelHealth() });
+  const res = await brain.routineTurn({
+    agent,
+    routine,
+    history: [],
+    channel: { id: `web-${agent.id}`, name: "letzgo", place: "test" },
+    say: async () => ({ channel_id: `web-${agent.id}`, channel_name: "letzgo", message_ids: ["1"], mentions: [] }),
+  });
+
+  assert.equal(runCalls, 1, "completed PASS routine must finish in a single round without looping on GOAL_ROUNDS");
+  assert.equal(goalChecks, 1);
+  assert.equal(res.text, null, "PASS must still never be published to chat");
+  assert.match(observedGoalSystemPrompt, /PASS come risposta finale/);
+  assert.match(observedGoalUserPrompt, /Cosa ha scritto come risultato:\nPASS$/);
+  const trace = traces.get(res.traceId);
+  assert.equal(trace.status, "pass");
+  assert.equal(trace.output, "<think>Nessuna anomalia trovata.</think>\n[11:36] Marta: PASS");
+});
+
+test("goalVerdict preserves PASS in retry prompt and after say delivery, while truly empty replies still send (niente)", async (t) => {
+  const home = tempHome();
+  const store = new Store(home);
+  const traces = new Traces({ store });
+  t.after(() => store.close());
+
+  store.updateSettings({
+    goalMode: true,
+    defaultModel: "ollama/missing-default:1017",
+    decisionModel: "ollama/decider",
+    decisionBackups: [],
+  });
+  const agent = store.createAgent({ name: "Marta", model: "deepseek/deepseek-flash", tools: true, chattiness: 0 });
+
+  const observedAnswers = [];
+  const retryPrompts = [];
+  const saidMessages = [];
+  let runCalls = 0;
+
+  const llm = {
+    capabilities: () => ({ tools: true, vision: false }),
+    compactAt: async () => 500000,
+    isAgentic: (model) => !String(model).startsWith("ollama/"),
+    chat: async ({ messages }) => {
+      const sys = messages[0].content;
+      if (sys.startsWith("Scrivi la condizione")) {
+        return { text: "Il report è consegnato in chat.", usage: { in: 10, out: 5 } };
+      }
+      if (sys.startsWith("Giudichi se un compito")) {
+        const userMsg = messages[1].content;
+        const answerSection = userMsg.split("Cosa ha scritto come risultato:\n")[1] || "";
+        observedAnswers.push(answerSection);
+        const deliveredWithSay = userMsg.includes("Report consegnato.");
+        return {
+          text: JSON.stringify(
+            deliveredWithSay && answerSection === "PASS"
+              ? { met: true, blocked: false, reason: "Report già consegnato con say e turno chiuso con PASS." }
+              : { met: false, blocked: false, reason: "Consegna prima il report con say." },
+          ),
+          usage: { in: 15, out: 6 },
+        };
+      }
+      throw new Error(`unexpected chat: ${sys.slice(0, 60)}`);
+    },
+    runAgent: async ({ prompt, execute }) => {
+      runCalls += 1;
+      if (runCalls === 1) return { text: "PASS" };
+      retryPrompts.push(prompt);
+      if (runCalls === 2) return { text: "<think>solo pensiero senza risposta</think>   " };
+      await execute("say", { text: "Report consegnato." });
+      return { text: "PASS" };
+    },
+  };
+  const boxes = { ensure: async () => {} };
+  const brain = new Brain({ store, llm, boxes, timezone: "Europe/Rome", log: () => {}, traces, modelHealth: new ModelHealth() });
+  const res = await brain.loop({
+    agent,
+    mode: "chat",
+    channel: { id: "ch_say", name: "report", place: "test" },
+    user: "Consegna il report",
+    computer: true,
+    task: true,
+    goalRequest: "Consegna il report",
+    say: async (text) => {
+      saidMessages.push(text);
+      return { channel_id: "ch_say", channel_name: "report", message_ids: ["m1"], mentions: [] };
+    },
+    maxSteps: 6,
+    deadline: Date.now() + 60000,
+    images: [],
+  });
+
+  assert.equal(runCalls, 3);
+  assert.deepEqual(observedAnswers, ["PASS", "(niente)", "PASS"]);
+  assert.match(retryPrompts[0], /\[Il tuo turno precedente si è chiuso con: «PASS»\]/);
+  assert.match(retryPrompts[1], /\[Il tuo turno precedente si è chiuso con: «\(niente\)»\]/);
+  assert.deepEqual(saidMessages, ["Report consegnato."]);
+  assert.equal(res.text, null, "PASS after say must not repost");
+  assert.equal(res.spoken, true);
+});
+
+test("verifyReminder passes stripped PASS trace output to goalCheck when result.text is null", async (t) => {
+  const home = tempHome();
+  const store = new Store(home);
+  const traces = new Traces({ store });
+  t.after(() => store.close());
+
+  store.updateSettings({
+    goalMode: false,
+    defaultModel: "ollama/missing-default:1017",
+    decisionModel: "ollama/decider",
+    decisionBackups: [],
+  });
+  const agent = store.createAgent({ name: "Marta", model: "ollama/decider", tools: false, chattiness: 0 });
+  const routine = store.createRoutine(agent.id, {
+    kind: "reminder",
+    name: "Check silenzioso",
+    runAt: "2050-02-03T09:30:00+01:00",
+    channelId: `web-${agent.id}`,
+    prompt: "Controlla lo stato; se hai già inviato il messaggio con say chiudi con PASS.",
+  });
+  const runTrace = traces.start({ agentId: agent.id, kind: "reminder", channelId: `web-${agent.id}`, model: agent.model, prompt: routine.prompt });
+  runTrace.add({ type: "tool", name: "say", args: { text: "Controllo completato." }, result: "posted in this conversation.", ok: true, ms: 5 });
+  runTrace.finish({ status: "pass", output: "<think>già inviato</think>\nPASS" });
+
+  let observedAnswer = "";
+  const llm = {
+    isAgentic: () => false,
+    chat: async ({ messages }) => {
+      observedAnswer = messages[1].content.split("Cosa ha scritto come risultato:\n")[1] || "";
+      return { text: JSON.stringify({ met: observedAnswer === "PASS", blocked: false, reason: observedAnswer === "PASS" ? "Confermato." : "Risposta vuota." }), usage: { in: 10, out: 5 } };
+    },
+  };
+  const brain = new Brain({ store, llm, boxes: {}, timezone: "Europe/Rome", log: () => {}, traces, modelHealth: new ModelHealth() });
+  const verification = await brain.verifyReminder({
+    agent,
+    routine,
+    result: { text: null, traceId: runTrace.id, stopped: false, asked: false },
+    delivered: false,
+  });
+
+  assert.equal(observedAnswer, "PASS");
+  assert.equal(verification.met, true);
+  assert.equal(verification.blocked, false);
+});
+
+
+test("non-agentic chat loop passes PASS to goalCheck without publishing PASS or overwriting lastAnswer", async (t) => {
+  const home = tempHome();
+  const store = new Store(home);
+  const traces = new Traces({ store });
+  t.after(() => store.close());
+
+  store.updateSettings({
+    goalMode: true,
+    defaultModel: "ollama/missing-default:1017",
+    decisionModel: "ollama/decider",
+    decisionBackups: [],
+  });
+  const agent = store.createAgent({ name: "Marta", model: "ollama/worker", tools: false, chattiness: 0 });
+  const observedAnswers = [];
+  let workerCalls = 0;
+
+  const llm = {
+    capabilities: () => ({ tools: false, vision: false }),
+    compactAt: async () => 500000,
+    isAgentic: () => false,
+    chat: async ({ model, messages }) => {
+      const sys = messages[0].content;
+      if (model === "ollama/decider" && sys.startsWith("Scrivi la condizione")) {
+        return { text: "Controllo eseguito; nessuna novità -> PASS.", usage: { in: 10, out: 5 } };
+      }
+      if (model === "ollama/decider" && sys.startsWith("Giudichi se un compito")) {
+        const answerSection = (messages[1].content.split("Cosa ha scritto come risultato:\n")[1] || "").trim();
+        observedAnswers.push(answerSection);
+        return {
+          text: JSON.stringify(
+            answerSection === "PASS"
+              ? { met: true, blocked: false, reason: "Verdetto PASS confermato." }
+              : { met: false, blocked: false, reason: "Atteso PASS." },
+          ),
+          usage: { in: 10, out: 5 },
+        };
+      }
+      workerCalls += 1;
+      return { text: "PASS", toolCalls: [], usage: { in: 10, out: 5 } };
+    },
+  };
+  const brain = new Brain({ store, llm, boxes: {}, timezone: "Europe/Rome", log: () => {}, traces, modelHealth: new ModelHealth() });
+  const res = await brain.loop({
+    agent,
+    mode: "chat",
+    channel: { id: `web-${agent.id}`, name: "check", place: "test" },
+    user: "Controlla e rispondi PASS se tutto ok.",
+    computer: false,
+    task: true,
+    goalRequest: "Controlla e rispondi PASS se tutto ok.",
+    maxSteps: 6,
+    deadline: Date.now() + 60000,
+    images: [],
+  });
+
+  assert.equal(workerCalls, 1);
+  assert.deepEqual(observedAnswers, ["PASS"]);
+  assert.equal(res.text, null, "PASS must stay unpublished in non-agentic loop too");
+});
