@@ -223,13 +223,21 @@ export function shortRequest(text) {
   return words.length <= 4;
 }
 
-/** Clean what the model wrote into a chat message, or null when it passes. */
-export function cleanReply(text, agent) {
+/** Strip thinking tags, timestamps, name prefixes and outer quotes while preserving PASS. */
+export function stripReply(text, agent) {
   let value = String(text || "").replace(/<think>[\s\S]*?<\/think>/gi, "").trim();
   value = value.replace(/^\[\d{1,2}:\d{2}\]\s*/, "");
-  const prefix = new RegExp(`^(\\*\\*)?((?:tu|you|tú|du) \\()?${agent.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\)?(\\*\\*)?\\s*[:·-]\\s*`, "i");
-  value = value.replace(prefix, "").trim();
+  if (agent?.name) {
+    const prefix = new RegExp(`^(\\*\\*)?((?:tu|you|tú|du) \\()?${agent.name.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}\\)?(\\*\\*)?\\s*[:·-]\\s*`, "i");
+    value = value.replace(prefix, "").trim();
+  }
   if (/^["“].*["”]$/s.test(value) && !value.slice(1, -1).includes("\"")) value = value.slice(1, -1).trim();
+  return value;
+}
+
+/** Clean what the model wrote into a chat message, or null when it passes. */
+export function cleanReply(text, agent) {
+  const value = stripReply(text, agent);
   if (!value || /^\(?PASS\)?[.!]?$/i.test(value) || /^PASS\b/.test(value)) return null;
   return value;
 }
@@ -861,7 +869,8 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
       .map((step) => `${step.name} ${JSON.stringify(step.args || {}).slice(0, 500)} → ${String(step.result || "").slice(0, 2400)}`).join("\n");
     const trace = this.startTrace({ agentId: agent.id, kind: "verification", channelId: routine.channelId, model: agent.model || this.store.settings.defaultModel,
       prompt: this.routineGoal(routine) });
-    const verdict = await this.goalCheck(this.routineGoal(routine), { answer: result.text, work: `${work}\n${delivered ? `Messaggio finale effettivamente consegnato nel canale: ${result.text}` : "Nessun messaggio finale pubblicato."}`, strict: true, agent, channelId: routine.channelId }, AbortSignal.timeout(120000));
+    const answer = result.text || stripReply(evidence?.output, agent);
+    const verdict = await this.goalCheck(this.routineGoal(routine), { answer, work: `${work}\n${delivered ? `Messaggio finale effettivamente consegnato nel canale: ${result.text}` : "Nessun messaggio finale pubblicato."}`, strict: true, agent, channelId: routine.channelId }, AbortSignal.timeout(120000));
     trace.spent(verdict.usage);
     const verification = { met: verdict.met, blocked: Boolean(verdict.blocked), reason: verdict.reason, traceId: trace.id };
     trace.finish({ status: verdict.met ? "done" : "error", output: JSON.stringify(verification) });
@@ -930,7 +939,7 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
    */
   async goalCheck(goal, { answer, work, strict = false, agent = null, agentId = "", channelId = "" }, signal) {
     const messages = [
-      { role: "system", content: 'Giudichi se un compito è finito. Rispondi SOLO con JSON: {"met": true|false, "blocked": true|false, "reason": "una frase"}. met=true soltanto se la condizione risulta soddisfatta dai risultati degli strumenti, non dalle promesse. Giudica il lavoro richiesto per questa invocazione. Una routine può richiedere ricerca, aggiornamenti e programmazione, non soltanto un controllo: un resoconto che ammette verifiche ancora da fare non ne prova il completamento. Una verifica futura non sostituisce le azioni e le verifiche fattibili ora. Per invii o pubblicazioni programmati giudica la preparazione e la coda attuali, senza attendere che avvengano. blocked=true quando per proseguire serve una scadenza futura, un permesso o un intervento altrui: riprovare subito non può risolverlo. La reason va nella lingua della condizione. Lo stato running della routine o del suo registro è mantenuto da Cora fino a DOPO questo controllo: non richiedere che sia già done o completed. La risposta finale qui fornita viene pubblicata dopo la verifica; giudica il suo contenuto insieme ai risultati reali, non la presenza preventiva dello stesso messaggio nel canale. Per say, la Cora delivery receipt prova il canale effettivo (channel_id e channel_name), i messaggi consegnati e le menzioni Discord reali (mentions). Se la conversazione corrente è il canale richiesto, inviare qui soddisfa la destinazione: non richiedere un altro invio cross-channel. I tag @Nome sono risolti da Cora negli id reali riportati dalla ricevuta. Non chiedere di ripetere un messaggio già consegnato nel canale corretto. Un permesso mancante, una verifica umana o uno strumento non disponibile sono blocchi: non chiedere di riprovare subito la stessa azione. Il sandbox locale in sola lettura non implica che gli strumenti remoti Cora siano in sola lettura. Per dichiarare blocked per un limite di scrittura serve evidenza del connettore, uno strumento realmente assente o un vincolo esplicito del proprietario: la sola affermazione dell\'agente non basta, soprattutto se lo schema restituito espone operazioni di scrittura. Non chiedere tentativi di scrittura non autorizzati né retry dopo un rifiuto reale.' },
+      { role: "system", content: 'Giudichi se un compito è finito. Rispondi SOLO con JSON: {"met": true|false, "blocked": true|false, "reason": "una frase"}. met=true soltanto se la condizione risulta soddisfatta dai risultati degli strumenti, non dalle promesse. Giudica il lavoro richiesto per questa invocazione. Una routine può richiedere ricerca, aggiornamenti e programmazione, non soltanto un controllo: un resoconto che ammette verifiche ancora da fare non ne prova il completamento. Una verifica futura non sostituisce le azioni e le verifiche fattibili ora. Per invii o pubblicazioni programmati giudica la preparazione e la coda attuali, senza attendere che avvengano. blocked=true quando per proseguire serve una scadenza futura, un permesso o un intervento altrui: riprovare subito non può risolverlo. La reason va nella lingua della condizione. Lo stato running della routine o del suo registro è mantenuto da Cora fino a DOPO questo controllo: non richiedere che sia già done o completed. La risposta finale qui fornita viene pubblicata dopo la verifica; giudica il suo contenuto insieme ai risultati reali, non la presenza preventiva dello stesso messaggio nel canale. Per say, la Cora delivery receipt prova il canale effettivo (channel_id e channel_name), i messaggi consegnati e le menzioni Discord reali (mentions). Se la conversazione corrente è il canale richiesto, inviare qui soddisfa la destinazione: non richiedere un altro invio cross-channel. I tag @Nome sono risolti da Cora negli id reali riportati dalla ricevuta. Non chiedere di ripetere un messaggio già consegnato nel canale corretto. PASS come risposta finale indica intenzionalmente nessun messaggio aggiuntivo da pubblicare (per esempio quando previsto dalla routine o dopo aver già consegnato il risultato con say): giudicalo come esito valido se la condizione lo consente o se il risultato è già stato consegnato con say. Un permesso mancante, una verifica umana o uno strumento non disponibile sono blocchi: non chiedere di riprovare subito la stessa azione. Il sandbox locale in sola lettura non implica che gli strumenti remoti Cora siano in sola lettura. Per dichiarare blocked per un limite di scrittura serve evidenza del connettore, uno strumento realmente assente o un vincolo esplicito del proprietario: la sola affermazione dell\'agente non basta, soprattutto se lo schema restituito espone operazioni di scrittura. Non chiedere tentativi di scrittura non autorizzati né retry dopo un rifiuto reale.' },
       { role: "user", content: `Condizione:\n${goal}\n\nCosa ha fatto l'agente:\n${work || "(niente)"}\n\nCosa ha scritto come risultato:\n${answer || "(niente)"}` },
     ];
     let chain = null;
@@ -1734,6 +1743,7 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
     const goalVerdict = async (raw) => {
       if (halted || looping || asked || goalRounds >= GOAL_ROUNDS || Date.now() > deadline - 20000) return null;
       const text = cleanReply(raw, agent);
+      const answer = stripReply(raw, agent);
       if (steering.length) {
         // They have spoken since the goal was written: it is theirs to move, not ours to defend.
         steering = [];
@@ -1756,7 +1766,7 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
           return null;
         }
       }
-      const { met, blocked, reason, usage } = await this.goalCheck(goal, { answer: text, work: did.slice(-40).join("\n"), agentId: agent.id, channelId: channel.id }, controller.signal);
+      const { met, blocked, reason, usage } = await this.goalCheck(goal, { answer, work: did.slice(-40).join("\n"), agentId: agent.id, channelId: channel.id }, controller.signal);
       await settleNews();
       if (halted) return null;
       trace.spent(usage);
@@ -1924,7 +1934,7 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
           if (next.kind === "unfinished" && sayTracked) await sayTracked(next.text).catch(() => {});
           trace.add({ type: "note", text: `Cora harness: ${HARNESS_NOTES[next.kind] || "lo rimando al lavoro"}.` });
           if (halted) break;
-          result = await run(L`${currentPrompt()}\n\n[Messaggi successivi del proprietario]\n${ownerSaid.join("\n") || L`(nessuno)`}\n\n[Azioni già eseguite: non ripeterle]\n${did.slice(-40).join("\n")}\n\n[Il tuo turno precedente si è chiuso con: «${cleanReply(result.text, agent) || L`(niente)`}»]\n\n${next.prompt}`);
+          result = await run(L`${currentPrompt()}\n\n[Messaggi successivi del proprietario]\n${ownerSaid.join("\n") || L`(nessuno)`}\n\n[Azioni già eseguite: non ripeterle]\n${did.slice(-40).join("\n")}\n\n[Il tuo turno precedente si è chiuso con: «${stripReply(result.text, agent) || L`(niente)`}»]\n\n${next.prompt}`);
           if (!result.usageStreamed) trace.spent(result.usage);
           if (next.kind === "confirm" && isDone(result.text)) break;
           final = result.text;

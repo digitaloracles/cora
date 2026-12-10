@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { describe, test } from "node:test";
-import { Brain, asksToStop, claimsWork, cleanReply, deliveryNote } from "../src/brain.js";
+import { Brain, asksToStop, claimsWork, cleanReply, deliveryNote, stripReply } from "../src/brain.js";
 import { executeTool } from "../src/tools.js";
 import { Channels } from "../src/channels.js";
 import { CHANNEL_OBFUSCATED, DIRECT_MESSAGE_INTENTS, Discord, LISTENING_INTENTS, obfuscated, splitMessage } from "../src/discord.js";
@@ -166,7 +166,7 @@ describe("text helpers", () => {
     assert.ok(!spokenTo("Ada, ciao", "Ada"), "a written message still needs the tag");
   });
 
-  test("replies are cleaned and PASS means silence", () => {
+  test("replies are cleaned and PASS means silence while stripReply preserves PASS for judges", () => {
     const agent = { name: "Marta" };
     assert.equal(cleanReply("PASS", agent), null);
     assert.equal(cleanReply("  pass. ", agent), null);
@@ -174,6 +174,14 @@ describe("text helpers", () => {
     assert.equal(cleanReply("[10:22] Tu (Marta): ehi", agent), "ehi");
     assert.equal(cleanReply("<think>hmm</think>Va bene", agent), "Va bene");
     assert.equal(cleanReply("Passaggio a livello", agent), "Passaggio a livello");
+    assert.equal(stripReply("PASS", agent), "PASS");
+    assert.equal(stripReply("  <think>tutto ok</think>\n[11:36] Tu (Marta): PASS. ", agent), "PASS.");
+    assert.equal(stripReply("(PASS)", agent), "(PASS)");
+    assert.equal(stripReply("\"PASS\"", agent), "PASS");
+    assert.equal(stripReply("PASS — già inviato con say", agent), "PASS — già inviato con say");
+    assert.equal(stripReply("", agent), "");
+    assert.equal(stripReply("   <think>solo pensiero</think>  ", agent), "");
+    assert.equal(stripReply("Marta: ciao", null), "Marta: ciao");
   });
 
   test("long messages are split under the Discord limit", () => {
