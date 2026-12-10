@@ -154,7 +154,7 @@ function serverBrain(recent) {
     const info = byId.get(id);
     return info?.parentId ? `#${byId.get(info.parentId).name} › ${info.name}` : info ? `#${info.name}` : id;
   };
-  brain.store = { recentElsewhere: (_agent, ids) => recent.filter((place) => ids.includes(place.channelId)) };
+  brain.store = { recentElsewhere: (_agent, ids) => recent.filter((place) => ids.includes(place.channelId)), value: () => ({}) };
   return { brain, agent };
 }
 

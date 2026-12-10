@@ -20,6 +20,7 @@ import { issueKeys, sharesTopic, spokenKeys, topicPlace } from "./thread-topics.
 import { L, withPromptLanguage } from "./prompt-lang.js";
 
 const HUMAN_DEBOUNCE_MS = 1200;
+const MAX_THREAD_HANDOFF_DEPTH = 2;
 // After a restart, unanswered human messages this recent are picked up again.
 const CATCH_UP_MS = 15 * 60 * 1000;
 const SLACK_THREAD_CATCH_UP_MS = 24 * 60 * 60 * 1000;
@@ -823,6 +824,23 @@ export class Orchestrator {
       state.focus = { ...state.focus, ids, turn };
     }
     const previous = state.focus?.ids || [];
+    if (item.threadHandoff?.agentId) {
+      const targetId = item.threadHandoff.agentId;
+      const accepted = available.some((agent) => agent.id === targetId);
+      const ids = [...new Set([...previous, ...(accepted ? [targetId] : [])])].filter((id) => available.some((agent) => agent.id === id));
+      const now = Number(item.at) || Date.now();
+      const turn = accepted ? [targetId] : [];
+      if (kept.length && !ids.length) state.focus = { ...state.focus, ids: kept, turn: kept };
+      else state.focus = ids.length ? { ids: [...ids, ...kept], turn, at: now, remindedAt: 0, owner: item.kind === "owner" || Boolean(state.focus?.owner) } : null;
+      this.saveEngagement(state.id, state.focus);
+      item.addressed = accepted ? [targetId] : [];
+      item.deaf = [];
+      item.refused = [];
+      item.handledBy = [];
+      item.toOthers = false;
+      item.disengaged = [];
+      return;
+    }
     const calls = (agent) => tagged(item.content, agent.name) || (item.voice && spokenTo(item.content, agent.name));
     // A pressed answer is called to the agent that offered it.
     const named = available.filter((agent) => calls(agent) || item.choiceFor === agent.id).map((agent) => agent.id);
@@ -956,7 +974,7 @@ export class Orchestrator {
         if (item.addressed.some((id) => !item.handledBy.includes(id)) || (!item.disengaged.length && (roomAgentId(state.id) || this.dmAgentId(state.id)))) state.humanQueue.set(item.id, item);
         state.generation += 1;
         state.ownerOrigin = item.kind === "owner";
-        this.schedule(state, HUMAN_DEBOUNCE_MS);
+        this.schedule(state, item.threadHandoff ? 0 : HUMAN_DEBOUNCE_MS);
       } else if (item.kind === "bot") {
         const called = this.agentsFor(state.id).some((agent) => tagged(item.content, agent.name));
         if (called) state.ownerOrigin = false;
@@ -2100,6 +2118,7 @@ export class Orchestrator {
     return {
       id: item.id, kind: item.kind, authorId: item.authorId, delegated: Boolean(item.delegated),
       ...(item.meetUnauthenticated ? { meetUnauthenticated: true } : {}),
+      ...(item.threadHandoff ? { threadHandoffDepth: Number(item.threadHandoff.depth) || 1 } : {}),
     };
   }
 
@@ -2448,9 +2467,113 @@ export class Orchestrator {
     const own = this.bots?.client(agent.id);
     const client = own && (await this.bots.canRead(agent, parentId).catch(() => false)) ? own : this.discord;
     const thread = await client.request("POST", `/channels/${parentId}/threads`, { body: { name: title, type: 11, auto_archive_duration: 10080 } });
-    for (const cache of [this.discord, own]) cache?.guilds?.get(parent.guildId)?.threads.set(thread.id, { ...thread, guild_id: parent.guildId });
+    for (const cache of [this.discord, own]) cache?.guilds?.get(parent.guildId)?.threads.set(thread.id, { ...thread, guild_id: parent.guildId, parent_id: thread.parent_id || parentId, type: thread.type ?? 11 });
     this.log({ type: "message", agentId: agent.id, channelId: parentId, text: `${agent.name} ha aperto il thread «${thread.name}»` });
     return { id: thread.id, name: thread.name, kind: "discord", guildId: parent.guildId, thread: true, parentId };
+  }
+
+  resolveThreadHandoffAuthority({ agent, fromChannelId, requester = null, requestOrigin = null, replyTo = null } = {}) {
+    if (!agent?.id) throw new Error("invalid thread handoff agent");
+    const prevDepth = Number(replyTo?.threadHandoff?.depth || requestOrigin?.threadHandoffDepth || 0);
+    if (prevDepth >= MAX_THREAD_HANDOFF_DEPTH) throw new Error("maximum thread handoff depth reached; continue in the current thread");
+    if (requestOrigin?.meetUnauthenticated || replyTo?.meetUnauthenticated) throw new Error("unauthenticated request cannot hand off a thread");
+    const fromTransport = transportOf(fromChannelId || "");
+    const fromState = fromChannelId ? this.state(fromChannelId) : { id: "" };
+    const originKind = requester?.kind === "owner" ? "owner" : (requestOrigin?.kind || (requester?.kind === "authorized" ? "human" : ""));
+    const originId = String(requester?.id || requestOrigin?.authorId || replyTo?.authorId || "");
+    const originName = String(requester?.name || replyTo?.authorName || (originKind === "owner" ? "owner" : "user"));
+    if (originKind === "owner") {
+      const authorId = fromTransport === "discord" && originId ? originId : (this.store.settings.ownerIds[0] || originId || "owner");
+      return { kind: "owner", authorId, authorName: originName, delegated: false, depth: prevDepth + 1 };
+    }
+    if (originKind === "human" && originId) {
+      if (fromTransport === "discord") {
+        const probe = { kind: "human", authorId: originId };
+        if (!this.isOwner(originId) && !this.authorized(probe, agent, { id: fromChannelId })) {
+          throw new Error("requester is not authorized for this agent");
+        }
+        return { kind: "human", authorId: originId, authorName: originName, delegated: false, depth: prevDepth + 1 };
+      }
+      const owns = this.ownsAgent({ authorId: originId }, agent, fromState)
+        || Boolean(this.brain.knowledge?.ownerMemory && this.brain.knowledge.proprietorIds(agent).includes(originId));
+      if (!owns) throw new Error("cross-transport non-owner thread handoff is not authorized");
+      const discordOwner = this.store.agentOwnerChats(agent).find((entry) => entry.startsWith("discord:"))?.slice("discord:".length) || "";
+      if (!discordOwner) throw new Error("requester has no linked Discord identity for thread handoff");
+      return { kind: "human", authorId: discordOwner, authorName: originName, delegated: false, depth: prevDepth + 1 };
+    }
+    if (requestOrigin?.delegated) {
+      const discordOwner = this.store.agentOwnerChats(agent).find((entry) => entry.startsWith("discord:"))?.slice("discord:".length) || "";
+      const authorId = (this.brain.knowledge?.ownerMemory ? discordOwner : "") || this.store.settings.ownerIds[0] || originId;
+      if (!authorId) throw new Error("delegated thread handoff has no authorized owner identity");
+      return { kind: "human", authorId, authorName: originName || "delegated", delegated: true, depth: prevDepth + 1 };
+    }
+    throw new Error("thread handoff requires an authorized requester");
+  }
+
+  canHandoffThread(options) {
+    this.resolveThreadHandoffAuthority(options);
+    return true;
+  }
+
+  /**
+   * Immediately start the agent's real turn in a newly opened Discord thread, inheriting the
+   * current turn's authorization without going through a future reminder.
+   */
+  async handoffThread({ agent, fromChannelId, thread, task, requester = null, requestOrigin = null, replyTo = null, traceId = "", announced = false } = {}) {
+    const taskText = String(task || "").trim().slice(0, 4000);
+    if (!taskText) throw new Error("thread handoff needs a task");
+    if (!thread?.id) throw new Error("invalid thread handoff target");
+    const authority = this.resolveThreadHandoffAuthority({ agent, fromChannelId, requester, requestOrigin, replyTo });
+    const channel = this.channelMeta(thread.id);
+    if (channel.guildId && !this.allowedGuild(channel.guildId)) throw new Error("that server is not one this Cora works in");
+    if (!this.agentsFor(thread.id).some((candidate) => candidate.id === agent.id)) throw new Error(`${agent.name} does not listen to the new thread`);
+    if (transportOf(thread.id) === "discord" && this.bots && !await this.bots.canRead(agent, thread.id)) {
+      throw new Error(`${agent.name}'s Discord bot cannot read the new thread`);
+    }
+    const targetState = this.state(thread.id);
+    const fromLabel = fromChannelId ? this.channels.label(fromChannelId) : "";
+    const item = {
+      id: `handoff_${randomBytes(8).toString("hex")}`,
+      at: Date.now(),
+      authorId: authority.authorId,
+      authorName: authority.authorName,
+      kind: authority.kind,
+      agentId: null,
+      ...(authority.delegated ? { delegated: true } : {}),
+      content: `@${agent.name} ${taskText}${fromLabel ? `\n[lavoro spostato da ${fromLabel}]` : ""}`,
+      others: [],
+      threadHandoff: {
+        fromChannelId: fromChannelId || "",
+        fromChannelName: fromLabel,
+        fromTraceId: traceId || "",
+        agentId: agent.id,
+        depth: authority.depth,
+      },
+    };
+    if (item.kind !== "owner" && !item.delegated && !this.authorized(item, agent, targetState)) {
+      throw new Error("requester is not authorized in the target thread");
+    }
+    if (this.brain.knowledge && !this.brain.knowledge.acceptsMessage(agent, item, thread.id)) {
+      throw new Error(`${agent.name} cannot accept a thread handoff for this requester`);
+    }
+    await this.ensureHistory(targetState);
+    if (!announced) {
+      await this.notice(thread.id, `🧵 Lavoro spostato${fromLabel ? ` da ${fromLabel}` : ""} per ${agent.name}: ${taskText}`.slice(0, 1500)).catch(() => {});
+    }
+    await this.ingest(targetState, item);
+    if (!item.addressed?.includes(agent.id)) {
+      throw new Error(`${agent.name} could not be addressed in the new thread`);
+    }
+    this.log({ type: "message", agentId: agent.id, channelId: thread.id, text: `handoff thread${fromLabel ? ` da ${fromLabel}` : ""}: ${taskText.slice(0, 240)}` });
+    return {
+      messageId: item.id,
+      threadId: thread.id,
+      threadName: thread.name,
+      parentId: thread.parentId || "",
+      url: thread.guildId ? `https://discord.com/channels/${thread.guildId}/${thread.id}` : "",
+      task: taskText.slice(0, 500),
+      depth: authority.depth,
+    };
   }
 
   /** The names a chat person was heard by since Cora started (a Discord nickname, a username), in every conversation of that platform. */
