@@ -51,13 +51,13 @@ const NOT_A_BLOCK = [
 const NEGATED_NEED = /(?<![\p{L}\p{N}])(?:non\s+(?:serve|serviva|è\s+servit[oa]|e'\s+servit[oa]|occorre|occorreva|bisogna|bisognava)\s+(?:(?:più|nemmeno|neanche)\s+)?(?:(?:ripristinare|riattivare)(?:\s+(?:l['’]|il\s+|la\s+)?(?:autenticazione|accesso|login|profilo))?|rifare|il\s+tuo|un\s+tuo|la\s+tua|che\s+tu)|(?:non\s+(?:ho|abbiamo)\s+dovuto|senza\s+(?:dover\s+)?)\s*(?:ripristinare|riattivare)\s+(?:l['’]|il\s+|la\s+)?(?:autenticazione|accesso|login|profilo))(?![\p{L}\p{N}])/giu;
 
 /** Access/auth failure phrases from BLOCK_WORDS that may describe a past issue already cleared in the same turn. */
-const ACCESS_ISSUE = /(?<![\p{L}\p{N}])(?:(?:accesso|autenticazione|login|rinnovo)[^.\n]{0,60}(?<![\p{L}\p{N}])(?:fallit[oa]|negat[oa]|rifiutat[oa]|scadut[oa])|(?:ripristinare|riattivare)\s+(?:l['’])?(?:autenticazione|accesso|login|profilo)|(?:(?:was|were|had\s+been|initially|previously)\s+)?unable\s+to\s+(?:access|authenticate|log ?in))(?![\p{L}\p{N}])/giu;
+const ACCESS_ISSUE = /(?<![\p{L}\p{N}])(?:(?:accesso|autenticazione|login|rinnovo)[^.;\n]{0,60}(?<![\p{L}\p{N}])(?:fallit[oa]|negat[oa]|rifiutat[oa]|scadut[oa])|(?:ripristinare|riattivare)\s+(?:l['’])?(?:autenticazione|accesso|login|profilo)|(?:(?:was|were|had\s+been|initially|previously)\s+)?unable\s+to\s+(?:access|authenticate|log ?in))(?![\p{L}\p{N}])/giu;
 const ACTIVE_NEED_BEFORE = /(?<![\p{L}\p{N}])(?:serve|occorre|bisogna|va|deve)\s+$/iu;
 const COMPLETED_HAD_TO_BEFORE = /(?<![\p{L}\p{N}])(?:ho|abbiamo)\s+dovuto\s+$/iu;
 
-const AUTH_NOUN = String.raw`(?:autenticazione|accesso|login|token|profilo|progetto|sessione|credenziali|proxy|hush|devo|auth\w*|access|profile|session|credentials)`;
+const AUTH_NOUN = String.raw`(?:autenticazione|accesso|login|token|profilo|progetto|sessione|credenziali|password|proxy|hush|devo|auth\w*|access|profile|session|credentials)`;
 const RECOVERY_PARTICIPLE = String.raw`(?:riattivat[oaie]|ripristinat[oaie]|rinnovat[oaie]|recuperat[oaie]|riparat[oaie]|rifatt[oaie]|sbloccat[oaie]|sostituit[oaie]|re-?activated|restored|renewed|refreshed|recovered|repaired|unblocked|replaced)`;
-const RECOVERY_FOLLOW = String.raw`(?=$|\s*[,;.:—–\-)\]]|\s+(?:(?:l['’]|il|la|i|gli|le|un|una|the|a|an)\s+)?${AUTH_NOUN}(?![\p{L}\p{N}])|\s+(?:con|via|da|dal|dalla|in|tramite|attraverso|grazie|automaticamente|subito|poi|ora|e|ed|ma|quindi|così|with|via|by|using|through|automatically|immediately|now|and|then|so)(?![\p{L}\p{N}]))`;
+const RECOVERY_FOLLOW = String.raw`(?=$|\s*[,;.:—–\-)\]]|\s+(?:l['’]|(?:il|lo|la|i|gli|le|un|una|the|a|an)\s+)?${AUTH_NOUN}(?![\p{L}\p{N}])|\s+(?:con|via|da|dal|dalla|in|tramite|attraverso|grazie|automaticamente|subito|poi|ora|e|ed|ma|quindi|così|with|via|by|using|through|automatically|immediately|now|and|then|so)(?![\p{L}\p{N}]))`;
 const ACCESS_RECOVERY = new RegExp(
   String.raw`(?<![\p{L}\p{N}])(?:riautenticat[oaie]|re-?authenticated|${AUTH_NOUN}\s+(?:(?:è|e'|ora|now|is)\s+){0,2}(?:ok|attiv[oa]|active|valid[oa]?|funzionante|working|ripristinat[oaie]|riattivat[oaie]|rinnovat[oaie]|recuperat[oaie]|riparat[oaie]|rifatt[oaie]|restored|renewed|refreshed|repaired|recovered)|${RECOVERY_PARTICIPLE}${RECOVERY_FOLLOW}|(?:^|[,;:—–\-]\s*|(?<![\p{L}\p{N}])(?:poi|ora|ma|quindi|e|ed|and|then|now)\s+)(?:(?:l['’]ho|lo\s+ho|ho|si\s+è|è\s+stat[oa]|was|has\s+been|been)\s+)?(?:risolt[oaie]|resolved|fixed)${RECOVERY_FOLLOW}|(?:^|[,;:—–\-]\s*|(?<![\p{L}\p{N}])(?:e|ed|and)\s+)(?:ora\s+(?:è|e')\s+(?:ok|attiv[oa]|valid[oa]|funzionante)|ora\s+funziona|now\s+(?:ok|active|valid|working)))(?![\p{L}\p{N}])`,
   "giu"
@@ -66,7 +66,102 @@ const NEXT_SENTENCE_LEAD = /^(?:(?:poi|ora|quindi|subito|successivamente|then|no
 const UNCONFIRMED_RECOVERY = /(?<![\p{L}\p{N}])(?:non|mai|senza|not|never|without|fail(?:ed|s)?\s+to|unable\s+to|cannot|can['’]t|va|vanno|deve|devono|dovrebbe|dovrebbero|andrebbe|andrebbero|bisogna|occorre|serve|una\s+volta|quando|se|purch[eé]|finch[eé]|prima\s+di|sarà|saranno|verrà|verranno|venga|vengano|once|when|if|until|needs?\s+to|must|should|has\s+to|have\s+to|will|would|could|may|might|to\s+be|before)\s+(?:(?:che|il|la|lo|l['’]|i|gli|le|un|una|the|a|an|è|e'|era|sono|siamo|sia|ho|ha|abbiamo|hanno|l['’]ho|l['’]ha|si\s+è|si\s+era|stato|stata|stati|state|essere|venire|viene|been|be|get|got|aver(?:e|lo|la|li|le)?|having|yet|still|ancora|mai|più|riuscit[oaie]\s+ad?|potut[oaie])\s+){0,4}$/iu;
 const STILL_FAILED = /(?<![\p{L}\p{N}])(?:ma|però|tuttavia|eppure|but|yet|however|still|ancora)(?![\p{L}\p{N}])[^.;\n]{0,50}(?<![\p{L}\p{N}])(?:fallit[oaie]|falli(?:sce|va|re)|negat[oaie]|rifiutat[oaie]|scadut[oaie]|bloccat[oaie]|blocco|unverified|failing|failed|fails?|denied|refused|rejected|expired|blocked|unauthorized|forbidden|invalid_grant|401|403|non\s+(?:funziona|risponde|riesco|posso|valido|attivo|basta)|doesn['’]t\s+work)(?![\p{L}\p{N}])/iu;
 
-function hasRecovery(text, { anchored = false } = {}) {
+const SUBJECT_ALIAS = { database: "db", prod: "production", produzione: "production" };
+const SUBJECT_IGNORE = new Set((
+  "autenticazione accesso login signin token tokens profilo profili progetto progetti sessione sessioni credenziali credenziale proxy " +
+  "auth authentication reauth reauthentication access profile profiles project projects session sessions credential credentials account accounts " +
+  "password passwords passwd secret secrets segreto segreti chiave chiavi key keys permesso permessi permission permissions rinnovo renewal refresh " +
+  "hush devo repair keychain vault cassaforte totp otp 2fa mfa cli procedura procedure browser authenticator oauth oauth2 sso oidc comando command script terminale terminal " +
+  "fallito fallita falliti fallite negato negata negati negate rifiutato rifiutata rifiutati rifiutate scaduto scaduta scaduti scadute " +
+  "bloccato bloccata bloccati bloccate blocco blocchi " +
+  "riautenticato riautenticata riautenticati riautenticate riattivato riattivata riattivati riattivate riattivare " +
+  "ripristinato ripristinata ripristinati ripristinate ripristinare rinnovato rinnovata rinnovati rinnovate rinnovare " +
+  "recuperato recuperata recuperati recuperate riparato riparata riparati riparate rifatto rifatta rifatti rifatte " +
+  "sbloccato sbloccata sbloccati sbloccate sostituito sostituita sostituiti sostituite risolto risolta risolti risolte " +
+  "attivo attiva attivi attive valido valida validi valide funzionante funziona ok " +
+  "nuovo nuova nuovi nuove fresco fresca stesso stessa stessi stesse relativo relativa relativi relative " +
+  "subito appena ora adesso poi gia dopo prima ieri oggi sempre ancora piu automaticamente correttamente manualmente nuovamente completamente regolarmente localmente direttamente autonomia successo successivamente inizialmente precedentemente " +
+  "dovuto potuto riuscito riuscita riusciti riuscite stato stata stati state essere avere fare fatto fatta " +
+  "serve serviva servito servita occorre bisogna deve devono va vanno ho ha abbiamo hanno sono siamo era erano sia siano sara saranno verra verranno venga riesco posso " +
+  "accedere autenticare autenticarsi entrare proseguire continuare verificare " +
+  "failed failing fails denied refused rejected expired blocked blocker blockers unverified unable cannot cant " +
+  "re reauthenticated authenticated authenticate reactivated activated restored renewed refreshed recovered repaired unblocked replaced resolved fixed " +
+  "active valid working works ready fresh new same now then already just immediately automatically successfully manually locally directly cleanly properly again initially previously " +
+  "had has have been being was were is are am be get got did does do can could will would should must need needs may might proceed continue " +
+  "isn aren wasn weren doesn don didn hasn haven hadn won wouldn couldn shouldn ll ve " +
+  "il lo la gli le un uno una di del dello della dei degli delle dell al allo alla ai agli alle da dal dallo dalla dai dagli dalle dall " +
+  "in nel nello nella nei negli nelle nell con col coi su sul sullo sulla sui sugli sulle sull per tra fra ad ed che cui chi come dove quando mentre durante " +
+  "perche poiche siccome quindi cosi ma pero tuttavia eppure invece oppure anche solo non mai senza nessun nessuno nessuna alcun alcuno alcuna " +
+  "tutto tutta tutti tutte questo questa questi queste quello quella quelli quelle suo sua suoi sue mio mia nostro nostra tuo tua loro si ci vi ne mi ti li " +
+  "via tramite attraverso usando utilizzando grazie " +
+  "the an of to on at for from with by through using into onto about as and or but yet however while if so than that this these those " +
+  "it its they them their we us our you your my me no not never without all any some only also still more once until before after"
+).split(" "));
+
+const ISSUE_BEFORE_BREAK = /[;,—–()]|(?<![\p{L}\p{N}])(?:ma|però|tuttavia|mentre|invece|e|ed|but|however|while|whereas|and)(?![\p{L}\p{N}])/giu;
+const ISSUE_AFTER_BREAK = /[;,—–()!?\n]|[:.](?=$|\s)|(?<![\p{L}\p{N}])(?:ma|però|tuttavia|mentre|invece|quando|durante|dopo|prima|perché|poiché|quindi|così|poi|ora|e|ed|dalle|alle|but|however|while|whereas|when|during|after|before|because|so|then|now|and|since)(?![\p{L}\p{N}])/iu;
+const RECOVERY_TAIL_STOP = new RegExp(
+  String.raw`[;,—–!?\n]|[:.](?=$|\s)|\s+(?:ma|però|tuttavia|mentre|invece|quindi|così|poi|but|yet|however|while|whereas|so|then)(?![\p{L}\p{N}])|\s+(?:e|ed|and)(?![\p{L}\p{N}])(?!\s+(?:l['’]|(?:il|lo|la|i|gli|le|un|una|the|a|an)\s+)?${AUTH_NOUN}(?![\p{L}\p{N}]))`,
+  "iu"
+);
+const LAST_CLAUSE_SEP = /[;,—–(]|:(?=$|\s)/g;
+const PRIOR_SHIFT_START = /[;,—–(]|:(?=$|\s)|(?<![\p{L}\p{N}])(?:ma|però|tuttavia|mentre|invece|but|however|while|whereas)(?![\p{L}\p{N}])/iu;
+const LEADING_RECOVERY_SEP = /^[,;:—–\-]\s*/;
+const ELABORATION_SEP = /^(?:\s*([:—–,])\s*|\s+(e|ed|and)(?![\p{L}\p{N}])\s+)/iu;
+const RECOVERY_OR_STATUS = new RegExp(
+  String.raw`(?<![\p{L}\p{N}])(?:riautenticat[oaie]|re-?authenticated|${RECOVERY_PARTICIPLE}|risolt[oaie]|resolved|fixed|ok|attiv[oaie]|active|valid[oaie]?|funzion\w*|working)(?![\p{L}\p{N}])`,
+  "iu"
+);
+const AUTH_NOUN_RE = new RegExp(String.raw`(?<![\p{L}\p{N}])${AUTH_NOUN}(?![\p{L}\p{N}])`, "iu");
+
+function subjectTokens(text) {
+  const out = new Set();
+  for (const raw of searchText(text).split(" ")) {
+    if (raw.length < 2 || /^\d+(?:[zhms]|ms)?$/.test(raw)) continue;
+    const token = SUBJECT_ALIAS[raw] || raw;
+    if (!SUBJECT_IGNORE.has(token)) out.add(token);
+  }
+  return out;
+}
+
+function issueClausePrefix(before) {
+  let start = 0;
+  ISSUE_BEFORE_BREAK.lastIndex = 0;
+  let match;
+  while ((match = ISSUE_BEFORE_BREAK.exec(before))) start = match.index + match[0].length;
+  return before.slice(start);
+}
+
+function issueClauseContinuation(tail) {
+  const stop = ISSUE_AFTER_BREAK.exec(tail);
+  return stop ? tail.slice(0, stop.index) : tail;
+}
+
+function recoveryClauseSuffix(after) {
+  const stop = RECOVERY_TAIL_STOP.exec(after);
+  return stop ? after.slice(0, stop.index) : after;
+}
+
+function hasForeignSubject(tokens, issue) {
+  for (const token of tokens) if (!issue.has(token)) return true;
+  return false;
+}
+
+function matchesSubject(recovery, issue, { requireExplicit = false } = {}) {
+  if (!recovery.size) return !requireExplicit;
+  return !hasForeignSubject(recovery, issue);
+}
+
+function elaborationSubject(remainder) {
+  const lead = ELABORATION_SEP.exec(remainder);
+  if (!lead) return null;
+  const sep = lead[1] || lead[2];
+  const nextClause = recoveryClauseSuffix(remainder.slice(lead[0].length));
+  const isAuthOrStatus = RECOVERY_OR_STATUS.test(nextClause) || (/^[:—–]$/.test(sep) && AUTH_NOUN_RE.test(nextClause));
+  return isAuthOrStatus ? subjectTokens(nextClause) : null;
+}
+
+function hasRecovery(text, { anchored = false, issueSubject = null, issueEnd = 0 } = {}) {
   if (!text) return false;
   let offset = 0;
   let target = text;
@@ -78,16 +173,49 @@ function hasRecovery(text, { anchored = false } = {}) {
   }
   ACCESS_RECOVERY.lastIndex = 0;
   let match;
+  let shiftedSubject = false;
   while ((match = ACCESS_RECOVERY.exec(target))) {
     if (anchored && match.index !== 0) break;
-    const before = text.slice(Math.max(0, offset + match.index - 60), offset + match.index);
+    const absStart = offset + match.index;
+    const absEnd = absStart + match[0].length;
+    const before = text.slice(Math.max(0, absStart - 60), absStart);
     const after = target.slice(match.index + match[0].length);
-    if (!UNCONFIRMED_RECOVERY.test(before) && !STILL_FAILED.test(after)) return true;
+    if (UNCONFIRMED_RECOVERY.test(before) || STILL_FAILED.test(after)) continue;
+    if (issueSubject) {
+      const leadSep = LEADING_RECOVERY_SEP.exec(match[0]);
+      const effectiveStart = absStart + (leadSep ? leadSep[0].length : 0);
+      let zoneStart = 0;
+      let priorForeign = false;
+      if (!anchored) {
+        const beforeMatch = text.slice(0, effectiveStart);
+        zoneStart = Math.min(issueEnd, effectiveStart);
+        LAST_CLAUSE_SEP.lastIndex = 0;
+        let sep;
+        while ((sep = LAST_CLAUSE_SEP.exec(beforeMatch))) zoneStart = sep.index + 1;
+        const firstShift = PRIOR_SHIFT_START.exec(beforeMatch);
+        if (firstShift && firstShift.index + firstShift[0].length < zoneStart) {
+          const preClause = beforeMatch.slice(firstShift.index + firstShift[0].length, zoneStart);
+          priorForeign = hasForeignSubject(subjectTokens(preClause), issueSubject);
+        }
+      }
+      const suffix = recoveryClauseSuffix(after);
+      const clause = text.slice(zoneStart, absEnd) + suffix;
+      let recovery = subjectTokens(clause);
+      if (!recovery.size) {
+        const elab = elaborationSubject(after.slice(suffix.length));
+        if (elab && elab.size) recovery = elab;
+      }
+      if (!matchesSubject(recovery, issueSubject, { requireExplicit: shiftedSubject || priorForeign })) {
+        if (recovery.size) shiftedSubject = true;
+        continue;
+      }
+    }
+    return true;
   }
   return false;
 }
 
-/** Take out past access/auth failures whose own sentence (or direct continuation) states they were already cleared. */
+/** Take out past access/auth failures whose own sentence (or direct continuation) states they were already cleared for the same subject. */
 function stripResolvedAccess(text) {
   return text.split("\n").map((line) => {
     const sentences = line.split(/(?<=[.!?])\s+/);
@@ -102,8 +230,10 @@ function stripResolvedAccess(text) {
           if (ACTIVE_NEED_BEFORE.test(before)) return match;
           if (COMPLETED_HAD_TO_BEFORE.test(before) && !STILL_FAILED.test(tail)) return " ";
         }
-        if (hasRecovery(tail)) return " ";
-        if (!STILL_FAILED.test(tail) && sentences[i + 1] && hasRecovery(sentences[i + 1], { anchored: true })) return " ";
+        const continuation = issueClauseContinuation(tail);
+        const issueSubject = subjectTokens(`${issueClausePrefix(sentence.slice(0, offset))} ${match} ${continuation}`);
+        if (hasRecovery(tail, { issueSubject, issueEnd: continuation.length })) return " ";
+        if (!STILL_FAILED.test(tail) && sentences[i + 1] && hasRecovery(sentences[i + 1], { anchored: true, issueSubject })) return " ";
         return match;
       });
     }).join(" ");
