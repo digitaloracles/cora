@@ -1,8 +1,8 @@
 import { spawn } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { processesWithEnv, stopProcesses } from "./process-scan.js";
 import { homedir, tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 
 /**
@@ -193,15 +193,15 @@ export class HarnessUpdates {
     return this.run(command, [...before, ...args], { timeoutMs: this.commandTimeoutMs, env: { npm_config_update_notifier: "false" } });
   }
 
-  async scriptInstall(provider, recipe) {
+  async scriptInstall(provider, recipe, { prefix = this.prefix } = {}) {
     const response = await this.fetchImpl(recipe.script);
     if (!response.ok) return { code: -1, output: `installer non scaricato: HTTP ${response.status}` };
     const dir = mkdtempSync(join(tmpdir(), `cora-install-${provider}-`));
     const file = join(dir, "install.sh");
     writeFileSync(file, await response.text(), { mode: 0o700 });
     try {
-      const args = typeof recipe.args === "function" ? recipe.args(this.prefix) : recipe.args;
-      const env = typeof recipe.env === "function" ? recipe.env(this.prefix) : recipe.env || {};
+      const args = typeof recipe.args === "function" ? recipe.args(prefix) : recipe.args;
+      const env = typeof recipe.env === "function" ? recipe.env(prefix) : recipe.env || {};
       return await this.run("/bin/bash", [file, ...args], { timeoutMs: this.commandTimeoutMs, env: { TERM: "dumb", ...env } });
     } finally {
       rmSync(dir, { recursive: true, force: true });
@@ -275,13 +275,43 @@ export class HarnessUpdates {
     });
   }
 
+  pypiMetadataVersion(pkg, path) {
+    const target = real(path);
+    const venv = dirname(dirname(target));
+    const lib = join(venv, "lib");
+    const expected = pkg.toLowerCase().replace(/[-_.]+/g, "_");
+    let pythons;
+    try { pythons = readdirSync(lib).filter((name) => name.startsWith("python")); } catch { return ""; }
+    for (const py of pythons) {
+      const site = join(lib, py, "site-packages");
+      let entries;
+      try { entries = readdirSync(site); } catch { continue; }
+      for (const entry of entries) {
+        if (!entry.toLowerCase().endsWith(".dist-info")) continue;
+        const pkgName = entry.slice(0, -".dist-info".length).split("-")[0].toLowerCase().replace(/[-_.]+/g, "_");
+        if (pkgName !== expected) continue;
+        try {
+          const meta = readFileSync(join(site, entry, "METADATA"), "utf8");
+          const line = /^Version:\s*(.+)$/mi.exec(meta)?.[1];
+          const found = parseVersion(line);
+          if (found) return found;
+        } catch {}
+      }
+    }
+    return "";
+  }
+
   async readVersion(provider, path) {
     const { code, output } = await this.run(path, ["--version"]);
-    if (code !== 0) return "";
-    const version = parseVersion(output);
-    // A checkout keeps its release number between releases: the upstream commit says where it stands.
-    const commit = HARNESS_SOURCES[provider]?.git && /upstream\s+([0-9a-f]{7,})/i.exec(output)?.[1];
-    return version && commit ? `${version} · ${commit.slice(0, 8)}` : version;
+    if (code === 0) {
+      const version = parseVersion(output);
+      // A checkout keeps its release number between releases: the upstream commit says where it stands.
+      const commit = HARNESS_SOURCES[provider]?.git && /upstream\s+([0-9a-f]{7,})/i.exec(output)?.[1];
+      if (version) return commit ? `${version} · ${commit.slice(0, 8)}` : version;
+    }
+    const source = HARNESS_SOURCES[provider];
+    if (source?.pypi) return this.pypiMetadataVersion(source.pypi, path);
+    return "";
   }
 
   /** How a CLI was installed, which decides how it is brought up to date. */
@@ -348,10 +378,15 @@ export class HarnessUpdates {
     if (method.kind === "mise") return this.run("mise", ["upgrade", method.tool], { timeoutMs, env: { MISE_MINIMUM_RELEASE_AGE: "0", MISE_YES: "1" } });
     if (method.kind === "npm") {
       const args = ["install", ...(method.global ? ["-g"] : []), "--prefix", method.prefix, `${source.package}@${latest}`];
-      return this.run("npm", args, { timeoutMs });
+      const [command, before] = this.npmCli ? [process.execPath, [this.npmCli]] : ["npm", []];
+      return this.run(command, [...before, ...args], { timeoutMs, env: { npm_config_update_notifier: "false" } });
     }
     if (method.kind === "command") return this.run(this.states[provider]?.path || this.bins[provider], source.selfUpdate, { timeoutMs });
-    if (method.kind === "installer") return this.scriptInstall(provider, HARNESS_INSTALLERS[provider]);
+    if (method.kind === "installer") {
+      const existing = this.states[provider]?.path;
+      const prefix = existing && dirname(existing).endsWith("/bin") ? dirname(dirname(existing)) : this.prefix;
+      return this.scriptInstall(provider, HARNESS_INSTALLERS[provider], { prefix });
+    }
     return { code: -1, output: "nessun modo noto per aggiornarlo" };
   }
 

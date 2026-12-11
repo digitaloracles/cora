@@ -1358,8 +1358,8 @@ export class EmbedChats {
       let sawThinking = false;
       const out = await this.llm.runAgent({
         model,
-        subscriptionId: agent.subscriptionId || undefined,
-        credentialId: agent.credentialId || "",
+        subscriptionId: (agent.subscriptionId || (!agent.model ? this.store.settings.defaultSubscriptionId || "" : "")) || undefined,
+        credentialId: agent.credentialId || (!agent.model ? this.store.settings.defaultCredentialId || "" : ""),
         system,
         prompt,
         tools: [],

@@ -99,12 +99,15 @@ test("turning off resident defaults blocks them without falling back from an exp
   identity.set({ complete: true });
   await waitFor(() => app.store.subscription(created.id).status === "ready");
   await request("/api/settings", { method: "PUT", body: { useResidentSubscriptions: false } });
-  await assert.rejects(app.llm.runAgent(options), /subscription da collegare/);
   const resident = app.store.residentSubscription("codex");
   await assert.rejects(app.llm.runAgent({ ...options, subscriptionId: resident.id }), /subscription da collegare/);
+  assert.equal(identity.calls().length, 0);
+  // With resident defaults off, a single-owner space falls back to the ready managed account instead of failing.
+  const viaManagedDefault = await app.llm.runAgent(options);
+  assert.match(viaManagedDefault.text, new RegExp(`${created.id}@example.test`));
   const result = await app.llm.runAgent({ ...options, subscriptionId: created.id });
   assert.match(result.text, new RegExp(`${created.id}@example.test`));
-  assert.equal(identity.calls().length, 1);
+  assert.equal(identity.calls().length, 2);
   await request("/api/settings", { method: "PUT", body: { useResidentSubscriptions: true } });
   assert.equal(app.store.subscription(created.id).status, "ready");
   assert.match((await app.llm.runAgent(options)).text, /codex-resident@example.test/);
@@ -288,7 +291,7 @@ test("an account says whose it is, and a member's new agent starts on the accoun
     })()`);
   })();
   assert.deepEqual(connections.groups, ["Channels", "Connectors", "Intelligence", "Agents", "People", "General"], "the agents' context lives in the Brain, not in Settings");
-  assert.deepEqual(connections.ids.slice(0, 10), ["discord", "telegram", "slack", "google-meet", "email", "connettori", "mcp", "app", "server", "claude"]);
+  assert.deepEqual(connections.ids.slice(0, 11), ["discord", "telegram", "slack", "google-meet", "email", "connettori", "pagamenti", "mcp", "app", "server", "claude"]);
   const firstKey = connections.ids.indexOf("chiavi-api");
   assert.ok(firstKey > connections.ids.indexOf("codex"));
   assert.equal(connections.ids.filter((id) => ["ollama", "orcarouter", "deepseek", "typesafe", "soniox"].includes(id)).length, 0);
@@ -489,10 +492,15 @@ test("Gemini connects through Google's manual authorization and keeps each subsc
   })()`);
   assert.match(loginUi, /Sign in to Gemini.*Return here with the code/s);
   assert.doesNotMatch(loginUi, /Claude|ChatGPT/);
-  await assert.rejects(app.llm.runAgent(options), /subscription da collegare/, "Gemini always needs an explicitly selected account");
-  for (const record of accounts) {
-    assert.equal((await request(`/api/subscriptions/${record.id}`, { method: "DELETE" })).status, 200);
-    assert.ok(!existsSync(join(home, "subscriptions", record.id)));
-  }
+  // With two ready Gemini accounts, omitting subscriptionId is ambiguous and never guesses.
+  await assert.rejects(app.llm.runAgent(options), /subscription da collegare/, "two ready Gemini accounts still require an explicit choice");
+  // Delete the second account: with a single ready Gemini account in a single-owner space, implicit default resolves to it.
+  assert.equal((await request(`/api/subscriptions/${accounts[1].id}`, { method: "DELETE" })).status, 200);
+  assert.ok(!existsSync(join(home, "subscriptions", accounts[1].id)));
+  const implicit = await app.llm.runAgent(options);
+  assert.equal(implicit.text, `Identity: ${accounts[0].id}@example.test`);
+  assert.equal((await request(`/api/subscriptions/${accounts[0].id}`, { method: "DELETE" })).status, 200);
+  assert.ok(!existsSync(join(home, "subscriptions", accounts[0].id)));
+  await assert.rejects(app.llm.runAgent(options), /subscription da collegare/, "without any ready Gemini account, a turn is refused");
   assert.equal(app.store.residentSubscription("gemini"), null);
 });

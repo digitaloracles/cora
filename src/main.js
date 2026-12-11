@@ -43,7 +43,7 @@ import { Orchestrator } from "./orchestrator.js";
 import { StorageMaintenance } from "./storage-maintenance.js";
 import { Scheduler } from "./scheduler.js";
 import { SlackApps } from "./slack-apps.js";
-import { Store } from "./store.js";
+import { DEFAULT_DECISION_MODEL, DEFAULT_MODEL, Store } from "./store.js";
 import { Subscriptions } from "./subscriptions.js";
 import { SubscriptionUsage } from "./subscription-usage.js";
 import { providerUsageData, providerUsageRecords } from "./provider-usage.js";
@@ -83,11 +83,34 @@ export function startCora(overrides = {}) {
   const telegram = new Telegram({ token: cfg.telegramToken, apiBase: cfg.telegramApi, pollTimeout: cfg.telegramPollTimeout, chats: store.value("telegramChats", []) });
   const slack = new Slack({ botToken: cfg.slackToken, appToken: cfg.slackAppToken, apiBase: cfg.slackApi });
   const bridge = new ToolBridge();
-  const subscriptions = new Subscriptions({ store, claudeBin: cfg.claudeBin, codexBin: cfg.codexBin, grokBin: cfg.grokBin, museBin: cfg.museBin, geminiBin: cfg.geminiBin, kimiBin: cfg.kimiBin, qwenBin: cfg.qwenBin, mistralBin: cfg.mistralBin, piBin: cfg.piBin, fetchImpl: cfg.kimiFetch || null, timezone: cfg.timezone, residentDirectories: cfg.residentDirectories, ownerScoped: cfg.ownerMemory === true, emit: (event) => web?.broadcast(event) });
+  let llm = null;
+  const promoteCleanDefaults = (record) => {
+    if (!llm || !record || record.status !== "ready") return;
+    if (record.resident && !store.settings.useResidentSubscriptions) return;
+    if (cfg.ownerMemory === true && !record.resident) return;
+    if (llm.ollamaKey || llm.localOllama) return;
+    const picks = llm.recommendedModelsFor(record.provider, record.service || "");
+    if (!picks) return;
+    const patch = {};
+    const subId = record.resident ? "" : record.id;
+    if (store.settings.defaultModel === DEFAULT_MODEL && !store.settings.defaultSubscriptionId) {
+      patch.defaultModel = picks.defaultModel;
+      patch.defaultSubscriptionId = subId;
+    }
+    if (store.settings.decisionModel === DEFAULT_DECISION_MODEL && !store.settings.decisionSubscriptionId) {
+      patch.decisionModel = picks.decisionModel;
+      patch.decisionSubscriptionId = subId;
+    }
+    if (Object.keys(patch).length) {
+      store.updateSettings(patch);
+      web?.broadcast({ type: "settings" });
+    }
+  };
+  const subscriptions = new Subscriptions({ store, claudeBin: cfg.claudeBin, codexBin: cfg.codexBin, grokBin: cfg.grokBin, museBin: cfg.museBin, geminiBin: cfg.geminiBin, kimiBin: cfg.kimiBin, qwenBin: cfg.qwenBin, mistralBin: cfg.mistralBin, piBin: cfg.piBin, fetchImpl: cfg.kimiFetch || null, timezone: cfg.timezone, residentDirectories: cfg.residentDirectories, ownerScoped: cfg.ownerMemory === true, emit: (event) => web?.broadcast(event), onReady: promoteCleanDefaults });
   // What this machine can download, from the Ollama library: read at most once a day, never by the tests.
   const ollamaLibrary = overrides.ollamaLibrary || new OllamaLibrary({ base: cfg.ollamaLibraryUrl, file: join(cfg.home, "ollama-library.json"), live: !process.env.NODE_TEST_CONTEXT });
   ollamaLibrary.onChange = () => web?.broadcast({ type: "ollama-library" });
-  const llm = new LLM({
+  llm = new LLM({
     ollamaUrl: cfg.ollamaUrl,
     ollamaKey: cfg.ollamaKey,
     orcaUrl: cfg.orcaUrl,
@@ -498,7 +521,11 @@ export function startCora(overrides = {}) {
     }
   });
 
-  const ready = Promise.all([bridge.start(), (store.settings.useResidentSubscriptions ? subscriptions.discoverResidents() : Promise.resolve()).then(() => subscriptions.consolidate())]).then(() => new Promise((resolve) => web.server.listen(cfg.port, cfg.host, resolve)));
+  const ready = Promise.all([bridge.start(), (store.settings.useResidentSubscriptions ? subscriptions.discoverResidents() : Promise.resolve()).then(() => subscriptions.consolidate()).then(() => {
+    for (const record of store.subscriptions()) {
+      if (record.status === "ready") promoteCleanDefaults(record);
+    }
+  })]).then(() => new Promise((resolve) => web.server.listen(cfg.port, cfg.host, resolve)));
   let activationTimer = null;
   let updateActivityTimer = null;
   const activate = () => {

@@ -195,7 +195,7 @@ export class SubscriptionUsage {
     if (this.closed) return;
     const agents = this.store.agents();
     const records = [...this.store.subscriptions(), ...this.providerRecords()].filter((record) => record.status === "ready" && (!record.resident || this.store.settings.useResidentSubscriptions)
-      && (!record.resident || agents.some((agent) => runsOnAccount(agent.model || this.store.settings.defaultModel, record.provider) && !agent.subscriptionId)));
+      && (!record.resident || agents.some((agent) => runsOnAccount(agent.model || this.store.settings.defaultModel, record.provider) && !agent.subscriptionId && (agent.model || !this.store.settings.defaultSubscriptionId))));
     await Promise.allSettled(records.map((record) => this.refresh(record.id)));
     if (!this.closed && records.length) this.emit();
   }

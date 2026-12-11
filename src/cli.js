@@ -10,7 +10,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
 import { connectorForTool } from "./connectors/index.js";
-import { geminiCoraCall, geminiHooks, geminiMediaRead, geminiSettings } from "./gemini-profile.js";
+import { geminiCoraCall, geminiHooks, geminiMediaRead, geminiSettings, syncGeminiAuthIn, syncGeminiAuthOut } from "./gemini-profile.js";
 import { mistralCheckKey, mistralKey } from "./mistral-auth.js";
 import { removeTree } from "./remove-tree.js";
 import { codexCredentialStore } from "./harnesses.js";
@@ -157,6 +157,7 @@ export async function runGemini({ bin, model, system, prompt, mcp, toolNames, wo
   const agents = join(directory, ".agents", "agents");
   const geminiDir = join(directory, ".gemini");
   for (const dir of [agents, join(geminiDir, "config"), join(geminiDir, "antigravity-cli")]) mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const authSnapshot = syncGeminiAuthIn(authEnv.HOME, geminiDir);
   const tools = mcp && toolNames.length ? toolNames : [];
   // An image from a Cora tool reaches the model only as a file there, opened with read_file.
   const brain = tools.length ? join(geminiDir, "antigravity-cli", "brain") : "";
@@ -267,7 +268,9 @@ export async function runGemini({ bin, model, system, prompt, mcp, toolNames, wo
       in: (Number(usage.inputTokens) || 0) + (Number(usage.cachedReadTokens) || 0),
       out: Number(usage.outputTokens) || 0,
     } };
-  } finally { rmSync(directory, { recursive: true, force: true }); }
+  } finally {
+    try { syncGeminiAuthOut(authEnv.HOME, geminiDir, authSnapshot); } finally { rmSync(directory, { recursive: true, force: true }); }
+  }
 }
 
 /** Qwen Code's own tools, every one off: an agent works with Cora's tools only. */
@@ -652,6 +655,9 @@ export async function runMistral({ bin, model, system, prompt, mcp, toolNames, w
     const report = mistralReport(outDir);
     if (out.code !== 0 || (report && report.outcome !== "finished")) {
       let words = mistralFailure(report, out);
+      if (/unrecognized arguments:.*--(?:prompt-file|system-prompt-file|output-dir)/i.test(`${words} ${out.stderr}`)) {
+        words = "mistral: versione di Mistral Vibe troppo vecchia per Cora; aggiornala da Impostazioni → Harness";
+      }
       // A refused key shows as "Unknown model": without the account's catalog Vibe knows only its built-in models.
       if (!customEndpoint && report?.outcome === "usage_error" && /unknown model/i.test(words)) {
         const refused = await mistralCheckKey(mistralKey(account)).then(() => false, (error) => error.code === "MISTRAL_AUTH");
@@ -1475,7 +1481,7 @@ export async function runMuse({ bin, model, system, prompt, mcp, toolNames, work
     ...(tools ? ["-c", `mcpServers.cora=${JSON.stringify(server)}`] : []),
     "--prompt-file", promptFile,
   ];
-  const env = { MUSE_NO_AUTO_UPDATE: "1", TBH_CREDENTIAL_BACKEND: "file", ...(tools ? { CORA_BRIDGE_URL: mcp.url, CORA_BRIDGE_TOKEN: mcp.token } : {}) };
+  const env = { MUSE_NO_AUTO_UPDATE: "1", ...(residentAuth ? {} : { TBH_CREDENTIAL_BACKEND: "file" }), ...(tools ? { CORA_BRIDGE_URL: mcp.url, CORA_BRIDGE_TOKEN: mcp.token } : {}) };
   const texts = textSteps(onStep);
   let said = "";
   let answer = null;

@@ -687,7 +687,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
     const place = dshPlace(model);
     if (place && place !== "deepseek") return Boolean(record.server) && record.provider === place && !agent.credentialId;
     return runsOnAccount(model, record.provider)
-      && (record.server || agent.subscriptionId === record.id || (record.resident && store.settings.useResidentSubscriptions && !agent.subscriptionId));
+      && (record.server || agent.subscriptionId === record.id || (!agent.model && !agent.subscriptionId && store.settings.defaultSubscriptionId === record.id) || (record.resident && store.settings.useResidentSubscriptions && !agent.subscriptionId && (agent.model || !store.settings.defaultSubscriptionId)));
   };
   const canReadQuota = (record, viewer) => Boolean(record && (!knowledge?.ownerMemory || (record.connectedBy?.id && record.connectedBy.id === viewer?.id)
     || (record.server && viewer?.role === "owner") || quotaAgentsFor(viewer).some((agent) => usesQuotaAccount(agent, record)
@@ -2100,7 +2100,8 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
         const known = new Set([...store.settings.slackMutedChannelIds, ...channels.slackCatalog().map((channel) => channel.id)]);
         changes.slackMutedChannelIds = [...known].filter((id) => !on.has(id));
       }
-      const settings = store.updateSettings(changes);
+      const resolvedChanges = store.resolveSettingsSubscriptions(changes, { ownerScoped: Boolean(knowledge?.ownerMemory) });
+      const settings = store.updateSettings(resolvedChanges);
       if (settings.useResidentSubscriptions && !residentsBefore) await subscriptions.discoverResidents();
       if (settings.sshKeys.join("\n") !== keysBefore) {
         for (const agent of store.agents()) {
@@ -2396,7 +2397,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       if (knowledge?.ownerMemory && body.subscriptionId && store.subscription(body.subscriptionId)?.connectedBy?.id !== user.id) throw new HttpError(403, "Subscription privata.");
       checkCredentialChoice(null, body);
       checkFallbackAccounts(null, body);
-      const agent = store.createAgent(body);
+      const agent = store.createAgent(body, { ownerScoped: Boolean(knowledge?.ownerMemory) });
       bots?.sync();
       tgBots?.sync();
       skBots?.sync();
@@ -2429,7 +2430,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
         checkCredentialChoice(agent, body);
         checkFallbackAccounts(agent, body);
         if (agent.brainSource === "external") delete body.core;
-        const updated = store.updateAgent(agent.id, body);
+        const updated = store.updateAgent(agent.id, body, { ownerScoped: Boolean(knowledge?.ownerMemory) });
         bots?.envName(agent);
         skBots?.envNames(agent);
         bots?.sync();

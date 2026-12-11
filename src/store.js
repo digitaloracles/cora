@@ -32,6 +32,9 @@ function checkModel(value) {
   return model;
 }
 
+export const DEFAULT_MODEL = "ollama/deepseek-v4.1-flash";
+export const DEFAULT_DECISION_MODEL = "ollama/gpt-oss:20b";
+
 const DEFAULT_SETTINGS = {
   guildIds: [],
   ownerIds: [],
@@ -39,8 +42,10 @@ const DEFAULT_SETTINGS = {
   conversationReleaseHours: 24,
   maxRepliesPerRound: 2,
   historySize: 30,
-  defaultModel: "ollama/deepseek-v4.1-flash",
-  decisionModel: "ollama/gpt-oss:20b",
+  defaultModel: DEFAULT_MODEL,
+  defaultSubscriptionId: "",
+  defaultCredentialId: "",
+  decisionModel: DEFAULT_DECISION_MODEL,
   decisionSubscriptionId: "",
   decisionCredentialId: "",
   decisionBackups: [],
@@ -425,7 +430,12 @@ function cleanBrainBackups(list, limit = BRAIN_BACKUPS) {
 
 /** The librarian's models in the order they are tried: its own first, then the backups. */
 export function brainChain(settings) {
-  const first = { model: settings.brainModel || settings.defaultModel || "", subscriptionId: settings.brainSubscriptionId || "", credentialId: settings.brainCredentialId || "" };
+  const usesDefault = !settings.brainModel;
+  const first = {
+    model: settings.brainModel || settings.defaultModel || "",
+    subscriptionId: settings.brainSubscriptionId || (usesDefault ? settings.defaultSubscriptionId || "" : ""),
+    credentialId: settings.brainCredentialId || (usesDefault ? settings.defaultCredentialId || "" : ""),
+  };
   const seen = new Set();
   return [first, ...(settings.brainBackups || [])].filter((entry) => {
     const key = `${entry.model}|${entry.subscriptionId || ""}|${entry.credentialId || ""}`;
@@ -451,7 +461,13 @@ export function decisionChain(settings) {
  * space's backups (the brain's, then the decision maker's), each model and account once.
  */
 export function replyChain(settings, agent) {
-  const own = { model: agent?.model || settings.defaultModel || "", subscriptionId: agent?.subscriptionId || "", credentialId: agent?.credentialId || "", own: true };
+  const usesDefault = !agent?.model;
+  const own = {
+    model: agent?.model || settings.defaultModel || "",
+    subscriptionId: agent?.subscriptionId || (usesDefault ? settings.defaultSubscriptionId || "" : ""),
+    credentialId: agent?.credentialId || (usesDefault ? settings.defaultCredentialId || "" : ""),
+    own: true,
+  };
   const seen = new Set();
   return [own, ...(agent?.fallbacks || []), ...(settings.brainBackups || []), ...(settings.decisionBackups || [])].filter((entry) => {
     const key = `${entry.model}|${entry.subscriptionId || ""}|${entry.credentialId || ""}`;
@@ -506,6 +522,8 @@ export function sanitizeSettings(input, previous = DEFAULT_SETTINGS) {
     maxRepliesPerRound: Math.round(clampNumber(merged.maxRepliesPerRound, 1, 6, 2)),
     historySize: Math.round(clampNumber(merged.historySize, 5, 100, 30)),
     defaultModel: checkModel(merged.defaultModel) || DEFAULT_SETTINGS.defaultModel,
+    defaultSubscriptionId: cleanAccountId(merged.defaultSubscriptionId, SUBSCRIPTION_ID),
+    defaultCredentialId: cleanAccountId(merged.defaultCredentialId, CREDENTIAL_ID),
     decisionModel: checkModel(merged.decisionModel) || DEFAULT_SETTINGS.decisionModel,
     decisionSubscriptionId: cleanAccountId(merged.decisionSubscriptionId, SUBSCRIPTION_ID),
     decisionCredentialId: cleanAccountId(merged.decisionCredentialId, CREDENTIAL_ID),
@@ -1043,7 +1061,35 @@ CREATE INDEX IF NOT EXISTS thread_sessions_channel ON thread_sessions(channel_id
 
   deleteSubscription(id) {
     if (this.agents().some((agent) => agent.subscriptionId === id)) throw new ValidationError("subscription usata da un agente");
-    return this.stmt("DELETE FROM subscriptions WHERE id = ?").run(id).changes > 0;
+    const removed = this.stmt("DELETE FROM subscriptions WHERE id = ?").run(id).changes > 0;
+    if (removed) {
+      const s = this.settings;
+      const patch = {};
+      if (s.defaultSubscriptionId === id) patch.defaultSubscriptionId = "";
+      if (s.decisionSubscriptionId === id) patch.decisionSubscriptionId = "";
+      if (s.brainSubscriptionId === id) patch.brainSubscriptionId = "";
+      if (Object.keys(patch).length) this.updateSettings(patch);
+    }
+    return removed;
+  }
+
+  /**
+   * The ready account Cora resolves when no explicit subscriptionId is given for a model:
+   * the server's resident account while enabled and ready, otherwise (in single-owner spaces)
+   * a ready managed account for that provider (and service, for Pi).
+   */
+  defaultSubscriptionFor(model, { ownerScoped = false, settings = this.settings } = {}) {
+    const provider = subscriptionProviderOf(model);
+    if (!provider) return null;
+    const resident = settings.useResidentSubscriptions ? this.residentSubscription(provider) : null;
+    if (resident?.status === "ready") return resident;
+    if (ownerScoped) return null;
+    const service = provider === "pi" ? String(model || "").split("/")[1] || "" : "";
+    const ready = this.subscriptions().filter((record) => !record.resident
+      && record.provider === provider
+      && record.status === "ready"
+      && (provider !== "pi" || !service || record.service === service));
+    return ready.length === 1 ? ready[0] : null;
   }
 
   /* ---------- a person's own API keys; the value stays sealed ---------- */
@@ -1092,8 +1138,8 @@ CREATE INDEX IF NOT EXISTS thread_sessions_channel ON thread_sessions(channel_id
     if (!record || record.provider !== backend) throw new ValidationError("chiave incompatibile con il modello");
   }
 
-  /** Each fallback names an account of its own harness, or none (the server's); it may be signed out now and in later. */
-  checkAgentFallbacks(agent, previous = {}) {
+  /** Each fallback names an account of its own harness, or resolves to a ready one when omitted. */
+  checkAgentFallbacks(agent, previous = {}, { ownerScoped = false } = {}) {
     const before = new Set((previous.fallbacks || []).map((entry) => `${entry.model}|${entry.subscriptionId}|${entry.credentialId}`));
     agent.fallbacks.forEach((entry, index) => {
       if (before.has(`${entry.model}|${entry.subscriptionId}|${entry.credentialId}`)) return;
@@ -1104,6 +1150,10 @@ CREATE INDEX IF NOT EXISTS thread_sessions_channel ON thread_sessions(channel_id
         const subscription = this.subscription(entry.subscriptionId);
         if (!subProvider || !subscription || subscription.provider !== provider || (subscription.resident && !this.settings.useResidentSubscriptions)) throw problem("account incompatibile con il modello");
         if (provider === "pi" && subscription.service !== entry.model.split("/")[1]) throw problem("account incompatibile con il modello");
+      } else if (subProvider) {
+        const available = this.defaultSubscriptionFor(entry.model, { ownerScoped });
+        if (available && !available.resident) entry.subscriptionId = available.id;
+        else if (!available && HARNESSES[subProvider]?.managedOnly) throw problem("scegli una subscription collegata per questo modello");
       }
       if (entry.credentialId) {
         const record = this.credential(entry.credentialId);
@@ -1112,13 +1162,26 @@ CREATE INDEX IF NOT EXISTS thread_sessions_channel ON thread_sessions(channel_id
     });
   }
 
-  checkAgentSubscription(agent, { unchanged = false } = {}) {
+  checkAgentSubscription(agent, { unchanged = false, ownerScoped = false } = {}) {
+    const usesDefault = !agent.model;
     const model = agent.model || this.settings.defaultModel;
     const provider = subscriptionProviderOf(model) || model.split("/")[0];
     const needsSubscription = Boolean(subscriptionProviderOf(model));
     if (!agent.subscriptionId) {
-      const resident = this.settings.useResidentSubscriptions && this.residentSubscription(provider);
-      if (needsSubscription && !unchanged && resident?.status !== "ready") throw new ValidationError("scegli una subscription collegata per questo modello");
+      if (!needsSubscription) return;
+      if (usesDefault && this.settings.defaultSubscriptionId) {
+        const inherited = this.subscription(this.settings.defaultSubscriptionId);
+        const compatible = inherited && inherited.provider === provider
+          && !(inherited.resident && !this.settings.useResidentSubscriptions)
+          && (provider !== "pi" || inherited.service === model.split("/")[1]);
+        if (compatible && (inherited.status === "ready" || unchanged)) return;
+      }
+      const available = this.defaultSubscriptionFor(model, { ownerScoped });
+      if (!available) {
+        if (!unchanged) throw new ValidationError("scegli una subscription collegata per questo modello");
+        return;
+      }
+      if (!available.resident && !usesDefault) agent.subscriptionId = available.id;
       return;
     }
     const subscription = this.subscription(agent.subscriptionId);
@@ -1126,6 +1189,89 @@ CREATE INDEX IF NOT EXISTS thread_sessions_channel ON thread_sessions(channel_id
     // A Pi account is signed in to one service: Claude's models need the Claude one.
     if (provider === "pi" && subscription.service !== model.split("/")[1]) throw new ValidationError("subscription incompatibile con il modello");
     if (subscription.status !== "ready" && !unchanged) throw new ValidationError("collega la subscription prima di usarla");
+  }
+
+  /**
+   * Validates and resolves subscription choices on PUT /api/settings: changing defaultModel,
+   * decisionModel, brainModel or their backups onto a subscription provider resolves to a ready
+   * resident or managed account (in single-owner spaces) and refuses empty/broken bindings when
+   * no ready account exists.
+   */
+  resolveSettingsSubscriptions(input, { ownerScoped = false } = {}) {
+    const previous = this.settings;
+    const changes = { ...input };
+    const slots = [
+      { modelKey: "defaultModel", subKey: "defaultSubscriptionId", credKey: "defaultCredentialId", allowEmptyModel: false },
+      { modelKey: "decisionModel", subKey: "decisionSubscriptionId", credKey: "decisionCredentialId", allowEmptyModel: false },
+      { modelKey: "brainModel", subKey: "brainSubscriptionId", credKey: "brainCredentialId", allowEmptyModel: true },
+    ];
+    for (const { modelKey, subKey, credKey } of slots) {
+      if (changes[modelKey] !== undefined && changes[subKey] === undefined) {
+        const nextProvider = subscriptionProviderOf(changes[modelKey]);
+        const prevProvider = subscriptionProviderOf(previous[modelKey]);
+        if (nextProvider !== prevProvider) changes[subKey] = "";
+      }
+      if (changes[modelKey] !== undefined && changes[credKey] === undefined) {
+        if (modelKeyBackend(changes[modelKey]) !== modelKeyBackend(previous[modelKey])) changes[credKey] = "";
+      }
+    }
+    const next = sanitizeSettings(changes, previous);
+    for (const { modelKey, subKey, allowEmptyModel } of slots) {
+      const modelChanged = next[modelKey] !== previous[modelKey];
+      const subChanged = next[subKey] !== previous[subKey];
+      if (!modelChanged && !subChanged) continue;
+      const model = next[modelKey];
+      if (allowEmptyModel && !model) {
+        changes[subKey] = "";
+        next[subKey] = "";
+        continue;
+      }
+      const subProvider = subscriptionProviderOf(model);
+      if (next[subKey]) {
+        const sub = this.subscription(next[subKey]);
+        if (!subProvider || !sub || sub.provider !== subProvider || (sub.resident && !next.useResidentSubscriptions)) {
+          throw new ValidationError("subscription incompatibile con il modello");
+        }
+        if (subProvider === "pi" && sub.service !== model.split("/")[1]) {
+          throw new ValidationError("subscription incompatibile con il modello");
+        }
+        if (subChanged && sub.status !== "ready") {
+          throw new ValidationError("collega la subscription prima di usarla");
+        }
+      } else if (subProvider) {
+        const available = this.defaultSubscriptionFor(model, { ownerScoped, settings: next });
+        if (!available) throw new ValidationError("scegli una subscription collegata per questo modello");
+        if (!available.resident) {
+          next[subKey] = available.id;
+          changes[subKey] = available.id;
+        }
+      }
+    }
+    for (const listKey of ["decisionBackups", "brainBackups"]) {
+      if (changes[listKey] === undefined) continue;
+      const before = new Set((previous[listKey] || []).map((entry) => `${entry.model}|${entry.subscriptionId}|${entry.credentialId}`));
+      next[listKey].forEach((entry, index) => {
+        if (before.has(`${entry.model}|${entry.subscriptionId}|${entry.credentialId}`)) return;
+        const problem = (text) => new ValidationError(`riserva ${index + 1}: ${text}`);
+        const subProvider = subscriptionProviderOf(entry.model);
+        const provider = subProvider || entry.model.split("/")[0];
+        if (entry.subscriptionId) {
+          const subscription = this.subscription(entry.subscriptionId);
+          if (!subProvider || !subscription || subscription.provider !== provider || (subscription.resident && !next.useResidentSubscriptions)) throw problem("account incompatibile con il modello");
+          if (provider === "pi" && subscription.service !== entry.model.split("/")[1]) throw problem("account incompatibile con il modello");
+        } else if (subProvider) {
+          const available = this.defaultSubscriptionFor(entry.model, { ownerScoped, settings: next });
+          if (available && !available.resident) entry.subscriptionId = available.id;
+          else if (!available && (HARNESSES[subProvider]?.managedOnly || !next.useResidentSubscriptions)) throw problem("scegli una subscription collegata per questo modello");
+        }
+        if (entry.credentialId) {
+          const record = this.credential(entry.credentialId);
+          if (!record || record.provider !== modelKeyBackend(entry.model)) throw problem("chiave incompatibile con il modello");
+        }
+      });
+      changes[listKey] = next[listKey];
+    }
+    return changes;
   }
 
   /* ---------- agents ---------- */
@@ -1182,12 +1328,12 @@ CREATE INDEX IF NOT EXISTS thread_sessions_channel ON thread_sessions(channel_id
       .run(agent.id, position < 0 ? this.cachedAgents.length : position, JSON.stringify(agent));
   }
 
-  createAgent(input) {
+  createAgent(input, { ownerScoped = false } = {}) {
     const agent = sanitizeAgent(input, {}, { avatarBase: this.avatarBase });
     if (agent.core) this.assertContentWriteAllowed();
-    this.checkAgentSubscription(agent);
+    this.checkAgentSubscription(agent, { ownerScoped });
     this.checkAgentCredential(agent);
-    this.checkAgentFallbacks(agent);
+    this.checkAgentFallbacks(agent, {}, { ownerScoped });
     if (this.cachedAgents.some((other) => other.name.toLowerCase() === agent.name.toLowerCase())) {
       throw new ValidationError("an agent with this name already exists");
     }
@@ -1196,15 +1342,15 @@ CREATE INDEX IF NOT EXISTS thread_sessions_channel ON thread_sessions(channel_id
     return agent;
   }
 
-  updateAgent(id, input) {
+  updateAgent(id, input, { ownerScoped = false } = {}) {
     const index = this.cachedAgents.findIndex((agent) => agent.id === id);
     if (index < 0) return null;
     const agent = sanitizeAgent(input, this.cachedAgents[index], { avatarBase: this.avatarBase });
     const previous = this.cachedAgents[index];
     if (agent.core !== previous.core) this.assertContentWriteAllowed();
-    this.checkAgentSubscription(agent, { unchanged: (agent.subscriptionId || "") === (previous.subscriptionId || "") && subscriptionProviderOf(agent.model || this.settings.defaultModel) === subscriptionProviderOf(previous.model || this.settings.defaultModel) });
+    this.checkAgentSubscription(agent, { unchanged: (agent.subscriptionId || "") === (previous.subscriptionId || "") && subscriptionProviderOf(agent.model || this.settings.defaultModel) === subscriptionProviderOf(previous.model || this.settings.defaultModel), ownerScoped });
     this.checkAgentCredential(agent);
-    this.checkAgentFallbacks(agent, previous);
+    this.checkAgentFallbacks(agent, previous, { ownerScoped });
     if (this.cachedAgents.some((other) => other.id !== id && other.name.toLowerCase() === agent.name.toLowerCase())) {
       throw new ValidationError("an agent with this name already exists");
     }

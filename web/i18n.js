@@ -4850,4 +4850,7 @@ Object.assign(EN, {
   "Questo harness usa solo endpoint Anthropic-compatibili.": "This harness only supports Anthropic-compatible endpoints.",
   "Questo harness usa solo endpoint OpenAI-compatibili.": "This harness only supports OpenAI-compatible endpoints.",
   "Puoi collegare server compatibili con OpenAI (/v1/chat/completions) o Anthropic (/v1/messages) come NInfer, vLLM, llama.cpp, LiteLLM o proxy privati. Funzionano con l'harness di Cora e con tutti gli harness CLI compatibili (Pi, DeepSeek Harness, Hermes, Qwen Code, Kimi Code, Grok Build, Mistral Vibe; Claude Code su Anthropic e Codex su OpenAI).": "Connect servers compatible with OpenAI (/v1/chat/completions) or Anthropic (/v1/messages), such as NInfer, vLLM, llama.cpp, LiteLLM, or private proxies. They work with Cora's harness and all compatible CLI harnesses (Pi, DeepSeek Harness, Hermes, Qwen Code, Kimi Code, Grok Build, Mistral Vibe; Claude Code on Anthropic and Codex on OpenAI).",
+  "Account del modello predefinito": "Default model account",
+  "Scegli un account": "Choose an account",
+  "Nessun account collegato": "No connected account",
 });
