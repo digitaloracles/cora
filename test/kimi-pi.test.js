@@ -113,7 +113,11 @@ test("a model id names the account it runs on and the key it needs", () => {
   store.checkAgentSubscription({ model: "pi/anthropic/claude-sonnet-5-5", subscriptionId: claude.id });
   assert.throws(() => store.checkAgentSubscription({ model: "pi/openai-codex/gpt-6", subscriptionId: claude.id }), /incompatibile/);
   assert.throws(() => store.checkAgentSubscription({ model: "pi/kimi/k3", subscriptionId: claude.id }), /incompatibile/);
-  assert.throws(() => store.checkAgentSubscription({ model: "hermes/kimi/k3" }), /subscription/);
+  const resolved = { model: "hermes/kimi/k3", subscriptionId: "" };
+  store.checkAgentSubscription(resolved);
+  assert.equal(resolved.subscriptionId, kimi.id, "single-owner space auto-binds the ready managed account");
+  assert.throws(() => store.checkAgentSubscription({ model: "hermes/kimi/k3" }, { ownerScoped: true }), /subscription/);
+  assert.throws(() => store.checkAgentSubscription({ model: "pi/openai-codex/gpt-6" }), /subscription/);
   store.checkAgentSubscription({ model: "pi/deepseek/deepseek-flash" });
 });
 

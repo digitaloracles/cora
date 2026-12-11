@@ -1,5 +1,5 @@
-import { createHash } from "node:crypto";
-import { mkdirSync, realpathSync, writeFileSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import { lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { isAbsolute, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -80,4 +80,72 @@ export function prepareGeminiProfile(directory) {
   mkdirSync(cli, { recursive: true, mode: 0o700 });
   writeFileSync(join(cli, "settings.json"), JSON.stringify(geminiSettings()), { mode: 0o600 });
   writeFileSync(join(config, "mcp_config.json"), JSON.stringify({ mcpServers: {} }), { mode: 0o600 });
+}
+
+const GEMINI_AUTH_SUBDIRS = ["", "antigravity-cli"];
+const GEMINI_AUTH_FILE = /^(?:antigravity-oauth-token.*|jetski-standalone-oauth-token.*|.*oauth.*token.*|oauth_creds\.json|google_accounts\.json|installation_id|jetski_state\.pbtxt)$/i;
+
+function isGeminiAuthFile(name) {
+  if (!name || name === "settings.json" || name === "mcp_config.json" || name.endsWith(".tmp")) return false;
+  return GEMINI_AUTH_FILE.test(name);
+}
+
+/**
+ * Antigravity with AGY_CLI_FORCE_FILE_TOKEN_STORAGE=1 (macOS) reads its OAuth token file from
+ * --gemini-dir/antigravity-cli (and .gemini), not from $HOME/.gemini. Copy the account's auth
+ * files into the run's isolated --gemini-dir before starting ACP, and return their hashes so
+ * any refreshed token written during the turn can be persisted back atomically.
+ */
+export function syncGeminiAuthIn(accountHome, runGeminiDir) {
+  const snapshot = new Map();
+  if (!accountHome || !runGeminiDir) return snapshot;
+  const sourceBase = join(accountHome, ".gemini");
+  for (const sub of GEMINI_AUTH_SUBDIRS) {
+    const srcDir = sub ? join(sourceBase, sub) : sourceBase;
+    const dstDir = sub ? join(runGeminiDir, sub) : runGeminiDir;
+    let names;
+    try { names = readdirSync(srcDir); } catch { continue; }
+    for (const name of names) {
+      if (!isGeminiAuthFile(name)) continue;
+      const srcPath = join(srcDir, name);
+      try {
+        if (!lstatSync(srcPath).isFile()) continue;
+        const data = readFileSync(srcPath);
+        mkdirSync(dstDir, { recursive: true, mode: 0o700 });
+        writeFileSync(join(dstDir, name), data, { mode: 0o600 });
+        snapshot.set(sub ? `${sub}/${name}` : name, createHash("sha256").update(data).digest("hex"));
+      } catch {}
+    }
+  }
+  return snapshot;
+}
+
+/** Persist any OAuth/auth file created or refreshed during an ACP turn back into the account home. */
+export function syncGeminiAuthOut(accountHome, runGeminiDir, snapshot = new Map()) {
+  if (!accountHome || !runGeminiDir) return;
+  const destBase = join(accountHome, ".gemini");
+  for (const sub of GEMINI_AUTH_SUBDIRS) {
+    const srcDir = sub ? join(runGeminiDir, sub) : runGeminiDir;
+    const dstDir = sub ? join(destBase, sub) : destBase;
+    let names;
+    try { names = readdirSync(srcDir); } catch { continue; }
+    for (const name of names) {
+      if (!isGeminiAuthFile(name)) continue;
+      const srcPath = join(srcDir, name);
+      const rel = sub ? `${sub}/${name}` : name;
+      let tmp = "";
+      try {
+        if (!lstatSync(srcPath).isFile()) continue;
+        const data = readFileSync(srcPath);
+        const hash = createHash("sha256").update(data).digest("hex");
+        if (snapshot.get(rel) === hash) continue;
+        mkdirSync(dstDir, { recursive: true, mode: 0o700 });
+        tmp = join(dstDir, `.${name}.${randomBytes(6).toString("hex")}.tmp`);
+        writeFileSync(tmp, data, { mode: 0o600 });
+        renameSync(tmp, join(dstDir, name));
+      } catch {
+        if (tmp) try { rmSync(tmp, { force: true }); } catch {}
+      }
+    }
+  }
 }

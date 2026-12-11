@@ -54,7 +54,8 @@ function isDisconnectedEntry(brain, entry) {
   if (!entry?.model || !brain?.llm?.subscriptions || typeof brain.store?.subscription !== "function") return false;
   const account = subscriptionProviderOf(entry.model);
   if (!account) return false;
-  const subId = entry.subscriptionId || brain.llm.subscriptions.defaultId?.(account) || "";
+  const service = account === "pi" ? String(entry.model).split("/")[1] || "" : "";
+  const subId = entry.subscriptionId || brain.llm.subscriptions.defaultId?.(account, service) || "";
   if (!subId) return true;
   const sub = brain.store.subscription(subId);
   return Boolean(sub && sub.status === "disconnected");
@@ -2056,9 +2057,12 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
           pending.then(() => pendingTools.delete(pending), () => pendingTools.delete(pending));
           return pending;
         };
+        const usesDefaultModel = !agent.model;
+        const effectiveSubId = agent.subscriptionId || (usesDefaultModel ? this.store.settings.defaultSubscriptionId || "" : "");
+        const effectiveCredId = agent.credentialId || (usesDefaultModel ? this.store.settings.defaultCredentialId || "" : "");
         const invoke = (input) => this.llm.runAgent({
           vision: Boolean(caps.vision),
-          model, subscriptionId: agent.subscriptionId, credentialId: agent.credentialId || "", system, prompt: input, tools, execute: trackedTool, timeoutMs: Math.max(30000, deadline - Date.now()), onStep: (step) => trace.add(step), effort: effortOf(agent),
+          model, subscriptionId: effectiveSubId, credentialId: effectiveCredId, system, prompt: input, tools, execute: trackedTool, timeoutMs: Math.max(30000, deadline - Date.now()), onStep: (step) => trace.add(step), effort: effortOf(agent),
           signal: controller.signal, host: agent.ollamaHost || "", onUsage: (usage) => trace.spent(usage),
         });
         const replace = recoverHarness.getStore();
@@ -2247,7 +2251,8 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
       ].join("\n\n");
       const system = "Sei un sistema di consolidamento della memoria. Rispondi solo con JSON valido.";
       // The agent's own model first; when it cannot answer (disconnected, out of credits, refused key), the space's backups.
-      const own = { model: agent.model || this.store.settings.defaultModel, subscriptionId: agent.subscriptionId, credentialId: agent.credentialId || "", host: agent.ollamaHost || "", effort: effortOf(agent) };
+      const usesDefault = !agent.model;
+      const own = { model: agent.model || this.store.settings.defaultModel, subscriptionId: agent.subscriptionId || (usesDefault ? this.store.settings.defaultSubscriptionId || "" : ""), credentialId: agent.credentialId || (usesDefault ? this.store.settings.defaultCredentialId || "" : ""), host: agent.ollamaHost || "", effort: effortOf(agent) };
       const seenSleep = new Set();
       const rawChain = [own, ...(agent.fallbacks || []), ...(this.store.settings.brainBackups || [])].filter((entry) => {
         const key = `${entry?.model || ""}|${entry?.subscriptionId || ""}|${entry?.credentialId || ""}`;

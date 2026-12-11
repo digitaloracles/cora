@@ -202,7 +202,7 @@ export function qwenQuotaMessage({ quota, language = "it", timezone = "UTC" }) {
 }
 
 export class Subscriptions {
-  constructor({ store, claudeBin, codexBin, grokBin = "grok", museBin = "muse", geminiBin = "agy", kimiBin = "kimi", qwenBin = "qwen", mistralBin = "vibe", piBin = "pi", timezone = "UTC", residentDirectories = {}, ownerScoped = false, emit = () => {}, fetchImpl = null }) {
+  constructor({ store, claudeBin, codexBin, grokBin = "grok", museBin = "muse", geminiBin = "agy", kimiBin = "kimi", qwenBin = "qwen", mistralBin = "vibe", piBin = "pi", timezone = "UTC", residentDirectories = {}, ownerScoped = false, emit = () => {}, onReady = () => {}, fetchImpl = null }) {
     this.fetchImpl = fetchImpl;
     this.store = store;
     this.ownerScoped = Boolean(ownerScoped);
@@ -211,6 +211,7 @@ export class Subscriptions {
     this.residentDirectories = Object.fromEntries(SUBSCRIPTION_PROVIDERS.map((provider) => [provider, residentDirectories[provider] || HARNESSES[provider].resident()]));
     this.bins = { claude: claudeBin, codex: codexBin, grok: grokBin, muse: museBin, gemini: geminiBin, kimi: kimiBin, qwen: qwenBin, mistral: mistralBin, pi: piBin };
     this.emit = emit;
+    this.onReady = onReady;
     this.logins = new Map();
     this.stopping = new Map();
     this.running = new Map();
@@ -221,11 +222,15 @@ export class Subscriptions {
     }
   }
 
-  defaultId(provider) {
+  defaultId(provider, service = "") {
     const resident = this.store.settings.useResidentSubscriptions ? this.store.residentSubscription(provider) : null;
-    if (resident?.status === "ready") return resident.id;
+    if (resident?.status === "ready" && !this.logins.has(resident.id)) return resident.id;
     if (!this.ownerScoped) {
-      const ready = this.store.subscriptions().filter((item) => item.provider === provider && !item.resident && item.status === "ready");
+      const ready = this.store.subscriptions().filter((record) => !record.resident
+        && record.provider === provider
+        && record.status === "ready"
+        && !this.logins.has(record.id)
+        && (provider !== "pi" || !service || record.service === service));
       if (ready.length === 1) return ready[0].id;
     }
     return resident?.id || "";
@@ -265,8 +270,11 @@ export class Subscriptions {
     const env = subscriptionEnvironment(record.provider, this.directory(record));
     const variable = HARNESSES[record.provider].homeVar;
     if (record.resident && !this.residentOverrides[record.provider] && !process.env[variable]) delete env[variable];
-    // The machine's own Muse keeps its sessions where it always has.
-    if (record.resident) delete env.XDG_DATA_HOME;
+    // The machine's own Muse keeps its sessions and credentials where it always has.
+    if (record.resident) {
+      delete env.XDG_DATA_HOME;
+      if (record.provider === "muse") delete env.TBH_CREDENTIAL_BACKEND;
+    }
     return env;
   }
 
@@ -391,7 +399,10 @@ export class Subscriptions {
   changed(id, patch) {
     if (this.closed) return;
     if (patch.status && patch.status !== "ready") this.usage?.invalidate(id);
-    this.store.updateSubscription(id, patch);
+    const updated = this.store.updateSubscription(id, patch);
+    if (updated?.status === "ready") {
+      try { this.onReady?.(updated); } catch {}
+    }
     // Authorization URLs and device codes stay in authenticated responses, never the activity feed.
     this.emit({ type: "subscriptions" });
   }

@@ -2463,6 +2463,36 @@ function accountOf(harness, place) {
   return { provider: "", service: "" };
 }
 
+/** The subscription provider and optional Pi service a model id runs on, matching src/harnesses.js. */
+function subscriptionAccountOf(modelId) {
+  if (!modelId || parseCustomModel(modelId)) return { provider: "", service: "" };
+  const parts = String(modelId).split("/");
+  if (SUBSCRIPTION_HARNESSES.includes(parts[0])) return parts.length > 1 ? { provider: parts[0], service: "" } : { provider: "", service: "" };
+  if (parts.length < 3) return { provider: "", service: "" };
+  if ((parts[0] === "hermes" || parts[0] === "pi") && parts[1] === "kimi") return { provider: "kimi", service: "" };
+  if (parts[0] === "pi" && Object.hasOwn(PI_SERVICES, parts[1])) return { provider: "pi", service: parts[1] };
+  return { provider: "", service: "" };
+}
+
+/**
+ * Default subscription id when picking a model in a chain: "" if the server's resident account
+ * is enabled and ready (for providers that have one), otherwise the person's own or first ready
+ * managed account for that provider/service.
+ */
+function defaultSubscriptionIdForModel(modelId) {
+  const { provider, service } = subscriptionAccountOf(modelId);
+  if (!provider) return "";
+  const managedOnly = provider === "gemini" || provider === "pi";
+  const all = (S.data?.subscriptions || []).filter((item) => item.provider === provider && (provider !== "pi" || !service || item.service === service));
+  if (!managedOnly && S.data?.settings?.useResidentSubscriptions !== false) {
+    const resident = all.find((item) => item.resident);
+    if (resident?.status === "ready") return "";
+  }
+  const readyManaged = all.filter((item) => !item.resident && item.status === "ready");
+  const picked = readyManaged.find(isOwnAccount) || readyManaged[0];
+  return picked?.id || "";
+}
+
 function hermesPlaceOf(id) {
   if (String(id || "").startsWith("hermes/kimi/")) return "kimi";
   if (String(id || "").startsWith("hermes/custom/")) return "custom";
@@ -3512,10 +3542,17 @@ function chainAccount(modelId, subscriptionId = "", credentialId = "") {
   const custom = customEndpointOf(modelId);
   if (custom) return `${custom.name} · ${custom.protocol === "anthropic" ? "Anthropic" : "OpenAI"}`;
   if (parseCustomModel(modelId)) return tr("Endpoint custom");
-  const provider = String(modelId || "").split("/")[0];
-  if (CLI_NAMES[provider]) {
+  const { provider, service } = subscriptionAccountOf(modelId);
+  if (provider) {
     const record = (S.data.subscriptions || []).find((item) => item.id === subscriptionId);
-    return record ? record.email || record.label : tr("Account del server");
+    if (record) return record.email || record.label;
+    const managedOnly = provider === "gemini" || provider === "pi";
+    const resident = !managedOnly ? (S.data.subscriptions || []).find((item) => item.provider === provider && item.resident) : null;
+    if (!managedOnly && S.data.settings?.useResidentSubscriptions !== false && resident?.status === "ready") return tr("Account del server");
+    const fallbackId = defaultSubscriptionIdForModel(modelId);
+    const fallback = fallbackId ? (S.data.subscriptions || []).find((item) => item.id === fallbackId) : null;
+    if (fallback) return fallback.email || fallback.label;
+    return !managedOnly && S.data.settings?.useResidentSubscriptions !== false ? tr("Account del server") : tr("Da collegare");
   }
   if (keyBackendOf(modelId)) return credentialId ? (S.data.credentials || []).find((item) => item.id === credentialId)?.label || credentialId : tr("Chiave dello space");
   return "";
@@ -3719,7 +3756,7 @@ function modelChain(source, {
         if (each === key) return;
         const firstModel = (S.data.models || []).find((model) => harnessOf(model.id) === each && model.tools !== false && model.usable !== false);
         endJoin(entry);
-        Object.assign(entry, { harness: firstModel ? "" : each, model: firstModel?.id || "", subscriptionId: "", credentialId: "", place: "" });
+        Object.assign(entry, { harness: firstModel ? "" : each, model: firstModel?.id || "", subscriptionId: firstModel ? defaultSubscriptionIdForModel(firstModel.id) : "", credentialId: "", place: "" });
         draw();
         if (firstModel) changed();
       } }, harnessMark(each), h("span", {}, tr(HARNESSES[each].label)))));
@@ -3779,7 +3816,7 @@ function modelChain(source, {
       if (each === place) return;
       const firstModel = (S.data.models || []).find((model) => model.tools !== false && model.usable !== false && harnessOf(model.id) === key && placeOf(model.id) === each);
       endJoin(entry);
-      Object.assign(entry, { harness: firstModel ? "" : key, model: firstModel?.id || "", subscriptionId: "", credentialId: "", place: each });
+      Object.assign(entry, { harness: firstModel ? "" : key, model: firstModel?.id || "", subscriptionId: firstModel ? defaultSubscriptionIdForModel(firstModel.id) : "", credentialId: "", place: each });
       if (each === "custom" && !firstModel && canAddCustomEndpoint()) {
         openEndpointJoin(entry, key);
         return;
@@ -3806,9 +3843,11 @@ function modelChain(source, {
       models.append(h("option", { value: "+custom-endpoint", "data-action": "plus" }, tr("Aggiungi un nuovo endpoint")));
     }
     // A model of the same harness keeps the account chosen for it; another harness or a custom endpoint does not.
-    const keepsAccount = (before, after) => !parseCustomModel(before) && !parseCustomModel(after)
-      && String(before).split("/")[0] === String(after).split("/")[0]
-      && keyBackendOf(before) === keyBackendOf(after);
+    const keepsAccount = (before, after) => {
+      if (parseCustomModel(before) || parseCustomModel(after)) return false;
+      const a = subscriptionAccountOf(before), b = subscriptionAccountOf(after);
+      return a.provider === b.provider && a.service === b.service && keyBackendOf(before) === keyBackendOf(after);
+    };
     models.addEventListener("change", () => {
       if (models.value === "+custom-endpoint") {
         openEndpointJoin(entry, key);
@@ -3816,7 +3855,7 @@ function modelChain(source, {
       }
       const same = keepsAccount(entry.model, models.value);
       if (!same) endJoin(entry);
-      Object.assign(entry, { harness: "", model: models.value, ...(same ? {} : { subscriptionId: "", credentialId: "" }) });
+      Object.assign(entry, { harness: "", model: models.value, ...(same ? {} : { subscriptionId: defaultSubscriptionIdForModel(models.value), credentialId: "" }) });
       draw();
       changed();
     });
@@ -3847,7 +3886,7 @@ function modelChain(source, {
     });
     const custom = h("input", { type: "text", autocomplete: "off", autocapitalize: "off", spellcheck: "false", placeholder: tr("id del modello, es. orcarouter/deepseek/deepseek-v4.1-flash") });
     custom.value = entry.model && !(S.data.models || []).some((model) => model.id === entry.model) ? entry.model : "";
-    const useCustom = () => { const id = custom.value.trim(); if (!id) return; const same = keepsAccount(entry.model, id); if (!same) endJoin(entry); Object.assign(entry, { harness: "", model: id, ...(same ? {} : { subscriptionId: "", credentialId: "" }) }); draw(); changed(); };
+    const useCustom = () => { const id = custom.value.trim(); if (!id) return; const same = keepsAccount(entry.model, id); if (!same) endJoin(entry); Object.assign(entry, { harness: "", model: id, ...(same ? {} : { subscriptionId: defaultSubscriptionIdForModel(id), credentialId: "" }) }); draw(); changed(); };
     const shown = (listed || S.data.models || []).find((model) => model.id === entry.model);
     const fit = verdicts && shown ? verdicts(shown)[0] : null;
     const fitLine = fit ? h("div", { class: "badges chain-fit" }, badge(fit[0], fit[1], fit[1] === "on" ? "check" : "alert")) : null;
@@ -4133,13 +4172,21 @@ function modelPicker(name, current, options) {
  */
 function brainAccountSelect(modelId, { subscriptionId = "", credentialId = "" } = {}, label = "Account") {
   if (piPlaceOf(modelId) === "local" || parseCustomModel(modelId)) return null;
-  const provider = String(modelId || "").split("/")[0];
+  const { provider, service } = subscriptionAccountOf(modelId);
   const backend = keyBackendOf(modelId);
-  if (CLI_NAMES[provider]) {
-    const all = (S.data.subscriptions || []).filter((item) => item.provider === provider);
-    const resident = all.find((item) => item.resident);
-    const options = [h("option", { value: "", selected: !subscriptionId }, raw(`${tr("Account del server")}${resident ? ` · ${tr(SUBSCRIPTION_STATES[resident.status] || resident.status)}` : ""}`)),
-      ...all.filter((item) => !item.resident).map((item) => h("option", { value: item.id, selected: item.id === subscriptionId }, raw(`${item.email || item.label} · ${tr(SUBSCRIPTION_STATES[item.status] || item.status)}`)))];
+  if (provider) {
+    const managedOnly = provider === "gemini" || provider === "pi";
+    const all = (S.data.subscriptions || []).filter((item) => item.provider === provider && (provider !== "pi" || !service || item.service === service));
+    const resident = !managedOnly ? all.find((item) => item.resident) : null;
+    const managed = all.filter((item) => !item.resident);
+    const showResident = !managedOnly && (S.data.settings?.useResidentSubscriptions !== false || (!subscriptionId && !managed.length));
+    const options = [];
+    if (showResident) {
+      options.push(h("option", { value: "", selected: !subscriptionId }, raw(`${tr("Account del server")}${resident ? ` · ${tr(SUBSCRIPTION_STATES[resident.status] || resident.status)}` : ""}`)));
+    } else if (!subscriptionId) {
+      options.push(h("option", { value: "", selected: true }, tr(managed.length ? "Scegli un account" : "Nessun account collegato")));
+    }
+    options.push(...managed.map((item) => h("option", { value: item.id, selected: item.id === subscriptionId }, raw(`${item.email || item.label} · ${tr(SUBSCRIPTION_STATES[item.status] || item.status)}`))));
     return h("select", { "aria-label": tr(label) }, options);
   }
   if (backend) {
@@ -4496,8 +4543,8 @@ function customEndpointForm({ target = null, defaultProtocol = "openai", lockedP
 }
 
 function accountWays(modelId) {
-  const provider = String(modelId || "").split("/")[0];
-  if (CLI_NAMES[provider]) return S.data.providers?.[provider]
+  const { provider } = subscriptionAccountOf(modelId);
+  if (provider) return S.data.providers?.[provider]
     ? [["+login", "Collega un altro account", "plus"], ...(KEY_ACCOUNTS[provider] ? [["+key", "Usa una chiave API", "key"]] : [])] : [];
   return keyBackendOf(modelId) ? [["+credential", "Aggiungi la tua chiave", "plus"]] : [];
 }
@@ -4509,7 +4556,9 @@ function accountWays(modelId) {
  * key as soon as it is ready; «Annulla» removes the account it made and calls `onClose()`.
  */
 function accountJoin(modelId, way, { service = "", onDone = () => {}, onClose = () => {} } = {}) {
-  const provider = String(modelId || "").split("/")[0];
+  const sub = subscriptionAccountOf(modelId);
+  const provider = sub.provider || String(modelId || "").split("/")[0];
+  if (!service && sub.service) service = sub.service;
   const backend = keyBackendOf(modelId);
   const keyed = way === "+credential";
   const name = provider === "pi" && PI_SERVICES[service] ? `Pi · ${PI_SERVICES[service]}` : PROVIDER_SHORT[keyed ? backend : provider] || provider;
@@ -16580,16 +16629,35 @@ function renderSettings() {
       numberRow("historySize", "Messaggi di contesto", "Quanta chat rileggono prima di rispondere.", 5, 100),
       idleRow, releaseRow, goalRow)), decisionPanel());
 
+  const defaultModelReason = () => {
+    const model = S.data.settings.defaultModel;
+    if (!model) return "";
+    const known = S.data.models.find((item) => item.id === model);
+    if (!known) return tr(MISSING_MODEL);
+    if (known.usable === false) return tr(known.reason || "non disponibile");
+    const { provider, service } = subscriptionAccountOf(model);
+    if (provider) {
+      const explicit = S.data.settings.defaultSubscriptionId ? (S.data.subscriptions || []).find((item) => item.id === S.data.settings.defaultSubscriptionId) : null;
+      const managedOnly = provider === "gemini" || provider === "pi";
+      const resident = !managedOnly && S.data.settings.useResidentSubscriptions !== false
+        ? (S.data.subscriptions || []).find((item) => item.provider === provider && item.resident && item.status === "ready")
+        : null;
+      const managed = (S.data.subscriptions || []).find((item) => !item.resident && item.provider === provider && item.status === "ready" && (provider !== "pi" || !service || item.service === service));
+      const ok = explicit ? explicit.status === "ready" && explicit.provider === provider && !(explicit.resident && !S.data.settings.useResidentSubscriptions) : Boolean(resident || managed);
+      if (!ok) return tr("subscription da collegare");
+    }
+    return "";
+  };
   const modelNote = () => {
     const known = S.data.models.find((item) => item.id === S.data.settings.defaultModel);
-    const reason = !S.data.settings.defaultModel ? "" : !known ? tr(MISSING_MODEL) : known.usable === false ? tr(known.reason || "non disponibile") : "";
+    const reason = defaultModelReason();
     return reason ? h("p", { class: "notice warn" }, icon("alert"), h("span", {}, raw(tr("{model} non risponde su questa macchina ({reason}). Gli agenti senza un modello loro, gli obiettivi e le verifiche lo usano: scegline uno che gira qui.", { model: known?.label || S.data.settings.defaultModel, reason })))) : null;
   };
   const modelWarning = h("div", {}, modelNote());
   const modelRow = setRow("Modello predefinito", "Lo usano gli agenti senza un modello loro, e il lavoro di fondo: obiettivi, verifiche, sonno.", null, { stack: true });
   modelRow.append(h("div", { class: "set-control" }, h("div", { class: "stack-sm" }, settingsChain(modelRow, {
-    keys: { model: "defaultModel" }, allowDefault: false, accounts: false, reserves: 0,
-    labels: { place: "Dove gira il modello predefinito", model: "Modello predefinito", account: "" },
+    keys: { model: "defaultModel", subscription: "defaultSubscriptionId", credential: "defaultCredentialId" }, allowDefault: false, accounts: true, reserves: 0,
+    labels: { place: "Dove gira il modello predefinito", model: "Modello predefinito", account: "Account del modello predefinito" },
     onSaved: () => { modelWarning.replaceChildren(...[modelNote()].filter(Boolean)); drawNav(); } }).node, modelWarning)));
   const hour = h("select", { "aria-label": tr("Ora del sonno") }, Array.from({ length: 24 }, (_, index) => h("option", { value: index, selected: index === settings.sleepHour }, raw(`${String(index).padStart(2, "0")}:00`))));
   const hourRow = setRow("Ora del sonno", "Ogni notte a quest'ora riordinano la memoria.", hour);
@@ -16641,8 +16709,7 @@ function renderSettings() {
     { id: "chiavi-api", group: "Intelligenza", label: "Chiavi API", mark: "key", state: () => [null, tr("{count} chiavi salvate", { count: CONNECTION_KEYS.filter(([provider]) => S.data.keys?.[provider]).length })] },
     { id: "regia", group: "Agenti", label: "Regia", mark: "sliders", state: () => [null, tr("Controllo progressi · obiettivi {goals}", { goals: tr(S.data.settings.goalMode ? "accesi" : "spenti") })] },
     { id: "modelli", group: "Agenti", label: "Modelli e sonno", mark: "chip", state: () => {
-      const known = S.data.models.find((item) => item.id === S.data.settings.defaultModel);
-      return [known && known.usable !== false ? null : "warn", S.data.settings.defaultModel || tr("nessun modello")];
+      return [defaultModelReason() ? "warn" : null, S.data.settings.defaultModel || tr("nessun modello")];
     } },
     { id: "domini", group: "Agenti", label: "Domini", mark: "globe", state: () => [null, tr("Account Resend e domini email")] },
     { id: "accesso", group: "Persone", label: "Accesso", mark: "shield", state: () => [null, tr("chi entra nella tua Cora")] },

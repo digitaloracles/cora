@@ -439,6 +439,39 @@ export class LLM {
   }
 
   /**
+   * Default (primary + fast decision) models for a newly ready subscription provider,
+   * using real cached/shipped IDs so a clean install never stays stuck on unconfigured Ollama defaults.
+   */
+  recommendedModelsFor(provider, service = "") {
+    if (provider === "claude") return { defaultModel: "claude/claude-sonnet-5-5", decisionModel: "claude/claude-haiku-5-5" };
+    if (provider === "codex") {
+      const models = this.codexModels();
+      const first = models[0]?.name || "gpt-6-sol";
+      const fast = models.find((m) => /luna|mini|fast|spark/i.test(m.name))?.name || first;
+      return { defaultModel: `codex/${first}`, decisionModel: `codex/${fast}` };
+    }
+    if (provider === "gemini") return { defaultModel: "gemini/gemini-4-neon", decisionModel: "gemini/gemini-4-carbon" };
+    if (provider === "grok") {
+      const models = this.grokModels();
+      const first = models[0]?.id || "grok-4.7";
+      const fast = models.find((m) => /fast|mini/i.test(m.id))?.id || first;
+      return { defaultModel: `grok/${first}`, decisionModel: `grok/${fast}` };
+    }
+    if (provider === "kimi") return { defaultModel: "kimi/kimi-for-coding", decisionModel: "kimi/kimi-for-coding" };
+    if (provider === "qwen") return { defaultModel: "qwen/qwen3.8-max", decisionModel: "qwen/qwen3.8-flash" };
+    if (provider === "mistral") return { defaultModel: "mistral/mistral-large-4-0", decisionModel: "mistral/mistral-medium-latest" };
+    if (provider === "muse") return { defaultModel: "muse/muse-wonder-1.0", decisionModel: "muse/muse-spark-1.3" };
+    if (provider === "pi") {
+      if (service === "anthropic") return { defaultModel: "pi/anthropic/claude-sonnet-5-5", decisionModel: "pi/anthropic/claude-haiku-5-5" };
+      if (service === "openai-codex") {
+        const first = this.codexModels()[0]?.name || "gpt-6-sol";
+        return { defaultModel: `pi/openai-codex/${first}`, decisionModel: `pi/openai-codex/${first}` };
+      }
+    }
+    return null;
+  }
+
+  /**
    * The Ollama servers of this machine. Ollama decides which card it uses when
    * it starts (CUDA_VISIBLE_DEVICES), never per request, so one server per card
    * is how an agent is put on a card: its address is the choice.
@@ -1194,7 +1227,8 @@ export class LLM {
     const { provider, name } = splitModel(model);
     // The account the model runs on: its own CLI's, or a Kimi Code account for Hermes and Pi on Kimi.
     const account = subscriptionProviderOf(model);
-    subscriptionId ||= account ? this.subscriptions?.defaultId(account) : "";
+    const service = provider === "pi" && account === "pi" ? name.split("/")[0] : "";
+    subscriptionId ||= account ? this.subscriptions?.defaultId(account, service) : "";
     if (account && (!this.subscriptions || !subscriptionId)) throw new Error("subscription da collegare");
     effort = await this.effortFor(model, effort, host);
     const runSignal = timeoutMs ? AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(timeoutMs)]) : signal;
