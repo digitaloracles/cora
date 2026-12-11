@@ -2,6 +2,16 @@
 
 Release entries are copied into GitHub Releases. See the [public changelog](https://usecora.space/docs/changelog).
 
+## 0.22.3
+
+All changes since 0.22.2: [v0.22.2...v0.22.3](https://github.com/digitaloracles/cora/compare/v0.22.2...v0.22.3).
+
+### Fixed
+
+- **External Discord server links vs `channel_read` prompt conflict (NOT-304).** The system prompt (Italian, English, Spanish, German) and the `channel_read` tool description now scope the prohibition against browser or `grog discord-read` reading strictly to Cora's authorized channels and threads (`list_channels` and their threads). When `channel_read` rejects a link belonging to another Discord server outside Cora's authorized channels, the reading restriction no longer applies and agents are instructed to follow the owner's or Brain's procedures (such as `grog` where configured) instead of asking to forward the message. See [Agent tools](https://usecora.space/docs/agent-tools) and [Discord](https://usecora.space/docs/discord).
+- **Brain procedure recovery on `channel_read` errors and Italian reading/access refusals (NOT-304).** `procedureNote` no longer skips `channel_read` failures via `MEMORY_TOOLS`, so unauthorized-server errors immediately surface matching owner Brain procedures and feed `failureQueries`. `ACCESS_ERROR`, `BLOCK_WORDS`, `ACCESS_ISSUE`, `AUTH_NOUN`, and `SUBJECT_IGNORE` now recognize conjugated reading/access refusal phrasings (such as "Cora mi nega la lettura", "mi rifiuta l'accesso", "cannot read", and "unable to read") on `ask_owner` and final replies while preserving false-positive filtering for already-recovered issues. See [Company Brain](https://usecora.space/docs/company-brain) and [Cora's harness](https://usecora.space/docs/harness).
+- **Mid-turn `update` steering with empty initial `goal` (NOT-304).** Added `steeringVerdict()` ahead of completion checks in `nextStep()` (and before closing on `DONE` in the non-agentic chat loop). When an owner mid-turn `update` arrives while a reply is being prepared without having been delivered via `news()`, Cora updates the goal (including when the initial goal was empty), marks those message IDs as delivered, blocks publication of the stale reply, and re-runs the turn with the new instructions across both agentic and non-agentic loops. See [Cora's harness](https://usecora.space/docs/harness).
+
 ## 0.22.2
 
 All changes since 0.22.1: [v0.22.1...v0.22.2](https://github.com/digitaloracles/cora/compare/v0.22.1...v0.22.2).
