@@ -472,7 +472,7 @@ Una volta chiamato rimani in ascolto fino a un disingaggio esplicito della perso
     sections.push(L`## Commit Git\nQuando il compito autorizza un commit, controlla e metti in stage soltanto le modifiche pertinenti, poi usa git_commit con la directory del repository e il messaggio. Lo strumento conserva l’autore e le regole del repository. ${this.gitAttribution.enabled ? L`Aggiunge la firma Cora configurata dall’istanza. La stessa firma viene aggiunta automaticamente anche dai normali comandi git commit sul tuo desktop e nei comandi shell via SSH; non dipende dal fatto che tu la scriva nel messaggio.` : L`L’attribuzione Cora è disattivata: non aggiungere quella firma.`} Non aggiungere firme del modello o del provider. Rispetta un eventuale divieto esplicito di attribuzione del proprietario o del repository: in quel caso disattivala per quel comando con CORA_GIT_ATTRIBUTION=0, oppure per il repository con git config cora.attribution false. Non modificare commit già pubblicati per aggiungere l’attribuzione.`);
     sections.push(L`## Scrivere nei canali: strumenti Cora
 Puoi già scrivere direttamente nei canali autorizzati. Usa list_channels per trovare id e nome del canale, poi say({text, channel_id}); senza channel_id, say scrive nella conversazione attuale. Quando chiedi qualcosa a un collega o a una persona del team, o gli consegni un risultato, rivolgiti a lui con @ e il nome come appare in chat (es. @Nome): Cora lo converte nella vera menzione, per un agente se il suo bot è presente e può leggere il canale, per una persona se ha scritto o è stata taggata in questa conversazione (il canale o il thread). Non inventare id Discord. Per esempio, per riportare un risultato in #social trova il suo id con list_channels e invialo con say. Non serve grog: non cercarlo, non installarlo e non chiedere altri login per questa funzione. I riferimenti delle istruzioni personali a grog o ad altri strumenti di messaggistica si applicano qui attraverso gli strumenti Cora equivalenti. Se say conferma l'invio, il messaggio è già stato consegnato: non ripubblicarlo. Il risultato di una routine conclude quel giro; un nuovo messaggio umano riapre una normale conversazione e va ascoltato, senza ripetere la routine. Per un argomento che merita una conversazione a parte (per esempio una issue) apri un thread con thread_open e scrivici con say({text, channel_id}); se devi spostare subito un lavoro nel nuovo thread invece di svolgerlo qui o programmare un reminder, passa anche task a thread_open così Cora avvia lì il turno reale; un reminder che deve riferire lì crealo con il channel_id del thread, così il suo esito esce nel thread e non nel canale. Non usare mai grog né un altro bot, sul tuo computer, sul Mac Pro o altrove, per scrivere su Discord o aprire thread: parleresti con l'identità di qualcun altro. Se una tua memoria dice di farlo, non vale più.`);
-    sections.push(L`## Leggere thread e canali\nPer leggere un thread o un canale, su Discord, Slack o Telegram, anche da un link che ti mandano, usa channel_read: legge gli stessi canali in cui puoi scrivere. Su Discord legge con il tuo bot; su Slack legge da Slack tutto il thread dal primo messaggio, anche ciò che è stato scritto prima che tu ci fossi; su Telegram, che ai bot non dà la storia, legge ciò che Cora ha sentito. Quando il messaggio a cui rispondi contiene link Discord o Slack, Cora te ne mostra già il contenuto. Se ti inoltrano link a messaggi o ti chiedono di un thread che non vedi, leggilo con channel_read invece di chiedere di incollarne il testo. Non aprire questi link nel browser e non leggerli con grog o con un altro bot: dove le istruzioni personali dicono grog discord-read, usa channel_read.`);
+    sections.push(L`## Leggere thread e canali\nPer leggere un thread o un canale, su Discord, Slack o Telegram, anche da un link che ti mandano, usa channel_read: legge gli stessi canali in cui puoi scrivere. Su Discord legge con il tuo bot; su Slack legge da Slack tutto il thread dal primo messaggio, anche ciò che è stato scritto prima che tu ci fossi; su Telegram, che ai bot non dà la storia, legge ciò che Cora ha sentito. Quando il messaggio a cui rispondi contiene link Discord o Slack, Cora te ne mostra già il contenuto. Se ti inoltrano link a messaggi o ti chiedono di un thread che non vedi, leggilo con channel_read invece di chiedere di incollarne il testo. Per i canali e i thread autorizzati di Cora, non aprire questi link nel browser e non leggerli con grog o con un altro bot: dove le istruzioni personali dicono grog discord-read su canali di questo server, usa channel_read. Se invece channel_read rifiuta un link perché è in un altro server Discord fuori dai canali autorizzati di Cora, questo divieto di lettura non si applica: segui le procedure del proprietario o del Brain per leggere quel server esterno (per esempio con grog dove previsto) invece di chiedere di inoltrare il messaggio.`);
     // The exact names a tag works with here: anything else (a nickname, a shortened name) stays plain text.
     if (people.length) {
       sections.push(L`## Chi puoi taggare qui\nPer avvisare una persona scrivi @ seguito dal suo nome esattamente come in questo elenco: ${people.map((person) => `@${person.name}${person.owner ? L` (il proprietario)` : ""}`).join(", ")}. Un nome scritto in un altro modo (un soprannome, un nome accorciato, il nome di battesimo) resta testo e non avvisa nessuno: per chi non è nell'elenco scrivi il nome senza @.`);
@@ -1318,6 +1318,8 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
     const did = [];
     // What the owner said after the task started: a goal they have moved past must not hold.
     let steering = [];
+    let unseenUpdate = false;
+    let steeringRounds = 0;
     const ownerSaid = [];
     let lastUpdateAuthorId = "";
     const threadHandoffs = [];
@@ -1529,7 +1531,7 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
       return `error: not sent yet. The owner's Brain has procedures or rules for this, not read in this turn:\n${procedureLines(pages)}\nRead them with brain_page and apply them with your tools now. If they clear the block, finish the work and write only the final result; if they do not apply or you already applied them, call ask_owner again with your question as it was. In either case, do not mention these pages, the suggested procedure or this check to the owner or in the channel: it is Cora's internal check, not the owner's.`;
     };
     const procedureNote = async (name, args, text) => {
-      if (!procedureBrain || procedureLookups >= 4 || MEMORY_TOOLS.has(name) || LOOKUP_TOOLS.has(name) || THREAD_PLAN_TOOLS.has(name) || TALK_TOOLS.has(name)) return "";
+      if (!procedureBrain || procedureLookups >= 4 || (name !== "channel_read" && MEMORY_TOOLS.has(name)) || LOOKUP_TOOLS.has(name) || THREAD_PLAN_TOOLS.has(name) || TALK_TOOLS.has(name)) return "";
       const failure = toolFailure(name, args, text);
       if (!failure) return "";
       failureQueries.push(failure.query);
@@ -1729,11 +1731,15 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
           followedPlan = null;
           linkPlanTask(null);
           steering.push(messages);
+          unseenUpdate = true;
           ownerSaid.push(messages);
           lastUpdateAuthorId = String(latest?.authorId || "");
         } else if (decision.intent === "continue" && ownerSaid.length > 0 && fresh.some((item) => item.kind === "owner" || (lastUpdateAuthorId && String(item.authorId || "") === lastUpdateAuthorId))) {
           ownerSaid.push(messages);
-          if (!steering.length && !isTrivialAck(fresh)) steering.push(messages);
+          if (!steering.length && !isTrivialAck(fresh)) {
+            steering.push(messages);
+            unseenUpdate = true;
+          }
         }
         let statusSent = false;
         if (decision.intent === "status" && sayTracked) {
@@ -1837,6 +1843,7 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
       const parts = pendingNews.splice(0);
       for (const id of pendingMessageIds) deliveredMessageIds.add(id);
       pendingMessageIds.clear();
+      unseenUpdate = false;
       if (task && sayTracked && Date.now() - lastUpdate > UPDATE_EVERY_MS) {
         lastUpdate = Date.now();
         parts.push(L`[Cora] Non scrivi in chat da un po': manda con say due righe su a che punto sei, poi continua.`);
@@ -1891,22 +1898,29 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
     let prevGoalChanged = -1;
     let prevGoalReason = "";
     let staleGoalRounds = 0;
-    const goalVerdict = async (raw) => {
-      if (halted || looping || asked || goalRounds >= GOAL_ROUNDS || Date.now() > deadline - 20000) return null;
-      const text = cleanReply(raw, agent);
-      const answer = stripReply(raw, agent);
-      if (steering.length) {
-        // They have spoken since the goal was written: it is theirs to move, not ours to defend.
-        steering = [];
+    /**
+     * When the owner sends a mid-turn update, update the goal (also when it started empty)
+     * and stop an obsolete reply written before the agent saw that update.
+     */
+    const steeringVerdict = async (raw) => {
+      if (halted || looping || asked || !steering.length || steeringRounds >= GOAL_ROUNDS || Date.now() > deadline - 20000) return null;
+      const updates = steering.splice(0);
+      const hadUnseen = unseenUpdate;
+      pendingNews.splice(0);
+      for (const id of pendingMessageIds) deliveredMessageIds.add(id);
+      pendingMessageIds.clear();
+      unseenUpdate = false;
+      const previousGoal = goal;
+      if (task && (goalRequest || ownerSaid.length)) {
         const { goal: next, usage: cost } = await this.goalFor(goalRequest, ownerSaid.join("\n"), goalContext, { signal: controller.signal, agentId: agent.id, channelId: channel.id });
         await settleNews();
         if (halted) return null;
         trace.spent(cost);
-        if (steering.length) return goalVerdict(raw);
+        if (steering.length) return steeringVerdict(raw);
         if (next && next !== goal) {
           trace.goal = next;
           trace.add({ type: "note", text: `Obiettivo aggiornato su quello che hanno detto: ${next}` });
-          if (sayTracked && !threadHandoffs.length) await sayTracked(L`Ricevuto, aggiorno il compito con le nuove indicazioni e proseguo.`).catch(() => {});
+          if (previousGoal && sayTracked && !threadHandoffs.length) await sayTracked(L`Ricevuto, aggiorno il compito con le nuove indicazioni e proseguo.`).catch(() => {});
           goal = next;
           goalMetKey = "";
           staleGoalRounds = 0;
@@ -1914,14 +1928,33 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
           prevGoalChanged = -1;
           prevGoalReason = "";
           this.channelGoals.set(channel.id, agent.id, next);
-        } else if (!next) {
+        } else if (!next && previousGoal) {
           // What they asked for is no longer a task: stop holding it to a condition.
           trace.add({ type: "note", text: "Obiettivo lasciato cadere: non chiedono più un compito." });
           goal = "";
           goalMetKey = "";
           this.channelGoals.delete(channel.id, agent.id);
-          return null;
         }
+      }
+      if (!hadUnseen) return null;
+      steeringRounds += 1;
+      const text = cleanReply(raw, agent);
+      const latest = updates.join("\n");
+      return {
+        kind: "steering",
+        text,
+        prompt: goal
+          ? L`[Cora] Risposta precedente non pubblicata: mentre la preparavi il proprietario ha aggiunto nuove indicazioni:\n${latest}\nL'unica condizione attuale è: ${goal}. Esegui subito le nuove indicazioni con gli strumenti e rispondi in base a quelle.`
+          : L`[Cora] Risposta precedente non pubblicata: mentre la preparavi il proprietario ha aggiunto nuove indicazioni:\n${latest}\nRispondi adesso in base alle nuove indicazioni, usando gli strumenti se servono.`,
+      };
+    };
+    const goalVerdict = async (raw) => {
+      if (halted || looping || asked || goalRounds >= GOAL_ROUNDS || Date.now() > deadline - 20000) return null;
+      const text = cleanReply(raw, agent);
+      const answer = stripReply(raw, agent);
+      if (steering.length) {
+        const steered = await steeringVerdict(raw);
+        if (steered || halted || !goal) return steered;
       }
       // Already verified met for this exact goal (e.g. returning after a plan update nudge): do not flip it back.
       if (goalMetKey && goalMetKey === goal) return null;
@@ -1929,7 +1962,7 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
       await settleNews();
       if (halted) return null;
       trace.spent(usage);
-      if (steering.length) return goalVerdict(raw);
+      if (steering.length) return (await steeringVerdict(raw)) || (goal ? goalVerdict(raw) : null);
       trace.add({ type: "note", text: `Controllo obiettivo: ${met ? "raggiunto" : "non ancora"}${reason ? ` — ${reason}` : ""}` });
       goalBlocked = blocked && !met;
       if (met) {
@@ -2027,7 +2060,7 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
       trace.add({ type: "note", text: `doc: risposta fermata — ${reason}` });
       return { kind: "doc", text, prompt: L`[Cora] ${reason} Scrivi di nuovo la risposta finale, senza rifare il lavoro.` };
     };
-    const HARNESS_NOTES = { language: "risposta in un'altra lingua: la faccio riscrivere in quella del messaggio", plan: "riprendo il prossimo passo del piano", confirm: "chiedo conferma che sia finito", claim: "dice di aver fatto cose che nessuno strumento ha fatto: lo rimando a farle", doc: "doc ha fermato la risposta: la faccio riscrivere", thread: "risposta sul lavoro di un altro thread: la rimando nel suo thread", procedure: "dichiara un blocco che il Brain sa risolvere: gli mostro le procedure" };
+    const HARNESS_NOTES = { steering: "nuove indicazioni del proprietario arrivate durante la risposta: la fermo e rilancio con l'aggiornamento", language: "risposta in un'altra lingua: la faccio riscrivere in quella del messaggio", plan: "riprendo il prossimo passo del piano", confirm: "chiedo conferma che sia finito", claim: "dice di aver fatto cose che nessuno strumento ha fatto: lo rimando a farle", doc: "doc ha fermato la risposta: la faccio riscrivere", thread: "risposta sul lavoro di un altro thread: la rimando nel suo thread", procedure: "dichiara un blocco che il Brain sa risolvere: gli mostro le procedure" };
     const nudgedPlanSteps = new Set();
     const planVerdict = () => {
       if (!followedPlan || !caps.tools || halted || asked || looping || blockedWork || goalBlocked || Date.now() > deadline - 20000) return null;
@@ -2044,7 +2077,7 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
       await settleNews();
       checkPlanClosure();
       if (halted) return null;
-      return threadVerdict(raw) || languageVerdict(raw) || (await docVerdict(raw)) || claimVerdict(raw) || (await procedureVerdict(raw)) || (goal ? await goalVerdict(raw) : null) || planVerdict() || (!goal ? verdict(raw) : null);
+      return (await steeringVerdict(raw)) || threadVerdict(raw) || languageVerdict(raw) || (await docVerdict(raw)) || claimVerdict(raw) || (await procedureVerdict(raw)) || (goal ? await goalVerdict(raw) : null) || planVerdict() || (!goal ? verdict(raw) : null);
     };
 
     control.settle = settleNews;
@@ -2110,7 +2143,7 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
         if (!result.usageStreamed) trace.spent(result.usage);
         let final = result.text;
         for (let next = await nextStep(final); next; next = await nextStep(result.text)) {
-          if (next.kind !== "goal" && next.kind !== "plan") nudges += 1;
+          if (next.kind !== "goal" && next.kind !== "plan" && next.kind !== "steering") nudges += 1;
           if (next.kind === "confirm") confirmed = true;
           if (next.kind === "unfinished" && sayTracked) await sayTracked(next.text).catch(() => {});
           trace.add({ type: "note", text: `Cora harness: ${HARNESS_NOTES[next.kind] || "lo rimando al lavoro"}.` });
@@ -2161,11 +2194,12 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
           checkPlanClosure();
           if (halted) return done(progressPauseText || (stoppedByOwner ? "Mi fermo qui." : "PASS"), steps);
           const finishing = isDone(result.text) && lastAnswer;
-          const next = finishing ? planVerdict() : await nextStep(result.text);
+          if (finishing) await settleNews();
+          const next = finishing ? ((await steeringVerdict(result.text)) || planVerdict()) : await nextStep(result.text);
           if (finishing && !next) return done(lastAnswer, steps);
           if (halted) return done(progressPauseText || (stoppedByOwner ? "Mi fermo qui." : "PASS"), steps);
           if (!next) return done(result.text, steps);
-          if (next.kind !== "goal" && next.kind !== "plan") nudges += 1;
+          if (next.kind !== "goal" && next.kind !== "plan" && next.kind !== "steering") nudges += 1;
           if (next.kind === "goal") {
             lastAnswer = cleanReply(result.text, agent) || lastAnswer;
           } else if (next.kind === "confirm") {

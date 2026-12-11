@@ -8,10 +8,10 @@ import { searchText } from "./company-brain.js";
  */
 
 /** Errors worth a lookup: access, credentials, sessions, refusals. */
-export const ACCESS_ERROR = /\b(?:auth\w*|reauth\w*|credential\w*|credenzial\w*|rifiutat\w*|refused|rejected|log ?in|login|sign.?in|token\w*|expired|scadut\w+|permission\w*|permess\w+|denied|negat\w+|forbidden|unauthori[sz]ed|not allowed|non autorizzat\w+|invalid_grant|password|session\w*|sessione|keychain|hush|api.?key|access|accesso|401\s+unauthori[sz]ed|403\s+forbidden)\b|(?:http(?:\/\d(?:\.\d)?)?\s+|status(?:\s+code)?[:=\s]+|error[:\s]+|code[:=\s]+)(?:401|403)\b/i;
+export const ACCESS_ERROR = /\b(?:auth\w*|reauth\w*|credential\w*|credenzial\w*|rifiutat\w*|refused|rejected|log ?in|login|sign.?in|token\w*|expired|scadut\w+|permission\w*|permess\w+|denied|negat\w+|forbidden|unauthori[sz]ed|not allowed|non autorizzat\w+|invalid_grant|password|session\w*|sessione|keychain|hush|api.?key|access|accesso|401\s+unauthori[sz]ed|403\s+forbidden|(?:nega|rifiuta|impedisce)\s+(?:la\s+|l['’]|il\s+)?(?:lettura|accesso|permess\w*|autorizzazion\w*|connessione|autenticazione)|impedisce\s+di\s+(?:leggere|accedere))\b|(?:http(?:\/\d(?:\.\d)?)?\s+|status(?:\s+code)?[:=\s]+|error[:\s]+|code[:=\s]+)(?:401|403)\b/i;
 
 /** A reply that says the work stopped on something the agent could not get past. */
-export const BLOCK_WORDS = /\b(?:unverified|blocked|bloccat[oaie]|blocco|cannot (?:access|proceed|continue)|can't (?:access|proceed|continue)|unable to (?:access|authenticate|log ?in)|needs? (?:the )?owner|non (?:sono riuscit[oaie]|riesco|posso) (?:a |ad )?(?:accedere|autenticar\w*|entrare|leggere|proseguire|continuare|verificare)|(?:accesso|autenticazione|login|rinnovo)[^.\n]{0,60}(?:fallit[oa]|negat[oa]|rifiutat[oa]|scadut[oa])|serve (?:ripristinare|riattivare|rifare|il tuo|un tuo|la tua|che tu)|(?:ripristinare|riattivare) (?:l'|l’)?(?:autenticazione|accesso|login|profilo))/i;
+export const BLOCK_WORDS = /\b(?:unverified|blocked|bloccat[oaie]|blocco|cannot (?:access|read|proceed|continue)|can't (?:access|read|proceed|continue)|unable to (?:access|read|authenticate|log ?in)|needs? (?:the )?owner|non (?:sono riuscit[oaie]|riesco|posso) (?:a |ad )?(?:accedere|autenticar\w*|entrare|leggere|proseguire|continuare|verificare)|(?:mi |ci )?(?:nega|rifiuta|impedisce|blocca) (?:la |l['’]|il )?(?:lettura|accesso|autenticazione|connessione)|(?:mi |ci )?impedisce di (?:leggere|accedere|entrare|proseguire)|(?:lettura|accesso|autenticazione|login|rinnovo)[^.\n]{0,60}(?:fallit[oa]|negat[oa]|rifiutat[oa]|scadut[oa]|non autorizzat[oa])|serve (?:ripristinare|riattivare|rifare|il tuo|un tuo|la tua|che tu)|(?:ripristinare|riattivare) (?:l'|l’)?(?:autenticazione|accesso|login|profilo))/i;
 
 /** A path that is simply not there ("ls: cannot access 'x': No such file or directory") is not an access problem. */
 const MISSING_PATH = /no such file or directory/i;
@@ -55,11 +55,11 @@ const NOT_A_BLOCK = [
 const NEGATED_NEED = /(?<![\p{L}\p{N}])(?:non\s+(?:serve|serviva|è\s+servit[oa]|e'\s+servit[oa]|occorre|occorreva|bisogna|bisognava)\s+(?:(?:più|nemmeno|neanche)\s+)?(?:(?:ripristinare|riattivare)(?:\s+(?:l['’]|il\s+|la\s+)?(?:autenticazione|accesso|login|profilo))?|rifare|il\s+tuo|un\s+tuo|la\s+tua|che\s+tu)|(?:non\s+(?:ho|abbiamo)\s+dovuto|senza\s+(?:dover\s+)?)\s*(?:ripristinare|riattivare)\s+(?:l['’]|il\s+|la\s+)?(?:autenticazione|accesso|login|profilo))(?![\p{L}\p{N}])/giu;
 
 /** Access/auth failure phrases from BLOCK_WORDS that may describe a past issue already cleared in the same turn. */
-const ACCESS_ISSUE = /(?<![\p{L}\p{N}])(?:(?:accesso|autenticazione|login|rinnovo)[^.;\n]{0,60}(?<![\p{L}\p{N}])(?:fallit[oa]|negat[oa]|rifiutat[oa]|scadut[oa])|(?:ripristinare|riattivare)\s+(?:l['’])?(?:autenticazione|accesso|login|profilo)|(?:(?:was|were|had\s+been|initially|previously)\s+)?unable\s+to\s+(?:access|authenticate|log ?in))(?![\p{L}\p{N}])/giu;
+const ACCESS_ISSUE = /(?<![\p{L}\p{N}])(?:(?:lettura|accesso|autenticazione|login|rinnovo)[^.;\n]{0,60}(?<![\p{L}\p{N}])(?:fallit[oa]|negat[oa]|rifiutat[oa]|scadut[oa]|non\s+autorizzat[oa])|(?:mi\s+|ci\s+)?(?:nega|rifiuta|impedisce|blocca)\s+(?:la\s+|l['’]|il\s+)?(?:lettura|accesso|autenticazione|connessione)|(?:ripristinare|riattivare)\s+(?:l['’])?(?:autenticazione|accesso|login|profilo)|(?:(?:was|were|had\s+been|initially|previously)\s+)?unable\s+to\s+(?:access|read|authenticate|log ?in))(?![\p{L}\p{N}])/giu;
 const ACTIVE_NEED_BEFORE = /(?<![\p{L}\p{N}])(?:serve|occorre|bisogna|va|deve)\s+$/iu;
 const COMPLETED_HAD_TO_BEFORE = /(?<![\p{L}\p{N}])(?:ho|abbiamo)\s+dovuto\s+$/iu;
 
-const AUTH_NOUN = String.raw`(?:autenticazione|accesso|login|token|profilo|progetto|sessione|credenziali|password|proxy|hush|devo|auth\w*|access|profile|session|credentials)`;
+const AUTH_NOUN = String.raw`(?:autenticazione|accesso|lettura|login|token|profilo|progetto|sessione|credenziali|password|proxy|hush|devo|auth\w*|access|profile|session|credentials)`;
 const RECOVERY_PARTICIPLE = String.raw`(?:riattivat[oaie]|ripristinat[oaie]|rinnovat[oaie]|recuperat[oaie]|riparat[oaie]|rifatt[oaie]|sbloccat[oaie]|sostituit[oaie]|re-?activated|restored|renewed|refreshed|recovered|repaired|unblocked|replaced)`;
 const RECOVERY_FOLLOW = String.raw`(?=$|\s*[,;.:—–\-)\]]|\s+(?:l['’]|(?:il|lo|la|i|gli|le|un|una|the|a|an)\s+)?${AUTH_NOUN}(?![\p{L}\p{N}])|\s+(?:con|via|da|dal|dalla|in|tramite|attraverso|grazie|automaticamente|subito|poi|ora|e|ed|ma|quindi|così|with|via|by|using|through|automatically|immediately|now|and|then|so)(?![\p{L}\p{N}]))`;
 const ACCESS_RECOVERY = new RegExp(
@@ -75,8 +75,8 @@ const SUBJECT_IGNORE = new Set((
   "autenticazione accesso login signin token tokens profilo profili progetto progetti sessione sessioni credenziali credenziale proxy " +
   "auth authentication reauth reauthentication access profile profiles project projects session sessions credential credentials account accounts " +
   "password passwords passwd secret secrets segreto segreti chiave chiavi key keys permesso permessi permission permissions rinnovo renewal refresh " +
-  "hush devo repair keychain vault cassaforte totp otp 2fa mfa cli procedura procedure browser authenticator oauth oauth2 sso oidc comando command script terminale terminal " +
-  "fallito fallita falliti fallite negato negata negati negate rifiutato rifiutata rifiutati rifiutate scaduto scaduta scaduti scadute " +
+  "hush devo grog ssh repair keychain vault cassaforte totp otp 2fa mfa cli procedura procedure browser authenticator oauth oauth2 sso oidc comando command script terminale terminal lettura leggere " +
+  "fallito fallita falliti fallite nega negato negata negati negate rifiuta rifiutato rifiutata rifiutati rifiutate impedisce scaduto scaduta scaduti scadute " +
   "bloccato bloccata bloccati bloccate blocco blocchi " +
   "riautenticato riautenticata riautenticati riautenticate riattivato riattivata riattivati riattivate riattivare " +
   "ripristinato ripristinata ripristinati ripristinate ripristinare rinnovato rinnovata rinnovati rinnovate rinnovare " +
