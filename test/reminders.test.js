@@ -354,3 +354,95 @@ test("an interrupted routine run that cannot resume is closed, and the routine s
   }
   assert.equal(f.app.store.pendingRoutineRuns().length, 0);
 });
+
+
+test("NOT-300: self-rescheduling a reminder after ask_owner preserves the owner's mid-turn answer and keeps the rescheduled reminder active", async (t) => {
+  const f = await fixture(t);
+  f.app.store.updateSettings({ decisionModel: "ollama/test-model", decisionBackups: [], goalMode: true });
+  const channelId = `web-${f.agent.id}`;
+  const state = f.app.orchestrator.state(channelId);
+  const askedGate = Promise.withResolvers();
+  const replyQueued = Promise.withResolvers();
+  let turnSteps = 0;
+  let sawOwnerChoiceInTool = false;
+
+  f.control.reply = async (body) => {
+    const messages = body.messages || [];
+    const sys = String(messages[0]?.content || "");
+    if (/^Scrivi la condizione di completamento/.test(sys)) return { content: "Conferma la scelta del proprietario." };
+    if (/^Valuti l'intenzione/.test(sys)) return { content: JSON.stringify({ intent: "update", reply: "" }) };
+
+    turnSteps += 1;
+    const allToolText = messages.filter((m) => m.role === "tool").map((m) => String(m.content || "")).join("\n");
+    if (allToolText.includes("Pubblica ora senza N/M")) sawOwnerChoiceInTool = true;
+
+    if (turnSteps === 1) {
+      return { tool_calls: [{ function: { name: "ask_owner", arguments: { question: "Come chiudo REF-285?", choices: ["Pubblica ora senza N/M", "Aspetta N/M"] } } }] };
+    }
+    if (turnSteps === 2) {
+      askedGate.resolve();
+      await replyQueued.promise;
+      const current = f.app.store.routines(f.agent.id)[0];
+      return { tool_calls: [{ function: { name: "set_reminder", arguments: { id: current.id, run_at: "2055-06-01T18:20:00Z", prompt: "Controllo spostato." } } }] };
+    }
+    return { content: "Ricevuto: pubblico subito senza N/M come scelto." };
+  };
+
+  const reminder = await f.create({ prompt: "Controlla REF-285 e chiedi se serve." });
+  const pending = f.app.orchestrator.runRoutine(reminder);
+  await askedGate.promise;
+
+  // Owner clicks the ask_owner choice while the reminder turn is still active.
+  const ownerMsg = { id: "msg_owner_choice_1", authorId: "owner_1", authorName: "sebnotseb", kind: "owner", content: "Pubblica ora senza N/M", at: Date.now(), addressed: [f.agent.id] };
+  state.history.push(ownerMsg);
+  state.humanQueue.set(ownerMsg.id, ownerMsg);
+  replyQueued.resolve();
+
+  const res = await pending;
+  assert.equal(res.status, "posted", "self-reschedule must not self-abort the turn as stopped");
+  assert.equal(sawOwnerChoiceInTool, true, "owner choice reached the agent instead of being swallowed");
+  const after = f.app.store.routine(reminder.id);
+  assert.ok(after && !after.archivedAt, "self-rescheduled reminder must stay active and not be archived as completed");
+  assert.equal(Date.parse(after.runAt), Date.parse("2055-06-01T18:20:00Z"));
+  assert.equal(state.humanQueue.has(ownerMsg.id), false, "owner choice was actually answered and acknowledged");
+});
+
+test("NOT-300: externally halting a reminder after ask_owner does NOT acknowledge the unanswered owner choice so it stays queued", async (t) => {
+  const f = await fixture(t);
+  f.app.store.updateSettings({ decisionModel: "ollama/test-model", decisionBackups: [], goalMode: false });
+  const channelId = `web-${f.agent.id}`;
+  const state = f.app.orchestrator.state(channelId);
+  const askedGate = Promise.withResolvers();
+  const haltGate = Promise.withResolvers();
+  let step = 0;
+
+  f.control.reply = async (body) => {
+    const messages = body.messages || [];
+    const sys = String(messages[0]?.content || "");
+    if (/^Scrivi la condizione di completamento/.test(sys)) return { content: "NESSUNO" };
+    if (/^Valuti l'intenzione/.test(sys)) return { content: JSON.stringify({ intent: "update", reply: "" }) };
+
+    step += 1;
+    if (step === 1) {
+      return { tool_calls: [{ function: { name: "ask_owner", arguments: { question: "Confermi?", choices: ["Sì", "No"] } } }] };
+    }
+    askedGate.resolve();
+    await haltGate.promise;
+    return { tool_calls: [{ function: { name: "list_routines", arguments: {} } }] };
+  };
+
+  const reminder = await f.create({ prompt: "Chiedi conferma." });
+  const pending = f.app.orchestrator.runRoutine(reminder);
+  await askedGate.promise;
+
+  // Owner replies, then an external PUT modifies the reminder causing external halt.
+  const ownerMsg = { id: "msg_owner_choice_ext", authorId: "owner_1", authorName: "sebnotseb", kind: "owner", content: "Sì", at: Date.now(), addressed: [f.agent.id] };
+  state.history.push(ownerMsg);
+  state.humanQueue.set(ownerMsg.id, ownerMsg);
+  await f.request(`/api/routines/${reminder.id}`, { method: "PUT", body: { runAt: "2056-01-01T00:00:00Z" } });
+  haltGate.resolve();
+
+  const res = await pending;
+  assert.equal(res.status, "stopped", "external edit still halts the old invocation");
+  assert.equal(state.humanQueue.has(ownerMsg.id), true, "unanswered owner choice must NOT be acknowledged when a turn is halted");
+});

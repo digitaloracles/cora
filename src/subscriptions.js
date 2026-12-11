@@ -222,7 +222,13 @@ export class Subscriptions {
   }
 
   defaultId(provider) {
-    return this.store.settings.useResidentSubscriptions ? this.store.residentSubscription(provider)?.id || "" : "";
+    const resident = this.store.settings.useResidentSubscriptions ? this.store.residentSubscription(provider) : null;
+    if (resident?.status === "ready") return resident.id;
+    if (!this.ownerScoped) {
+      const ready = this.store.subscriptions().filter((item) => item.provider === provider && !item.resident && item.status === "ready");
+      if (ready.length === 1) return ready[0].id;
+    }
+    return resident?.id || "";
   }
 
   /** Claude Code and Codex are always offered; a newer CLI shows up once it is installed here. */

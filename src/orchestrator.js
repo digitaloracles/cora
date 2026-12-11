@@ -3739,16 +3739,24 @@ export class Orchestrator {
       }
       this.acknowledge(state, agent.id, result.handledMessageIds || []);
       const current = this.store.routine(routine.id);
+      const expectedUpdatedAt = result.routineUpdatedAt || snapshot.updatedAt;
+      const externallyChanged = (!current && !result.routineSelfArchived) || (current && current.updatedAt !== expectedUpdatedAt);
       let verification = null;
-      let status = result.stopped || !current || current.updatedAt !== snapshot.updatedAt ? "stopped" : result.text ? "posted" : "nothing";
+      let status = result.stopped || externallyChanged ? "stopped" : result.text ? "posted" : "nothing";
       if (snapshot.kind === "reminder" && status !== "stopped") {
-        verification = await this.brain.verifyReminder({ agent, routine: snapshot, result, delivered: Boolean(result.text) });
-        const latest = this.store.routine(routine.id);
-        status = !latest || latest.updatedAt !== snapshot.updatedAt ? "stopped" : verification.met ? "completed" : verification.blocked ? "blocked" : "unverified";
+        if (result.routineSelfArchived) {
+          status = "completed";
+        } else if (result.routineSelfRescheduled) {
+          status = result.text ? "posted" : "nothing";
+        } else {
+          verification = await this.brain.verifyReminder({ agent, routine: snapshot, result, delivered: Boolean(result.text) });
+          const latest = this.store.routine(routine.id);
+          status = !latest || latest.updatedAt !== expectedUpdatedAt ? "stopped" : verification.met ? "completed" : verification.blocked ? "blocked" : "unverified";
+        }
       }
       this.store.tx(() => {
         this.store.recordRoutineRun(routine.id, status, result.text || "PASS", { runId: run.id, snapshot, traceId: result.traceId, verification });
-        if (status === "completed") this.store.deleteRoutine(routine.id, "completed");
+        if (status === "completed" && !result.routineSelfArchived) this.store.deleteRoutine(routine.id, "completed");
       });
       if (["blocked", "unverified"].includes(status) && !result.asked) await this.postAs(agent, state, this.store.settings.language === "en"
         ? `Reminder kept open: ${verification.reason || "success has not been verified."}` : `Reminder non archiviato: ${verification.reason || "il successo non è stato verificato."}`, undefined, undefined, { passive: true });

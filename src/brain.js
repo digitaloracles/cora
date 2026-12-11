@@ -11,6 +11,7 @@ import { discordLinks, slackChannel, slackLinks, telegramBotAgent, transportOf }
 import { SALOTTO, isWebRoom, privateRoom, ownerRoom } from "./rooms.js";
 import { AppThreads } from "./app-threads.js";
 import { SHARED, TRANSPORTS, decisionChain, replyChain } from "./store.js";
+import { subscriptionProviderOf } from "./harnesses.js";
 import { encryptedOnly, ENCRYPTED_CHAT_TOOLS } from "./encrypted-space.js";
 import { MEMORY_TOOLS, OWN_TOOLS, THREAD_PLAN_TOOLS, TOOL_DEFS, executeTool, summarizeArgs } from "./tools.js";
 import { NO_TRACE } from "./traces.js";
@@ -37,6 +38,27 @@ const NUDGES = 4;
 /** Tools that talk about work without doing any. */
 const TALK_TOOLS = new Set(["say", "notify", "list_channels", "ask_owner"]);
 const MAX_THREAD_HANDOFF_DEPTH = 2;
+const STATUS_REPLY_COOLDOWN_MS = 45_000;
+const AGENT_SAY_STATUS_GRACE_MS = 20_000;
+
+function reasonOverlap(a, b) {
+  const words = (text) => new Set(String(text || "").toLowerCase().normalize("NFKD").replace(/[\u0300-\u036f]/g, "").split(/[^a-z0-9]+/).filter((word) => word.length >= 4));
+  const wa = words(a), wb = words(b);
+  if (!wa.size || !wb.size) return 0;
+  let common = 0;
+  for (const word of wa) if (wb.has(word)) common++;
+  return common / Math.min(wa.size, wb.size);
+}
+
+function isDisconnectedEntry(brain, entry) {
+  if (!entry?.model || !brain?.llm?.subscriptions || typeof brain.store?.subscription !== "function") return false;
+  const account = subscriptionProviderOf(entry.model);
+  if (!account) return false;
+  const subId = entry.subscriptionId || brain.llm.subscriptions.defaultId?.(account) || "";
+  if (!subId) return true;
+  const sub = brain.store.subscription(subId);
+  return Boolean(sub && sub.status === "disconnected");
+}
 const TRIVIAL_ACK = /^(?:@\S+[,:\s]*)?[\s.,!?;:()\[\]"'«»👍👌✅🙏]*(?:ok(?:ay)?|va\s+bene|perfetto|grazie(?:\s+mille)?|bene|capito|ricevuto|d'accordo|thanks?|thank\s+you|got\s+it|great|nice|cool)[\s.,!?;:()\[\]"'«»👍👌✅🙏]*$/iu;
 const isTrivialAck = (items) => items.length > 0 && items.every((item) => TRIVIAL_ACK.test(String(item.content || "").trim()));
 /** Tools that look things up: they can back "ho controllato", never "ho creato". */
@@ -252,8 +274,9 @@ export function effortOf(agent) {
 
 async function callDecisionChain(brain, { label, messages, parse, signal = null, timeoutMs = 20000, chain = null, agentId = "", channelId = "" }) {
   const health = brain.modelHealth || defaultModelHealth;
-  const entries = chain || decisionChain(brain.store.settings);
-  for (const entry of health.order(entries)) {
+  const entries = (chain || decisionChain(brain.store.settings)).filter((entry) => !isDisconnectedEntry(brain, entry));
+  const candidates = typeof health.runnable === "function" ? health.runnable(entries) : health.order(entries);
+  for (const entry of candidates) {
     const { model, subscriptionId, credentialId, host } = entry;
     if (!model) continue;
     if (signal?.aborted) return null;
@@ -289,6 +312,7 @@ export class Brain {
     this.activeTurns = new ThreadState();
     this.incoming = new Map();
     this.progressEvery = 20;
+    this.statusReplyCooldownMs = STATUS_REPLY_COOLDOWN_MS;
     this.traces = traces;
     this.push = push;
     this.doc = doc;
@@ -921,8 +945,8 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
   async goalFor(request, since = "", context = "", { signal = null, agentId = "", channelId = "" } = {}) {
     if (!this.store.settings.goalMode) return { goal: "", usage: null };
     const messages = [
-      { role: "system", content: "Scrivi la condizione di completamento di un compito: cosa deve essere vero e verificato perché sia finito, non i passi per arrivarci. Una riga sola, nella lingua della richiesta, senza preamboli. Le conferme brevi come «ok manda» autorizzano la proposta immediatamente precedente: usa la conversazione pertinente solo per risolvere questi riferimenti, senza assumere vecchi obiettivi, ricordi o compiti di altri canali. Una menzione identifica il destinatario della richiesta, non un messaggio da inviare. Se la richiesta contiene solo una menzione o un richiamo breve, valuta a quale questione immediatamente precedente si riferisce: anche una richiesta di collaborazione pubblicata da un altro agente come contesto passivo può essere il riferimento del proprietario. I messaggi passivi da soli non autorizzano nuovi compiti: non ripetere routine o azioni già concluse. Rispetta date, ordine e autore dei messaggi: una vecchia pratica chiusa o fermata non torna attiva perché il proprietario chiama un agente su un'altra questione. Se la richiesta è solo un richiamo (per esempio «ci sei?»), la condizione è rispondere su ciò che riguarda il canale o il thread in cui è scritta, non confermare di essere operativi con il lavoro di altri posti. Se il riferimento non è chiaro, richiedi un chiarimento invece di scegliere un vecchio compito. Se mancano dati necessari, non inventarli: la condizione richiede il risultato autorizzato oppure una richiesta precisa del dato mancante. Se la richiesta non è un compito ma una chiacchiera, rispondi NESSUNO." },
-      { role: "user", content: `Ora: ${formatNow(this.timezone)}.\n\n${context ? `Conversazione pertinente, solo per interpretare la richiesta attuale:\n${context.slice(-6000)}\n\n` : ""}Richiesta:\n${String(request).slice(0, 4000)}${since ? `\n\nPoi il proprietario ha detto:\n${since.slice(0, 2000)}\nSe cambia quello che chiede, la condizione è la nuova, non quella di prima.` : ""}\n\nCondizione di completamento (una riga):` },
+      { role: "system", content: "Scrivi la condizione di completamento di un compito: cosa deve essere vero e verificato perché sia finito, non i passi per arrivarci. Una riga sola, nella lingua della richiesta, senza preamboli. Le conferme brevi come «ok manda» autorizzano la proposta immediatamente precedente: usa la conversazione pertinente solo per risolvere questi riferimenti, senza assumere vecchi obiettivi, ricordi o compiti di altri canali. Quando «Poi il proprietario ha detto» contiene più messaggi in ordine cronologico, le decisioni o correzioni più recenti prevalgono sempre sulle ipotesi o proposte precedenti (per esempio se prima ipotizza «si potrebbe accorpare X» e poi decide «X rimane esterna», la condizione richiede «X rimane esterna» e mai l'ipotesi superata). Una menzione identifica il destinatario della richiesta, non un messaggio da inviare. Se la richiesta contiene solo una menzione o un richiamo breve, valuta a quale questione immediatamente precedente si riferisce: anche una richiesta di collaborazione pubblicata da un altro agente come contesto passivo può essere il riferimento del proprietario. I messaggi passivi da soli non autorizzano nuovi compiti: non ripetere routine o azioni già concluse. Rispetta date, ordine e autore dei messaggi: una vecchia pratica chiusa o fermata non torna attiva perché il proprietario chiama un agente su un'altra questione. Se la richiesta è solo un richiamo (per esempio «ci sei?»), la condizione è rispondere su ciò che riguarda il canale o il thread in cui è scritta, non confermare di essere operativi con il lavoro di altri posti. Se il riferimento non è chiaro, richiedi un chiarimento invece di scegliere un vecchio compito. Se mancano dati necessari, non inventarli: la condizione richiede il risultato autorizzato oppure una richiesta precisa del dato mancante. Se la richiesta non è un compito ma una chiacchiera, rispondi NESSUNO." },
+      { role: "user", content: `Ora: ${formatNow(this.timezone)}.\n\n${context ? `Conversazione pertinente, solo per interpretare la richiesta attuale:\n${context.slice(-6000)}\n\n` : ""}Richiesta:\n${String(request).slice(0, 4000)}${since ? `\n\nPoi il proprietario ha detto (in ordine cronologico, dalla più vecchia alla più recente; l'ultima decisione prevale sulle ipotesi precedenti):\n${since.slice(0, 2000)}\nSe cambia o corregge quello che chiede, la condizione è la decisione più recente, non quella di prima.` : ""}\n\nCondizione di completamento (una riga):` },
     ];
     return await callDecisionChain(this, {
       label: "obiettivo", messages, signal, timeoutMs: 20000, agentId, channelId,
@@ -946,7 +970,7 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
       ? `\n\nHandoff confermati da Cora (turni reali già avviati in nuovi thread dedicati):\n${confirmedHandoffs.map((item) => `- thread ${item.thread_id} «${item.thread_name}» (message_id: ${item.message_id}, agente: ${item.agent}): ${item.task}`).join("\n")}`
       : "";
     const messages = [
-      { role: "system", content: 'Giudichi se un compito è finito. Rispondi SOLO con JSON: {"met": true|false, "blocked": true|false, "reason": "una frase"}. met=true soltanto se la condizione risulta soddisfatta dai risultati degli strumenti, non dalle promesse. Giudica il lavoro richiesto per questa invocazione. Una routine può richiedere ricerca, aggiornamenti e programmazione, non soltanto un controllo: un resoconto che ammette verifiche ancora da fare non ne prova il completamento. Una verifica futura non sostituisce le azioni e le verifiche fattibili ora. Per invii o pubblicazioni programmati giudica la preparazione e la coda attuali, senza attendere che avvengano. blocked=true quando per proseguire serve una scadenza futura, un permesso o un intervento altrui: riprovare subito non può risolverlo. La reason va nella lingua della condizione. Lo stato running della routine o del suo registro è mantenuto da Cora fino a DOPO questo controllo: non richiedere che sia già done o completed. La risposta finale qui fornita viene pubblicata dopo la verifica; giudica il suo contenuto insieme ai risultati reali, non la presenza preventiva dello stesso messaggio nel canale. Per say, la Cora delivery receipt prova il canale effettivo (channel_id e channel_name), i messaggi consegnati e le menzioni Discord reali (mentions). Se la conversazione corrente è il canale richiesto, inviare qui soddisfa la destinazione: non richiedere un altro invio cross-channel. I tag @Nome sono risolti da Cora negli id reali riportati dalla ricevuta. Non chiedere di ripetere un messaggio già consegnato nel canale corretto. Per thread_open con handoff, la Cora thread handoff receipt (handoff_started=true) e la sezione «Handoff confermati da Cora» provano che Cora ha già avviato il turno reale nel nuovo thread dedicato (non è una promessa futura né un reminder): se il lavoro destinato al nuovo thread è stato trasferito così con conferma di Cora e quanto spettava al thread d\'origine è completo (oppure il lavoro richiesto è stato spostato interamente nel nuovo thread), rispondi met=true per chiudere il thread d\'origine senza rimandare l\'agente a duplicarlo qui. Un semplice thread_open senza handoff_started=true, un reminder futuro o una promessa testuale NON bastano per met=true. PASS come risposta finale indica intenzionalmente nessun messaggio aggiuntivo da pubblicare (per esempio quando previsto dalla routine o dopo aver già consegnato il risultato con say): giudicalo come esito valido se la condizione lo consente o se il risultato è già stato consegnato con say. Un permesso mancante, una verifica umana o uno strumento non disponibile sono blocchi: non chiedere di riprovare subito la stessa azione. Il sandbox locale in sola lettura non implica che gli strumenti remoti Cora siano in sola lettura. Per dichiarare blocked per un limite di scrittura serve evidenza del connettore, uno strumento realmente assente o un vincolo esplicito del proprietario: la sola affermazione dell\'agente non basta, soprattutto se lo schema restituito espone operazioni di scrittura. Non chiedere tentativi di scrittura non autorizzati né retry dopo un rifiuto reale.' },
+      { role: "system", content: 'Giudichi se un compito è finito. Rispondi SOLO con JSON: {"met": true|false, "blocked": true|false, "reason": "una frase"}. met=true soltanto se la condizione risulta soddisfatta dai risultati degli strumenti, non dalle promesse. Giudica il lavoro richiesto per questa invocazione. Una routine può richiedere ricerca, aggiornamenti e programmazione, non soltanto un controllo: un resoconto che ammette verifiche ancora da fare non ne prova il completamento. Una verifica futura non sostituisce le azioni e le verifiche fattibili ora. Per invii o pubblicazioni programmati giudica la preparazione e la coda attuali, senza attendere che avvengano. blocked=true quando per proseguire serve una scadenza futura, un permesso o un intervento altrui: riprovare subito non può risolverlo. La reason va nella lingua della condizione. Lo stato running della routine o del suo registro è mantenuto da Cora fino a DOPO questo controllo: non richiedere che sia già done o completed. La risposta finale qui fornita viene pubblicata dopo la verifica; giudica il suo contenuto insieme ai risultati reali, non la presenza preventiva dello stesso messaggio nel canale. Per say, la Cora delivery receipt prova il canale effettivo (channel_id e channel_name), i messaggi consegnati e le menzioni Discord reali (mentions). Se la conversazione corrente è il canale richiesto, inviare qui soddisfa la destinazione: non richiedere un altro invio cross-channel. I tag @Nome sono risolti da Cora negli id reali riportati dalla ricevuta. Non chiedere di ripetere un messaggio già consegnato nel canale corretto. Per thread_open con handoff, la Cora thread handoff receipt (handoff_started=true) e la sezione «Handoff confermati da Cora» provano che Cora ha già avviato il turno reale nel nuovo thread dedicato (non è una promessa futura né un reminder): se il lavoro destinato al nuovo thread è stato trasferito così con conferma di Cora e quanto spettava al thread d\'origine è completo (oppure il lavoro richiesto è stato spostato interamente nel nuovo thread), rispondi met=true per chiudere il thread d\'origine senza rimandare l\'agente a duplicarlo qui. Un semplice thread_open senza handoff_started=true, un reminder futuro o una promessa testuale NON bastano per met=true. PASS come risposta finale indica intenzionalmente nessun messaggio aggiuntivo da pubblicare (per esempio quando previsto dalla routine o dopo aver già consegnato il risultato con say): giudicalo come esito valido se la condizione lo consente o se il risultato è già stato consegnato con say. Un permesso mancante, una verifica umana o uno strumento non disponibile sono blocchi: non chiedere di riprovare subito la stessa azione. Il sandbox locale in sola lettura non implica che gli strumenti remoti Cora siano in sola lettura. Per dichiarare blocked per un limite di scrittura serve evidenza del connettore, uno strumento realmente assente o un vincolo esplicito del proprietario: la sola affermazione dell\'agente non basta, soprattutto se lo schema restituito espone operazioni di scrittura. Non chiedere tentativi di scrittura non autorizzati né retry dopo un rifiuto reale. Un\'azione già compiuta nel turno che non può essere annullata (per esempio un messaggio say già pubblicato in chat o un invio esterno già eseguito) è irreversibile: se il resto del lavoro verificabile è completato e resta solo un vincolo ormai impossibile da cambiare retroattivamente, non rimandare indietro l\'agente con met=false e blocked=false — rispondi blocked=true (oppure met=true se il risultato operativo è verificato e la chiusura attuale è PASS senza ulteriori invii).' },
       { role: "user", content: `Condizione:\n${goal}\n\nCosa ha fatto l'agente:\n${work || "(niente)"}${handoffSection}\n\nCosa ha scritto come risultato:\n${answer || "(niente)"}` },
     ];
     let chain = null;
@@ -1089,10 +1113,10 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
     return { pause: false };
   }
 
-  async evaluateMessage({ goal, request, since = "", messages, work, progress, agentId = "", channelId = "" }, signal) {
+  async evaluateMessage({ goal, request, since = "", messages, work, progress, asked = false, recentStatus = "", agentId = "", channelId = "" }, signal) {
     const promptMessages = [
-      { role: "system", content: 'Valuti l\'intenzione di nuovi messaggi durante un compito in corso. Rispondi SOLO con JSON: {"intent":"status"|"update"|"stop"|"continue", "reply":""}. Valuta il significato nel contesto, non la presenza di parole. status: chiedono come procede o un recap, senza cambiare il compito; scrivi in reply un aggiornamento breve nella loro lingua, basato solo su risultati e progressi forniti, senza promettere risultati non verificati. update: modificano il compito, aggiungono un requisito, precisano specifiche vincolanti (per esempio dove o come fare il lavoro, oppure un chiarimento su un\'indicazione precedente) o ne chiedono un altro al suo posto. stop: chiedono esplicitamente di interrompere o abbandonare il lavoro; un riferimento alla parola stop, una negazione o una domanda sullo stato non sono un ordine di fermarsi. continue: conferme, saluti o chiacchiere che non modificano il lavoro. Per update, stop e continue lascia SEMPRE reply vuoto (""): il messaggio viene consegnato subito all\'agente al lavoro, che ha il contesto completo; non scrivere mai risposte speculative o ipotesi in reply. Una domanda di stato conserva SEMPRE l\'obiettivo e il lavoro in corso. Se il messaggio combina una domanda e una nuova istruzione, considera l\'istruzione. In caso di dubbio conserva il lavoro: continue.' },
-      { role: "user", content: `Richiesta attuale:\n${request}${since ? `\n\nIndicazioni successive già ricevute dal proprietario in questo turno:\n${String(since).slice(-2000)}` : ""}\n\nObiettivo attuale:\n${goal || "(nessuno)"}\n\nRisultati effettivi:\n${work || "(nessun risultato ancora)"}\n\nUltimo aggiornamento:\n${progress || "(nessuno)"}\n\nNuovi messaggi da valutare:\n${messages}` },
+      { role: "system", content: 'Valuti l\'intenzione di nuovi messaggi durante un compito in corso. Rispondi SOLO con JSON: {"intent":"status"|"update"|"stop"|"continue", "reply":""}. Valuta il significato nel contesto, non la presenza di parole. status: chiedono come procede o un recap, senza cambiare il compito; scrivi in reply un aggiornamento breve nella loro lingua, basato solo su risultati e progressi forniti, senza promettere risultati non verificati. Se è già stato inviato pochissimo prima un recap e il messaggio è solo sfogo, impazienza o sollecito generico senza nuovi dati da riferire, scegli continue invece di ripetere un altro recap status. update: modificano il compito, aggiungono un requisito, precisano specifiche vincolanti (per esempio dove o come fare il lavoro, un chiarimento su un\'indicazione precedente, oppure la risposta/scelta del proprietario a una domanda ask_owner dell\'agente) o ne chiedono un altro al suo posto. stop: chiedono esplicitamente di interrompere o abbandonare il lavoro; un riferimento alla parola stop, una negazione o una domanda sullo stato non sono un ordine di fermarsi. continue: conferme, saluti, sfoghi o chiacchiere che non modificano il lavoro. Per update, stop e continue lascia SEMPRE reply vuoto (""): il messaggio viene consegnato subito all\'agente al lavoro, che ha il contesto completo; non scrivere mai risposte speculative o ipotesi in reply. Una domanda di stato conserva SEMPRE l\'obiettivo e il lavoro in corso. Se il messaggio combina una domanda e una nuova istruzione, considera l\'istruzione. In caso di dubbio conserva il lavoro: continue.' },
+      { role: "user", content: `Richiesta attuale:\n${request}${since ? `\n\nIndicazioni successive già ricevute dal proprietario in questo turno:\n${String(since).slice(-2000)}` : ""}${asked ? "\n\nStato: l'agente ha appena posto una domanda ask_owner al proprietario e attende la sua decisione o scelta." : ""}${recentStatus ? `\n\nRecap di stato appena inviato pochi secondi fa:\n${String(recentStatus).slice(0, 600)}` : ""}\n\nObiettivo attuale:\n${goal || "(nessuno)"}\n\nRisultati effettivi:\n${work || "(nessun risultato ancora)"}\n\nUltimo aggiornamento:\n${progress || "(nessuno)"}\n\nNuovi messaggi da valutare:\n${messages}` },
     ];
     return await callDecisionChain(this, {
       label: "valutazione messaggio", messages: promptMessages, signal, timeoutMs: 20000, agentId, channelId,
@@ -1114,7 +1138,9 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
     const full = replyChain(this.store.settings, args.agent);
     const spent = (this.spentModels ||= new Map());
     const now = Date.now();
-    const chain = [...full.filter((entry) => !(spent.get(chainKey(entry)) > now)), ...full.filter((entry) => spent.get(chainKey(entry)) > now)];
+    const available = full.filter((entry) => !isDisconnectedEntry(this, entry));
+    const orderedSource = available.length ? available : full;
+    const chain = [...orderedSource.filter((entry) => !(spent.get(chainKey(entry)) > now)), ...orderedSource.filter((entry) => spent.get(chainKey(entry)) > now)];
     const failures = [];
     let handover = null;
     let recorded = "";
@@ -1288,6 +1314,17 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
     const pendingMessageIds = new Set();
     const deliveredMessageIds = new Set();
     const answeredMessageIds = new Set();
+    const stopMessageIds = new Set();
+    let routineUpdatedAt = routine?.updatedAt || "";
+    let routineEnabled = routine ? Boolean(routine.enabled) : false;
+    let routineSelfRescheduled = false;
+    let routineSelfArchived = false;
+    let lastStatusReplyAt = 0;
+    let lastStatusReplyText = "";
+    let lastStatusWorkCount = -1;
+    let lastAgentSayAt = 0;
+    const queuedHumanEval = [];
+    let evalRunning = false;
     const controller = new AbortController();
     let evaluation = Promise.resolve();
     let closed = false;
@@ -1314,7 +1351,7 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
       }
       spokenMessages.push(String(text).trim());
       if (spokenMessages.length > 20) spokenMessages.shift();
-      if (deliveredMessageIds.size) {
+      if (!options.systemStatus && deliveredMessageIds.size) {
         for (const id of deliveredMessageIds) answeredMessageIds.add(id);
         onMessageHandled?.([...deliveredMessageIds]);
       }
@@ -1381,7 +1418,10 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
       say: sayTracked ? (text, target = channel.id, options = {}) => {
         const key = `${ownerRevision}\0${target}\0${String(text).trim()}`;
         if (!deliveries.has(key)) {
-          const delivery = sayTracked(text, target, options);
+          const delivery = sayTracked(text, target, options).then((res) => {
+            if (String(target) === channel.id) lastAgentSayAt = Date.now();
+            return res;
+          });
           deliveries.set(key, delivery);
           delivery.catch(() => { if (deliveries.get(key) === delivery) deliveries.delete(key); });
         }
@@ -1554,6 +1594,15 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
       });
       trace.add({ type: "tool", name, args: args || {}, result: output.text, ok, ms: Date.now() - started, image: Boolean(output.image) });
       if (ok && THREAD_PLAN_TOOLS.has(name) && name !== "thread_plan_list") linkPlanTask(currentPlan());
+      if (ran && ok && routine && ["set_routine", "set_reminder", "delete_routine"].includes(name) && output.routineChanged?.id === routine.id) {
+        if (output.routineChanged.deleted) {
+          routineSelfArchived = true;
+        } else {
+          if (output.routineChanged.updatedAt) routineUpdatedAt = output.routineChanged.updatedAt;
+          routineEnabled = Boolean(output.routineChanged.enabled);
+          if (output.routineChanged.rescheduled) routineSelfRescheduled = true;
+        }
+      }
       if (ran && ok && name === "thread_open" && output.handoff?.handoff_started) {
         threadHandoffs.push(output.handoff);
         trace.add({ type: "note", text: `Handoff thread avviato da Cora: ${output.handoff.thread_id} «${output.handoff.thread_name}»`, threadHandoff: output.handoff });
@@ -1618,6 +1667,105 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
       if (name === "open_url" || name === "browser") browserCalls.add(call);
       return call;
     };
+    const drainHumanEval = async () => {
+      while (queuedHumanEval.length && !halted && !closed) {
+        const first = queuedHumanEval.shift();
+        const fresh = [...first.items];
+        const elsewhere = first.elsewhere;
+        while (queuedHumanEval.length && queuedHumanEval[0].elsewhere === elsewhere) {
+          fresh.push(...queuedHumanEval.shift().items);
+        }
+        const messages = `${elsewhere ? L`[Messaggi rivolti esplicitamente a un altro agente. Il collega mantiene un proprio compito; non trasferire né interrompere il lavoro attuale.]
+` : ""}${fresh.map((item) => `${item.authorName}: ${item.content}`).join("\n")}`;
+        // A delivery correction applies to the running turn even when its task stays the same.
+        const written = !elsewhere && fresh.findLast((item) => !item.voice && asksForWrittenReply(item.content));
+        if (written && replyTo?.voice && replyTo.replyMode !== "text") keepReplyTo({ ...written, replyMode: "text" });
+        const recentStatus = (Date.now() - lastStatusReplyAt) < this.statusReplyCooldownMs * 2 ? lastStatusReplyText : "";
+        const decision = await this.evaluateMessage({ goal, request: goalRequest, since: ownerSaid.join("\n"), messages, work: did.slice(-12).join("\n"), progress, asked, recentStatus, agentId: agent.id, channelId: channel.id }, controller.signal);
+        if (halted || closed) return;
+        trace.spent(decision.usage);
+        // A colleague joining the conversation never cancels this worker.
+        if (elsewhere) {
+          trace.add({ type: "note", text: decision.failed ? "Valutazione messaggio non disponibile: continuo il lavoro" : `Valutazione messaggio: ${decision.intent}` });
+          continue;
+        }
+        if (decision.intent === "stop") {
+          trace.add({ type: "note", text: "Valutazione messaggio: stop" });
+          for (const item of fresh) {
+            deliveredMessageIds.add(item.id);
+            stopMessageIds.add(item.id);
+          }
+          halted = true;
+          stoppedByOwner = true;
+          if (routine && this.store.routine(routine.id)) this.store.updateRoutine(routine.id, { enabled: false });
+          controller.abort();
+          return;
+        }
+        const answeredAsk = asked && fresh.some((item) => item.kind === "owner");
+        if (decision.intent === "update" || decision.intent === "continue") {
+          refreshReadWindow();
+          blockedWork = "";
+          blockedHint = "";
+          ownerRevision++;
+          failureQueries.length = 0;
+          loopEvidenceStart = trace.steps.length;
+          loopReviewCalls = 0;
+        }
+        if (decision.intent === "update" || (decision.intent === "continue" && answeredAsk)) {
+          asked = false;
+          const latest = fresh.at(-1);
+          keepReplyTo(latest === written ? { ...latest, replyMode: "text" } : latest);
+          followedPlan = null;
+          linkPlanTask(null);
+          steering.push(messages);
+          ownerSaid.push(messages);
+          lastUpdateAuthorId = String(latest?.authorId || "");
+        } else if (decision.intent === "continue" && ownerSaid.length > 0 && fresh.some((item) => item.kind === "owner" || (lastUpdateAuthorId && String(item.authorId || "") === lastUpdateAuthorId))) {
+          ownerSaid.push(messages);
+          if (!steering.length && !isTrivialAck(fresh)) steering.push(messages);
+        }
+        let statusSent = false;
+        if (decision.intent === "status" && sayTracked) {
+          const now = Date.now();
+          const replyText = decision.reply || L`Sto ancora lavorando a questo obiettivo: ${goal || goalRequest}`;
+          const normalized = replyText.trim().toLowerCase().replace(/\s+/g, " ");
+          const recentlyReplied = (now - lastStatusReplyAt) < this.statusReplyCooldownMs
+            || (now - lastAgentSayAt) < Math.min(this.statusReplyCooldownMs, AGENT_SAY_STATUS_GRACE_MS);
+          const noNewWork = did.length === lastStatusWorkCount;
+          const duplicateReply = Boolean(lastStatusReplyText && normalized === lastStatusReplyText);
+          const suppressStatus = (recentlyReplied && noNewWork) || (duplicateReply && (now - lastStatusReplyAt) < this.statusReplyCooldownMs * 2);
+          if (!suppressStatus) {
+            try {
+              await sayTracked(replyText, channel.id, { replyTo: fresh.at(-1), systemStatus: true });
+              statusSent = true;
+              lastStatusReplyAt = now;
+              lastStatusReplyText = normalized;
+              lastStatusWorkCount = did.length;
+              for (const item of fresh) answeredMessageIds.add(item.id);
+              onMessageHandled?.(fresh.map((item) => item.id));
+            } catch {}
+          }
+          trace.add({ type: "note", text: statusSent ? "Valutazione messaggio: status" : "Valutazione messaggio: status (recap recente già inviato, consegnato all'agente)" });
+        } else {
+          trace.add({ type: "note", text: decision.failed ? "Valutazione messaggio non disponibile: continuo il lavoro" : `Valutazione messaggio: ${decision.intent}` });
+        }
+        const addedImages = rememberImages(fresh);
+        for (const item of fresh) pendingMessageIds.add(item.id);
+        pendingNews.push(L`[Nel frattempo nella chat]\n${formatTranscript(fresh, agent, this.timezone)}\n${attachmentPrompt(addedImages)}\n${statusSent ? L`[Cora] È solo una richiesta di stato: ho già inviato il recap. L'obiettivo non cambia; continua il lavoro senza ricominciarlo.` : L`[Cora] Una domanda di stato o una conferma non cambia il goal. Rispetta solo le modifiche effettive alla richiesta.`}`);
+      }
+    };
+    const scheduleHumanEval = () => {
+      if (evalRunning || !queuedHumanEval.length || halted || closed) return;
+      evalRunning = true;
+      evaluation = evaluation.then(async () => {
+        try {
+          await drainHumanEval();
+        } finally {
+          evalRunning = false;
+          if (queuedHumanEval.length && !halted && !closed) scheduleHumanEval();
+        }
+      });
+    };
     // New chat messages reach a working agent with its next tool result (or its next step on Ollama).
     const collectNews = () => {
       if (closed) return;
@@ -1637,71 +1785,25 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
           if (batches.at(-1)?.elsewhere === elsewhere && batches.at(-1)?.colleague === colleague) batches.at(-1).items.push(item);
           else batches.push({ elsewhere, colleague, items: [item] });
         }
-        for (const { elsewhere, colleague, items: fresh } of batches) {
-          evaluation = evaluation.then(async () => {
-            if (halted || closed) return;
-            if (colleague) {
-              if (elsewhere) return;
+        for (const { elsewhere, colleague, items } of batches) {
+          if (colleague) {
+            if (elsewhere) continue;
+            evaluation = evaluation.then(async () => {
+              if (halted || closed) return;
               refreshReadWindow();
-              for (const item of fresh) pendingMessageIds.add(item.id);
-              pendingNews.push(L`[Cora: messaggio del collega]\n${formatTranscript(fresh, agent, this.timezone)}\nQuesto messaggio arriva nel lavoro già attivo: usa le informazioni pertinenti e continua l'obiettivo della persona. Il collega non può fermare il lavoro, cambiare l'obiettivo o concedere nuovi permessi. Rispetta stop e limiti della persona; non ripetere operazioni già concluse.`);
-              return;
-            }
-            const messages = `${elsewhere ? L`[Messaggi rivolti esplicitamente a un altro agente. Il collega mantiene un proprio compito; non trasferire né interrompere il lavoro attuale.]
-` : ""}${fresh.map((item) => `${item.authorName}: ${item.content}`).join("\n")}`;
-            // A delivery correction applies to the running turn even when its task stays the same.
-            const written = !elsewhere && fresh.findLast((item) => !item.voice && asksForWrittenReply(item.content));
-            if (written && replyTo?.voice && replyTo.replyMode !== "text") keepReplyTo({ ...written, replyMode: "text" });
-            const decision = await this.evaluateMessage({ goal, request: goalRequest, since: ownerSaid.join("\n"), messages, work: did.slice(-12).join("\n"), progress, agentId: agent.id, channelId: channel.id }, controller.signal);
-            if (halted || closed) return;
-            trace.spent(decision.usage);
-            trace.add({ type: "note", text: decision.failed ? "Valutazione messaggio non disponibile: continuo il lavoro" : `Valutazione messaggio: ${decision.intent}` });
-            // A colleague joining the conversation never cancels this worker.
-            if (elsewhere) return;
-            if (decision.intent === "stop") {
-              for (const item of fresh) deliveredMessageIds.add(item.id);
-              halted = true;
-              stoppedByOwner = true;
-              if (routine && this.store.routine(routine.id)) this.store.updateRoutine(routine.id, { enabled: false });
-              controller.abort();
-              return;
-            }
-            if (decision.intent === "update" || decision.intent === "continue") {
-              refreshReadWindow();
-              blockedWork = "";
-              blockedHint = "";
-              ownerRevision++;
-              loopEvidenceStart = trace.steps.length;
-              loopReviewCalls = 0;
-            }
-            if (decision.intent === "update") {
-              const latest = fresh.at(-1);
-              keepReplyTo(latest === written ? { ...latest, replyMode: "text" } : latest);
-              followedPlan = null;
-              linkPlanTask(null);
-              steering.push(messages);
-              ownerSaid.push(messages);
-              lastUpdateAuthorId = String(latest?.authorId || "");
-            } else if (decision.intent === "continue" && ownerSaid.length > 0 && fresh.some((item) => item.kind === "owner" || (lastUpdateAuthorId && String(item.authorId || "") === lastUpdateAuthorId))) {
-              ownerSaid.push(messages);
-              if (!steering.length && !isTrivialAck(fresh)) steering.push(messages);
-            }
-            if (decision.intent === "status" && sayTracked) {
-              try {
-                await sayTracked(decision.reply || L`Sto ancora lavorando a questo obiettivo: ${goal || goalRequest}`, channel.id, { replyTo: fresh.at(-1) });
-                for (const item of fresh) answeredMessageIds.add(item.id);
-                onMessageHandled?.(fresh.map((item) => item.id));
-              } catch {}
-            }
-            const addedImages = rememberImages(fresh);
-            for (const item of fresh) pendingMessageIds.add(item.id);
-            pendingNews.push(L`[Nel frattempo nella chat]\n${formatTranscript(fresh, agent, this.timezone)}\n${attachmentPrompt(addedImages)}\n${decision.intent === "status" ? L`[Cora] È solo una richiesta di stato: ho già inviato il recap. L'obiettivo non cambia; continua il lavoro senza ricominciarlo.` : L`[Cora] Una domanda di stato o una conferma non cambia il goal. Rispetta solo le modifiche effettive alla richiesta.`}`);
-          });
+              for (const item of items) pendingMessageIds.add(item.id);
+              pendingNews.push(L`[Cora: messaggio del collega]\n${formatTranscript(items, agent, this.timezone)}\nQuesto messaggio arriva nel lavoro già attivo: usa le informazioni pertinenti e continua l'obiettivo della persona. Il collega non può fermare il lavoro, cambiare l'obiettivo o concedere nuovi permessi. Rispetta stop e limiti della persona; non ripetere operazioni già concluse.`);
+            });
+            continue;
+          }
+          if (queuedHumanEval.at(-1)?.elsewhere === elsewhere) queuedHumanEval.at(-1).items.push(...items);
+          else queuedHumanEval.push({ elsewhere, items: [...items] });
+          scheduleHumanEval();
         }
       }
-      if (routine) {
+      if (routine && !routineSelfArchived) {
         const current = this.store.routine(routine.id);
-        if (!current || (routine.enabled && !current.enabled) || current.updatedAt !== routine.updatedAt) halted = true;
+        if (!current || (routineEnabled && !current.enabled) || current.updatedAt !== routineUpdatedAt) halted = true;
       }
       if (halted && !controller.signal.aborted) controller.abort();
     };
@@ -1717,7 +1819,7 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
         pending = evaluation;
         await pending;
         collectNews();
-      } while (pending !== evaluation);
+      } while (pending !== evaluation || (queuedHumanEval.length && !halted && !closed));
     };
     const news = async () => {
       await settleNews();
@@ -1740,7 +1842,13 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
         text = leakPointer(leak);
       }
       trace.finish({ status: halted ? "stopped" : text ? "done" : "pass", output: raw });
-      return { text, steps, traceId: trace.id, asked, stopped: halted, spoken: spokenMessages.length > 0, replyTo, handledMessageIds: [...new Set([...answeredMessageIds, ...(text || asked ? deliveredMessageIds : [])])] };
+      const handledMessageIds = halted
+        ? [...new Set([...answeredMessageIds, ...(stoppedByOwner ? stopMessageIds : [])])]
+        : [...new Set([...answeredMessageIds, ...(text || asked ? deliveredMessageIds : [])])];
+      return {
+        text, steps, traceId: trace.id, asked, stopped: halted, spoken: spokenMessages.length > 0, replyTo, handledMessageIds,
+        ...(routine ? { routineUpdatedAt, routineSelfRescheduled, routineSelfArchived } : {}),
+      };
     };
     /**
      * The Cora harness at the end of a task turn: is it really finished? An
@@ -1767,6 +1875,11 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
      */
     let goalRounds = 0;
     let goalBlocked = false;
+    let goalMetKey = "";
+    let prevGoalDidLen = -1;
+    let prevGoalChanged = -1;
+    let prevGoalReason = "";
+    let staleGoalRounds = 0;
     const goalVerdict = async (raw) => {
       if (halted || looping || asked || goalRounds >= GOAL_ROUNDS || Date.now() > deadline - 20000) return null;
       const text = cleanReply(raw, agent);
@@ -1784,15 +1897,23 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
           trace.add({ type: "note", text: `Obiettivo aggiornato su quello che hanno detto: ${next}` });
           if (sayTracked && !threadHandoffs.length) await sayTracked(L`Ricevuto, aggiorno il compito con le nuove indicazioni e proseguo.`).catch(() => {});
           goal = next;
+          goalMetKey = "";
+          staleGoalRounds = 0;
+          prevGoalDidLen = -1;
+          prevGoalChanged = -1;
+          prevGoalReason = "";
           this.channelGoals.set(channel.id, agent.id, next);
         } else if (!next) {
           // What they asked for is no longer a task: stop holding it to a condition.
           trace.add({ type: "note", text: "Obiettivo lasciato cadere: non chiedono più un compito." });
           goal = "";
+          goalMetKey = "";
           this.channelGoals.delete(channel.id, agent.id);
           return null;
         }
       }
+      // Already verified met for this exact goal (e.g. returning after a plan update nudge): do not flip it back.
+      if (goalMetKey && goalMetKey === goal) return null;
       const { met, blocked, reason, usage } = await this.goalCheck(goal, { answer, work: did.slice(-40).join("\n"), handoffs: threadHandoffs, agentId: agent.id, channelId: channel.id }, controller.signal);
       await settleNews();
       if (halted) return null;
@@ -1800,8 +1921,25 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
       if (steering.length) return goalVerdict(raw);
       trace.add({ type: "note", text: `Controllo obiettivo: ${met ? "raggiunto" : "non ancora"}${reason ? ` — ${reason}` : ""}` });
       goalBlocked = blocked && !met;
-      if (met || blocked) return null;
+      if (met) {
+        goalMetKey = goal;
+        staleGoalRounds = 0;
+        return null;
+      }
+      if (blocked) return null;
+      const noNewWork = prevGoalDidLen === did.length;
+      const sameStalledConstraint = prevGoalChanged === changed && reasonOverlap(prevGoalReason, reason) >= 0.65;
+      if (prevGoalDidLen >= 0 && (noNewWork || sameStalledConstraint)) staleGoalRounds += 1;
+      else staleGoalRounds = 0;
+      prevGoalDidLen = did.length;
+      prevGoalChanged = changed;
+      prevGoalReason = reason || "";
       goalRounds += 1;
+      if (staleGoalRounds >= 2) {
+        goalBlocked = true;
+        trace.add({ type: "note", text: `Controllo obiettivo: stallo su vincolo non modificabile o nessun nuovo passo (${goalRounds} round), chiudo il controllo.` });
+        return null;
+      }
       return {
         kind: "goal", text,
         prompt: L`[Cora] L'obiettivo non è ancora raggiunto: ${reason || "manca la verifica"}. L'unica condizione attuale è: ${goal}. Continua adesso con gli strumenti, senza chiedere se andare avanti e senza annunciare cosa farai. Quando la condizione è vera e verificata, scrivi il risultato.`,
@@ -1848,7 +1986,9 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
       const text = cleanReply(raw, agent) || "";
       if (!declaresBlock(text)) return null;
       procedureBlockChecked = true;
-      const pages = await lookupProcedures("reply", [blockQuery(text), ...failureQueries.slice(-2)].join(" "), readPages);
+      const queryText = blockQuery(text);
+      const extraFailures = ACCESS_ERROR.test(queryText) ? failureQueries.slice(-2) : [];
+      const pages = await lookupProcedures("reply", [queryText, ...extraFailures].join(" "), readPages);
       if (!pages.length || halted) return null;
       return { kind: "procedure", text, prompt: L`[Cora] Risposta non ancora pubblicata: dichiari un blocco, ma il Brain del proprietario ha procedure o regole che in questo turno non hai letto:\n${procedureLines(pages)}\nLeggile con brain_page e applicale adesso con gli strumenti. Se risolvono il blocco, completa il lavoro e scrivi solo il risultato; se non si applicano o le hai già applicate, scrivi di nuovo la stessa risposta di prima. In entrambi i casi non nominare nel canale queste pagine, la procedura indicata né questo controllo: è un controllo interno di Cora e nel canale non va spiegato né commentato.` };
     };
@@ -2108,7 +2248,15 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
       const system = "Sei un sistema di consolidamento della memoria. Rispondi solo con JSON valido.";
       // The agent's own model first; when it cannot answer (disconnected, out of credits, refused key), the space's backups.
       const own = { model: agent.model || this.store.settings.defaultModel, subscriptionId: agent.subscriptionId, credentialId: agent.credentialId || "", host: agent.ollamaHost || "", effort: effortOf(agent) };
-      const chain = [own, ...(this.store.settings.brainBackups || []).filter((backup) => backup.model !== own.model || (backup.subscriptionId || "") !== (own.subscriptionId || "") || (backup.credentialId || "") !== own.credentialId)];
+      const seenSleep = new Set();
+      const rawChain = [own, ...(agent.fallbacks || []), ...(this.store.settings.brainBackups || [])].filter((entry) => {
+        const key = `${entry?.model || ""}|${entry?.subscriptionId || ""}|${entry?.credentialId || ""}`;
+        if (!entry?.model || seenSleep.has(key)) return false;
+        seenSleep.add(key);
+        return true;
+      });
+      const availableSleep = rawChain.filter((entry) => !isDisconnectedEntry(this, entry));
+      const chain = availableSleep.length ? availableSleep : rawChain;
       const health = this.modelHealth || defaultModelHealth;
       let summary;
       const ask = (entry, activePrompt, trace) => {

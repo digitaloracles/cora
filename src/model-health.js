@@ -98,11 +98,15 @@ export class ModelHealth {
   constructor() {
     this.entries = new Map();
     this.accounts = new Map();
+    this.hardEntries = new Map();
+    this.hardAccounts = new Map();
   }
 
   reset() {
     this.entries.clear();
     this.accounts.clear();
+    this.hardEntries.clear();
+    this.hardAccounts.clear();
   }
 
   until(entry, now = Date.now()) {
@@ -112,28 +116,54 @@ export class ModelHealth {
     const aKey = modelAccountKey(entry);
     const aUntil = aKey ? (this.accounts.get(aKey) || 0) : 0;
     if (aUntil && aUntil <= now) this.accounts.delete(aKey);
-    const best = Math.max(eUntil > now ? eUntil : 0, aUntil > now ? aUntil : 0);
-    return best;
+    return Math.max(eUntil > now ? eUntil : 0, aUntil > now ? aUntil : 0);
+  }
+
+  hardUntil(entry, now = Date.now()) {
+    const eKey = modelEntryKey(entry);
+    const eUntil = this.hardEntries.get(eKey) || 0;
+    if (eUntil && eUntil <= now) this.hardEntries.delete(eKey);
+    const aKey = modelAccountKey(entry);
+    const aUntil = aKey ? (this.hardAccounts.get(aKey) || 0) : 0;
+    if (aUntil && aUntil <= now) this.hardAccounts.delete(aKey);
+    return Math.max(eUntil > now ? eUntil : 0, aUntil > now ? aUntil : 0);
   }
 
   isCooling(entry, now = Date.now()) {
     return this.until(entry, now) > now;
   }
 
+  isHardCooling(entry, now = Date.now()) {
+    return this.hardUntil(entry, now) > now;
+  }
+
   order(chain, now = Date.now()) {
     const healthy = [];
-    const cooling = [];
+    const softCooling = [];
+    const hardCooling = [];
     for (const entry of chain) {
-      if (this.isCooling(entry, now)) cooling.push(entry);
+      if (this.isHardCooling(entry, now)) hardCooling.push({ entry, until: this.hardUntil(entry, now) });
+      else if (this.isCooling(entry, now)) softCooling.push({ entry, until: this.until(entry, now) });
       else healthy.push(entry);
     }
-    return [...healthy, ...cooling];
+    softCooling.sort((a, b) => a.until - b.until);
+    hardCooling.sort((a, b) => a.until - b.until);
+    return [...healthy, ...softCooling.map((item) => item.entry), ...hardCooling.map((item) => item.entry)];
+  }
+
+  runnable(chain, now = Date.now()) {
+    return this.order(chain, now).filter((entry) => !this.isHardCooling(entry, now));
   }
 
   noteSuccess(entry) {
-    this.entries.delete(modelEntryKey(entry));
+    const eKey = modelEntryKey(entry);
+    this.entries.delete(eKey);
+    this.hardEntries.delete(eKey);
     const aKey = modelAccountKey(entry);
-    if (aKey) this.accounts.delete(aKey);
+    if (aKey) {
+      this.accounts.delete(aKey);
+      this.hardAccounts.delete(aKey);
+    }
   }
 
   noteStatus(entry, status, { error = null, now = Date.now() } = {}) {
@@ -145,11 +175,16 @@ export class ModelHealth {
     if (!baseMs) return 0;
     const resetUntil = status === "rate_limit" ? parseModelResetAt(error, now) : 0;
     const until = resetUntil > now ? resetUntil : now + baseMs;
+    const hard = status === "authentication" || (status === "rate_limit" && resetUntil > now);
     const eKey = modelEntryKey(entry);
     this.entries.set(eKey, Math.max(this.entries.get(eKey) || 0, until));
+    if (hard) this.hardEntries.set(eKey, Math.max(this.hardEntries.get(eKey) || 0, until));
     if (isAccountWideFailure(entry, status, error)) {
       const aKey = modelAccountKey(entry);
-      if (aKey) this.accounts.set(aKey, Math.max(this.accounts.get(aKey) || 0, until));
+      if (aKey) {
+        this.accounts.set(aKey, Math.max(this.accounts.get(aKey) || 0, until));
+        if (hard) this.hardAccounts.set(aKey, Math.max(this.hardAccounts.get(aKey) || 0, until));
+      }
     }
     return until;
   }
@@ -164,10 +199,14 @@ export class ModelHealth {
     if (!provider) return;
     const aKey = `${provider}|${subscriptionId || ""}|${credentialId || ""}`;
     this.accounts.delete(aKey);
+    this.hardAccounts.delete(aKey);
     const prefix = `${provider}/`;
     const suffix = `|${subscriptionId || ""}|${credentialId || ""}`;
     for (const key of this.entries.keys()) {
       if (key.startsWith(prefix) && key.endsWith(suffix)) this.entries.delete(key);
+    }
+    for (const key of this.hardEntries.keys()) {
+      if (key.startsWith(prefix) && key.endsWith(suffix)) this.hardEntries.delete(key);
     }
   }
 }

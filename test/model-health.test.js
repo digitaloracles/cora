@@ -226,3 +226,38 @@ test("separate subscriptions are isolated and a timeout in assessProgress cools 
   await brain.disengagement({ message: "ok vai", agents: [{ id: "ag_1", name: "Radix" }] });
   assert.deepEqual(calls, ["ollama/fast-backup"], "disengagement skips timed-out primary immediately");
 });
+
+
+test("NOT-300: ModelHealth distinguishes soft vs hard cooling, orders soft before hard, and runnable() skips hard-cooling entries", () => {
+  const health = new ModelHealth();
+  const now = Date.parse("2026-12-11T16:00:00Z");
+  const muse = { model: "muse/muse-ember-1.1", subscriptionId: "", credentialId: "" };
+  const deepseek = { model: "deepseek/deepseek-flash", subscriptionId: "", credentialId: "" };
+  const qwen = { model: "qwen/qwen3.8-flash", subscriptionId: "", credentialId: "" };
+
+  health.noteFailure(muse, new Error("muse: API error 429: Subscription quota exhausted. Your usage window resets at 2026-12-14T00:00:00Z."), { now });
+  health.noteFailure(qwen, new Error("subscription da collegare"), { now });
+  health.noteFailure(deepseek, new Error("The operation was aborted due to timeout"), { timedOut: true, now: now + 1000 });
+
+  assert.equal(health.isHardCooling(muse, now + 5000), true, "explicit future resetsAt is hard cooling");
+  assert.equal(health.isHardCooling(qwen, now + 5000), true, "authentication failure is hard cooling");
+  assert.equal(health.isHardCooling(deepseek, now + 5000), false, "timeout is soft cooling");
+
+  // Even when all entries are cooling, order() places soft-cooling (timeout) ahead of hard-cooling (auth/quota reset).
+  assert.deepEqual(
+    health.order([muse, deepseek, qwen], now + 5000).map((e) => e.model),
+    ["deepseek/deepseek-flash", "qwen/qwen3.8-flash", "muse/muse-ember-1.1"],
+  );
+  // runnable() skips hard-cooling entries so decisionChain does not spam 429/auth errors on every timeout.
+  assert.deepEqual(
+    health.runnable([muse, deepseek, qwen], now + 5000).map((e) => e.model),
+    ["deepseek/deepseek-flash"],
+  );
+
+  health.clearAccount("qwen", "", "");
+  assert.equal(health.isHardCooling(qwen, now + 5000), false, "clearAccount clears hard cooling");
+  assert.deepEqual(
+    health.runnable([muse, deepseek, qwen], now + 5000).map((e) => e.model),
+    ["qwen/qwen3.8-flash", "deepseek/deepseek-flash"],
+  );
+});

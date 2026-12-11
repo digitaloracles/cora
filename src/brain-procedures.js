@@ -8,16 +8,18 @@ import { searchText } from "./company-brain.js";
  */
 
 /** Errors worth a lookup: access, credentials, sessions, refusals. */
-export const ACCESS_ERROR = /\b(?:auth\w*|reauth\w*|credential\w*|credenzial\w*|rifiutat\w*|refused|rejected|log ?in|login|sign.?in|token\w*|expired|scadut\w+|permission\w*|permess\w+|denied|negat\w+|forbidden|unauthori[sz]ed|not allowed|non autorizzat\w+|invalid_grant|password|session\w*|sessione|keychain|hush|api.?key|access|accesso|401|403)\b/i;
+export const ACCESS_ERROR = /\b(?:auth\w*|reauth\w*|credential\w*|credenzial\w*|rifiutat\w*|refused|rejected|log ?in|login|sign.?in|token\w*|expired|scadut\w+|permission\w*|permess\w+|denied|negat\w+|forbidden|unauthori[sz]ed|not allowed|non autorizzat\w+|invalid_grant|password|session\w*|sessione|keychain|hush|api.?key|access|accesso|401\s+unauthori[sz]ed|403\s+forbidden)\b|(?:http(?:\/\d(?:\.\d)?)?\s+|status(?:\s+code)?[:=\s]+|error[:\s]+|code[:=\s]+)(?:401|403)\b/i;
 
 /** A reply that says the work stopped on something the agent could not get past. */
 export const BLOCK_WORDS = /\b(?:unverified|blocked|bloccat[oaie]|blocco|cannot (?:access|proceed|continue)|can't (?:access|proceed|continue)|unable to (?:access|authenticate|log ?in)|needs? (?:the )?owner|non (?:sono riuscit[oaie]|riesco|posso) (?:a |ad )?(?:accedere|autenticar\w*|entrare|leggere|proseguire|continuare|verificare)|(?:accesso|autenticazione|login|rinnovo)[^.\n]{0,60}(?:fallit[oa]|negat[oa]|rifiutat[oa]|scadut[oa])|serve (?:ripristinare|riattivare|rifare|il tuo|un tuo|la tua|che tu)|(?:ripristinare|riattivare) (?:l'|l’)?(?:autenticazione|accesso|login|profilo))/i;
 
 /** A path that is simply not there ("ls: cannot access 'x': No such file or directory") is not an access problem. */
 const MISSING_PATH = /no such file or directory/i;
+/** Grep/source matches ("test/foo.js:173: ...") and TAP test headers ("# Subtest:", "ok 1 - ...") are not live access errors. */
+const SOURCE_OR_TAP_LINE = /^(?:\s*#\s|\s*(?:not\s+)?ok\s+\d+\s+-\s+|[^:\s]+\.[a-z0-9]{1,5}:\d+[:|-])/i;
 
 /** The output lines that report an access problem. */
-const accessLines = (text) => String(text || "").split("\n").filter((line) => ACCESS_ERROR.test(line) && !MISSING_PATH.test(line));
+const accessLines = (text) => String(text || "").split("\n").filter((line) => ACCESS_ERROR.test(line) && !MISSING_PATH.test(line) && !SOURCE_OR_TAP_LINE.test(line));
 
 /** The agent's own words, without what it quotes: code, quotation marks, guillemets and quoted lines. */
 export const ownWords = (text) => String(text || "")
@@ -45,6 +47,8 @@ const NOT_A_BLOCK = [
   new RegExp(String.raw`(?<![\p{L}\p{N}])senza\s+(?:(?:alcun[oa]?|nessun[oa]?|un[oa]?)\s+)?${BLOCK_TERM}`, "giu"),
   new RegExp(String.raw`(?<![\p{L}\p{N}])(?:no|not|never|isn['’]t|aren['’]t|wasn['’]t|weren['’]t)\s+(?:${EN_NEG_BRIDGE}\s+){0,3}${BLOCK_TERM}`, "giu"),
   new RegExp(String.raw`(?<![\p{L}\p{N}])non\s+(?:${IT_NEG_BRIDGE}\s+){0,4}${BLOCK_TERM}`, "giu"),
+  new RegExp(String.raw`(?<![\p{L}\p{N}])(?:invece\s+di|piuttosto\s+che|evitando(?:\s+di)?|evita(?:re)?(?:\s+di)?|impedi(?:sce|re|endo)(?:\s+di)?)\s+(?:(?:restare|rimanere|essere|finire|risultare|tornare)\s+)?(?:${IT_NEG_BRIDGE}\s+){0,2}${BLOCK_TERM}`, "giu"),
+  new RegExp(String.raw`(?<![\p{L}\p{N}])(?:instead\s+of|rather\s+than|avoid(?:s|ing)?|prevent(?:s|ing)?)\s+(?:(?:staying|remaining|being|getting|becoming)\s+)?(?:${EN_NEG_BRIDGE}\s+){0,2}${BLOCK_TERM}`, "giu"),
 ];
 
 /** Negated need to restore auth/access ("non serve ripristinare l'autenticazione", "non serve più il tuo login"). */
@@ -336,11 +340,21 @@ export async function findProcedures(brain, query, { exclude = new Set(), limit 
   const pages = (await brain.search(String(query).slice(0, 1500), { limit: 12 }))
     .filter((page) => page?.slug && PROCEDURE_KINDS.has(page.kind) && !exclude.has(page.slug));
   if (!pages.length) return [];
-  const context = searchText(String(query), String(scope || ""));
+  const scopeText = searchText(String(scope || ""));
+  const context = searchText(String(query), scopeText);
   const projects = await brainProjects(brain);
+  const scopeProjects = scopeText
+    ? projects.filter((project) => project.names.some((name) => names(scopeText, name)))
+    : [];
   const inScope = (page) => {
     const owners = pageProjects(page, projects);
-    if (owners.length && !owners.some((project) => project.names.some((name) => names(context, name)))) return false;
+    if (owners.length) {
+      if (scopeProjects.length) {
+        if (!owners.some((project) => scopeProjects.includes(project))) return false;
+      } else if (!owners.some((project) => project.names.some((name) => names(context, name)))) {
+        return false;
+      }
+    }
     const keys = issueKeys(page);
     if (keys.length && (page.kind === "decision" || !owners.length) && !keys.some((key) => namesIssue(context, key))) return false;
     return true;
