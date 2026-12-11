@@ -371,3 +371,48 @@ test("a blocked agent is shown the owner's Brain procedures before it gives up, 
   assert.doesNotMatch(asks[0], /and say why/);
   assert.doesNotMatch(asks[1], /^error:/, "the second ask goes through: one extra round, no loop");
 });
+
+
+test("NOT-300: contrast/avoidance phrases, shell grep/TAP 401 noise, and cross-project scope isolation", async () => {
+  // 1. Contrast/avoidance clauses describing a fixed defect are not declared blocks (tr_c6087829b1ea0c0e).
+  assert.equal(declaresBlock("Se la connessione cade si riconnette da sola in real-time (4 tentativi) invece di restare bloccata sul fallback chunk."), false);
+  assert.equal(declaresBlock("Reconnects automatically instead of staying blocked on fallback chunks."), false);
+  assert.equal(declaresBlock("Evitando di restare bloccato sul vecchio token, il flusso chiude pulito."), false);
+  assert.equal(declaresBlock("Sono bloccato: il fallback chunk non risponde e serve il tuo intervento."), true);
+
+  // 2. Shell grep/source matches and TAP output with bare 401/403 are not live access failures.
+  assert.equal(toolFailure("shell", { command: "grep -n status test/reminders.test.js" }, "[exit 2]\ntest/reminders.test.js:173: assert.equal(res.status, 401)\ngrep: missing.js: No such file or directory\n"), null);
+  assert.equal(toolFailure("shell", { command: "node --test test/reminders.test.js" }, "[exit 1]\n# Subtest: auth returns 401\nnot ok 1 - auth returns 401\n"), null);
+  assert.ok(toolFailure("shell", { command: "curl -sS https://api.example.com" }, "[exit 22]\ncurl: (22) The requested URL returned error: 401\n"), "real HTTP 401 error still triggers lookup");
+  assert.ok(toolFailure("shell", { command: "curl -i https://api.example.com" }, "[exit 1]\nHTTP/2 403 Forbidden\n"), "real HTTP 403 Forbidden still triggers lookup");
+
+  // 3. Channel/thread scope naming a project blocks another project's procedures even when its name appears in the query.
+  const coraRelease = { slug: "cora-rilasci-versioning-github-release-not166", kind: "procedure", title: "Cora: procedura rilasci e versioning da GitHub Release (NOT-166, 02/12)", summary: "Rilasci Cora da GitHub Release con versioning semver.", body: "Release versioning tag rilascio production." };
+  const coraVoice = { slug: "regola-cora-voce-soniox-tts-chiamate-30-11", kind: "decision", title: "Cora Voice: le chiamate tornano a Soniox, trascrizioni in un thread vocale del pannello (30/11)", summary: "Chiamate vocali Cora tornano a Soniox STT e trascrizioni.", body: "Soniox trascrizione chiamate voce Cora." };
+  const glitchRule = { slug: "regola-glitchsociety-sarah-tono-04-12", kind: "decision", title: "Glitch Society: /sarah, risposte più corte e trascrizioni (04/12)", summary: "Regole per /sarah e /sarah-live su Glitch Society.", body: "Soniox trascrizioni sarah live." };
+  const brain = {
+    enabled: true,
+    search: async () => [coraRelease, coraVoice, glitchRule],
+    pages: async ({ kind }) => [
+      { slug: "refracto", kind: "project", title: "Refracto: la piattaforma di briefing e newsroom" },
+      { slug: "glitchsociety", kind: "project", title: "Glitch Society: sito, evento, /sarah, /sarah-live" },
+      { slug: "cora", kind: "project", title: "Cora (usecora.space)" },
+    ].filter((page) => page.kind === kind),
+  };
+
+  assert.deepEqual(
+    (await findProcedures(brain, "mi serve il tuo ok per rilasciare in production. ls ~/GIT cora-authz release versioning", { scope: "REF-285 · divergenza refracto" })).map((p) => p.slug),
+    [],
+    "Refracto channel scope blocks Cora release procedures even if query contains cora-authz",
+  );
+  assert.deepEqual(
+    (await findProcedures(brain, "Soniox trascrizioni /sarah-live contesto GL!TCH (Cora, Sarah Connor)", { scope: "glitchsociety" })).map((p) => p.slug),
+    [glitchRule.slug],
+    "Glitch Society channel scope blocks Cora Voice rules while allowing Glitch Society rules",
+  );
+  assert.deepEqual(
+    (await findProcedures(brain, "Sono bloccato sul rilascio e versioning GitHub Release", { scope: "cora Release versioni" })).map((p) => p.slug),
+    [coraRelease.slug],
+    "Cora channel scope still offers Cora release procedures",
+  );
+});

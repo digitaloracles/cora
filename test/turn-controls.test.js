@@ -1,3 +1,4 @@
+import { Subscriptions } from "../src/subscriptions.js";
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { dirname, join } from "node:path";
@@ -1096,4 +1097,302 @@ test("thread_open with task refuses unauthorized turns, routines, and over-depth
     assert.equal(opened, 0, `${scenario.label}: must not create an orphaned Discord thread`);
     assert.match(toolResult, scenario.expected, `${scenario.label}: unexpected tool error: ${toolResult}`);
   }
+});
+
+
+test("NOT-300: status reply bursts are coalesced and throttled by cooldown while still delivering messages to the agent", async (t) => {
+  const home = tempHome();
+  const store = new Store(home);
+  const traces = new Traces({ store });
+  t.after(() => store.close());
+  store.updateSettings({ goalMode: true, defaultModel: "ollama/decider", decisionModel: "ollama/decider", decisionBackups: [] });
+  const agent = store.createAgent({ name: "Fab", model: "deepseek/deepseek-flash", tools: true, chattiness: 0 });
+
+  const statusSays = [];
+  const evalInputs = [];
+  let firstEvalGate = Promise.withResolvers();
+  let evalCount = 0;
+  const queued = [];
+
+  const llm = {
+    capabilities: () => ({ tools: true, vision: false }),
+    compactAt: async () => 500000,
+    isAgentic: (model) => !model.startsWith("ollama/"),
+    chat: async ({ messages }) => {
+      const sys = String(messages[0]?.content || "");
+      const usr = String(messages[1]?.content || "");
+      if (sys.startsWith("Scrivi la condizione")) return { text: "Controllo completato." };
+      if (sys.startsWith("Valuti l'intenzione")) {
+        evalCount += 1;
+        evalInputs.push(usr);
+        if (evalCount === 1) await firstEvalGate.promise;
+        return { text: JSON.stringify({ intent: "status", reply: "Sto ancora controllando il giro 19957." }) };
+      }
+      if (sys.startsWith("Giudichi se un compito")) return { text: JSON.stringify({ met: true, blocked: false, reason: "OK" }) };
+      return { text: "ok" };
+    },
+    runAgent: async ({ execute }) => {
+      queued.push({ id: "m1", authorId: "u1", authorName: "sebnotseb", kind: "owner", content: "ma che state facendo?", at: Date.now() });
+      await new Promise((r) => setTimeout(r, 150));
+      // Two more rapid messages arrive while eval #1 is in flight -> must coalesce into ONE second eval, and status cooldown suppresses duplicate status auto-reply.
+      queued.push({ id: "m2", authorId: "u1", authorName: "sebnotseb", kind: "owner", content: "vi riprendete?", at: Date.now() });
+      queued.push({ id: "m3", authorId: "u1", authorName: "sebnotseb", kind: "owner", content: "mi date un verdetto secco?", at: Date.now() });
+      await new Promise((r) => setTimeout(r, 150));
+      firstEvalGate.resolve();
+      const toolOut = await execute("list_channels", {});
+      assert.ok(toolOut.text.includes("mi date un verdetto secco?"), "suppressed burst messages still reach the working agent");
+      return { text: "Verdetto: tutto live in production." };
+    },
+  };
+
+  const brain = new Brain({ store, llm, boxes: { ensure: async () => {} }, timezone: "Europe/Rome", log: () => {}, traces, modelHealth: new ModelHealth() });
+  const res = await brain.loop({
+    agent,
+    mode: "chat",
+    channel: { id: "ch_burst", name: "REF-285", place: "test" },
+    user: "Controlla REF-285",
+    computer: true,
+    requestAuthorized: true,
+    requester: { kind: "owner", id: "u1", name: "sebnotseb" },
+    task: true,
+    goalRequest: "Controlla REF-285",
+    say: async (text) => { statusSays.push(text); return { ok: true }; },
+    inbox: () => queued.splice(0),
+    maxSteps: 6,
+    deadline: Date.now() + 30000,
+    images: [],
+  });
+
+  assert.equal(evalCount, 2, "messages arriving during first evaluateMessage must coalesce into a single follow-up evaluation");
+  assert.ok(evalInputs[1].includes("vi riprendete?") && evalInputs[1].includes("mi date un verdetto secco?"), "coalesced evaluation sees both burst messages together");
+  assert.equal(statusSays.length, 1, "cooldown suppresses burst duplicate status auto-replies");
+  assert.equal(res.text, "Verdetto: tutto live in production.");
+});
+
+test("NOT-300: goalVerdict breaks irreversible-constraint loops instead of spinning 12 rounds, and goalCheck prompt instructs on irreversible actions", async (t) => {
+  const home = tempHome();
+  const store = new Store(home);
+  const traces = new Traces({ store });
+  t.after(() => store.close());
+  store.updateSettings({ goalMode: true, defaultModel: "ollama/decider", decisionModel: "ollama/decider", decisionBackups: [] });
+  const agent = store.createAgent({ name: "Marta", model: "deepseek/deepseek-flash", tools: true, chattiness: 0 });
+
+  let goalChecks = 0;
+  let capturedSystem = "";
+  let runCalls = 0;
+
+  const llm = {
+    capabilities: () => ({ tools: true, vision: false }),
+    compactAt: async () => 500000,
+    isAgentic: (model) => !model.startsWith("ollama/"),
+    chat: async ({ messages }) => {
+      const sys = String(messages[0]?.content || "");
+      if (sys.startsWith("Scrivi la condizione")) return { text: "Giro verificato e chiuso con PASS senza alcun say." };
+      if (sys.startsWith("Giudichi se un compito")) {
+        goalChecks += 1;
+        capturedSystem = sys;
+        // Simulate stubborn judge repeatedly rejecting for an irreversible say sent at start of turn.
+        return { text: JSON.stringify({ met: false, blocked: false, reason: "È stato pubblicato un messaggio con say, mentre la condizione impone di chiudere senza alcun say." }) };
+      }
+      return { text: "ok" };
+    },
+    runAgent: async ({ execute }) => {
+      runCalls += 1;
+      if (runCalls === 1) {
+        await execute("say", { text: "Avviso anomalia sul giro." });
+      }
+      return { text: "PASS" };
+    },
+  };
+
+  const brain = new Brain({ store, llm, boxes: { ensure: async () => {} }, timezone: "Europe/Rome", log: () => {}, traces, modelHealth: new ModelHealth() });
+  const res = await brain.loop({
+    agent,
+    mode: "routine",
+    channel: { id: "ch_marta", name: "zonzolab", place: "test" },
+    user: "Esegui giro",
+    computer: true,
+    say: async () => ({ ok: true }),
+    task: true,
+    goalRequest: "Esegui giro senza say",
+    maxSteps: 10,
+    deadline: Date.now() + 30000,
+    images: [],
+  });
+
+  assert.match(capturedSystem, /irreversibile/i, "goalCheck system prompt explicitly covers irreversible past actions");
+  assert.equal(goalChecks, 3, "stall guard stops irreversible no-progress loop after 3 checks instead of 12");
+  assert.equal(res.text, null, "PASS stays silent");
+  const trace = traces.get(res.traceId);
+  assert.ok(trace.steps.some((s) => s.type === "note" && /stallo su vincolo non modificabile/i.test(s.text)), "trace records stall guard exit");
+});
+
+test("NOT-300: verified goalMet is preserved across planVerdict nudges (no raggiunto -> non ancora flip) and goalFor prompt enforces chronological precedence", async (t) => {
+  const home = tempHome();
+  const store = new Store(home);
+  const traces = new Traces({ store });
+  t.after(() => store.close());
+  store.updateSettings({ goalMode: true, defaultModel: "ollama/decider", decisionModel: "ollama/decider", decisionBackups: [] });
+  const agent = store.createAgent({ name: "Buzz", model: "deepseek/deepseek-flash", tools: true, chattiness: 0 });
+  const plan = store.plans.create("ch_plan_flip", agent.id, { name: "REF-285", items: ["Controlla gen 51", "Conta N/M sul prossimo giro"] });
+
+  let goalChecks = 0;
+  let runCalls = 0;
+  let goalForPrompts = [];
+
+  const llm = {
+    capabilities: () => ({ tools: true, vision: false }),
+    compactAt: async () => 500000,
+    isAgentic: (model) => !model.startsWith("ollama/"),
+    chat: async ({ messages }) => {
+      const sys = String(messages[0]?.content || "");
+      const usr = String(messages[1]?.content || "");
+      if (sys.startsWith("Scrivi la condizione")) {
+        goalForPrompts.push({ sys, usr });
+        return { text: "Generazione 51 confermata e conto predisposto." };
+      }
+      if (sys.startsWith("Giudichi se un compito")) {
+        goalChecks += 1;
+        if (goalChecks === 1) return { text: JSON.stringify({ met: true, blocked: false, reason: "Gen 51 e conto pronti." }) };
+        return { text: JSON.stringify({ met: false, blocked: false, reason: "Flip spurio dopo piano!" }) };
+      }
+      return { text: "ok" };
+    },
+    runAgent: async ({ execute }) => {
+      runCalls += 1;
+      if (runCalls === 2) {
+        const cur = store.plans.open("ch_plan_flip", agent.id);
+        await execute("thread_plan_update", { id: cur.id, revision: cur.revision, blocked_reason: "In attesa del giro lento valido." });
+      }
+      return { text: "Confermato gen 51 e predisposto il conto." };
+    },
+  };
+
+  const brain = new Brain({ store, llm, boxes: { ensure: async () => {} }, timezone: "Europe/Rome", log: () => {}, traces, modelHealth: new ModelHealth() });
+  const res = await brain.loop({
+    agent,
+    mode: "chat",
+    channel: { id: "ch_plan_flip", name: "REF-285", place: "test" },
+    user: "Verifica gen 51",
+    computer: true,
+    requestAuthorized: true,
+    requester: { kind: "owner", id: "u1", name: "sebnotseb" },
+    task: true,
+    goalRequest: "Verifica gen 51",
+    resumed: plan.id,
+    maxSteps: 6,
+    deadline: Date.now() + 30000,
+    images: [],
+  });
+
+  assert.equal(runCalls, 2, "planVerdict nudges agent once to update open plan");
+  assert.equal(goalChecks, 1, "goalCheck is not re-run after plan nudge when goal is unchanged and already verified met");
+  assert.equal(res.text, "Confermato gen 51 e predisposto il conto.");
+
+  // Also verify goalFor chronological precedence instructions when owner sends corrective updates.
+  await brain.goalFor("Sistema claims", "sebnotseb: si potrebbe accorpare la divergenza\nsebnotseb: ok la divergenza rimane esterna");
+  const lastGoalFor = goalForPrompts.at(-1);
+  assert.match(lastGoalFor.sys, /più recenti prevalgono sempre/i);
+  assert.match(lastGoalFor.usr, /ordine cronologico/i);
+});
+
+test("NOT-300: Subscriptions.defaultId uses single ready subscription when resident is disconnected, and Brain.loop/callDecisionChain skip disconnected subscriptions", async (t) => {
+  const home = tempHome();
+  const store = new Store(home);
+  const traces = new Traces({ store });
+  t.after(() => store.close());
+
+  store.ensureResidentSubscriptions(["qwen", "claude"]);
+  const qwenRes = store.residentSubscription("qwen");
+  store.updateSubscription(qwenRes.id, { status: "disconnected" });
+  const qwenReady = store.createSubscription({ provider: "qwen", label: "Qwen Plus" });
+  store.updateSubscription(qwenReady.id, { status: "ready", email: "owner@example.com" });
+
+  const subs = new Subscriptions({ store });
+  assert.equal(subs.defaultId("qwen"), qwenReady.id, "falls back to the single ready non-resident subscription when resident is disconnected");
+
+  // With two ready subscriptions (ambiguous) or ownerScoped=true, defaultId does not guess.
+  const qwenReady2 = store.createSubscription({ provider: "qwen", label: "Qwen Other" });
+  store.updateSubscription(qwenReady2.id, { status: "ready", email: "other@example.com" });
+  assert.equal(subs.defaultId("qwen"), qwenRes.id, "does not guess when multiple ready subscriptions exist");
+  store.deleteSubscription(qwenReady2.id);
+  const scopedSubs = new Subscriptions({ store, ownerScoped: true });
+  assert.equal(scopedSubs.defaultId("qwen"), qwenRes.id, "ownerScoped does not pick non-resident subscription as default");
+
+  // Agent with disconnected primary subscription and ready fallback jumps straight to ready fallback with 0 failed primary traces.
+  const claudeDead = store.createSubscription({ provider: "claude", label: "Claude Dead" });
+  const claudeLive = store.createSubscription({ provider: "claude", label: "Claude Live" });
+  store.updateSubscription(claudeDead.id, { status: "ready" });
+  store.updateSubscription(claudeLive.id, { status: "ready" });
+  store.updateSettings({
+    goalMode: false,
+    defaultModel: "deepseek/deepseek-flash",
+    decisionModel: "claude/claude-opus-5-5",
+    decisionSubscriptionId: claudeDead.id,
+    decisionBackups: [{ model: "deepseek/deepseek-flash", subscriptionId: "", credentialId: "" }],
+  });
+  const fab = store.createAgent({
+    name: "Fab",
+    model: "claude/claude-opus-5-5",
+    subscriptionId: claudeDead.id,
+    fallbacks: [{ model: "claude/claude-opus-5-5", subscriptionId: claudeLive.id, credentialId: "" }],
+    tools: false,
+    chattiness: 0,
+  });
+  // Simulate OAuth disconnect after the agent was configured (real Fab/Clara case on notseb).
+  store.updateSubscription(claudeDead.id, { status: "disconnected" });
+
+  const usedSubs = [];
+  const decisionModels = [];
+  const llm = {
+    subscriptions: subs,
+    capabilities: () => ({ tools: false, vision: false }),
+    compactAt: async () => 500000,
+    isAgentic: (model) => model.startsWith("claude/"),
+    runAgent: async ({ subscriptionId }) => {
+      usedSubs.push(subscriptionId);
+      if (store.subscription(subscriptionId)?.status === "disconnected") throw new Error("subscription da collegare");
+      return { text: "Risposta da Claude live." };
+    },
+    chat: async ({ model }) => {
+      decisionModels.push(model);
+      return { text: '{"leave":[]}' };
+    },
+  };
+
+  const brain = new Brain({ store, llm, boxes: { ensure: async () => {} }, timezone: "Europe/Rome", log: () => {}, traces, modelHealth: new ModelHealth() });
+  const res = await brain.loop({
+    agent: fab,
+    mode: "chat",
+    channel: { id: "ch_fab_sub", name: "refracto", place: "test" },
+    user: "Ciao",
+    computer: false,
+    task: false,
+    maxSteps: 4,
+    deadline: Date.now() + 30000,
+    images: [],
+  });
+  assert.equal(res.text, "Risposta da Claude live.");
+  assert.deepEqual(usedSubs, [claudeLive.id], "skipped disconnected primary subscription without failing first");
+
+  // decisionChain also skips disconnected primary subscription without error.
+  await brain.disengagement({ message: "continua", agents: [fab] });
+  assert.deepEqual(decisionModels, ["deepseek/deepseek-flash"], "callDecisionChain skipped disconnected Claude subscription");
+
+  // Once primary subscription is reconnected (status=ready), it is used immediately again.
+  store.updateSubscription(claudeDead.id, { status: "ready" });
+  usedSubs.length = 0;
+  const res2 = await brain.loop({
+    agent: fab,
+    mode: "chat",
+    channel: { id: "ch_fab_sub", name: "refracto", place: "test" },
+    user: "Ciao 2",
+    computer: false,
+    task: false,
+    maxSteps: 4,
+    deadline: Date.now() + 30000,
+    images: [],
+  });
+  assert.equal(res2.text, "Risposta da Claude live.");
+  assert.deepEqual(usedSubs, [claudeDead.id], "reconnected primary subscription resumes automatically");
 });

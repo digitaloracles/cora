@@ -914,14 +914,27 @@ export async function executeTool(call, ctx) {
         }
         const routine = existing ? store.updateRoutine(existing.id, input) : store.createRoutine(agent.id, input);
         ctx.log?.({ type: "routine", agentId: agent.id, text: `${existing ? "ha cambiato" : "ha creato"} ${kind} «${routine.name}» (${routine.runAt || routine.schedule})` });
-        return { text: `${existing ? "updated" : "created"} [${routine.id}] ${routine.name} · ${routine.runAt || routine.schedule} · ${ctx.channelLabel(routine.channelId)} · ${routine.enabled ? "on" : "paused"}` };
+        return {
+          text: `${existing ? "updated" : "created"} [${routine.id}] ${routine.name} · ${routine.runAt || routine.schedule} · ${ctx.channelLabel(routine.channelId)} · ${routine.enabled ? "on" : "paused"}`,
+          routineChanged: {
+            id: routine.id,
+            kind,
+            updatedAt: routine.updatedAt,
+            enabled: Boolean(routine.enabled),
+            runAt: routine.runAt || "",
+            rescheduled: Boolean(existing && kind === "reminder" && input.runAt !== undefined && routine.runAt !== existing.runAt),
+          },
+        };
       }
       case "delete_routine": {
         const routine = store.routine(String(args.id || ""));
         if (!routine || routine.agentId !== agent.id) return { text: "error: you have no routine with that id" };
         store.deleteRoutine(routine.id);
         ctx.log?.({ type: "routine", agentId: agent.id, text: `ha eliminato la routine «${routine.name}»` });
-        return { text: "archived; its execution history remains available with routine_history" };
+        return {
+          text: "archived; its execution history remains available with routine_history",
+          routineChanged: { id: routine.id, kind: routine.kind || "routine", deleted: true },
+        };
       }
       case "email_inbox": {
         if (!ctx.email) return { text: "error: Email unavailable" };
