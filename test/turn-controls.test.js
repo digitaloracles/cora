@@ -5,6 +5,8 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { Brain } from "../src/brain.js";
+import { withPromptLanguage } from "../src/prompt-lang.js";
+import { TOOL_DEFS } from "../src/tools.js";
 import { ToolBridge } from "../src/bridge.js";
 import { ModelHealth } from "../src/model-health.js";
 import { Store } from "../src/store.js";
@@ -1395,4 +1397,189 @@ test("NOT-300: Subscriptions.defaultId uses single ready subscription when resid
   });
   assert.equal(res2.text, "Risposta da Claude live.");
   assert.deepEqual(usedSubs, [claudeDead.id], "reconnected primary subscription resumes automatically");
+});
+
+test("NOT-304: channel_read/grog prompt and tool description scope the grog prohibition to Cora's authorized channels", async (t) => {
+  const home = tempHome();
+  const store = new Store(home);
+  const traces = new Traces({ store });
+  t.after(() => store.close());
+  const brain = new Brain({ store, llm: { capabilities: () => ({ tools: true, vision: false }) }, boxes: { ensure: async () => {} }, timezone: "Europe/Rome", log: () => {}, traces });
+  const agent = store.createAgent({ name: "Nico", model: "deepseek/deepseek-flash", tools: true, chattiness: 0 });
+
+  for (const [lang, expected] of [
+    ["it", /altro server Discord fuori dai canali autorizzati di Cora, questo divieto di lettura non si applica/],
+    ["en", /another Discord server outside Cora's authorized channels, this reading restriction does not apply/],
+    ["es", /otro servidor de Discord fuera de los canales autorizados de Cora, esta prohibición de lectura no se aplica/],
+    ["de", /anderen Discord-Server außerhalb der autorisierten Cora-Kanäle gehört, gilt dieses Leseverbot nicht/],
+  ]) {
+    const prompt = withPromptLanguage(lang, () => brain.systemPrompt({ ...agent, language: lang }, { place: "" }));
+    assert.match(prompt, expected, `system prompt (${lang}) allows external Discord server procedures when channel_read rejects`);
+  }
+  const readTool = TOOL_DEFS.find((item) => item.name === "channel_read");
+  assert.match(readTool.description, /another Discord server outside Cora's authorized channels/i);
+  assert.match(readTool.description, /grog where configured/i);
+});
+
+test("NOT-304: mid-turn update with empty initial goal stops obsolete reply (agentic & chat loops), recomputes goal, and delivers update", async (t) => {
+  const home = tempHome();
+  const store = new Store(home);
+  const traces = new Traces({ store });
+  t.after(() => store.close());
+
+  store.updateSettings({
+    goalMode: true,
+    defaultModel: "ollama/decider",
+    decisionModel: "ollama/decider",
+    decisionBackups: [],
+  });
+
+  // 1. Agentic loop (exact tr_d13c35497e5a9aab scenario): initial message yields empty goal, update arrives before any tool call.
+  const nico = store.createAgent({ name: "Nico", model: "deepseek/deepseek-flash", tools: true, chattiness: 0 });
+  const incoming1 = [];
+  const runPrompts1 = [];
+  const evalCalls1 = [];
+  let runCalls1 = 0;
+
+  const llm1 = {
+    capabilities: () => ({ tools: true, vision: false }),
+    compactAt: async () => 500000,
+    isAgentic: (model) => !String(model).startsWith("ollama/"),
+    chat: async ({ messages }) => {
+      const sys = messages[0].content;
+      const usr = messages[1].content;
+      if (sys.startsWith("Scrivi la condizione")) {
+        if (usr.includes("Usa il Mac e la skill grog")) return { text: "Messaggio letto dal Mac con grog e riportato nel thread.", usage: { in: 10, out: 5 } };
+        return { text: "NESSUNO", usage: { in: 10, out: 5 } };
+      }
+      if (sys.startsWith("Valuti l'intenzione")) {
+        evalCalls1.push(usr);
+        return { text: JSON.stringify({ intent: "update", reply: "" }), usage: { in: 10, out: 5 } };
+      }
+      if (sys.startsWith("Giudichi se un compito")) {
+        return { text: JSON.stringify({ met: usr.includes("Letto dal Mac con grog"), blocked: false, reason: "ok" }), usage: { in: 10, out: 5 } };
+      }
+      throw new Error(`unexpected chat: ${sys.slice(0, 60)}`);
+    },
+    runAgent: async ({ prompt, execute }) => {
+      runCalls1 += 1;
+      runPrompts1.push(prompt);
+      if (runCalls1 === 1) {
+        // Owner sends update mid-turn while agent produces obsolete reply without calling tools.
+        incoming1.push({ id: "msg_update_grog", kind: "owner", authorId: "u_seb", authorName: "sebnotseb", content: "Usa il Mac e la skill grog", at: Date.now() });
+        await new Promise((r) => setTimeout(r, 150));
+        return { text: "Se me lo inoltri qui, ti dico al volo cosa vuole." };
+      }
+      await execute("list_routines", {});
+      return { text: "Letto dal Mac con grog: Dre chiede gli ID FF." };
+    },
+  };
+
+  const brain1 = new Brain({ store, llm: llm1, boxes: { ensure: async () => {} }, timezone: "Europe/Rome", log: () => {}, traces });
+  const res1 = await brain1.loop({
+    agent: nico,
+    mode: "chat",
+    channel: { id: "ch_not304_agentic", name: "mtro", place: "test" },
+    user: "sebnotseb: Ah dio cane",
+    computer: true,
+    task: true,
+    goalRequest: "Ah dio cane",
+    inbox: () => incoming1.splice(0),
+    requester: { kind: "owner", id: "u_seb", name: "sebnotseb" },
+    maxSteps: 6,
+    deadline: Date.now() + 30000,
+    images: [],
+  });
+
+  assert.equal(runCalls1, 2, "agentic loop re-runs instead of publishing obsolete reply");
+  assert.equal(res1.text, "Letto dal Mac con grog: Dre chiede gli ID FF.", "obsolete reply is never returned");
+  assert.match(runPrompts1[1], /Risposta precedente non pubblicata/);
+  assert.match(runPrompts1[1], /Usa il Mac e la skill grog/);
+  assert.match(runPrompts1[1], /Messaggio letto dal Mac con grog e riportato nel thread./);
+  assert.ok(res1.handledMessageIds.includes("msg_update_grog"), "mid-turn update message id is marked handled after delivery");
+  const tr1 = store.trace(res1.traceId);
+  assert.equal(tr1.goal, "Messaggio letto dal Mac con grog e riportato nel thread.");
+
+  // 2. Non-agentic chat loop with empty goal that stays empty on update: still stops obsolete reply and answers the update.
+  const chatAgent = store.createAgent({ name: "NicoChat", model: "ollama/chat-model", tools: true, chattiness: 0 });
+  const incoming2 = [];
+  let chatCalls = 0;
+  const chatMessagesSeen = [];
+  const llm2 = {
+    capabilities: () => ({ tools: true, vision: false }),
+    compactAt: async () => 500000,
+    isAgentic: () => false,
+    chat: async ({ model, messages }) => {
+      const sys = messages[0].content;
+      if (model === "ollama/decider") {
+        if (sys.startsWith("Scrivi la condizione")) return { text: "NESSUNO", usage: { in: 5, out: 5 } };
+        if (sys.startsWith("Valuti l'intenzione")) return { text: JSON.stringify({ intent: "update", reply: "" }), usage: { in: 5, out: 5 } };
+      }
+      chatCalls += 1;
+      chatMessagesSeen.push(messages.map((m) => m.content));
+      if (chatCalls === 1) {
+        incoming2.push({ id: "msg_update_chat", kind: "owner", authorId: "u_seb", authorName: "sebnotseb", content: "No aspetta, dimmi invece cos'è X", at: Date.now() });
+        await new Promise((r) => setTimeout(r, 150));
+        return { text: "Risposta vecchia obsoleta.", toolCalls: [] };
+      }
+      return { text: "Ecco cos'è X.", toolCalls: [] };
+    },
+  };
+  const brain2 = new Brain({ store, llm: llm2, boxes: { ensure: async () => {} }, timezone: "Europe/Rome", log: () => {}, traces });
+  const res2 = await brain2.loop({
+    agent: chatAgent,
+    mode: "chat",
+    channel: { id: "ch_not304_chat", name: "mtro", place: "test" },
+    user: "sebnotseb: boh",
+    computer: true,
+    task: true,
+    goalRequest: "boh",
+    inbox: () => incoming2.splice(0),
+    requester: { kind: "owner", id: "u_seb", name: "sebnotseb" },
+    maxSteps: 6,
+    deadline: Date.now() + 30000,
+    images: [],
+  });
+  assert.equal(chatCalls, 2, "chat loop re-runs on unseen update even when goal stays empty");
+  assert.equal(res2.text, "Ecco cos'è X.");
+  assert.ok(chatMessagesSeen[1].some((c) => /Risposta precedente non pubblicata[\s\S]*dimmi invece cos'è X/.test(c)));
+  assert.ok(res2.handledMessageIds.includes("msg_update_chat"));
+
+  // 3. Plain continue (not update) with empty goal does NOT bounce the reply.
+  const incoming3 = [];
+  let calls3 = 0;
+  const llm3 = {
+    capabilities: () => ({ tools: true, vision: false }),
+    compactAt: async () => 500000,
+    isAgentic: (model) => !String(model).startsWith("ollama/"),
+    chat: async ({ messages }) => {
+      const sys = messages[0].content;
+      if (sys.startsWith("Scrivi la condizione")) return { text: "NESSUNO" };
+      if (sys.startsWith("Valuti l'intenzione")) return { text: JSON.stringify({ intent: "continue", reply: "" }) };
+      throw new Error("unexpected");
+    },
+    runAgent: async () => {
+      calls3 += 1;
+      incoming3.push({ id: "msg_cont_only", kind: "owner", authorId: "u_seb", authorName: "sebnotseb", content: "ok dai", at: Date.now() });
+      await new Promise((r) => setTimeout(r, 150));
+      return { text: "Risposta normale." };
+    },
+  };
+  const brain3 = new Brain({ store, llm: llm3, boxes: { ensure: async () => {} }, timezone: "Europe/Rome", log: () => {}, traces });
+  const res3 = await brain3.loop({
+    agent: nico,
+    mode: "chat",
+    channel: { id: "ch_not304_cont", name: "mtro", place: "test" },
+    user: "sebnotseb: ciao",
+    computer: true,
+    task: true,
+    goalRequest: "ciao",
+    inbox: () => incoming3.splice(0),
+    requester: { kind: "owner", id: "u_seb", name: "sebnotseb" },
+    maxSteps: 4,
+    deadline: Date.now() + 30000,
+    images: [],
+  });
+  assert.equal(calls3, 1, "plain continue without update does not re-run");
+  assert.equal(res3.text, "Risposta normale.");
 });

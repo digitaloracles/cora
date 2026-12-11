@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { writeFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { blockQuery, declaresBlock, findProcedures, issueKeys, toolFailure } from "../src/brain-procedures.js";
+import { ACCESS_ERROR, blockQuery, declaresBlock, findProcedures, issueKeys, toolFailure } from "../src/brain-procedures.js";
+import { Brain } from "../src/brain.js";
+import { Traces } from "../src/traces.js";
 import { startCora } from "../src/main.js";
 import { Store } from "../src/store.js";
 import { GUILD, MAIN_TOKEN, OWNER, fakeDiscord, fakeDocker, fakeOllama, tempHome, waitFor } from "./helpers.js";
@@ -415,4 +417,93 @@ test("NOT-300: contrast/avoidance phrases, shell grep/TAP 401 noise, and cross-p
     [coraRelease.slug],
     "Cora channel scope still offers Cora release procedures",
   );
+});
+
+test("NOT-304: channel_read external-server error and Italian refusal phrasings trigger Brain procedure recovery", async (t) => {
+  const nicoAsk = "Ho verificato il link: Cora mi nega la lettura perché il canale è su un altro server Discord. Puoi girarmi qui il messaggio, anche come screenshot?";
+  assert.equal(ACCESS_ERROR.test(nicoAsk), true, "ACCESS_ERROR matches 'nega la lettura'");
+  assert.equal(declaresBlock(nicoAsk), true, "declaresBlock matches 'Cora mi nega la lettura'");
+  assert.equal(declaresBlock("Cora mi nega la lettura su altri server, ma l'ho recuperata via ssh con grog."), false, "already-recovered reading refusal is not a block");
+  assert.equal(declaresBlock("Il test nega questa ipotesi e il check passa."), false, "unrelated 'nega' does not false-positive");
+
+  const link = "https://discord.com/channels/1484109903571456012/1484110516153614458/1581005421345378577";
+  const errText = "error: channel not authorized: it is in another Discord server";
+  const failure = toolFailure("channel_read", { channel: link }, errText);
+  assert.ok(failure, "channel_read error produces a toolFailure");
+  assert.match(failure.query, /discord/i);
+  assert.match(failure.query, /another discord server/i);
+
+  const mtroPage = {
+    slug: "mtro-lettura-mtropro-mac-pro-grog-03-12",
+    kind: "procedure",
+    title: "MTRO: leggere link e canali Discord del server MTROPRO passando dal Mac Pro e da Grog (03/12)",
+    summary: "Per leggere link, messaggi o canali Discord del server esterno MTROPRO (1484109903571456012) rifiutati da channel_read, entra via SSH sul Mac Pro ed esegui grog discord-read.",
+    body: "Server Discord MTROPRO 1484109903571456012: channel_read rifiuta altri server Discord. Usa ssh zencrust su Mac Pro e /usr/local/bin/grog discord-read --channel <ID> --limit 50.",
+  };
+  const brain = {
+    enabled: true,
+    search: async () => [mtroPage],
+    pages: async ({ kind }) => (kind === "project" ? [{ slug: "mtro", kind: "project", title: "MTRO (MTROPRO)" }] : []),
+    page: async (slug) => (slug === mtroPage.slug ? mtroPage : null),
+  };
+
+  assert.deepEqual(
+    (await findProcedures(brain, failure.query, { scope: "mtro Altra richiesta boh" })).map((p) => p.slug),
+    [mtroPage.slug],
+    "channel_read failure query finds MTRO Discord grog procedure in #mtro scope",
+  );
+  assert.deepEqual(
+    (await findProcedures(brain, nicoAsk, { scope: "mtro Altra richiesta boh" })).map((p) => p.slug),
+    [mtroPage.slug],
+    "Nico ask_owner question finds MTRO Discord grog procedure in #mtro scope",
+  );
+
+  // Integration check on Brain.loop: channel_read error injects Brain procedure note, and ask_owner is refused once when unread.
+
+  const home = tempHome();
+  const store = new Store(home);
+  const traces = new Traces({ store });
+  t.after(() => { store.close(); rmSync(home, { recursive: true, force: true }); });
+  store.updateSettings({ goalMode: false, defaultModel: "ollama/test-model" });
+  const nico = store.createAgent({ name: "Nico", model: "deepseek/deepseek-flash", tools: true, chattiness: 0 });
+
+  const toolResultsSeen = [];
+  const llm = {
+    capabilities: () => ({ tools: true, vision: false }),
+    compactAt: async () => 500000,
+    isAgentic: () => true,
+    runAgent: async ({ execute }) => {
+      const r1 = await execute("channel_read", { channel: link });
+      toolResultsSeen.push(r1);
+      const r2 = await execute("ask_owner", { question: nicoAsk });
+      toolResultsSeen.push(r2);
+      return { text: "Letto dal Mac con grog." };
+    },
+  };
+  const coraBrain = new Brain({
+    store,
+    llm,
+    boxes: { ensure: async () => {} },
+    timezone: "Europe/Rome",
+    log: () => {},
+    traces,
+    companyBrain: brain,
+  });
+  coraBrain.readChannel = async () => { throw new Error("channel not authorized: it is in another Discord server"); };
+  const res = await coraBrain.loop({
+    agent: nico,
+    mode: "chat",
+    channel: { id: "ch_mtro_thr", name: "mtro", place: "test" },
+    user: "Leggi " + link,
+    computer: true,
+    task: true,
+    requestAuthorized: true,
+    requester: { kind: "owner", id: "u1", name: "sebnotseb" },
+    maxSteps: 6,
+    deadline: Date.now() + 30000,
+    images: [],
+  });
+  assert.equal(res.text, "Letto dal Mac con grog.");
+  assert.match(toolResultsSeen[0].text, /The owner's Brain has procedures or rules for this error[\s\S]*mtro-lettura-mtropro-mac-pro-grog-03-12/, "channel_read failure is no longer skipped by MEMORY_TOOLS and surfaces the Brain procedure");
+  assert.match(toolResultsSeen[1].text, /^error: not sent yet. The owner's Brain has procedures or rules for this[\s\S]*mtro-lettura-mtropro-mac-pro-grog-03-12/, "ask_owner with 'nega la lettura' is held back with the unread Brain procedure");
 });
