@@ -2,6 +2,17 @@
 
 Release entries are copied into GitHub Releases. See the [public changelog](https://usecora.space/docs/changelog).
 
+## 0.22.2
+
+All changes since 0.22.1: [v0.22.1...v0.22.2](https://github.com/digitaloracles/cora/compare/v0.22.1...v0.22.2).
+
+### Fixed
+
+- **Fresh install managed subscriptions, settings validation, and panel account selector (NOT-299).** `Subscriptions.defaultId(provider, service)` now resolves the single ready managed subscription (outside `ownerScoped` mode, excluding accounts with an active sign-in and matching Pi service) when no ready resident subscription is available. `defaultSubscriptionId` and `defaultCredentialId` are persisted in settings, auto-bound when one ready managed account exists, and propagated through `replyChain`, `brainChain`, `Brain.loopOn`, `Brain.sleep`, and `EmbedChats`; skipped disconnected-subscription reasons are preserved in fallback warnings. `PUT /api/settings` (`defaultModel`, `decisionModel`, `brainModel`, `decisionBackups`, `brainBackups`) and `PUT /api/agents` (`model`, `fallbacks`) validate subscription accounts at save time instead of failing at runtime, and the panel's **Default model** row exposes explicit account selection, hides non-existent Server accounts for Gemini/Antigravity, and auto-selects a single ready managed account. See [Subscriptions](https://usecora.space/docs/subscriptions) and [Harnesses and models](https://usecora.space/docs/models).
+- **Antigravity (`agy`) file-based OAuth token sync on macOS (NOT-299).** `runGemini` now synchronizes file-backed OAuth tokens (`antigravity-oauth-token`, `oauth_creds.json`, `google_accounts.json`) into each turn's `--gemini-dir` before launching `agy` and persists refreshed tokens back after the turn, preventing first-turn `not signed in` / `AUTH_FAILURE` disconnects. See [Subscriptions](https://usecora.space/docs/subscriptions#gemini-through-antigravity).
+- **Clean first-boot defaults (NOT-299).** Connecting the first subscription on a fresh, unconfigured space promotes `defaultModel` and `decisionModel` (with their subscription IDs) from real available models instead of leaving new agents failing on unconfigured Ollama. See [macOS app](https://usecora.space/docs/macos-app).
+- **Bundled `npm` harness updates, legacy Mistral Vibe version detection, and resident Muse credentials (NOT-299).** `HarnessUpdates` honors `CORA_NPM_CLI` in both install and update paths so local desktop spaces without a system `npm` install can install and upgrade npm harnesses, detects legacy Mistral Vibe versions from `.dist-info/METADATA` when `vibe --version` is unsupported, and avoids forcing `TBH_CREDENTIAL_BACKEND=file` on resident Muse runs while preserving file isolation for managed Muse accounts. See [Harnesses and models](https://usecora.space/docs/models) and [macOS app](https://usecora.space/docs/macos-app).
+
 ## 0.22.1
 
 All changes since 0.22.0: [v0.22.0...v0.22.1](https://github.com/digitaloracles/cora/compare/v0.22.0...v0.22.1).
