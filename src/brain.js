@@ -1139,10 +1139,18 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
     const full = replyChain(this.store.settings, args.agent);
     const spent = (this.spentModels ||= new Map());
     const now = Date.now();
-    const available = full.filter((entry) => !isDisconnectedEntry(this, entry));
+    const disconnected = new Set(full.filter((entry) => isDisconnectedEntry(this, entry)));
+    const available = full.filter((entry) => !disconnected.has(entry));
     const orderedSource = available.length ? available : full;
     const chain = [...orderedSource.filter((entry) => !(spent.get(chainKey(entry)) > now)), ...orderedSource.filter((entry) => spent.get(chainKey(entry)) > now)];
     const failures = [];
+    const skippedNotes = (before) => {
+      if (!available.length) return [];
+      const cut = before ? full.indexOf(before) : full.length;
+      return full.slice(0, cut < 0 ? full.length : cut)
+        .filter((item) => disconnected.has(item))
+        .map((item) => `${item.model}: subscription da collegare`);
+    };
     let handover = null;
     let recorded = "";
     const questions = [];
@@ -1153,7 +1161,8 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
       const agent = entry.own ? args.agent : { ...args.agent, model: entry.model, subscriptionId: entry.subscriptionId || undefined, credentialId: entry.credentialId || "", ollamaHost: "" };
       try {
         const result = await this.loopOn(handover ? { ...args, agent, user: `${args.user}\n\n${handover}` } : { ...args, agent });
-        if (failures.length) this.log?.({ type: "warning", agentId: args.agent.id, channelId: args.channel?.id, text: `${args.agent.name} ha ${handover ? "continuato" : "risposto"} con il modello di riserva ${entry.model}: ${failures.join(" · ")}` });
+        const allFailures = [...skippedNotes(entry), ...failures];
+        if (allFailures.length) this.log?.({ type: "warning", agentId: args.agent.id, channelId: args.channel?.id, text: `${args.agent.name} ha ${handover ? "continuato" : "risposto"} con il modello di riserva ${entry.model}: ${allFailures.join(" · ")}` });
         spent.delete(chainKey(entry));
         if (chainHandled.size) {
           result.handledMessageIds = [...new Set([...chainHandled, ...(result.handledMessageIds || [])])];
@@ -1167,7 +1176,8 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
         if (last || later || !(error.untouched ? accountUnavailable(error) || modelFailed(error) : modelFailed(error))) {
           if (chainAnswered.size) error.answeredMessageIds = [...chainAnswered];
           if (chainHandled.size) error.handledMessageIds = [...chainHandled];
-          if (failures.length) error.message = `${error.message} (riserve provate: ${failures.join(" · ")})`;
+          const allFailures = [...skippedNotes(entry), ...failures];
+          if (allFailures.length) error.message = `${error.message} (riserve provate: ${allFailures.join(" · ")})`;
           throw error;
         }
         if (accountUnavailable(error)) spent.set(chainKey(entry), Date.now() + SPENT_MS);
