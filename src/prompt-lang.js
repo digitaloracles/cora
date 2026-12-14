@@ -22,20 +22,119 @@ export const promptLanguageOf = (value) => {
 
 // «a» and «in» are on no list: Italian uses them as much as English and German, so they tell nothing apart.
 const WORDS = {
-  it: "il lo la le gli un una uno di del della dei delle e è con per su nel nella nei sul sulla che non ora più tutti tutte tutto aggiornato aggiornata aggiornati versione prezzo pagina sito link acquisto pulsanti pulsante ecco qui file nuovo nuova".split(" "),
+  it: "il lo la le gli un una uno di del della dei delle e è con per su nel nella nei sul sulla che non ora più tutti tutte tutto aggiornato aggiornata aggiornati versione prezzo pagina sito link acquisto pulsanti pulsante ecco qui file nuovo nuova questo questa questi queste perché perche quando chi puoi posso possiamo sono siamo hanno anche già grazie ciao controlla dimmi scrivi risposta bozza".split(" "),
   en: "the an of and is are with for on to now all every updated update version price page site link buy button buttons here file new your this that you can we would should what which why how did does have there they about but just please thanks if my".split(" "),
   es: "el la los las un una de del y es con para en ahora todo todos todas actualizado actualizada versión precio página sitio enlace compra botones botón aquí archivo nuevo nueva".split(" "),
   de: "der die das ein eine und ist mit für auf im jetzt alle aktualisiert aktualisierte version preis seite link kauf kaufen schaltfläche hier datei neu neue ich du wir nicht bitte danke auch noch schon habe kann kannst uns".split(" "),
 };
 
-/** The language a short text is written in, among Cora's four, or "" when its words do not say it clearly. Links, ids, hashes and versions (mem_a24cd96a9385, 7e70e16, v0.9.0) are not words. */
-export const textLanguage = (text) => {
+/**
+ * Strips quoted passages, code blocks, inline code and transport wrappers (Discord/Telegram
+ * reply prefixes, embeds, attachments) so language detection reads only the speaker's own prose.
+ */
+export function stripQuoted(text) {
+  const unwrapped = String(text || "")
+    .replace(/^\(in risposta a [^\n:]{1,120}: "[\s\S]{0,160}?"\)\s*/i, " ")
+    .replace(/\[(?:allegato|embed|sticker):[^\]]*\]/gi, " ");
+  const kept = [];
+  let fenceChar = "";
+  let fenceLen = 0;
+  for (const line of unwrapped.split(/\r?\n/)) {
+    const open = line.match(/^[ \t]*(`{3,}|~{3,})(.*)$/);
+    if (fenceChar) {
+      if (new RegExp(`^[ \\t]*${fenceChar}{${fenceLen},}[ \\t]*$`).test(line)) {
+        fenceChar = "";
+        fenceLen = 0;
+      }
+      continue;
+    }
+    if (open) {
+      const seq = open[1];
+      const rest = open[2] || "";
+      const singleLineInline = seq[0] === "`" ? rest.includes("`") : rest.includes(seq);
+      if (!singleLineInline) {
+        fenceChar = seq[0];
+        fenceLen = seq.length;
+        continue;
+      }
+    }
+    if (/^[ \t]*>>>(?:[ \t]|$)/.test(line)) break;
+    if (/^[ \t]*>/.test(line)) continue;
+    kept.push(line);
+  }
+  return kept.join("\n")
+    .replace(/(?<!`)(`+)(?!`)([^\n]*?)(?<!`)\1(?!`)/g, " ")
+    .replace(/«[^»]*»/g, " ")
+    .replace(/“[^”]*”/g, " ")
+    .replace(/(?<![\p{L}\p{N}])"(?:[^"\n]|\n(?!\n))+"(?![\p{L}\p{N}])/gu, " ");
+}
+
+const scoreLanguage = (text) => {
   const tokens = String(text || "").toLowerCase().replace(/\bhttps?:\/\/\S+/g, " ").match(/[\p{L}\p{N}_]+/gu) || [];
   const words = tokens.filter((token) => !/[\p{N}_]/u.test(token));
   const score = Object.fromEntries(PROMPT_LANGUAGES.map((lang) => [lang, words.filter((word) => WORDS[lang].includes(word)).length]));
   const [first, second] = Object.entries(score).sort((a, b) => b[1] - a[1]);
   return first[1] >= 2 && first[1] >= 2 * second[1] ? first[0] : "";
 };
+
+const splitProse = (prose) => {
+  const trimmed = prose.trim();
+  if (!trimmed) return null;
+  const paragraphs = trimmed.split(/\r?\n[ \t]*\r?\n+/).map((part) => part.trim()).filter(Boolean);
+  if (paragraphs.length >= 2) return { opening: paragraphs[0], rest: paragraphs.slice(1).join("\n\n"), paragraphs };
+  const nl = trimmed.indexOf("\n");
+  if (nl > 0) {
+    const firstLine = trimmed.slice(0, nl).trim();
+    const rest = trimmed.slice(nl + 1).trim();
+    if (firstLine.endsWith(":") && rest) return { opening: firstLine, rest, paragraphs: [firstLine, rest] };
+  }
+  return { opening: trimmed, rest: "", paragraphs: [trimmed] };
+};
+
+/** The language a text is written in, among Cora's four, or "" when its words do not say it clearly. Links, ids, hashes, versions, quotes and code blocks are ignored. */
+export const textLanguage = (text) => {
+  const prose = stripQuoted(text);
+  const split = splitProse(prose);
+  if (!split) return "";
+  if (split.rest) {
+    const openLang = scoreLanguage(split.opening);
+    const restLang = scoreLanguage(split.rest);
+    if (openLang && restLang && openLang !== restLang) return openLang;
+  }
+  return scoreLanguage(prose);
+};
+
+export const hasLanguageParagraph = (text, lang) => {
+  if (!lang) return false;
+  const split = splitProse(stripQuoted(text));
+  return Boolean(split && split.paragraphs.length >= 2 && split.paragraphs.some((part) => scoreLanguage(part) === lang));
+};
+
+const REQUESTED_LANG_PATTERNS = [
+  ["en", /\b(?:in|into|to|en|auf)\s+(?:inglese|english|ingl[eé]s|englisch)\b/i],
+  ["it", /\b(?:in|into|to|en|auf)\s+(?:italiano|italian|italienisch)\b/i],
+  ["es", /\b(?:in|into|to|en|auf)\s+(?:spagnolo|spanish|espa[nñ]ol|spanisch)\b/i],
+  ["de", /\b(?:in|into|to|en|auf)\s+(?:tedesco|german|alem[aá]n|deutsch)\b/i],
+];
+const LANGUAGE_WRITE_CUE = /\b(?:traduci\w*|tradurr\w*|traduzion\w*|translat\w*|traduc\w*|übersetz\w*|scrivi\w*|scriver\w*|scrivigl\w*|write|prepara\w*|rispondi\w*|rispond\w*|reply|respond|answer|responde\w*|antworte\w*|parla\w*|speak|talk)\b/i;
+const LANGUAGE_DRAFT_NOUN = /\b(?:bozz[ae]|draft\w*)\b/i;
+const LANGUAGE_INSPECT_CUE = /\b(?:guarda|vedi|leggi|controlla|verifica|analizza|check|read|look|review|inspect)\b/i;
+const LANGUAGE_NEGATE_OR_COMPLAINT = /\b(?:non|not|no|don't|do not|never|mai|nicht|senza|without|perch[eé]|why|por\s+qu[eé]|warum|hai\s+(?:risposto|scritto|parlato)|ha\s+(?:risposto|scritto|parlato)|replied|answered|wrote)\b/i;
+
+/** Returns the target language explicitly requested by a message (e.g. "prepara una risposta in inglese"), ignoring negations, complaints and read-only references. */
+export function requestedLanguage(text) {
+  const prose = stripQuoted(text);
+  for (const clause of prose.split(/[.!?\n;,]+/)) {
+    const part = clause.trim();
+    if (!part || LANGUAGE_NEGATE_OR_COMPLAINT.test(part)) continue;
+    const isRequest = LANGUAGE_WRITE_CUE.test(part) || (LANGUAGE_DRAFT_NOUN.test(part) && !LANGUAGE_INSPECT_CUE.test(part));
+    if (!isRequest) continue;
+    for (const [lang, pattern] of REQUESTED_LANG_PATTERNS) {
+      if (pattern.test(part)) return lang;
+    }
+  }
+  return "";
+}
 
 export const withPromptLanguage = (lang, fn) => current.run(promptLanguageOf(lang) || "it", fn);
 export const promptLanguage = () => current.getStore() || "it";

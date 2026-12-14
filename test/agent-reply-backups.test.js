@@ -20,8 +20,13 @@ test("an account that cannot answer is told apart from any other failure", () =>
 test("a model that broke down is told apart from a stop, a time-out or a refused request", () => {
   for (const message of ["API Error: 529 overloaded_error", "502 Bad Gateway", "claude exited with null and said nothing", "fetch failed", "You've hit your 5-hour limit",
     "grok: error_during_execution", "kimi: See log: /tmp/kimi-abc/logs/kimi-code.log", "kimi: failed to run prompt: Prompt turn ended with reason: failed",
-    "hermes: runtime failed to start (its Python environment did not come up)"]) assert.equal(modelFailed(new Error(message)), true, message);
-  for (const message of ["boom", "ENOENT", "Encrypted-only mode"]) assert.equal(modelFailed(new Error(message)), false, message);
+    "hermes: runtime failed to start (its Python environment did not come up)",
+    'gemini: {"error":{"code":404,"message":"Requested entity was not found.","status":"NOT_FOUND"}}',
+    "gemini: Error 404 (NOT_FOUND): Requested entity was not found.",
+    "gemini: Requested entity was not found.",
+    "gemini: 404 NOT_FOUND",
+    "ollama 404: model \'missing\' not found"]) assert.equal(modelFailed(new Error(message)), true, message);
+  for (const message of ["boom", "ENOENT", "Encrypted-only mode", "file not found", "404 items left"]) assert.equal(modelFailed(new Error(message)), false, message);
   assert.equal(modelFailed(Object.assign(new Error("overloaded"), { name: "AbortError" })), false);
   assert.equal(modelFailed(Object.assign(new Error("no answer within 600s"), { timedOut: true })), false);
 });

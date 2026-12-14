@@ -4,7 +4,7 @@ import { spawn } from "node:child_process";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { Brain } from "../src/brain.js";
+import { Brain, goalLinksFrom } from "../src/brain.js";
 import { withPromptLanguage } from "../src/prompt-lang.js";
 import { TOOL_DEFS } from "../src/tools.js";
 import { ToolBridge } from "../src/bridge.js";
@@ -1582,4 +1582,322 @@ test("NOT-304: mid-turn update with empty initial goal stops obsolete reply (age
   });
   assert.equal(calls3, 1, "plain continue without update does not re-run");
   assert.equal(res3.text, "Risposta normale.");
+});
+
+test("NOT-318: languageVerdict and answerLanguage keep foreign-language drafts/quotes intact while still catching real language mismatches", async (t) => {
+  const home = tempHome();
+  const store = new Store(home);
+  const traces = new Traces({ store });
+  t.after(() => store.close());
+  store.updateSettings({ goalMode: false, defaultModel: "ollama/decider", decisionModel: "ollama/decider", decisionBackups: [] });
+  const nico = store.createAgent({ name: "Nico", model: "deepseek/deepseek-flash", language: "it", tools: true, chattiness: 0 });
+
+  // 1) Nico's case: Italian request + Italian framing + longer English blockquote draft -> no rewrite.
+  let runs1 = 0;
+  const draftReply = [
+    "Ecco la bozza in inglese pronta per Dre:",
+    "",
+    "> Hi Dre, thanks for flagging this. We checked the booking on our side and updated the reservation dates so the checkout matches what Airbnb shows. Please let us know if you need anything else.",
+  ].join("\n");
+  const llm1 = {
+    capabilities: () => ({ tools: true, vision: false }),
+    compactAt: async () => 500000,
+    isAgentic: (model) => !String(model || "").startsWith("ollama/"),
+    chat: async () => ({ text: "NESSUNO" }),
+    runAgent: async () => { runs1 += 1; return { text: draftReply }; },
+  };
+  const brain1 = new Brain({ store, llm: llm1, boxes: { ensure: async () => {} }, timezone: "Europe/Rome", log: () => {}, traces });
+  const msg1 = { id: "m_nico_draft", kind: "owner", authorId: "u_seb", authorName: "sebnotseb", content: "@Nico prepara una risposta in inglese per Dre", at: Date.now() };
+  const res1 = await brain1.chatTurn({
+    agent: nico, history: [msg1], replyTo: msg1, channel: { id: "ch_lang_1", name: "mtro", place: "test" },
+    forced: true, computer: false, requestAuthorized: true,
+  });
+  assert.equal(runs1, 1, "quoted English draft inside Italian reply is not rewritten into Italian");
+  assert.equal(res1.text, draftReply);
+
+  // 2) Primo's case: Italian prompt containing an unquoted pasted English email -> answerLanguage stays Italian, Italian analysis is not forced into English.
+  let runs2 = 0;
+  const italianAnalysis = "Dalla email risulta che la banca chiede i documenti aziendali aggiornati per sbloccare il bonifico sul portale.";
+  const llm2 = {
+    capabilities: () => ({ tools: true, vision: false }),
+    compactAt: async () => 500000,
+    isAgentic: (model) => !String(model || "").startsWith("ollama/"),
+    chat: async () => ({ text: "NESSUNO" }),
+    runAgent: async () => { runs2 += 1; return { text: italianAnalysis }; },
+  };
+  const brain2 = new Brain({ store, llm: llm2, boxes: { ensure: async () => {} }, timezone: "Europe/Rome", log: () => {}, traces });
+  const msg2 = {
+    id: "m_primo_email", kind: "owner", authorId: "u_seb", authorName: "sebnotseb", at: Date.now(),
+    content: "Controlla questa email di Stripe e dimmi cosa fare:\n\nHi Sebastiano,\nYour payout is currently on hold because we need additional verification documents for your business account. Please submit the requested files on the portal.",
+  };
+  const res2 = await brain2.chatTurn({
+    agent: nico, history: [msg2], replyTo: msg2, channel: { id: "ch_lang_2", name: "stripe", place: "test" },
+    forced: true, computer: false, requestAuthorized: true,
+  });
+  assert.equal(runs2, 1, "pasted English email under Italian instruction keeps Italian answerLanguage");
+  assert.equal(res2.text, italianAnalysis);
+
+  // 3) Explicit translation request without framing: "traducilo in inglese" -> plain English reply allowed.
+  let runs3 = 0;
+  const translation = "Here is the updated page: the price and the buy link are now on every button.";
+  const llm3 = {
+    capabilities: () => ({ tools: true, vision: false }),
+    compactAt: async () => 500000,
+    isAgentic: (model) => !String(model || "").startsWith("ollama/"),
+    chat: async () => ({ text: "NESSUNO" }),
+    runAgent: async () => { runs3 += 1; return { text: translation }; },
+  };
+  const brain3 = new Brain({ store, llm: llm3, boxes: { ensure: async () => {} }, timezone: "Europe/Rome", log: () => {}, traces });
+  const msg3 = { id: "m_translate", kind: "owner", authorId: "u_seb", authorName: "sebnotseb", content: "@Nico traducilo in inglese", at: Date.now() };
+  const res3 = await brain3.chatTurn({
+    agent: nico, history: [msg3], replyTo: msg3, channel: { id: "ch_lang_3", name: "mtro", place: "test" },
+    forced: true, computer: false, requestAuthorized: true,
+  });
+  assert.equal(runs3, 1, "explicit translation request in English is not rewritten back to Italian");
+  assert.equal(res3.text, translation);
+
+  // 4) Negative control: complaint "perché hai risposto in inglese?" answered in English MUST still trigger language rewrite into Italian.
+  const prompts4 = [];
+  const llm4 = {
+    capabilities: () => ({ tools: true, vision: false }),
+    compactAt: async () => 500000,
+    isAgentic: (model) => !String(model || "").startsWith("ollama/"),
+    chat: async () => ({ text: "NESSUNO" }),
+    runAgent: async ({ prompt }) => {
+      prompts4.push(prompt);
+      if (prompts4.length === 1) return { text: "Here is the explanation: the page and every button are now updated for your site." };
+      return { text: "Ecco la spiegazione: la pagina e tutti i pulsanti sono ora aggiornati per il sito." };
+    },
+  };
+  const brain4 = new Brain({ store, llm: llm4, boxes: { ensure: async () => {} }, timezone: "Europe/Rome", log: () => {}, traces });
+  const msg4 = { id: "m_complaint", kind: "owner", authorId: "u_seb", authorName: "sebnotseb", content: "@Nico perché hai risposto in inglese?", at: Date.now() };
+  const res4 = await brain4.chatTurn({
+    agent: nico, history: [msg4], replyTo: msg4, channel: { id: "ch_lang_4", name: "cora", place: "test" },
+    forced: true, computer: false, requestAuthorized: true,
+  });
+  assert.equal(prompts4.length, 2, "complaint mentioning English still enforces Italian reply");
+  assert.match(prompts4[1], /Hai risposto in una lingua diversa.*italiano/i);
+  assert.match(res4.text, /^Ecco la spiegazione:/);
+});
+
+test("NOT-318: Gemini 404 NOT_FOUND mid-turn passes completedSteps to harnessRecovery and falls back to backup model with handover", async (t) => {
+  const home = tempHome();
+  const store = new Store(home);
+  const traces = new Traces({ store });
+  t.after(() => store.close());
+  store.updateSettings({ goalMode: false, defaultModel: "ollama/decider", decisionModel: "ollama/decider", decisionBackups: [] });
+  const subGem = store.createSubscription({ provider: "gemini", label: "Gemini test" });
+  const subCla = store.createSubscription({ provider: "claude", label: "Claude test" });
+  store.updateSubscription(subGem.id, { status: "ready" });
+  store.updateSubscription(subCla.id, { status: "ready" });
+  const radix = store.createAgent({
+    name: "Radix",
+    model: "gemini/gemini-4-neon",
+    subscriptionId: subGem.id,
+    fallbacks: [{ model: "claude/claude-opus-5-5", subscriptionId: subCla.id, credentialId: "" }],
+    tools: true,
+    chattiness: 0,
+  });
+
+  // 1) harnessRecovery receives completedSteps and explicit guidance for mid-turn 404 NOT_FOUND, and can recover once.
+  const recoveryCalls = [];
+  let invokeCount = 0;
+  let replaceCount = 0;
+  const llmRecover = {
+    capabilities: () => ({ tools: true, vision: false }),
+    compactAt: async () => 500000,
+    isAgentic: (model) => !String(model || "").startsWith("ollama/"),
+    chat: async ({ messages }) => {
+      const sys = String(messages[0]?.content || "");
+      const usr = String(messages[1]?.content || "");
+      if (sys.includes("Decidi se sostituire un harness")) {
+        recoveryCalls.push({ sys, evidence: JSON.parse(usr) });
+        return { text: JSON.stringify({ restart: true, reason: "Sessione Gemini persa dopo passi riusciti." }) };
+      }
+      return { text: "NESSUNO" };
+    },
+    runAgent: async ({ execute }) => {
+      invokeCount += 1;
+      if (invokeCount === 1) {
+        await execute("remember", { fact: "Passo 1 completato" });
+        throw new Error('gemini: {"error":{"code":404,"message":"Requested entity was not found.","status":"NOT_FOUND"}}');
+      }
+      return { text: "Ripreso e completato dopo 404." };
+    },
+  };
+  const brainRecover = new Brain({ store, llm: llmRecover, boxes: { ensure: async () => {} }, timezone: "Europe/Rome", log: () => {}, traces });
+  const recoveredRes = await recoverHarness.run(async () => { replaceCount += 1; return true; }, () => brainRecover.loop({
+    agent: radix, mode: "chat", channel: { id: "ch_g404_rec", name: "cora", place: "test" },
+    user: "sebnotseb: verifica lo stato", computer: true, task: true,
+    requester: { kind: "owner", id: "u_seb", name: "sebnotseb" }, maxSteps: 6, deadline: Date.now() + 60000, images: [],
+  }));
+  assert.equal(replaceCount, 1, "harness replaced once after mid-turn 404 NOT_FOUND");
+  assert.equal(recoveryCalls.length, 1);
+  assert.equal(recoveryCalls[0].evidence.completedSteps, 1, "completedSteps counts prior successful tool/text steps");
+  assert.match(recoveryCalls[0].sys, /completedSteps > 0.*404 \/ NOT_FOUND.*Requested entity was not found/i);
+  assert.equal(recoveredRes.text, "Ripreso e completato dopo 404.");
+
+  // 2) When recovery refuses (or retry also fails with 404), Brain.loop falls back to backup model with recorded handover.
+  const modelsUsed = [];
+  const promptsByModel = {};
+  const logs = [];
+  const llmFallback = {
+    capabilities: () => ({ tools: true, vision: false }),
+    compactAt: async () => 500000,
+    isAgentic: (model) => !String(model || "").startsWith("ollama/"),
+    chat: async ({ messages }) => {
+      const sys = String(messages[0]?.content || "");
+      if (sys.includes("Decidi se sostituire un harness")) {
+        return { text: JSON.stringify({ restart: false, reason: "Passo alla riserva." }) };
+      }
+      return { text: "NESSUNO" };
+    },
+    runAgent: async ({ model, prompt, execute }) => {
+      modelsUsed.push(model);
+      promptsByModel[model] = prompt;
+      if (model === "gemini/gemini-4-neon") {
+        await execute("remember", { fact: "Controllo 1 eseguito prima del 404" });
+        throw new Error('gemini: {"error":{"code":404,"message":"Requested entity was not found.","status":"NOT_FOUND"}}');
+      }
+      return { text: "Completato dalla riserva Claude." };
+    },
+  };
+  const brainFallback = new Brain({ store, llm: llmFallback, boxes: { ensure: async () => {} }, timezone: "Europe/Rome", log: (entry) => logs.push(entry), traces });
+  const fallbackRes = await recoverHarness.run(async () => true, () => brainFallback.loop({
+    agent: radix, mode: "chat", channel: { id: "ch_g404_fb", name: "cora", place: "test" },
+    user: "sebnotseb: verifica lo stato", computer: true, task: true,
+    requester: { kind: "owner", id: "u_seb", name: "sebnotseb" }, maxSteps: 6, deadline: Date.now() + 60000, images: [],
+  }));
+  assert.deepEqual(modelsUsed, ["gemini/gemini-4-neon", "claude/claude-opus-5-5"], "switches from Gemini 404 to Claude backup");
+  assert.equal(fallbackRes.text, "Completato dalla riserva Claude.");
+  assert.match(promptsByModel["claude/claude-opus-5-5"], /\[Cora: cambio di modello\] gemini\/gemini-4-neon si è fermato.*NOT_FOUND.*continui tu con claude\/claude-opus-5-5/);
+  assert.match(promptsByModel["claude/claude-opus-5-5"], /Controllo 1 eseguito prima del 404/, "handover preserves recorded tool actions");
+  assert.ok(logs.some((entry) => entry.type === "warning" && /passo a claude\/claude-opus-5-5/.test(entry.text)));
+
+  // 3) Transient 404 does NOT mark Gemini as accountUnavailable/spent: a subsequent turn still tries Gemini first.
+  modelsUsed.length = 0;
+  let nextTurnOk = true;
+  llmFallback.runAgent = async ({ model }) => {
+    modelsUsed.push(model);
+    if (nextTurnOk) return { text: "Gemini tornato attivo." };
+    throw new Error("unexpected");
+  };
+  const nextRes = await brainFallback.loop({
+    agent: radix, mode: "chat", channel: { id: "ch_g404_next", name: "cora", place: "test" },
+    user: "sebnotseb: altro controllo", computer: true, task: true,
+    requester: { kind: "owner", id: "u_seb", name: "sebnotseb" }, maxSteps: 4, deadline: Date.now() + 60000, images: [],
+  });
+  assert.deepEqual(modelsUsed, ["gemini/gemini-4-neon"], "primary Gemini model is not put on spent cooldown after a transient 404");
+  assert.equal(nextRes.text, "Gemini tornato attivo.");
+
+  // 4) Step-0 untouched Gemini 404 NOT_FOUND falls back immediately to Claude without handover noise.
+  modelsUsed.length = 0;
+  delete promptsByModel["claude/claude-opus-5-5"];
+  llmFallback.runAgent = async ({ model, prompt }) => {
+    modelsUsed.push(model);
+    promptsByModel[model] = prompt;
+    if (model === "gemini/gemini-4-neon") throw new Error("gemini: Error 404 (NOT_FOUND): Requested entity was not found.");
+    return { text: "Risposta pulita dalla riserva." };
+  };
+  const step0Res = await brainFallback.loop({
+    agent: radix, mode: "chat", channel: { id: "ch_g404_step0", name: "cora", place: "test" },
+    user: "sebnotseb: controllo rapido", computer: true, task: true,
+    requester: { kind: "owner", id: "u_seb", name: "sebnotseb" }, maxSteps: 4, deadline: Date.now() + 60000, images: [],
+  });
+  assert.deepEqual(modelsUsed, ["gemini/gemini-4-neon", "claude/claude-opus-5-5"]);
+  assert.equal(step0Res.text, "Risposta pulita dalla riserva.");
+  assert.doesNotMatch(promptsByModel["claude/claude-opus-5-5"], /\[Cora: cambio di modello\]/, "untouched step-0 fallback starts cleanly without mid-turn handover");
+});
+
+test("NOT-318: goalContext includes bounded <link> excerpts from linkedChannels in chatTurn and resumeTurn", async (t) => {
+  const home = tempHome();
+  const store = new Store(home);
+  const traces = new Traces({ store });
+  t.after(() => store.close());
+  store.updateSettings({ goalMode: true, defaultModel: "ollama/decider", decisionModel: "ollama/decider", decisionBackups: [] });
+  const radix = store.createAgent({ name: "Radix", model: "deepseek/deepseek-flash", language: "it", tools: true, chattiness: 0 });
+
+  // Unit check for goalLinksFrom bounding huge <link> excerpts while keeping tag + tail.
+  const hugeBody = "vecchio ".repeat(600) + "[14/12, 17:30] Nico: bozza riscritta in italiano per Dre";
+  const wrapped = `Cora ha letto i link.\n<link url="https://discord.com/channels/1521874685690642564/1580993152305598494" dove="«MTRO» #mtro" channel_id="1580993152305598494">\n${hugeBody}\n</link>`;
+  const bounded = goalLinksFrom(wrapped, 600);
+  assert.ok(bounded.length <= 600, `bounded length ${bounded.length} <= 600`);
+  assert.ok(bounded.startsWith('<link url="https://discord.com/channels/1521874685690642564/1580993152305598494" dove="«MTRO» #mtro" channel_id="1580993152305598494">'));
+  assert.match(bounded, /bozza riscritta in italiano per Dre\n<\/link>$/);
+
+  // End-to-end chatTurn: goalFor receives <link> content along with recent thread context.
+  const goalCalls = [];
+  const llm = {
+    capabilities: () => ({ tools: true, vision: false }),
+    compactAt: async () => 500000,
+    isAgentic: (model) => !String(model || "").startsWith("ollama/"),
+    chat: async ({ messages }) => {
+      const sys = String(messages[0]?.content || "");
+      const usr = String(messages[1]?.content || "");
+      if (sys.startsWith("Scrivi la condizione")) {
+        goalCalls.push({ sys, usr });
+        return { text: "Verificare perché Nico ha risposto in italiano nel thread collegato 1580993152305598494." };
+      }
+      if (sys.startsWith("Giudichi se un compito")) {
+        return { text: JSON.stringify({ met: true, blocked: false, reason: "Verificato." }) };
+      }
+      return { text: "NESSUNO" };
+    },
+    runAgent: async () => ({ text: "Ho controllato il thread collegato: il controllo lingua ha forzato la riscrittura." }),
+  };
+  const linkedUrl = "https://discord.com/channels/1521874685690642564/1580993152305598494";
+  const readCalls = [];
+  const brain = new Brain({ store, llm, boxes: { ensure: async () => {} }, timezone: "Europe/Rome", log: () => {}, traces });
+  brain.readChannel = async (_agent, url) => {
+    readCalls.push(url);
+    return {
+      id: "1580993152305598494",
+      name: "MTRO Dre",
+      parentName: "mtro",
+      thread: true,
+      messages: [
+        { id: "lm1", kind: "owner", authorName: "sebnotseb", content: "@Nico prepara una risposta in inglese per Dre", at: Date.now() - 60000 },
+        { id: "lm2", kind: "agent", authorName: "Nico", content: "Ciao Dre, abbiamo controllato la prenotazione in italiano.", at: Date.now() - 30000 },
+      ],
+    };
+  };
+
+  const older = { id: "m_old", kind: "agent", authorName: "Nico", content: "Gemini ha restituito 404 NOT_FOUND su un altro turno.", at: Date.now() - 120000 };
+  const ask = { id: "m_link", kind: "owner", authorId: "u_seb", authorName: "sebnotseb", content: `${linkedUrl} @Radix a me sembra sempre che qualcosa di strano ci sia, vedi qui`, at: Date.now() };
+  await brain.chatTurn({
+    agent: radix,
+    history: [older, ask],
+    replyTo: ask,
+    channel: { id: "1580246492084576497", name: "strani glitch dei turni", place: "test" },
+    forced: true,
+    computer: true,
+    requestAuthorized: true,
+  });
+
+  assert.equal(readCalls.length, 1, "linkedChannels reads the Discord link once and reuses it for both prompt and goalContext");
+  assert.equal(goalCalls.length, 1);
+  assert.match(goalCalls[0].sys, /<link>/, "goalFor system prompt explains how to use <link> excerpts");
+  assert.ok(goalCalls[0].usr.includes('<link url="https://discord.com/channels/1521874685690642564/1580993152305598494" dove="«MTRO Dre» #mtro" channel_id="1580993152305598494">'), "goalFor receives the resolved <link> header");
+  assert.match(goalCalls[0].usr, /Ciao Dre, abbiamo controllato la prenotazione in italiano/, "goalFor sees the linked thread messages");
+  assert.match(goalCalls[0].usr, /Gemini ha restituito 404 NOT_FOUND/, "recent current-thread context is also preserved");
+
+  // resumeTurn also preserves <link> blocks stored inside the saved trace prompt.
+  goalCalls.length = 0;
+  const savedTrace = {
+    id: "tr_resume_link",
+    kind: "chat",
+    startedAt: new Date(Date.now() - 10000).toISOString(),
+    prompt: `Ultimi messaggi in #strani glitch dei turni:\n<chat>\n[17:34] sebnotseb ★: ${linkedUrl} @Radix vedi qui\n</chat>\n\n${wrapped}`,
+    steps: [],
+    output: "",
+  };
+  await brain.resumeTurn({
+    agent: radix,
+    trace: savedTrace,
+    channel: { id: "1580246492084576497", name: "strani glitch dei turni", place: "test" },
+    computer: true,
+    requestAuthorized: true,
+  });
+  assert.equal(goalCalls.length, 1);
+  assert.match(goalCalls[0].usr, /bozza riscritta in italiano per Dre\n<\/link>/, "resumeTurn preserves <link> excerpts in goalContext");
 });
