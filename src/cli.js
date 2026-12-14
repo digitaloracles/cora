@@ -675,8 +675,43 @@ export async function runMistral({ bin, model, system, prompt, mcp, toolNames, w
   }
 }
 
+function loopbackNoProxy(base = {}) {
+  const existing = String(base.NO_PROXY || base.no_proxy || "").split(",").map((item) => item.trim()).filter(Boolean);
+  for (const host of ["127.0.0.1", "localhost"]) if (!existing.includes(host)) existing.push(host);
+  const value = existing.join(",");
+  return { NO_PROXY: value, no_proxy: value };
+}
+
+/**
+ * Claude Code's MCP config for a turn: Streamable HTTP against Cora's loopback ToolBridge by
+ * default (no Node subprocess spawning, token resolved from CORA_BRIDGE_TOKEN), with stdio as
+ * an explicit fallback if a CLI cannot attach over HTTP.
+ */
+export function claudeMcpConfig(mcp, transport = "http") {
+  if (transport === "stdio") {
+    return {
+      mcpServers: {
+        cora: {
+          command: process.execPath,
+          args: [MCP_SCRIPT],
+          env: { CORA_BRIDGE_URL: mcp.url, CORA_BRIDGE_TOKEN: mcp.token },
+        },
+      },
+    };
+  }
+  return {
+    mcpServers: {
+      cora: {
+        type: "http",
+        url: `${mcp.url}/mcp`,
+        headers: { Authorization: "Bearer ${CORA_BRIDGE_TOKEN}" },
+      },
+    },
+  };
+}
+
 /** One agent turn on Claude Code with the owner's subscription; cora's tools arrive over MCP. */
-export async function runClaude({ bin, model, system, prompt, mcp, toolNames, workDir, timeoutMs, onStep, effort = "", goal = "", authEnv, residentAuth = false, customEndpoint = null, signal }) {
+export async function runClaude({ bin, model, system, prompt, mcp, toolNames = [], workDir, timeoutMs, onStep, effort = "", goal = "", authEnv, residentAuth = false, customEndpoint = null, signal }) {
   if (!customEndpoint && (!authEnv || (!authEnv.CLAUDE_CONFIG_DIR && !residentAuth))) throw new Error("subscription da collegare");
   mkdirSync(workDir, { recursive: true, mode: 0o700 });
   const id = randomBytes(6).toString("hex");
@@ -691,19 +726,15 @@ export async function runClaude({ bin, model, system, prompt, mcp, toolNames, wo
   const effectiveModel = customEndpoint ? customEndpoint.model : model;
   // The owner's own hooks stay out: the Cora harness runs doc's checks itself, for every model.
   // Thinking arrives empty unless the session asks for summaries with --thinking-display.
-  const args = ["-p", ...(customEndpoint ? ["--bare"] : []), "--output-format", "stream-json", "--verbose", ...(effort ? ["--effort", effort] : []), "--model", effectiveModel, "--system-prompt", system, "--tools", "", "--no-session-persistence", "--thinking-display", "summarized", "--strict-mcp-config", "--settings", JSON.stringify({ disableAllHooks: true })];
+  const baseArgs = ["-p", ...(customEndpoint ? ["--bare"] : []), "--output-format", "stream-json", "--verbose", ...(effort ? ["--effort", effort] : []), "--model", effectiveModel, "--system-prompt", system, "--tools", "", "--no-session-persistence", "--thinking-display", "summarized", "--strict-mcp-config", "--settings", JSON.stringify({ disableAllHooks: true })];
   // Claude Code has a goal mode of its own: `/goal <condition>` makes it check after each
   // turn whether the condition holds and go back to work until it does, inside one session.
   // Sent as two streamed messages, the goal first, so the task keeps all its context.
-  if (goal) args.push("--input-format", "stream-json");
+  if (goal) baseArgs.push("--input-format", "stream-json");
   const message = (text) => `${JSON.stringify({ type: "user", message: { role: "user", content: [{ type: "text", text }] } })}\n`;
   const input = goal ? `${message(`/goal ${goal}`)}${message(prompt)}` : prompt;
-  if (mcp && toolNames.length) {
-    writeFileSync(mcpFile, JSON.stringify({
-      mcpServers: { cora: { command: process.execPath, args: [MCP_SCRIPT], env: { CORA_BRIDGE_URL: mcp.url, CORA_BRIDGE_TOKEN: mcp.token } } },
-    }), { mode: 0o600 });
-    args.push("--mcp-config", mcpFile, "--allowedTools", toolNames.map((name) => `mcp__cora__${name}`).join(","));
-  }
+  const expectMcp = Boolean(mcp && toolNames.length);
+  const args = expectMcp ? [...baseArgs, "--mcp-config", mcpFile, "--allowedTools", toolNames.map((name) => `mcp__cora__${name}`).join(",")] : baseArgs;
   let customAuthEnv;
   if (customEndpoint) {
     customAuthEnv = customChildEnv();
@@ -712,12 +743,45 @@ export async function runClaude({ bin, model, system, prompt, mcp, toolNames, wo
     customAuthEnv.ANTHROPIC_BASE_URL = String(customEndpoint.baseUrl).replace(/\/v1\/?$/, "");
     customAuthEnv.ANTHROPIC_API_KEY = customEndpoint.apiKey;
   }
-  const stream = messageStream(onStep);
+  const effectiveAuthEnv = customEndpoint ? customAuthEnv : authEnv;
+  const deadline = Date.now() + timeoutMs;
+  const transports = expectMcp ? ["http", "stdio"] : [""];
   try {
-    const out = await run(bin, args, { input, cwd: workDir, timeoutMs, onLine: stream.onLine, authEnv: customEndpoint ? customAuthEnv : authEnv, signal });
-    signal?.throwIfAborted();
-    if (out.timedOut) throw cliFailure(`claude: no answer within ${Math.round(timeoutMs / 1000)}s`, out);
-    return stream.answer("claude", out);
+    for (let index = 0; index < transports.length; index++) {
+      const transport = transports[index];
+      const hasFallback = index < transports.length - 1;
+      if (expectMcp) writeFileSync(mcpFile, JSON.stringify(claudeMcpConfig(mcp, transport)), { mode: 0o600 });
+      const attemptController = new AbortController();
+      const onOuterAbort = () => attemptController.abort(signal.reason);
+      signal?.addEventListener("abort", onOuterAbort, { once: true });
+      const stream = messageStream(onStep, {
+        expectMcp,
+        onMcpFailure: () => { if (!attemptController.signal.aborted) attemptController.abort(); },
+      });
+      const env = {
+        ...loopbackNoProxy(effectiveAuthEnv || childEnv()),
+        ...(expectMcp && transport === "http" ? { CORA_BRIDGE_TOKEN: mcp.token } : {}),
+      };
+      const remaining = Math.max(5000, deadline - Date.now());
+      let out;
+      try {
+        out = await run(bin, args, { input, cwd: workDir, timeoutMs: remaining, onLine: stream.onLine, env, authEnv: effectiveAuthEnv, signal: attemptController.signal });
+      } finally {
+        signal?.removeEventListener("abort", onOuterAbort);
+      }
+      signal?.throwIfAborted();
+      if (out.timedOut) throw cliFailure(`claude: no answer within ${Math.round(timeoutMs / 1000)}s`, out);
+      try {
+        return stream.answer("claude", out);
+      } catch (error) {
+        if (error.code === "MCP_UNAVAILABLE" && hasFallback && !signal?.aborted && deadline - Date.now() > 10000) {
+          onStep?.({ type: "note", text: `${error.message} (via ${transport}); retrying over ${transports[index + 1]}` });
+          continue;
+        }
+        if (error.code === "MCP_UNAVAILABLE") onStep?.({ type: "note", text: `${error.message} (via ${transport})` });
+        throw error;
+      }
+    }
   } finally {
     rmSync(mcpFile, { force: true });
     if (customDir) rmSync(customDir, { recursive: true, force: true });
@@ -728,12 +792,34 @@ export async function runClaude({ bin, model, system, prompt, mcp, toolNames, wo
  * Claude Code's stream-json, which Grok Build speaks too: thinking, text and
  * tool use as they come, then one result with the answer and the tokens.
  */
-function messageStream(onStep) {
+function messageStream(onStep, { expectMcp = false, onMcpFailure = null } = {}) {
   let data = null;
+  let initSeen = false;
+  let mcpOk = !expectMcp;
+  let mcpFailure = "";
   const texts = textSteps(onStep);
+  const failMcp = (reason) => {
+    if (mcpFailure) return;
+    mcpFailure = reason;
+    mcpOk = false;
+    onMcpFailure?.(reason);
+  };
   return {
     onLine(line) {
       const event = JSON.parse(line);
+      if (event.type === "system" && event.subtype === "init" && expectMcp) {
+        initSeen = true;
+        const servers = Array.isArray(event.mcp_servers) ? event.mcp_servers : null;
+        const cora = servers?.find((entry) => entry?.name === "cora");
+        const tools = Array.isArray(event.tools) ? event.tools : null;
+        const coraTools = tools ? tools.filter((name) => String(name || "").startsWith("mcp__cora__")) : null;
+        if (servers && !cora) failMcp('claude: MCP server "cora" missing from system/init');
+        else if (cora && cora.status !== "connected") failMcp(`claude: MCP server "cora" not connected (status: ${cora.status || "unknown"})`);
+        else if (coraTools && coraTools.length === 0) failMcp('claude: MCP server "cora" exposed 0 tools (tools: [])');
+        else if (!servers && !coraTools) failMcp('claude: system/init did not report MCP server "cora" or its tools');
+        else mcpOk = true;
+        return;
+      }
       if (event.type === "result") data = event;
       if (event.type !== "assistant") return;
       for (const block of event.message?.content || []) {
@@ -748,12 +834,16 @@ function messageStream(onStep) {
       }
     },
     answer(name, out) {
-      if (!data) throw cliFailure(`${name}: ${(out.stderr || out.stdout).trim().slice(-240) || `exit ${out.code}`}`, out);
-      if (data.is_error) {
+      if (data?.is_error) {
         // The CLI says why in `errors`; subtype alone ("error_during_execution") hides it.
         const why = Array.isArray(data.errors) ? data.errors.join(" ").trim() : "";
         throw new Error(`${name}: ${String(why || data.result || data.subtype || "error").slice(0, 240)}`);
       }
+      if (expectMcp && !mcpOk) {
+        const why = mcpFailure || (initSeen ? `${name}: MCP server "cora" did not attach tools` : `${name}: missing system/init MCP handshake`);
+        throw Object.assign(cliFailure(why, out), { code: "MCP_UNAVAILABLE" });
+      }
+      if (!data) throw cliFailure(`${name}: ${(out.stderr || out.stdout).trim().slice(-240) || `exit ${out.code}`}`, out);
       texts.finish(data.result);
       const used = data.usage || {};
       return {
