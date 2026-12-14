@@ -844,34 +844,52 @@ const handle = async () => {
   const env = Object.fromEntries(["HOME", "GROK_HOME", "GROK_AUTH_PATH", "GROK_CLAUDE_MCPS_ENABLED", "GROK_CLAUDE_HOOKS_ENABLED", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "TBH_CREDENTIAL_BACKEND", "MISE_DATA_DIR"].map((key) => [key, process.env[key] || ""]));
   if (flavor === "dsh") Object.assign(env, { DSH_HOME: process.env.DSH_HOME || "", DSH_TELEMETRY_MODE: process.env.DSH_TELEMETRY_MODE || "", DEEPSEEK_API_KEY: process.env.DEEPSEEK_API_KEY ? "set" : "", CORA_DSH_KEY: process.env.CORA_DSH_KEY ? "set" : "" });
   const providerKeyLast4 = flavor === "dsh" ? String(process.env.DEEPSEEK_API_KEY || process.env.CORA_DSH_KEY || "").slice(-4) : "";
-  const record = { flavor, argv, stdin, env, cwd: process.cwd(), geminiSettings, geminiMcp, geminiAgentTools, geminiHooks, acp: acp && { model: acp.model, thoughtLevel: acp.thoughtLevel }, scope: process.env.ANTIGRAVITY_CREDENTIAL_SCOPE, tools: null, output: null, hermesConfig, grokConfig, dshPatch, hermesHome: process.env.HERMES_HOME || "", endpointKey: process.env.CORA_ENDPOINT_KEY ? "set" : "", endpointKeyLast4: String(process.env.CORA_ENDPOINT_KEY || "").slice(-4), providerKeyLast4, secretEnv: Object.keys(process.env).filter((key) => /^COR[AO]_(BOT|KNOWLEDGE|GH_KEY)_/.test(key) || key === "GEMINI_API_KEY" || key === "GOOGLE_API_KEY" || key === "BRAIN_DATABASE_URL" || key === "DISCORD_BOT_TOKEN" || key === "ORCAROUTER_API_KEY" || key === "OLLAMA_API_KEY") };
+  const record = { flavor, argv, stdin, env, noProxy: process.env.NO_PROXY || "", claudeMcp: flavor === "claude" ? server : null, cwd: process.cwd(), geminiSettings, geminiMcp, geminiAgentTools, geminiHooks, acp: acp && { model: acp.model, thoughtLevel: acp.thoughtLevel }, scope: process.env.ANTIGRAVITY_CREDENTIAL_SCOPE, tools: null, output: null, hermesConfig, grokConfig, dshPatch, hermesHome: process.env.HERMES_HOME || "", endpointKey: process.env.CORA_ENDPOINT_KEY ? "set" : "", endpointKeyLast4: String(process.env.CORA_ENDPOINT_KEY || "").slice(-4), providerKeyLast4, secretEnv: Object.keys(process.env).filter((key) => /^COR[AO]_(BOT|KNOWLEDGE|GH_KEY)_/.test(key) || key === "GEMINI_API_KEY" || key === "GOOGLE_API_KEY" || key === "BRAIN_DATABASE_URL" || key === "DISCORD_BOT_TOKEN" || key === "ORCAROUTER_API_KEY" || key === "OLLAMA_API_KEY") };
   if (control.hang) {
     fs.appendFileSync(${JSON.stringify(log)}, JSON.stringify({ ...record, pid: process.pid }) + "\\n");
     setInterval(() => {}, 1000);
     return;
   }
-  if (server && control.tool) {
-    const child = spawn(server.command, server.args, { env: { ...process.env, ...server.env }, stdio: ["pipe", "pipe", "inherit"] });
-    let buffer = "";
-    const waiting = new Map();
-    child.stdout.on("data", (d) => {
-      buffer += d;
-      let n;
-      while ((n = buffer.indexOf("\\n")) >= 0) {
-        const msg = JSON.parse(buffer.slice(0, n));
-        buffer = buffer.slice(n + 1);
-        waiting.get(msg.id)?.(msg);
-      }
-    });
-    let id = 0;
-    const rpc = (method, params) => new Promise((resolve) => { id += 1; waiting.set(id, resolve); child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\\n"); });
-    await rpc("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "fake", version: "0" } });
-    child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\\n");
-    record.tools = (await rpc("tools/list", {})).result.tools.map((tool) => tool.name);
-    const call = await rpc("tools/call", { name: control.tool, arguments: control.args || {} });
-    record.output = call.result.content[0].text;
-    record.content = call.result.content;
-    child.kill();
+  if (server && control.tool && (!control.mcpStatus || control.mcpStatus === "connected")) {
+    if (server.url) {
+      const fill = (value) => String(value || "").replace(/\\$\\{(\\w+)\\}/g, (_, key) => process.env[key] || "");
+      const headers = { "Content-Type": "application/json", Accept: "application/json, text/event-stream" };
+      for (const [key, value] of Object.entries(server.headers || {})) headers[key] = fill(value);
+      let id = 0;
+      const rpc = async (method, params) => {
+        id += 1;
+        const response = await fetch(server.url, { method: "POST", headers, body: JSON.stringify({ jsonrpc: "2.0", id, method, params }) });
+        return response.json();
+      };
+      await rpc("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "fake", version: "0" } });
+      await fetch(server.url, { method: "POST", headers, body: JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) });
+      record.tools = (await rpc("tools/list", {})).result.tools.map((tool) => tool.name);
+      const call = await rpc("tools/call", { name: control.tool, arguments: control.args || {} });
+      record.output = call.result.content[0].text;
+      record.content = call.result.content;
+    } else {
+      const child = spawn(server.command, server.args, { env: { ...process.env, ...server.env }, stdio: ["pipe", "pipe", "inherit"] });
+      let buffer = "";
+      const waiting = new Map();
+      child.stdout.on("data", (d) => {
+        buffer += d;
+        let n;
+        while ((n = buffer.indexOf("\\n")) >= 0) {
+          const msg = JSON.parse(buffer.slice(0, n));
+          buffer = buffer.slice(n + 1);
+          waiting.get(msg.id)?.(msg);
+        }
+      });
+      let id = 0;
+      const rpc = (method, params) => new Promise((resolve) => { id += 1; waiting.set(id, resolve); child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\\n"); });
+      await rpc("initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "fake", version: "0" } });
+      child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/initialized" }) + "\\n");
+      record.tools = (await rpc("tools/list", {})).result.tools.map((tool) => tool.name);
+      const call = await rpc("tools/call", { name: control.tool, arguments: control.args || {} });
+      record.output = call.result.content[0].text;
+      record.content = call.result.content;
+      child.kill();
+    }
   }
   if (flavor === "hermes" && control.tool && (argv[argv.indexOf("-t") + 1] || "").split(",").includes("cora")) {
     const bridge = async (route, body) => (await fetch(process.env.CORA_BRIDGE_URL + route, { method: "POST", headers: { "Content-Type": "application/json", Authorization: "Bearer " + process.env.CORA_BRIDGE_TOKEN }, body: JSON.stringify(body) })).json();
@@ -997,14 +1015,28 @@ const handle = async () => {
     if (control.missingFinal || control.exitCode) process.exit(control.exitCode || 0);
     line({ jsonrpc: "2.0", id: acp.id, result: { stopReason: "end_turn", usage: { inputTokens: 70, cachedReadTokens: 30, outputTokens: 12, thoughtTokens: 8 } } });
   } else if (flavor === "claude") {
-    line({ type: "system", subtype: "init" });
-    line({ type: "assistant", message: { content: [{ type: "thinking", thinking: control.thinking || "" }] } });
-    if (control.tool) {
-      line({ type: "assistant", message: { content: [{ type: "text", text: "Prima controllo." }] } });
-      line({ type: "assistant", message: { content: [{ type: "tool_use", name: "mcp__cora__" + control.tool, input: control.args || {} }] } });
+    const allowedIdx = argv.indexOf("--allowedTools");
+    const allowedTools = allowedIdx >= 0 ? argv[allowedIdx + 1].split(",").filter(Boolean) : [];
+    const mcpStatus = control.mcpStatus || "connected";
+    if (!control.omitInit) {
+      const mcpServers = control.initMcpServers !== undefined ? control.initMcpServers : (server ? [{ name: "cora", status: mcpStatus, source: "dynamic" }] : []);
+      const initTools = control.initTools !== undefined ? control.initTools : (server && mcpStatus === "connected" ? allowedTools : []);
+      line({ type: "system", subtype: "init", mcp_servers: mcpServers, tools: initTools });
     }
-    line({ type: "assistant", message: { content: [{ type: "text", text: answer }] } });
-    line({ type: "result", is_error: false, result: answer });
+    if (control.hangAfterInit) {
+      await new Promise((resolve) => setTimeout(resolve, control.hangAfterInit));
+    }
+    if (control.claudeError) {
+      line({ type: "result", is_error: true, subtype: "success", result: control.claudeError });
+    } else {
+      line({ type: "assistant", message: { content: [{ type: "thinking", thinking: control.thinking || "" }] } });
+      if (control.tool && mcpStatus === "connected") {
+        line({ type: "assistant", message: { content: [{ type: "text", text: "Prima controllo." }] } });
+        line({ type: "assistant", message: { content: [{ type: "tool_use", name: "mcp__cora__" + control.tool, input: control.args || {} }] } });
+      }
+      line({ type: "assistant", message: { content: [{ type: "text", text: answer }] } });
+      line({ type: "result", is_error: false, result: answer });
+    }
   } else {
     line({ type: "thread.started" });
     if (control.thinking) line({ type: "item.completed", item: { type: "reasoning", text: control.thinking } });

@@ -196,6 +196,7 @@ export function accountUnavailable(error) {
  */
 export function modelFailed(error) {
   if (!error || error.name === "AbortError" || error.timedOut || error.status === 409) return false;
+  if (error.code === "MCP_UNAVAILABLE" || error.code === "RAW_TOOL_CALL_LEAK") return true;
   if (accountUnavailable(error)) return true;
   return /overloaded|\b(?:500|502|503|504|529)\b|internal server error|service unavailable|bad gateway|api error|server error|at capacity|ECONNRESET|ECONNREFUSED|EAI_AGAIN|ENOTFOUND|socket hang up|fetch failed|exited with (?:null|\d+)|returned no content|said nothing|error_during_execution|failed to run prompt|see log|ermes runtime|runtime failed to start|installing python dependencies/i.test(String(error.message || ""));
 }
@@ -266,6 +267,26 @@ export function cleanReply(text, agent) {
   const value = stripReply(text, agent);
   if (!value || /^\(?PASS\)?[.!]?$/i.test(value) || /^PASS\b/.test(value)) return null;
   return value;
+}
+
+function stripCodeSpans(text) {
+  return String(text || "")
+    .replace(/(^|\n)[ \t]*(`{3,}|~{3,})[^\n]*\n[\s\S]*?(?:\n[ \t]*\2[ \t]*(?=\n|$)|$)/g, "$1 ")
+    .replace(/(`+)[^`\n]+?\1/g, " ");
+}
+
+/**
+ * Detect unexecuted raw XML tool-call markup (such as `<invoke name="shell">...</invoke>` or
+ * `<function_calls>`) leaked into plain text outside Markdown code spans.
+ */
+export function rawToolCallLeak(text) {
+  const plain = stripCodeSpans(text);
+  if (!plain) return false;
+  if (/<(?:[a-z0-9_-]+:)?function_calls\b[^>]*>[\s\S]*?(?:<\/(?:[a-z0-9_-]+:)?function_calls>|<(?:[a-z0-9_-]+:)?invoke\b)/i.test(plain)) return true;
+  const invoke = /<(?:[a-z0-9_-]+:)?invoke\b[^>]*\bname\s*=\s*["'][^"']+["'][^>]*>([\s\S]*)/i.exec(plain);
+  if (!invoke) return false;
+  const tail = invoke[1] || "";
+  return /<\/(?:[a-z0-9_-]+:)?invoke\s*>/i.test(tail) || /<(?:[a-z0-9_-]+:)?parameter\b[^>]*\bname\s*=\s*["'][^"']+["']/i.test(tail);
 }
 
 /** The agent's reasoning level: "", "low", "medium" or "high" (older agents had a think switch). */
@@ -1854,6 +1875,11 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
       closed = true;
       const reply = cleanReply(raw, agent);
       let text = !control.handoff && reply && !spokenMessages.includes(reply.trim()) && !(saidHere && deliveryNote(reply)) ? reply : null;
+      if (text && rawToolCallLeak(text)) {
+        trace.add({ type: "note", text: "rilevato leak XML di chiamata strumenti (<invoke>) persistente: pubblicazione bloccata" });
+        if (halted) text = null;
+        else throw Object.assign(new Error("model leaked raw tool-call XML (<invoke>) instead of executing tools"), { code: "RAW_TOOL_CALL_LEAK" });
+      }
       const leak = text && threadLeak(text, topicsFor(channel.id));
       if (leak) {
         trace.add({ type: "note", text: `thread: risposta su ${leak.key} sostituita da un rimando al suo thread` });
@@ -2060,7 +2086,20 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
       trace.add({ type: "note", text: `doc: risposta fermata — ${reason}` });
       return { kind: "doc", text, prompt: L`[Cora] ${reason} Scrivi di nuovo la risposta finale, senza rifare il lavoro.` };
     };
-    const HARNESS_NOTES = { steering: "nuove indicazioni del proprietario arrivate durante la risposta: la fermo e rilancio con l'aggiornamento", language: "risposta in un'altra lingua: la faccio riscrivere in quella del messaggio", plan: "riprendo il prossimo passo del piano", confirm: "chiedo conferma che sia finito", claim: "dice di aver fatto cose che nessuno strumento ha fatto: lo rimando a farle", doc: "doc ha fermato la risposta: la faccio riscrivere", thread: "risposta sul lavoro di un altro thread: la rimando nel suo thread", procedure: "dichiara un blocco che il Brain sa risolvere: gli mostro le procedure" };
+    let toolLeakRetries = 0;
+    const toolLeakVerdict = (raw) => {
+      if (toolLeakRetries >= 1 || halted || Date.now() > deadline - 20000) return null;
+      const text = cleanReply(raw, agent) || "";
+      if (!rawToolCallLeak(text)) return null;
+      toolLeakRetries += 1;
+      trace.add({ type: "note", text: "rilevato leak XML di chiamata strumenti (<invoke>) nella risposta: pubblicazione bloccata" });
+      return {
+        kind: "toolLeak",
+        text: "",
+        prompt: L`[Cora] Risposta non pubblicata: hai scritto chiamate a strumenti come testo XML grezzo (<invoke> / <function_calls>) invece di invocare gli strumenti tramite il protocollo tool_use. Non emettere mai tag XML di chiamata strumenti nel testo. Esegui subito l'azione con gli strumenti reali; se gli strumenti non sono disponibili, fermati e segnala il problema senza simulare chiamate.`,
+      };
+    };
+    const HARNESS_NOTES = { steering: "nuove indicazioni del proprietario arrivate durante la risposta: la fermo e rilancio con l'aggiornamento", toolLeak: "risposta con chiamate strumenti XML grezze (<invoke>): bloccata e richiesta riscrittura", language: "risposta in un'altra lingua: la faccio riscrivere in quella del messaggio", plan: "riprendo il prossimo passo del piano", confirm: "chiedo conferma che sia finito", claim: "dice di aver fatto cose che nessuno strumento ha fatto: lo rimando a farle", doc: "doc ha fermato la risposta: la faccio riscrivere", thread: "risposta sul lavoro di un altro thread: la rimando nel suo thread", procedure: "dichiara un blocco che il Brain sa risolvere: gli mostro le procedure" };
     const nudgedPlanSteps = new Set();
     const planVerdict = () => {
       if (!followedPlan || !caps.tools || halted || asked || looping || blockedWork || goalBlocked || Date.now() > deadline - 20000) return null;
@@ -2077,7 +2116,7 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
       await settleNews();
       checkPlanClosure();
       if (halted) return null;
-      return (await steeringVerdict(raw)) || threadVerdict(raw) || languageVerdict(raw) || (await docVerdict(raw)) || claimVerdict(raw) || (await procedureVerdict(raw)) || (goal ? await goalVerdict(raw) : null) || planVerdict() || (!goal ? verdict(raw) : null);
+      return (await steeringVerdict(raw)) || toolLeakVerdict(raw) || threadVerdict(raw) || languageVerdict(raw) || (await docVerdict(raw)) || claimVerdict(raw) || (await procedureVerdict(raw)) || (goal ? await goalVerdict(raw) : null) || planVerdict() || (!goal ? verdict(raw) : null);
     };
 
     control.settle = settleNews;
@@ -2117,7 +2156,7 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
             error.harnessRecoveryChecked = true;
             controller.signal.throwIfAborted();
             trace.add({ type: "note", text: `Errore harness: ${String(error.message).slice(0, 1000)}`, harnessFailure: { code: error.code || "", exitCode: error.exitCode, signal: error.signal || "", timedOut: Boolean(error.timedOut) } });
-            if (recovered || !replace || halted || asked || blockedWork || error.name === "AbortError" || error.code === "GEMINI_QUOTA_EXHAUSTED" || error.code === "QWEN_QUOTA_EXHAUSTED" || accountUnavailable(error)) throw error;
+            if (recovered || !replace || halted || asked || blockedWork || error.name === "AbortError" || error.code === "GEMINI_QUOTA_EXHAUSTED" || error.code === "QWEN_QUOTA_EXHAUSTED" || error.code === "MCP_UNAVAILABLE" || error.code === "RAW_TOOL_CALL_LEAK" || accountUnavailable(error)) throw error;
             const evidence = trace.full();
             evidence.pendingTools = pendingTools.size;
             const decision = await this.harnessRecovery({ agent, error, trace: evidence }, controller.signal);
@@ -2148,7 +2187,8 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
           if (next.kind === "unfinished" && sayTracked) await sayTracked(next.text).catch(() => {});
           trace.add({ type: "note", text: `Cora harness: ${HARNESS_NOTES[next.kind] || "lo rimando al lavoro"}.` });
           if (halted) break;
-          result = await run(L`${currentPrompt()}\n\n[Messaggi successivi del proprietario]\n${ownerSaid.join("\n") || L`(nessuno)`}\n\n[Azioni già eseguite: non ripeterle]\n${did.slice(-40).join("\n")}\n\n[Il tuo turno precedente si è chiuso con: «${stripReply(result.text, agent) || L`(niente)`}»]\n\n${next.prompt}`);
+          const previousReply = next.kind === "toolLeak" ? L`(output XML grezzo bloccato)` : (stripReply(result.text, agent) || L`(niente)`);
+          result = await run(L`${currentPrompt()}\n\n[Messaggi successivi del proprietario]\n${ownerSaid.join("\n") || L`(nessuno)`}\n\n[Azioni già eseguite: non ripeterle]\n${did.slice(-40).join("\n")}\n\n[Il tuo turno precedente si è chiuso con: «${previousReply}»]\n\n${next.prompt}`);
           if (!result.usageStreamed) trace.spent(result.usage);
           if (next.kind === "confirm" && isDone(result.text)) break;
           final = result.text;
@@ -2209,7 +2249,7 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
             await sayTracked(next.text).catch(() => {});
           }
           trace.add({ type: "note", text: `Cora harness: ${HARNESS_NOTES[next.kind] || "lo rimando al lavoro"}.` });
-          messages.push({ role: "assistant", content: result.text || "" });
+          messages.push({ role: "assistant", content: next.kind === "toolLeak" ? "" : (result.text || "") });
           messages.push({ role: "user", content: next.prompt });
           continue;
         }
