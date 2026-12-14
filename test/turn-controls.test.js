@@ -1680,6 +1680,90 @@ test("NOT-318: languageVerdict and answerLanguage keep foreign-language drafts/q
   assert.match(res4.text, /^Ecco la spiegazione:/);
 });
 
+test("NOT-318: only a requested language or the dominant reply language can prevent a rewrite", async (t) => {
+  const store = new Store(tempHome());
+  t.after(() => store.close());
+  store.updateSettings({ goalMode: false, defaultModel: "ollama/decider", decisionModel: "ollama/decider" });
+  const agent = store.createAgent({ name: "Nico", model: "deepseek/deepseek-flash", language: "it", tools: true, chattiness: 0 });
+  const request = "@Nico controlla la pagina e dimmi se è tutto aggiornato";
+  const english = "Here is the update for your site. The new price is now on the page and the link is on every button.";
+  const italian = "Ecco la pagina aggiornata con il nuovo prezzo e il link su tutti i pulsanti.";
+  const brief = "Il resto è a posto.";
+  for (const [label, content, reply, rewrite] of [
+    ["manda", "@Nico manda la mail in inglese a Phil", english, false],
+    ["invia", "@Nico invia la risposta in inglese", english, false],
+    ["metti", "@Nico metti il testo in inglese", english, false],
+    ["fai", "@Nico fai un riassunto in inglese", english, false],
+    ["trailing", request, english + "\n\n" + brief, true],
+    ["leading", request, brief + "\n\n" + english, true],
+    ["middle", request, english + "\n\n" + brief + "\n\n" + english, true],
+    ["short", request, english + "\n\nFatto.", true],
+    ["quoted", request, brief + "\n\n> " + english, false],
+    ["dominant Italian", request, "Here is the update.\n\n" + italian, false],
+    ["indirect question", "@Nico sai se la manda in inglese?", english, true],
+    ["inspection", "@Nico controlla se manda la mail in inglese", english, true],
+  ]) await t.test(label, async () => {
+    const prompts = [];
+    const llm = {
+      capabilities: () => ({ tools: true, vision: false }),
+      compactAt: async () => 500000,
+      isAgentic: (model) => !model.startsWith("ollama/"),
+      chat: async () => ({ text: "NESSUNO" }),
+      runAgent: async ({ prompt }) => {
+        prompts.push(prompt);
+        return { text: prompts.length === 1 ? reply : italian };
+      },
+    };
+    const brain = new Brain({ store, llm, boxes: { ensure: async () => {} }, timezone: "Europe/Rome", log: () => {}, traces: new Traces({ store }) });
+    const msg = { id: "m_" + label, kind: "owner", authorId: "u_seb", authorName: "sebnotseb", content, at: Date.now() };
+    const result = await brain.chatTurn({
+      agent, history: [msg], replyTo: msg, channel: { id: "ch_" + label, name: "cora", place: "test" },
+      forced: true, computer: false, requestAuthorized: true,
+    });
+    assert.equal(prompts.length, rewrite ? 2 : 1);
+    if (rewrite) assert.match(prompts[1], /Hai risposto in una lingua diversa.*italiano/i);
+    assert.equal(result.text, rewrite ? italian : reply);
+  });
+});
+
+test("NOT-318: a mid-turn tool 404 neither restarts the harness nor hands the turn to a backup", async (t) => {
+  const store = new Store(tempHome());
+  t.after(() => store.close());
+  store.updateSettings({ goalMode: false, defaultModel: "ollama/decider", decisionModel: "ollama/decider" });
+  const subscription = (provider) => {
+    const sub = store.createSubscription({ provider, label: provider + " test" });
+    store.updateSubscription(sub.id, { status: "ready" });
+    return sub.id;
+  };
+  const agent = store.createAgent({
+    name: "Nico", model: "codex/gpt-6", subscriptionId: subscription("codex"), tools: true, chattiness: 0,
+    fallbacks: [{ model: "claude/claude-opus-5-5", subscriptionId: subscription("claude") }],
+  });
+  const models = [];
+  const failure = new Error("codex: curl -sS https://api.example.test/health -> 404 Not Found");
+  let restarts = 0;
+  const llm = {
+    capabilities: () => ({ tools: true, vision: false }),
+    compactAt: async () => 500000,
+    isAgentic: (model) => !model.startsWith("ollama/"),
+    chat: async () => ({ text: JSON.stringify({ restart: true, reason: "Retry" }) }),
+    runAgent: async ({ model, execute }) => {
+      models.push(model);
+      if (models.length > 1) return { text: "Unexpected retry" };
+      await execute("remember", { fact: "Test step" });
+      throw failure;
+    },
+  };
+  const brain = new Brain({ store, llm, boxes: { ensure: async () => {} }, timezone: "Europe/Rome", log: () => {}, traces: new Traces({ store }) });
+  await assert.rejects(recoverHarness.run(async () => { restarts++; return true; }, () => brain.loop({
+    agent, mode: "chat", channel: { id: "ch_tool404", name: "cora", place: "test" },
+    user: "sebnotseb: verifica lo stato", computer: true, task: true,
+    requester: { kind: "owner", id: "u_seb", name: "sebnotseb" }, maxSteps: 6, deadline: Date.now() + 60000, images: [],
+  })), (error) => error === failure);
+  assert.deepEqual(models, ["codex/gpt-6"]);
+  assert.equal(restarts, 0);
+});
+
 test("NOT-318: Gemini 404 NOT_FOUND mid-turn passes completedSteps to harnessRecovery and falls back to backup model with handover", async (t) => {
   const home = tempHome();
   const store = new Store(home);

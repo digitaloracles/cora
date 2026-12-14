@@ -77,37 +77,19 @@ const scoreLanguage = (text) => {
   return first[1] >= 2 && first[1] >= 2 * second[1] ? first[0] : "";
 };
 
-const splitProse = (prose) => {
-  const trimmed = prose.trim();
-  if (!trimmed) return null;
-  const paragraphs = trimmed.split(/\r?\n[ \t]*\r?\n+/).map((part) => part.trim()).filter(Boolean);
-  if (paragraphs.length >= 2) return { opening: paragraphs[0], rest: paragraphs.slice(1).join("\n\n"), paragraphs };
-  const nl = trimmed.indexOf("\n");
-  if (nl > 0) {
-    const firstLine = trimmed.slice(0, nl).trim();
-    const rest = trimmed.slice(nl + 1).trim();
-    if (firstLine.endsWith(":") && rest) return { opening: firstLine, rest, paragraphs: [firstLine, rest] };
-  }
-  return { opening: trimmed, rest: "", paragraphs: [trimmed] };
-};
-
-/** The language a text is written in, among Cora's four, or "" when its words do not say it clearly. Links, ids, hashes, versions, quotes and code blocks are ignored. */
-export const textLanguage = (text) => {
-  const prose = stripQuoted(text);
-  const split = splitProse(prose);
-  if (!split) return "";
-  if (split.rest) {
-    const openLang = scoreLanguage(split.opening);
-    const restLang = scoreLanguage(split.rest);
-    if (openLang && restLang && openLang !== restLang) return openLang;
+/** Score the speaker's own prose across the entire text, ignoring quotes, code, links and IDs. */
+export const textLanguage = (text, { preferOpening = false } = {}) => {
+  const prose = stripQuoted(text).trim();
+  // An incoming message can introduce a pasted email in another language.
+  if (preferOpening) {
+    const boundary = prose.search(/\r?\n[ \t]*\r?\n|(?<=:)[ \t]*\r?\n/);
+    if (boundary > 0) {
+      const opening = scoreLanguage(prose.slice(0, boundary));
+      const body = scoreLanguage(prose.slice(boundary));
+      if (opening && body && opening !== body) return opening;
+    }
   }
   return scoreLanguage(prose);
-};
-
-export const hasLanguageParagraph = (text, lang) => {
-  if (!lang) return false;
-  const split = splitProse(stripQuoted(text));
-  return Boolean(split && split.paragraphs.length >= 2 && split.paragraphs.some((part) => scoreLanguage(part) === lang));
 };
 
 const REQUESTED_LANG_PATTERNS = [
@@ -117,9 +99,10 @@ const REQUESTED_LANG_PATTERNS = [
   ["de", /\b(?:in|into|to|en|auf)\s+(?:tedesco|german|alem[aá]n|deutsch)\b/i],
 ];
 const LANGUAGE_WRITE_CUE = /\b(?:traduci\w*|tradurr\w*|traduzion\w*|translat\w*|traduc\w*|übersetz\w*|scrivi\w*|scriver\w*|scrivigl\w*|write|prepara\w*|rispondi\w*|rispond\w*|reply|respond|answer|responde\w*|antworte\w*|parla\w*|speak|talk)\b/i;
+const LANGUAGE_DELIVERY_CUE = /\b(?:(?:manda|invia|metti|spedisci|consegna|componi|stendi|gira|passa)(?:mi|ci|gli|l[aeio])?|fai|fa(?:mmi|cci|gli|ll[aeio]))\b/i;
 const LANGUAGE_DRAFT_NOUN = /\b(?:bozz[ae]|draft\w*)\b/i;
-const LANGUAGE_INSPECT_CUE = /\b(?:guarda|vedi|leggi|controlla|verifica|analizza|check|read|look|review|inspect)\b/i;
-const LANGUAGE_NEGATE_OR_COMPLAINT = /\b(?:non|not|no|don't|do not|never|mai|nicht|senza|without|perch[eé]|why|por\s+qu[eé]|warum|hai\s+(?:risposto|scritto|parlato)|ha\s+(?:risposto|scritto|parlato)|replied|answered|wrote)\b/i;
+const LANGUAGE_INSPECT_CUE = /\b(?:guarda|vedi|leggi|controll[ao]|verifica|analizza|come\s+si|(?:sai|dimmi)\s+se|check|read|look|review|inspect)\b/i;
+const LANGUAGE_NEGATE_OR_COMPLAINT = /\b(?:non|not|no|don't|do not|never|mai|nicht|senza|without|perch[eé]|why|por\s+qu[eé]|warum|hai\s+(?:risposto|scritto|parlato)|ha\s+(?:risposto|scritto|parlato)|replied|answered|wrote)(?![\p{L}\p{N}_])/iu;
 
 /** Returns the target language explicitly requested by a message (e.g. "prepara una risposta in inglese"), ignoring negations, complaints and read-only references. */
 export function requestedLanguage(text) {
@@ -127,10 +110,15 @@ export function requestedLanguage(text) {
   for (const clause of prose.split(/[.!?\n;,]+/)) {
     const part = clause.trim();
     if (!part || LANGUAGE_NEGATE_OR_COMPLAINT.test(part)) continue;
-    const isRequest = LANGUAGE_WRITE_CUE.test(part) || (LANGUAGE_DRAFT_NOUN.test(part) && !LANGUAGE_INSPECT_CUE.test(part));
-    if (!isRequest) continue;
+    let request = part;
+    if (!LANGUAGE_WRITE_CUE.test(part)) {
+      const delivery = part.match(LANGUAGE_DELIVERY_CUE);
+      if (!delivery && !LANGUAGE_DRAFT_NOUN.test(part)) continue;
+      if (delivery && /\b(?:e|poi)\s+$/i.test(part.slice(0, delivery.index))) request = part.slice(delivery.index);
+      if (LANGUAGE_INSPECT_CUE.test(request)) continue;
+    }
     for (const [lang, pattern] of REQUESTED_LANG_PATTERNS) {
-      if (pattern.test(part)) return lang;
+      if (pattern.test(request)) return lang;
     }
   }
   return "";

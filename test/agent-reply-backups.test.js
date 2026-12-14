@@ -25,10 +25,37 @@ test("a model that broke down is told apart from a stop, a time-out or a refused
     "gemini: Error 404 (NOT_FOUND): Requested entity was not found.",
     "gemini: Requested entity was not found.",
     "gemini: 404 NOT_FOUND",
+    "gemini: NOT_FOUND",
+    "ollama local-model: 404",
+    "502 Bad Gateway after 404 tokens",
     "ollama 404: model \'missing\' not found"]) assert.equal(modelFailed(new Error(message)), true, message);
   for (const message of ["boom", "ENOENT", "Encrypted-only mode", "file not found", "404 items left"]) assert.equal(modelFailed(new Error(message)), false, message);
   assert.equal(modelFailed(Object.assign(new Error("overloaded"), { name: "AbortError" })), false);
   assert.equal(modelFailed(Object.assign(new Error("no answer within 600s"), { timedOut: true })), false);
+});
+
+test("NOT-318: a 404 in tool or harness output does not signal a missing model", () => {
+  for (const message of [
+    "codex: curl -sS https://api.example.test/health -> 404 Not Found",
+    "wget https://example.test returned 404 Not Found",
+    "remote: HTTP 404 Not Found",
+    "WP REST API: rest_no_route 404 Not Found",
+    "codex: API error: 404 Not Found",
+    "codex: command failed: API error (404) Not Found",
+    "codex: curl https://example.test/credits -> 404 Not Found",
+    "gemini: HTTP 404 Not Found",
+    "gemini: tool failed: 404 NOT_FOUND",
+    'gemini: {"error":{"code":404,"message":"Missing tool resource"}}',
+    'gemini: {"error":{"code":404,"status":"NOT_FOUND"',
+    "gemini: curl https://example.test/404 -> 404 Not Found",
+    'tool: {"error":{"code":404,"status":"NOT_FOUND","message":"Requested entity was not found."}}',
+    "NOT_FOUND",
+    "404 Not Found",
+  ]) {
+    const error = new Error(message);
+    assert.equal(modelFailed(error), false, message);
+    assert.equal(accountUnavailable(error), false, message);
+  }
 });
 
 test("an agent whose own account cannot answer replies on the space's backups, and a limit mid-task hands the work over", async (t) => {

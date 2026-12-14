@@ -5,7 +5,7 @@ import { storeGroups } from "../src/preview-demo.js";
 import { runOnce } from "../src/preview-pipeline.js";
 import { PREVIEW_TOOLS } from "../src/preview.js";
 import { executeTool, OWN_TOOLS, TOOL_DEFS } from "../src/tools.js";
-import { hasLanguageParagraph, requestedLanguage, stripQuoted, textLanguage } from "../src/prompt-lang.js";
+import { requestedLanguage, stripQuoted, textLanguage } from "../src/prompt-lang.js";
 
 const BRIEF = JSON.stringify({ summary: "Makes things.", products: ["Things"], audience: "People", tone: "Plain", focus: "posts" });
 
@@ -155,14 +155,38 @@ test("NOT-318: stripQuoted and textLanguage ignore blockquotes, code blocks, inl
     "Hi Sebastiano,",
     "Your payout is currently on hold because we need additional verification documents for your business account. Please submit the requested files on the portal.",
   ].join("\n");
-  assert.equal(textLanguage(pastedEmail), "it", "Italian opening before an unquoted pasted English email stays Italian");
+  assert.equal(textLanguage(pastedEmail, { preferOpening: true }), "it", "Italian opening before an unquoted pasted English email stays Italian");
 
   const colonSingleNewline = "Controlla questa risposta:\nYour payout is on hold because we need additional verification documents for your business account. Please submit the requested files.";
-  assert.equal(textLanguage(colonSingleNewline), "it", "colon-terminated Italian intro line before pasted English body stays Italian");
+  assert.equal(textLanguage(colonSingleNewline, { preferOpening: true }), "it", "colon-terminated Italian intro line before pasted English body stays Italian");
 
   const mixedBilingual = "Per Dre:\n\nHi Dre, we checked your booking and updated the checkout dates on our side.\n\nDimmi se questa risposta va bene oppure se vuoi cambiare qualcosa.";
-  assert.equal(hasLanguageParagraph(mixedBilingual, "it"), true, "detects Italian framing paragraph in mixed reply");
-  assert.equal(hasLanguageParagraph("Ecco la pagina aggiornata: il prezzo è ora su tutti i pulsanti.", "en"), false);
+  assert.equal(textLanguage(mixedBilingual), "", "balanced bilingual prose is too uncertain to force a rewrite");
+  assert.equal(textLanguage("Ecco la pagina aggiornata: il prezzo è ora su tutti i pulsanti."), "it");
+  const brief = "Il resto è a posto.";
+  const english = "The new price is on the page and we have updated every button for you.";
+  assert.equal(textLanguage(brief + "\n\n" + english), "en");
+  assert.equal(textLanguage(english + "\n\n" + brief), "en");
+  assert.equal(textLanguage(brief + "\n\n> " + english), "it");
+});
+
+test("NOT-318: requestedLanguage understands sending and composing a message", () => {
+  for (const verb of ["manda", "invia", "metti", "fai", "spedisci", "consegna", "componi", "stendi", "gira", "passa"]) {
+    assert.equal(requestedLanguage("@Nico " + verb + " la mail in inglese a Phil"), "en", verb);
+  }
+  assert.equal(requestedLanguage("Mandala in tedesco"), "de");
+  assert.equal(requestedLanguage("Fammi una risposta in spagnolo"), "es");
+  assert.equal(requestedLanguage("Non inviare la mail in inglese"), "");
+  assert.equal(requestedLanguage("Perché la manda in inglese?"), "");
+  assert.equal(requestedLanguage("Controlla se manda la mail in inglese"), "");
+  assert.equal(requestedLanguage("Come si manda la mail in inglese?"), "");
+  assert.equal(requestedLanguage("Sai se la manda in inglese?"), "");
+  assert.equal(requestedLanguage("Controlla la mail e manda la risposta in inglese"), "en");
+  assert.equal(requestedLanguage("Controlla la mail in inglese e invia il codice"), "");
+  assert.equal(requestedLanguage("Ti ha inviato la mail in inglese?"), "");
+  assert.equal(requestedLanguage("Metti il testo in inglese, non in italiano"), "en");
+  assert.equal(requestedLanguage("Fai un controllo sulla mail in inglese"), "");
+  assert.equal(requestedLanguage("Guarda il testo:\n> manda la mail in inglese"), "");
 });
 
 test("NOT-318: requestedLanguage detects explicit target-language requests and ignores complaints, negations and read-only mentions", () => {
