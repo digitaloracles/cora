@@ -932,6 +932,19 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
     throw new HttpError(404, "not found");
   }
 
+  // The provider must return to the same browser that received the nonce cookie.
+  // A short-lived reference alone grants neither panel access nor the right to link another person's account.
+  const browserAuthorizations = new Map();
+  function authorizationStart(res, user, started, name, external) {
+    const cookie = `${name}=${started.nonce}; Path=/; HttpOnly; SameSite=Lax; Max-Age=900${config.insecureCookies ? "" : "; Secure"}`;
+    if (!external) return send(res, 200, { url: started.url }, { "Set-Cookie": cookie });
+    const now = Date.now();
+    for (const [id, item] of browserAuthorizations) if (item.expires <= now) browserAuthorizations.delete(id);
+    const id = randomBytes(24).toString("base64url");
+    browserAuthorizations.set(id, { userId: user.id, expires: now + 300000, cookie, url: started.url });
+    return send(res, 200, { url: `/#/authorize-browser/${id}` });
+  }
+
   async function api(req, res, url, actingUser = null) {
     const path = url.pathname;
     const method = req.method;
@@ -1045,6 +1058,14 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
     }
 
     if (path === "/api/connectors" && method === "GET") return send(res, 200, { ...googleConnector.view(user), catalog: connectorCatalog({ origin: connectorOrigin(req) }), keyConnectors: keyConnectors ? keyConnectors.view() : [], canManage: Boolean(knowledge?.ownerMemory || user.role === "owner"), notice: store.value("googleConnectorNotice", "") });
+    if (path === "/api/connectors/authorize-browser" && method === "POST") {
+      if (actingUser) throw new HttpError(403, "Browser session required.");
+      const { id } = await readJson(req, 256);
+      const item = browserAuthorizations.get(id);
+      if (!item || item.userId !== user.id || item.expires <= Date.now()) throw new HttpError(403, "Authorization expired or started by another account.");
+      browserAuthorizations.delete(id);
+      return send(res, 200, { url: item.url }, { "Set-Cookie": item.cookie });
+    }
     const oauthStart = /^\/api\/connectors\/keys\/([a-z][a-z0-9-]{1,40})\/authorize$/.exec(path);
     if (oauthStart && method === "POST") {
       if (!keyConnectors || !KEY_SERVICES[oauthStart[1]]) throw new HttpError(404, "Connettore non disponibile.");
@@ -1052,7 +1073,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       if (actingUser) return send(res, 409, { error: "OAuth sign-in requires your browser session. Open the returned Cora page and authorise the app there.", browserAction: { path: `/#/settings/connettori/${oauthStart[1]}`, identity: user.id } });
       const started = await keyConnectors.beginOAuth(oauthStart[1], user, `${connectorOrigin(req)}/connectors/oauth/${oauthStart[1]}/callback`, url.searchParams.get("connection") || "", url.searchParams.get("mode") || "");
       const name = config.insecureCookies ? "cora_oauth" : "__Host-cora_oauth";
-      return send(res, 200, { url: started.url }, { "Set-Cookie": `${name}=${started.nonce}; Path=/; HttpOnly; SameSite=Lax; Max-Age=900${config.insecureCookies ? "" : "; Secure"}` });
+      return authorizationStart(res, user, started, name, url.searchParams.get("browser") === "system" && url.searchParams.get("mode") !== "quick");
     }
     const keyConnector = /^\/api\/connectors\/keys\/([a-z][a-z0-9-]{1,40})$/.exec(path);
     if (keyConnector) {
@@ -1106,7 +1127,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
         return send(res, 409, { error: "Google sign-in requires your browser session. Open the returned Cora page and connect the account there.", browserAction: { path: meetIdentityRoute ? "/#/settings/google-meet" : "/#/settings/connettori/google", identity: user.id } });
       }
       const name = config.insecureCookies ? "cora_google" : "__Host-cora_google";
-      return send(res, 200, { url: started.url }, { "Set-Cookie": `${name}=${started.nonce}; Path=/; HttpOnly; SameSite=Lax; Max-Age=900${config.insecureCookies ? "" : "; Secure"}` });
+      return authorizationStart(res, user, started, name, url.searchParams.get("browser") === "system");
     }
     const connector = /^\/api\/connectors\/(gc_[a-f0-9]{16})$/.exec(path);
     if (connector && ["PUT", "DELETE"].includes(method)) {
