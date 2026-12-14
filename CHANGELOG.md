@@ -2,6 +2,16 @@
 
 Release entries are copied into GitHub Releases. See the [public changelog](https://usecora.space/docs/changelog).
 
+## 0.23.1
+
+All changes since 0.23.0: [v0.23.0...v0.23.1](https://github.com/digitaloracles/cora/compare/v0.23.0...v0.23.1).
+
+### Fixed
+
+- **Prevent Claude Code MCP `"cora"` `status: pending` startup race (NOT-315).** `claudeMcpConfig()` now sets `alwaysLoad: true` on `mcpServers.cora` for both Streamable HTTP and stdio, and `runClaude()` passes `ENABLE_TOOL_SEARCH: "false"` and `MCP_CONNECTION_NONBLOCKING: "false"` in both `--settings` and the child environment when Cora tools are expected. This prevents Claude Code releases with deferred tool search or non-blocking MCP startup from snapshotting `system/init` with `cora` still `pending` and `tools: []`, preserves real CLI startup `stderr` errors before `system/init`, and guards `ToolBridge` against unhandled promise rejections on client-aborted requests. See [Cora's harness](https://usecora.space/docs/harness).
+- **Antigravity (`agy 1.5.30+`) manual OAuth login (NOT-315).** Detect `--no-browser` support on the installed `agy` binary, read complete output lines before extracting the Google OAuth URL, verify the isolated profile on exit, and keep legacy PTY fallback for older CLIs. See [Subscriptions](https://usecora.space/docs/subscriptions).
+- **Preserve OAuth callback verification across external system-browser sign-in (NOT-315).** When the desktop app opens connector authorization in the system browser, issue a single-use short-lived handoff (`/#/authorize-browser/:id`) that binds the provider nonce cookie in the external browser without sharing a panel session. See [Connectors](https://usecora.space/docs/connectors).
+
 ## 0.23.0
 
 All changes since 0.22.4: [v0.22.4...v0.23.0](https://github.com/digitaloracles/cora/compare/v0.22.4...v0.23.0).
