@@ -2,6 +2,18 @@
 
 Release entries are copied into GitHub Releases. See the [public changelog](https://usecora.space/docs/changelog).
 
+## 0.23.0
+
+All changes since 0.22.4: [v0.22.4...v0.23.0](https://github.com/digitaloracles/cora/compare/v0.22.4...v0.23.0).
+
+### New
+
+- **Inline reconnection of expired subscriptions in the agent Brain Account picker (NOT-313).** In **Agent › Brain** (`#/agent/:id/cervello`) and everywhere `modelChain()` renders the **4 · Account** selector, each disconnected, failed, or in-progress managed subscription now displays a sibling **Reconnect** (or **Continue**) action directly on its dropdown row (`.search-select-row`, outside `role="option"`, never on the resident Server account row). Selecting any non-ready account also renders an actionable warning strip (`.notice.warn.account-reconnect`) below the selector with **Reconnect** (plus **Use an API key** for key-login providers such as Mistral) for managed accounts, or inline **Connect another account** plus owner-only **Recheck** for a disconnected resident server account. Reconnecting invokes `POST /api/subscriptions/:id/login` (or `/key`) on the existing record without creating duplicates, auto-resumes when already `connecting`, and cancelling calls `/cancel` without deleting the subscription. Collapsed model-chain headers now display a status badge when their subscription is not ready. See [Subscriptions](https://usecora.space/docs/subscriptions) and [Harnesses and models](https://usecora.space/docs/models).
+
+### Fixed
+
+- **Preserve inline OAuth reconnection across tab switches and narrow viewports (NOT-313).** `subscriptionLoginActive()` and `refreshSubscriptionViews()` now track `.account-join` and `.model-chain`, so returning from an OAuth browser tab via `visibilitychange` preserves the authorization-code input and refreshes status immediately. Added responsive wrapping for `.chain-summary` on mobile widths (≤ 560 px) so the non-ready badge never clips. See [Subscriptions](https://usecora.space/docs/subscriptions).
+
 ## 0.22.4
 
 All changes since 0.22.3: [v0.22.3...v0.22.4](https://github.com/digitaloracles/cora/compare/v0.22.3...v0.22.4).
