@@ -37,7 +37,22 @@ if (provider === "gemini" && (argv.includes("/usage") || argv[0] === "usage")) {
   process.exit(saved() ? 0 : 1);
 } else if (provider === "gemini" && argv.includes("/logout")) {
   fs.rmSync(marker, { force: true }); process.exit(0);
+} else if (provider === "gemini" && argv[0] === "login") {
+  if (!state().manualLogin) process.exit(2);
+  if (argv[1] === "--help") {
+    process.stderr.write("Usage: agy login [flags]\\n  --no-browser  Print the sign-in URL\\n");
+    process.exit(0);
+  }
+  if (argv[1] !== "--no-browser" || process.stdin.isTTY) process.exit(2);
+  process.stdout.write("https://accounts.google.com/o/oauth2/auth?response_type=code");
+  setTimeout(() => process.stdout.write("&state=complete\\n"), 60);
+  readline.createInterface({ input: process.stdin }).on("line", (code) => {
+    if (code !== "fixture-authorization-code") process.exit(1);
+    if (!state().missingProfile) save();
+    process.exit(0);
+  });
 } else if (provider === "gemini" && argv[0] !== "acp") {
+  if (state().manualLogin) process.exit(2);
   process.stdout.write("Select login method:\\n > Google OAuth\\n");
   let selected = false;
   readline.createInterface({ input: process.stdin }).on("line", (code) => {

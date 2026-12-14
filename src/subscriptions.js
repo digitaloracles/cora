@@ -1,4 +1,4 @@
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { resolve as resolvePath, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -90,6 +90,15 @@ export function subscriptionEnvironment(provider, directory, source = process.en
     }
   }
   return env;
+}
+
+// Detect support in the installed binary, even immediately after a CLI update.
+function supportsGeminiManualLogin(bin, env, cwd) {
+  return new Promise((resolve) => {
+    execFile(bin, ["login", "--help"], { env, cwd, timeout: 3000, killSignal: "SIGKILL", maxBuffer: 32768 }, (error, stdout, stderr) => {
+      resolve(!error && /(?:^|\s)--no-browser(?:\s|$)/.test(stdout + "\n" + stderr));
+    });
+  });
 }
 
 function allowedLoginUrl(value, provider) {
@@ -451,12 +460,15 @@ export class Subscriptions {
         if (this.logins.get(id) !== login) return this.view(id);
         if (existing) { this.finish(id, "ready", existing); return this.view(id); }
         prepareGeminiProfile(directory);
-        const child = spawn("python3", [TERMINAL_HELPER, this.bins.gemini, "--settings", JSON.stringify({ altScreenMode: "never", showTips: false })], {
-          env: { ...env, ANTIGRAVITY_REMOTE_OOB_AUTH: "true", SSH_CONNECTION: "127.0.0.1 0 127.0.0.1 0", BROWSER: `${process.execPath} ${BROWSER_HELPER}` }, cwd: directory, stdio: ["pipe", "pipe", "pipe"],
-        });
+        const manual = await supportsGeminiManualLogin(this.bins.gemini, env, directory);
+        if (this.logins.get(id) !== login) return this.view(id);
+        const child = manual
+          ? spawn(this.bins.gemini, ["login", "--no-browser"], { env, cwd: directory, stdio: ["pipe", "pipe", "pipe"] })
+          : spawn("python3", [TERMINAL_HELPER, this.bins.gemini, "--settings", JSON.stringify({ altScreenMode: "never", showTips: false })], {
+            env: { ...env, ANTIGRAVITY_REMOTE_OOB_AUTH: "true", SSH_CONNECTION: "127.0.0.1 0 127.0.0.1 0", BROWSER: `${process.execPath} ${BROWSER_HELPER}` }, cwd: directory, stdio: ["pipe", "pipe", "pipe"],
+          });
         login.child = child;
         child.stdin.on("error", () => {});
-        let buffer = "";
         let checking = false;
         const check = async () => {
           if (checking || !login.url || this.logins.get(id) !== login) return;
@@ -466,22 +478,30 @@ export class Subscriptions {
             if (details && this.logins.get(id) === login) this.finish(id, "ready", details);
           } catch {} finally { checking = false; }
         };
-        const poll = setInterval(check, 3000);
-        poll.unref();
-        login.check = check;
+        // The interactive CLI stays open after sign-in. The dedicated command exits instead.
+        const poll = manual ? null : setInterval(check, 3000);
+        poll?.unref();
+        if (!manual) login.check = check;
         login.close = () => { clearInterval(poll); return terminate(child); };
-        const read = (chunk) => {
-          buffer = (buffer + chunk.toString().replace(/\x1b\[[0-9;?<>]*[a-zA-Z]/g, "")).slice(-32000);
-          for (const match of buffer.matchAll(/https:\/\/[^\s<>"'\x00-\x20\x7f-\x9f]+/g)) {
-            const url = allowedLoginUrl(match[0], "gemini");
-            if (url && this.logins.get(id) === login) { login.url = url; ready(); }
-          }
-        };
-        child.stdout.on("data", read);
-        child.stderr.on("data", read);
+        for (const stream of [child.stdout, child.stderr]) {
+          let buffer = "";
+          stream.on("data", (chunk) => {
+            if (this.logins.get(id) !== login) return;
+            buffer = (buffer + chunk.toString().replace(/\x1b\[[0-9;?<>]*[a-zA-Z]/g, "")).slice(-32000);
+            // A pipe can split a URL anywhere, including before the OAuth state parameter.
+            const end = manual ? buffer.lastIndexOf("\n") + 1 : buffer.length;
+            const text = buffer.slice(0, end);
+            if (manual) buffer = buffer.slice(end);
+            for (const match of text.matchAll(/https:\/\/[^\s<>"'\x00-\x20\x7f-\x9f]+/g)) {
+              const url = allowedLoginUrl(match[0], "gemini");
+              if (url) { login.url = url; ready(); }
+            }
+          });
+        }
         child.on("error", () => { if (this.logins.get(id) === login) this.finish(id, "error"); });
-        child.on("close", () => {
+        child.on("close", async (code) => {
           clearInterval(poll);
+          if (manual && code === 0 && login.codeSubmitted) await check();
           if (this.logins.get(id) === login) this.finish(id, "error");
         });
       } else if (record.provider === "codex") {

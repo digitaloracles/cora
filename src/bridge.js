@@ -12,7 +12,9 @@ import { VERSION } from "./version.js";
 export class ToolBridge {
   constructor() {
     this.runs = new Map();
-    this.server = http.createServer((req, res) => this.handle(req, res));
+    this.server = http.createServer((req, res) => {
+      this.handle(req, res).catch(() => { if (!res.writableEnded) res.destroy(); });
+    });
     this.url = "";
   }
 

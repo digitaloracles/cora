@@ -431,6 +431,37 @@ test("Antigravity checks a sign-in without starting one, older CLIs included, an
   assert.equal(linux.DBUS_SESSION_BUS_ADDRESS, host.DBUS_SESSION_BUS_ADDRESS);
 });
 
+test("Antigravity manual login reads the complete URL, supports retry and verifies the isolated profile on exit", async (t) => {
+  const { app, identity, request } = await fixture(t, { harnesses: ["gemini"] });
+  const { data: record } = await request("/api/subscriptions", { method: "POST", body: { provider: "gemini", label: "Antigravity" } });
+  const post = (action, body) => request(`/api/subscriptions/${record.id}/${action}`, { method: "POST", body });
+  const start = async () => {
+    const { data } = await post("login");
+    assert.equal(data.login?.phase, "authorizing");
+    assert.equal(new URL(data.login.url).searchParams.get("state"), "complete");
+    assert.equal(data.login.manualCode, true);
+  };
+  identity.set({ manualLogin: true });
+  await start();
+  assert.equal((await post("cancel")).data.status, "disconnected");
+  await start();
+  await post("code", { code: "refused" });
+  await waitFor(() => app.subscriptions.view(record.id).status === "error");
+  identity.set({ manualLogin: true, missingProfile: true });
+  await start();
+  await post("code", { code: "fixture-authorization-code" });
+  await waitFor(() => app.subscriptions.view(record.id).status === "error");
+  identity.set({ manualLogin: true });
+  await start();
+  await post("code", { code: "fixture-authorization-code" });
+  await waitFor(() => app.subscriptions.view(record.id).status === "ready");
+  const ready = app.subscriptions.view(record.id);
+  assert.equal(ready.email, `${record.id}@example.test`);
+  assert.equal(ready.login, undefined);
+  assert.doesNotMatch(JSON.stringify(app.store.subscription(record.id)), /state=complete|fixture-authorization-code/);
+  assert.equal(identity.usageCalls().at(-1).argv.join(" "), "usage --json");
+});
+
 test("Gemini connects through Google's manual authorization and keeps each subscription in its own profile", async (t) => {
   const { app, home, identity, request } = await fixture(t, { harnesses: ["claude", "codex", "gemini"] });
   assert.equal(app.store.residentSubscription("gemini"), null, "the machine's shared keyring is never borrowed");
