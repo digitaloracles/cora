@@ -3790,6 +3790,10 @@ img.ico.brand-logo { object-fit: contain; stroke: none; -webkit-user-drag: none;
 .chain-text b { font: 700 14px/1.3 var(--body); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chain-text small { color: var(--muted); font: 400 12px/1.3 var(--body); overflow-wrap: anywhere; }
 .chain-summary .badge { flex: none; }
+@media (max-width: 560px) {
+  .chain-summary { flex-wrap: wrap; row-gap: 6px; }
+  .chain-text { flex: 1 1 calc(100% - 80px); }
+}
 .chain-toggle { flex: none; display: grid; place-items: center; width: 24px; height: 24px; color: var(--faint); }
 .chain-toggle .ico { width: 16px; height: 16px; transform: rotate(90deg); transition: transform .15s; }
 .chain-toggle.open .ico { transform: rotate(-90deg); }
@@ -3819,6 +3823,11 @@ img.ico.brand-logo { object-fit: contain; stroke: none; -webkit-user-drag: none;
 .account-join { display: grid; gap: 14px; padding: 14px; border: 1px solid var(--line); border-radius: var(--r-md); background: color-mix(in srgb, var(--amber) 3%, transparent); min-width: 0; }
 .account-join:empty { display: none; }
 .account-join .subscription-steps { gap: 18px; }
+.account-join-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
+.account-join-head b { font: 700 14px/1.3 var(--body); overflow-wrap: anywhere; }
+.account-reconnect { align-items: flex-start; }
+.account-reconnect-body { display: grid; gap: 8px; flex: 1; min-width: 0; }
+.account-reconnect-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .chain-harnesses { display: flex; flex-wrap: wrap; gap: 6px; }
 .chain-harness { display: inline-flex; align-items: center; gap: 6px; height: 34px; padding: 0 10px 0 4px; border: 1px solid var(--line); border-radius: 999px; background: var(--panel); color: inherit; font: 600 13px/1 var(--body); cursor: pointer; }
 .chain-harness .harness-mark { width: 26px; height: 26px; border-radius: 50%; }
@@ -3872,6 +3881,10 @@ img.ico.brand-logo { object-fit: contain; stroke: none; -webkit-user-drag: none;
 /* Rows as tall as their content: with a capped height an auto row would shrink to its min-height, and a row of two lines would overlap the next. */
 .search-select-list { max-height: 280px; overflow-y: auto; overscroll-behavior: contain; display: grid; grid-auto-rows: max-content; gap: 1px; }
 .search-select-group { padding: 8px 8px 4px; color: var(--muted); font: 600 11.5px/1.2 var(--body); }
+.search-select-row { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.search-select-row > .search-select-option { flex: 1; min-width: 0; }
+.search-select-row-action { flex: none; min-height: 28px; height: 28px; padding: 0 10px; font-size: 12.5px; border-color: var(--amber-line); color: var(--amber); background: var(--amber-wash); }
+.search-select-row-action:hover:not(:disabled) { border-color: var(--amber); background: color-mix(in srgb, var(--amber) 14%, transparent); color: var(--text); }
 .search-select-option { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 6px 8px; border-radius: var(--r-sm); font-size: 14px; line-height: 1.3; cursor: pointer; overflow-wrap: anywhere; }
 .search-select-option > span:not(.search-select-mark) { flex: 1; min-width: 0; }
 .search-select-option > .ico { flex: none; width: 15px; height: 15px; color: var(--amber); }
