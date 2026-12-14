@@ -4853,4 +4853,11 @@ Object.assign(EN, {
   "Account del modello predefinito": "Default model account",
   "Scegli un account": "Choose an account",
   "Nessun account collegato": "No connected account",
+  "Ricollega {account}": "Reconnect {account}",
+  "{account} è da collegare. Ricollegalo per usarlo con questo modello.": "{account} needs to be connected. Reconnect it to use it with this model.",
+  "L'accesso per {account} non è riuscito. Ricollegalo per usarlo.": "Sign-in for {account} failed. Reconnect it to use it.",
+  "{cli} non è installato su questa macchina, quindi non puoi ricollegare {account} da qui.": "{cli} is not installed on this machine, so {account} cannot be reconnected from here.",
+  "L'account del server ({cli}) non è collegato. Accedi sul server oppure collega un altro account qui.": "The server account ({cli}) is not connected. Sign in on the server or connect another account here.",
+  "Account del server collegato.": "Server account connected.",
+  "Account del server ancora da collegare.": "Server account is still not connected.",
 });

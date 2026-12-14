@@ -1059,7 +1059,7 @@ function scheduleRefresh() {
 }
 
 function subscriptionLoginActive() {
-  return [...document.querySelectorAll(".accounts"), ...document.querySelectorAll(".account"), ...document.querySelectorAll(".subscription-picker")].some((node) => node.getAttribute("aria-busy") === "true" || node.classList.contains("connecting") || node.getAttribute("data-state") === "connecting" || (node.classList.contains("subscription-picker") && !node.hidden));
+  return [...document.querySelectorAll(".accounts"), ...document.querySelectorAll(".account"), ...document.querySelectorAll(".subscription-picker"), ...document.querySelectorAll(".account-join")].some((node) => node.getAttribute("aria-busy") === "true" || node.classList.contains("connecting") || node.getAttribute("data-state") === "connecting" || (node.classList.contains("subscription-picker") && !node.hidden) || (node.classList.contains("account-join") && node.children.length > 0));
 }
 
 function connectorViewActive() {
@@ -1067,7 +1067,8 @@ function connectorViewActive() {
 }
 
 function refreshSubscriptionViews() {
-  for (const node of [...document.querySelectorAll(".accounts"), ...document.querySelectorAll(".subscription-picker")]) node.refreshSubscription?.();
+  for (const node of [...document.querySelectorAll(".accounts"), ...document.querySelectorAll(".subscription-picker"), ...document.querySelectorAll(".account-join")]) node.refreshSubscription?.();
+  for (const node of document.querySelectorAll(".model-chain")) if (!node.querySelector(".account-join")) node.refreshSubscription?.();
 }
 
 function connectEvents() {
@@ -3391,7 +3392,7 @@ function effortSelect(agent, modelOf = () => agent.model || S.data.settings.defa
  * (an icon, or brand:<logo>) in its row and in the closed field.
  */
 let searchSelectCount = 0;
-function searchSelect(select, { placeholder = "Cerca" } = {}) {
+function searchSelect(select, { placeholder = "Cerca", onRowAction = null } = {}) {
   const id = `ss-${++searchSelectCount}`;
   const value = h("span", { class: "search-select-value" });
   const button = h("button", { type: "button", class: "search-select-button", "aria-haspopup": "listbox", "aria-expanded": "false", "aria-controls": `${id}-list` }, value, icon("next"));
@@ -3465,7 +3466,24 @@ function searchSelect(select, { placeholder = "Cerca" } = {}) {
         const node = h("div", { id: `${id}-${items.length}`, role: "option", class: `search-select-option${option.selected ? " on" : ""}`, "aria-selected": String(option.selected), "aria-disabled": option.disabled ? "true" : null,
           onpointerdown: (event) => event.preventDefault(), onclick: () => choose(option) }, mark(option), h("span", {}, raw(option.textContent), verdicts(option)), option.selected ? icon("check") : null);
         items.push({ node, option });
-        list.append(node);
+        const rowAction = onRowAction && option.getAttribute("data-row-action");
+        if (rowAction) {
+          const actionText = option.getAttribute("data-row-action-label") || tr("Ricollega");
+          const actionBtn = h("button", {
+            type: "button",
+            class: "btn sm search-select-row-action",
+            "aria-label": `${actionText}: ${option.textContent}`,
+            onpointerdown: (event) => event.preventDefault(),
+            onclick: (event) => {
+              event.stopPropagation();
+              close(false);
+              onRowAction(option, rowAction);
+            },
+          }, raw(actionText));
+          list.append(h("div", { class: "search-select-row" }, node, actionBtn));
+        } else {
+          list.append(node);
+        }
       }
     }
     if (!items.length) list.append(h("p", { class: "search-select-none" }, "Nessun risultato."));
@@ -3556,6 +3574,21 @@ function chainAccount(modelId, subscriptionId = "", credentialId = "") {
   }
   if (keyBackendOf(modelId)) return credentialId ? (S.data.credentials || []).find((item) => item.id === credentialId)?.label || credentialId : tr("Chiave dello space");
   return "";
+}
+
+/** Status of the subscription a link resolves to, or null when the link does not run on a subscription. */
+function chainSubscriptionStatus(modelId, subscriptionId = "") {
+  if (!modelId || piPlaceOf(modelId) === "local" || parseCustomModel(modelId)) return null;
+  const { provider, service } = subscriptionAccountOf(modelId);
+  if (!provider) return null;
+  const subs = (S.data.subscriptions || []).filter((item) => item.provider === provider && (provider !== "pi" || !service || item.service === service));
+  if (subscriptionId) return subs.find((item) => item.id === subscriptionId)?.status || null;
+  const managedOnly = provider === "gemini" || provider === "pi";
+  const resident = !managedOnly && S.data.settings?.useResidentSubscriptions !== false ? subs.find((item) => item.resident) : null;
+  if (resident?.status === "ready") return "ready";
+  const fallbackId = defaultSubscriptionIdForModel(modelId);
+  if (fallbackId && subs.some((item) => item.id === fallbackId && item.status === "ready")) return "ready";
+  return resident?.status || (subs.length ? "disconnected" : null);
 }
 
 /** The harnesses a fallback can run on here: the ones installed, and Cora's own whenever it has a model or the owner can add a custom endpoint. */
@@ -3677,6 +3710,26 @@ function modelChain(source, {
   // An account, key, or custom endpoint still being added for a link is dropped when the link moves elsewhere.
   const canAddCustomEndpoint = () => S.data.currentUser?.role === "owner";
   const endJoin = (entry) => { entry.join?.abandon(); entry.join = null; entry.endpointJoin = null; };
+  const openAccountJoin = (targetEntry, modelId, way, { service = "", subscriptionId = "", resume = false, render = true } = {}) => {
+    endJoin(targetEntry);
+    targetEntry.join = accountJoin(modelId, way, {
+      service,
+      subscriptionId,
+      resume,
+      onDone: (id) => {
+        targetEntry.join = null;
+        const mine = targetEntry.model === modelId;
+        if (mine) Object.assign(targetEntry, brainAccountChange(modelId, id, true));
+        draw();
+        if (mine) changed();
+      },
+      onClose: () => {
+        targetEntry.join = null;
+        draw();
+      },
+    });
+    if (render) draw();
+  };
   const openEndpointJoin = (entry, harnessKey) => {
     if (!canAddCustomEndpoint()) return;
     endJoin(entry);
@@ -3737,12 +3790,17 @@ function modelChain(source, {
   const instanceDefault = (index) => (index === 0 && allowDefault ? S.data.settings.defaultModel : "") || "";
   const summary = (index, entry, extra = []) => {
     const key = entry.harness || harnessOf(entry.model || instanceDefault(index));
+    const subStatus = accounts && entry.model ? chainSubscriptionStatus(entry.model, entry.subscriptionId) : null;
+    const statusBadge = subStatus && subStatus !== "ready"
+      ? [badge(SUBSCRIPTION_STATES[subStatus] || subStatus, subStatus === "connecting" ? "agent" : "warn", subStatus === "connecting" ? "refresh" : "alert")]
+      : [];
     return h("span", { class: "chain-summary" },
       lone ? null : h("span", { class: "chain-n", "aria-hidden": "true" }, String(index + 1)),
       harnessMark(key),
       h("span", { class: "chain-text" },
         h("b", {}, raw(entry.model ? modelLabel(entry.model, { short: true }).split(" · ").slice(1).join(" · ") || entry.model : tr("Predefinito dell'istanza"))),
         h("small", {}, raw([tr(HARNESSES[key]?.label || key), accounts ? chainAccount(entry.model, entry.subscriptionId, entry.credentialId) : ""].filter(Boolean).join(" · ")))),
+      ...statusBadge,
       ...extra);
   };
 
@@ -3860,6 +3918,22 @@ function modelChain(source, {
       changed();
     });
     const account = accounts && entry.model ? brainAccountSelect(entry.model, entry, tr(first ? labels.account : "Account della riserva {number}", { number: index })) : null;
+    const subInfo = account ? subscriptionAccountOf(entry.model) : { provider: "", service: "" };
+    const subProvider = subInfo.provider;
+    const subService = accountOf(key, place).service || subInfo.service || "";
+    const providerSubs = subProvider
+      ? (S.data.subscriptions || []).filter((item) => item.provider === subProvider && (subProvider !== "pi" || !subService || item.service === subService))
+      : [];
+    const selectedSub = subProvider
+      ? (entry.subscriptionId
+        ? providerSubs.find((item) => item.id === entry.subscriptionId) || null
+        : (!["gemini", "pi"].includes(subProvider) && S.data.settings?.useResidentSubscriptions !== false
+          ? providerSubs.find((item) => item.resident) || null
+          : null))
+      : null;
+    if (account && !entry.join && selectedSub && !selectedSub.resident && selectedSub.status === "connecting" && S.data.providers?.[subProvider]) {
+      openAccountJoin(entry, entry.model, "+reconnect", { service: subService, subscriptionId: selectedSub.id, resume: true, render: false });
+    }
     // The list ends with the ways Settings has to add one more: they open right here, under it.
     const ways = account ? accountWays(entry.model) : [];
     for (const [value, label, mark] of ways) account.append(h("option", { value, "data-action": mark }, label));
@@ -3872,18 +3946,81 @@ function modelChain(source, {
         changed();
         return;
       }
-      const modelId = entry.model;
-      entry.join = accountJoin(modelId, way, { service: accountOf(key, place).service,
-        onDone: (id) => {
-          entry.join = null;
-          const mine = entry.model === modelId;
-          if (mine) Object.assign(entry, brainAccountChange(modelId, id, true));
-          draw();
-          if (mine) changed();
-        },
-        onClose: () => { entry.join = null; draw(); } });
-      draw();
+      openAccountJoin(entry, entry.model, way, { service: subService });
     });
+    const onAccountRowAction = (option, action) => {
+      if (action !== "reconnect") return;
+      const target = providerSubs.find((item) => item.id === option.value);
+      if (!target || target.resident) return;
+      openAccountJoin(entry, entry.model, "+reconnect", {
+        service: subService,
+        subscriptionId: target.id,
+        resume: target.status === "connecting",
+      });
+    };
+    let accountReconnect = null;
+    if (account && !entry.join && selectedSub && selectedSub.status !== "ready") {
+      const cliName = CLI_NAMES[subProvider] || PROVIDER_SHORT[subProvider] || subProvider;
+      const installed = Boolean(S.data.providers?.[subProvider]);
+      if (selectedSub.resident) {
+        const isOwner = !S.data.currentUser || S.data.currentUser.role === "owner";
+        const actions = [];
+        if (installed) {
+          actions.push(btn("Collega un altro account", { icon: "plus", cls: "primary sm", onclick: () => openAccountJoin(entry, entry.model, "+login", { service: subService }) }));
+        }
+        if (isOwner) {
+          actions.push(btn(entry.checkingResident ? "Verifica in corso…" : "Ricontrolla", {
+            icon: "refresh",
+            cls: "ghost sm",
+            disabled: Boolean(entry.checkingResident),
+            onclick: async () => {
+              if (entry.checkingResident) return;
+              entry.checkingResident = true;
+              draw();
+              try {
+                await api("/api/subscriptions/resident/check", { method: "POST" });
+                await refreshSubscriptions(subProvider);
+                const now = (S.data.subscriptions || []).find((item) => item.provider === subProvider && item.resident);
+                toast(now?.status === "ready" ? tr("Account del server collegato.") : tr("Account del server ancora da collegare."), now?.status !== "ready");
+              } catch (failure) {
+                toast(failure.message || tr("Impossibile aggiornare il collegamento. Riprova."), true);
+              } finally {
+                entry.checkingResident = false;
+                draw();
+              }
+            },
+          }));
+          actions.push(btn("Account del server", { cls: "ghost sm", href: "#/settings/server" }));
+        }
+        accountReconnect = h("div", { class: "notice warn account-reconnect", role: "status" }, icon("alert"),
+          h("div", { class: "account-reconnect-body" },
+            h("span", {}, tr("L'account del server ({cli}) non è collegato. Accedi sul server oppure collega un altro account qui.", { cli: cliName })),
+            actions.length ? h("div", { class: "account-reconnect-actions" }, ...actions) : null));
+      } else {
+        const targetLabel = selectedSub.email || selectedSub.label || PROVIDER_SHORT[subProvider] || subProvider;
+        if (!installed) {
+          accountReconnect = h("div", { class: "notice warn account-reconnect", role: "status" }, icon("alert"),
+            h("div", { class: "account-reconnect-body" },
+              h("span", {}, tr("{cli} non è installato su questa macchina, quindi non puoi ricollegare {account} da qui.", { cli: cliName, account: targetLabel }))));
+        } else {
+          const message = selectedSub.status === "error"
+            ? (selectedSub.issue === "isolation"
+              ? tr("Questa istanza non supporta ancora il collegamento. Aggiorna Claude Code sul server e riprova.")
+              : tr("L'accesso per {account} non è riuscito. Ricollegalo per usarlo.", { account: targetLabel }))
+            : tr("{account} è da collegare. Ricollegalo per usarlo con questo modello.", { account: targetLabel });
+          const actions = [
+            btn("Ricollega", { icon: "external", cls: "primary sm", onclick: () => openAccountJoin(entry, entry.model, "+reconnect", { service: subService, subscriptionId: selectedSub.id }) }),
+          ];
+          if (KEY_ACCOUNTS[subProvider]) {
+            actions.push(btn("Usa una chiave API", { icon: "key", cls: "ghost sm", onclick: () => openAccountJoin(entry, entry.model, "+key", { service: subService, subscriptionId: selectedSub.id }) }));
+          }
+          accountReconnect = h("div", { class: "notice warn account-reconnect", role: "status" }, icon("alert"),
+            h("div", { class: "account-reconnect-body" },
+              h("span", {}, message),
+              h("div", { class: "account-reconnect-actions" }, ...actions)));
+        }
+      }
+    }
     const custom = h("input", { type: "text", autocomplete: "off", autocapitalize: "off", spellcheck: "false", placeholder: tr("id del modello, es. orcarouter/deepseek/deepseek-v4.1-flash") });
     custom.value = entry.model && !(S.data.models || []).some((model) => model.id === entry.model) ? entry.model : "";
     const useCustom = () => { const id = custom.value.trim(); if (!id) return; const same = keepsAccount(entry.model, id); if (!same) endJoin(entry); Object.assign(entry, { harness: "", model: id, ...(same ? {} : { subscriptionId: defaultSubscriptionIdForModel(id), credentialId: "" }) }); draw(); changed(); };
@@ -3938,7 +4075,8 @@ function modelChain(source, {
         fitLine, none,
         h("details", { class: "chain-custom" }, h("summary", {}, tr("Scrivi tu l'id")), h("div", { class: "input-row" }, custom, btn("Usa", { cls: "sm", onclick: useCustom }))),
         downloads),
-      account ? h("div", { class: "chain-step" }, h("span", { class: "label" }, `${number()} · Account`), searchSelect(account, { placeholder: "Cerca un account" }),
+      account ? h("div", { class: "chain-step" }, h("span", { class: "label" }, `${number()} · Account`), searchSelect(account, { placeholder: "Cerca un account", onRowAction: onAccountRowAction }),
+        accountReconnect,
         entry.join?.wake()) : null,
       twin ? h("p", { class: "notice warn", role: "alert" }, icon("alert"), h("span", {}, twin)) : null,
       h("div", { class: "chain-done" }, btn("Fatto", { icon: "check", cls: "sm", disabled: Boolean(twin), onclick: () => { entry.open = false; draw(); } })));
@@ -3995,6 +4133,10 @@ function modelChain(source, {
     box.replaceChildren(...rows);
   };
   draw();
+  box.refreshSubscription = () => {
+    if (!box.isConnected || box.querySelector(".account-join")) return;
+    draw();
+  };
   const node = h("div", { class: "stack-sm" }, hint ? h("p", { class: "muted chain-hint" }, tr(hint)) : null, box);
   return {
     node,
@@ -4186,7 +4328,16 @@ function brainAccountSelect(modelId, { subscriptionId = "", credentialId = "" } 
     } else if (!subscriptionId) {
       options.push(h("option", { value: "", selected: true }, tr(managed.length ? "Scegli un account" : "Nessun account collegato")));
     }
-    options.push(...managed.map((item) => h("option", { value: item.id, selected: item.id === subscriptionId }, raw(`${item.email || item.label} · ${tr(SUBSCRIPTION_STATES[item.status] || item.status)}`))));
+    const canLogin = Boolean(S.data.providers?.[provider]);
+    options.push(...managed.map((item) => {
+      const needsReconnect = canLogin && (item.status === "disconnected" || item.status === "error" || item.status === "connecting");
+      const actionLabel = item.status === "connecting" ? tr("Continua") : tr("Ricollega");
+      return h("option", {
+        value: item.id,
+        selected: item.id === subscriptionId,
+        ...(needsReconnect ? { "data-row-action": "reconnect", "data-row-action-label": actionLabel } : {}),
+      }, raw(`${item.email || item.label} · ${tr(SUBSCRIPTION_STATES[item.status] || item.status)}`));
+    }));
     return h("select", { "aria-label": tr(label) }, options);
   }
   if (backend) {
@@ -4555,14 +4706,18 @@ function accountWays(modelId) {
  * API» and «Aggiungi la tua chiave» open their key field. `onDone(id)` hands over the new account or
  * key as soon as it is ready; «Annulla» removes the account it made and calls `onClose()`.
  */
-function accountJoin(modelId, way, { service = "", onDone = () => {}, onClose = () => {} } = {}) {
+function accountJoin(modelId, way, { service = "", subscriptionId = "", resume = false, onDone = () => {}, onClose = () => {} } = {}) {
   const sub = subscriptionAccountOf(modelId);
   const provider = sub.provider || String(modelId || "").split("/")[0];
   if (!service && sub.service) service = sub.service;
   const backend = keyBackendOf(modelId);
   const keyed = way === "+credential";
+  const existing = Boolean(subscriptionId);
+  const isLoginWay = way === "+login" || way === "+reconnect";
   const name = provider === "pi" && PI_SERVICES[service] ? `Pi · ${PI_SERVICES[service]}` : PROVIDER_SHORT[keyed ? backend : provider] || provider;
-  const root = h("div", { class: "account-join", role: "group", "aria-label": keyed ? "Aggiungi la tua chiave" : way === "+key" ? "Usa una chiave API" : "Collega un altro account" });
+  const initialRecord = existing ? (S.data.subscriptions || []).find((item) => item.id === subscriptionId) : null;
+  const initialTarget = initialRecord?.email || initialRecord?.label || name;
+  const root = h("div", { class: "account-join", role: "group", "aria-label": keyed ? "Aggiungi la tua chiave" : way === "+key" ? "Usa una chiave API" : existing ? tr("Ricollega {account}", { account: initialTarget }) : "Collega un altro account" });
   const authCode = h("input", { type: "password", autocomplete: "off", autocapitalize: "off", spellcheck: "false", "aria-label": "Codice di autorizzazione", placeholder: "Incolla il codice di autorizzazione" });
   authCode.addEventListener("keydown", (event) => {
     if (event.key !== "Enter") return;
@@ -4572,7 +4727,8 @@ function accountJoin(modelId, way, { service = "", onDone = () => {}, onClose = 
   const keyInput = way === "+key" ? subscriptionKeyInput(provider) : null;
   const secret = keyed ? h("input", { type: "password", autocomplete: "new-password", autocapitalize: "off", spellcheck: "false", placeholder: "Incolla la chiave API", "aria-label": "La tua chiave API" }) : null;
   const label = keyed ? h("input", { type: "text", autocomplete: "off", placeholder: "Nome, se ti serve", "aria-label": "Nome della chiave" }) : null;
-  let madeId = "";
+  let madeId = subscriptionId || "";
+  let started = Boolean(resume);
   let busy = false;
   let progress = "";
   let error = "";
@@ -4598,10 +4754,16 @@ function accountJoin(modelId, way, { service = "", onDone = () => {}, onClose = 
     draw();
     wake();
   }
-  // The account this list made and that never got ready goes with it: no «Da collegare» left behind.
+  // The account this list made and that never got ready goes with it; an existing account being reconnected is never deleted.
   const drop = () => {
     const record = made();
     if (!record || record.status === "ready") return;
+    if (existing) {
+      if (record.status === "connecting" && !resume) {
+        api(`/api/subscriptions/${record.id}/cancel`, { method: "POST" }).then(() => refreshSubscriptions(provider)).catch(() => {});
+      }
+      return;
+    }
     api(`/api/subscriptions/${record.id}`, { method: "DELETE" }).then(() => refreshSubscriptions(provider)).catch(() => {});
   };
   const close = () => {
@@ -4611,6 +4773,7 @@ function accountJoin(modelId, way, { service = "", onDone = () => {}, onClose = 
     onClose();
   };
   const signIn = () => act(async () => {
+    started = true;
     if (!madeId) {
       const record = await api("/api/subscriptions", { method: "POST", body: { provider, label: provider === "pi" ? `Pi · ${PI_SERVICES[service] || ""}` : PROVIDER_SHORT[provider], ...(provider === "pi" ? { service } : {}) } });
       madeId = record.id;
@@ -4618,6 +4781,11 @@ function accountJoin(modelId, way, { service = "", onDone = () => {}, onClose = 
     await api(`/api/subscriptions/${madeId}/login`, { method: "POST" });
   }, "Preparazione dell'accesso…");
   const sendKey = (key) => act(async () => {
+    if (existing) {
+      await api(`/api/subscriptions/${madeId}/key`, { method: "POST", body: { key } });
+      keyInput.value = "";
+      return;
+    }
     const record = await api("/api/subscriptions", { method: "POST", body: { provider, label: PROVIDER_SHORT[provider] } });
     try { await api(`/api/subscriptions/${record.id}/key`, { method: "POST", body: { key } }); }
     catch (failure) {
@@ -4639,19 +4807,28 @@ function accountJoin(modelId, way, { service = "", onDone = () => {}, onClose = 
   function draw() {
     if (ended) return;
     const record = made();
+    if (record?.status === "connecting") started = true;
+    root.setAttribute("aria-busy", String(busy || record?.login?.phase === "verifying"));
+    root.setAttribute("data-state", record?.status || (busy ? "connecting" : ""));
     if (!busy && madeId && (keyed ? !error : record?.status === "ready")) {
       ended = true;
       onDone(madeId);
       return;
     }
     // «Annulla» in the sign-in steps: back to the list as it was.
-    if (!busy && !error && way === "+login" && madeId && (!record || record.status === "disconnected")) { close(); return; }
-    const next = JSON.stringify({ busy, progress, error, status: record?.status, login: record?.login, issue: record?.issue });
+    if (!busy && !error && isLoginWay && started && madeId && (!record || record.status === "disconnected")) { close(); return; }
+    const targetLabel = record?.email || record?.label || initialTarget;
+    const next = JSON.stringify({ busy, progress, error, targetLabel, status: record?.status, login: record?.login, issue: record?.issue });
     if (next === snapshot) return;
     snapshot = next;
     const kids = [];
+    if (existing && (isLoginWay || way === "+key")) {
+      kids.push(h("div", { class: "account-join-head" },
+        h("b", {}, tr("Ricollega {account}", { account: targetLabel })),
+        record?.status === "connecting" ? tag("Accesso in corso", "agent") : null));
+    }
     if (error) kids.push(h("p", { class: "subscription-error", role: "alert" }, icon("alert"), tr(error)));
-    if (way === "+login") {
+    if (isLoginWay) {
       if (record?.status === "connecting") kids.push(...subscriptionLoginSteps(record, name, { authCode, act, busy }));
       else if (busy) kids.push(subscriptionProgress(progress));
       else {
@@ -4659,7 +4836,7 @@ function accountJoin(modelId, way, { service = "", onDone = () => {}, onClose = 
           ? "Questa istanza non supporta ancora il collegamento. Aggiorna Claude Code sul server e riprova."
           : "L'accesso non è stato completato. Riprova quando vuoi."));
         kids.push(h("div", { class: "subscription-footer" },
-          btn(tr("Collega {provider}", { provider: name }), { icon: "external", cls: "primary", onclick: signIn }),
+          btn(existing ? "Ricollega" : tr("Collega {provider}", { provider: name }), { icon: "external", cls: "primary", onclick: signIn }),
           btn("Annulla", { cls: "ghost", onclick: close })));
       }
     } else if (way === "+key") kids.push(subscriptionKeyForm(provider, keyInput, { submit: sendKey, busy, cancel: close }));
@@ -4688,8 +4865,9 @@ function accountJoin(modelId, way, { service = "", onDone = () => {}, onClose = 
     if (!polling && !ended) { polling = true; setTimeout(poll, 1500); }
     return root;
   }
+  root.refreshSubscription = () => draw();
   draw();
-  if (way === "+login") signIn();
+  if (way === "+login" || (way === "+reconnect" && !resume)) signIn();
   return {
     node: root,
     wake,

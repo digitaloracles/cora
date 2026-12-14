@@ -19,12 +19,22 @@ function server(state) {
       state.subscriptions.push(record);
       return reply(record, 201);
     }
-    let match = /^\/api\/subscriptions\/(sub_\w+)\/(login|cancel|key)$/.exec(url);
+    if (url === "/api/subscriptions/resident/check" && method === "POST") {
+      if (state.residentConnectsOnCheck) {
+        for (const item of state.subscriptions) if (item.resident) Object.assign(item, { status: "ready", email: "server@example.test" });
+      }
+      return reply({ ok: true });
+    }
+    let match = /^\/api\/subscriptions\/(sub_\w+)\/(login|code|cancel|key)$/.exec(url);
     if (match) {
       const record = state.subscriptions.find((item) => item.id === match[1]);
       if (match[2] === "login") Object.assign(record, { status: "connecting", login: { url: "https://claude.ai/oauth/authorize?fixture", manualCode: true } });
+      if (match[2] === "code") Object.assign(record, { status: "ready", login: null, email: record.email || "reconnected@example.test" });
       if (match[2] === "cancel") Object.assign(record, { status: "disconnected", login: null });
-      if (match[2] === "key") Object.assign(record, { status: "ready", email: "La-Plateforme" });
+      if (match[2] === "key") {
+        if (payload?.key === "bad-key") return reply({ error: "Mistral non accetta questa chiave" }, 400);
+        Object.assign(record, { status: "ready", email: record.email || "La-Plateforme" });
+      }
       return reply(record, 202);
     }
     match = /^\/api\/subscriptions\/(sub_\w+)$/.exec(url);
@@ -504,4 +514,202 @@ test("owner can switch to Cora's harness and add a custom endpoint even when the
   await settle();
 
   assert.equal(chain.primary().model, "custom/ep_aaaaaaaaaaa1/Qwen4-35B-A3B");
+});
+
+const EXPIRED_CLAUDE = {
+  providers: { claude: true, mistral: true },
+  models: [
+    { id: "claude/claude-opus-5-5", provider: "claude", label: "Opus 5.5", tools: true },
+    { id: "mistral/mistral-large-4-0", provider: "mistral", label: "Mistral Large 4", tools: true },
+  ],
+  subscriptions: [
+    { id: "sub_000000000000", provider: "claude", resident: true, label: "Claude", status: "disconnected" },
+    { id: "sub_111111111111", provider: "claude", label: "Claude", email: "sebastiano@dopamina.it", status: "disconnected" },
+    { id: "sub_222222222222", provider: "claude", label: "Claude", email: "buzz@dopamina.it", status: "disconnected" },
+    { id: "sub_333333333333", provider: "claude", label: "Claude", email: "", status: "error" },
+  ],
+  settings: { defaultModel: "claude/claude-opus-5-5", useResidentSubscriptions: true },
+};
+
+test("expired Claude subscription selected on an agent can be reconnected inline below the Account picker without creating a duplicate", async () => {
+  const { chain, api, join } = brain(EXPIRED_CLAUDE, { id: "ag_1", name: "Agent", model: "claude/claude-opus-5-5", subscriptionId: "sub_222222222222" });
+  const summary = chain.node.querySelector(".chain-summary");
+  assert.match(text(summary), /Da collegare/, "collapsed header badges a disconnected subscription");
+
+  const notice = chain.node.querySelector(".account-reconnect");
+  assert.ok(notice, "selected disconnected subscription shows inline reconnect strip");
+  assert.match(text(notice), /buzz@dopamina\.it/);
+  const reconnectBtn = all(notice, (node) => node.tagName === "button" && text(node).includes("Ricollega"))[0];
+  assert.ok(reconnectBtn, "inline strip has Ricollega button");
+
+  reconnectBtn.click();
+  await settle();
+  assert.equal(api.calls.filter((call) => call.method === "POST" && call.url === "/api/subscriptions").length, 0, "reconnecting never creates a new subscription record");
+  assert.ok(api.calls.some((call) => call.method === "POST" && call.url === "/api/subscriptions/sub_222222222222/login"), "starts login on the existing subscription id");
+  assert.equal(chain.node.querySelector(".account-reconnect"), null, "warning strip hides while inline login is open");
+  assert.ok(join(), "inline login steps open under the Account list");
+  assert.match(text(join()), /Ricollega buzz@dopamina\.it/);
+  assert.match(text(join()), /Apri Claude/);
+
+  const codeField = all(join(), (node) => node.tagName === "input" && node.getAttribute("aria-label") === "Codice di autorizzazione")[0];
+  codeField.value = "auth-code-fixture";
+  codeField.dispatch("input");
+  all(join(), (node) => node.tagName === "button" && text(node).includes("Completa collegamento"))[0].click();
+  await settle();
+
+  assert.ok(api.calls.some((call) => call.method === "POST" && call.url === "/api/subscriptions/sub_222222222222/code" && call.body?.code === "auth-code-fixture"));
+  assert.equal(join(), null, "inline login closes once ready");
+  assert.equal(chain.node.querySelector(".account-reconnect"), null, "reconnect notice disappears once ready");
+  assert.equal(chain.primary().subscriptionId, "sub_222222222222");
+  const select = all(chain.node, (node) => node.tagName === "select" && node.getAttribute("aria-label") === "Account del modello principale")[0];
+  assert.match(text(select.selectedOptions[0]), /buzz@dopamina\.it · Collegata/);
+  assert.doesNotMatch(text(chain.node.querySelector(".chain-summary")), /Da collegare/);
+});
+
+test("every expired managed Claude subscription in the Account dropdown exposes an inline Ricollega row button (never on the resident row) and picks it when ready", async () => {
+  const { chain, api, list, join, runTimers, state } = brain(EXPIRED_CLAUDE, { id: "ag_1", name: "Agent", model: "claude/claude-opus-5-5", subscriptionId: "sub_222222222222" });
+  const account = list("Account del modello principale");
+  const rowButtons = account.wrap.querySelectorAll(".search-select-row-action");
+  assert.equal(rowButtons.length, 3, "only the 3 managed disconnected/error accounts carry a Ricollega row button, not Account del server");
+  assert.deepEqual(rowButtons.map((btn) => btn.getAttribute("aria-label")), [
+    "Ricollega: sebastiano@dopamina.it · Da collegare",
+    "Ricollega: buzz@dopamina.it · Da collegare",
+    "Ricollega: Claude · Accesso non riuscito",
+  ]);
+  // Option rows stay cleanly selectable without nested buttons inside role=option
+  assert.ok(account.rows().every((opt) => opt.querySelectorAll("button").length === 0), "no buttons nested inside role=option");
+
+  rowButtons[0].click();
+  await settle();
+  assert.equal(account.wrap.querySelector(".search-select-pop").hidden, true, "dropdown closes on row Ricollega click");
+  assert.equal(api.calls.filter((call) => call.method === "POST" && call.url === "/api/subscriptions").length, 0);
+  assert.ok(api.calls.some((call) => call.method === "POST" && call.url === "/api/subscriptions/sub_111111111111/login"));
+  assert.match(text(join()), /Ricollega sebastiano@dopamina\.it/);
+  assert.equal(chain.primary().subscriptionId, "sub_222222222222", "keeps previous account until reconnected one becomes ready");
+
+  state.subscriptions.find((item) => item.id === "sub_111111111111").status = "ready";
+  await runTimers();
+  assert.equal(join(), null);
+  assert.equal(chain.primary().subscriptionId, "sub_111111111111", "reconnected account is selected once ready");
+});
+
+test("cancelling or abandoning an inline reconnect calls /cancel and never deletes the existing subscription", async () => {
+  const { chain, api, join, state } = brain(EXPIRED_CLAUDE, { id: "ag_1", name: "Agent", model: "claude/claude-opus-5-5", subscriptionId: "sub_222222222222" });
+  all(chain.node.querySelector(".account-reconnect"), (node) => node.tagName === "button" && text(node).includes("Ricollega"))[0].click();
+  await settle();
+  assert.ok(join());
+
+  all(join(), (node) => node.tagName === "button" && text(node).trim() === "Annulla")[0].click();
+  await settle();
+  assert.ok(api.calls.some((call) => call.method === "POST" && call.url === "/api/subscriptions/sub_222222222222/cancel"));
+  assert.equal(api.calls.filter((call) => call.method === "DELETE").length, 0, "existing subscription is never deleted on Annulla");
+  assert.ok(state.subscriptions.some((item) => item.id === "sub_222222222222"), "existing subscription remains in state");
+  assert.equal(join(), null);
+  assert.ok(chain.node.querySelector(".account-reconnect"), "warning strip returns after cancel");
+
+  // Re-open and abandon by switching account
+  all(chain.node.querySelector(".account-reconnect"), (node) => node.tagName === "button" && text(node).includes("Ricollega"))[0].click();
+  await settle();
+  assert.ok(join());
+  const select = all(chain.node, (node) => node.tagName === "select" && node.getAttribute("aria-label") === "Account del modello principale")[0];
+  select.value = "sub_111111111111";
+  select.dispatch("change");
+  await settle();
+  assert.equal(api.calls.filter((call) => call.method === "DELETE").length, 0, "existing subscription is never deleted on abandon");
+  assert.equal(api.calls.filter((call) => call.method === "POST" && call.url === "/api/subscriptions/sub_222222222222/cancel").length, 2, "abandon cancels the pending login");
+});
+
+test("connecting subscription auto-resumes inline and subscriptionLoginActive keeps .account-join alive across visibilitychange", async () => {
+  const connectingState = {
+    ...EXPIRED_CLAUDE,
+    subscriptions: [
+      { id: "sub_222222222222", provider: "claude", label: "Claude", email: "buzz@dopamina.it", status: "connecting", login: { url: "https://claude.ai/oauth/authorize?resume", manualCode: true } },
+    ],
+  };
+  const { panel, chain, api, join, state } = brain(connectingState, { id: "ag_1", name: "Agent", model: "claude/claude-opus-5-5", subscriptionId: "sub_222222222222" });
+  await settle();
+  assert.equal(api.calls.filter((call) => call.url.endsWith("/login")).length, 0, "resuming a connecting login does not restart /login");
+  assert.ok(join(), "connecting subscription auto-opens its inline login steps");
+  assert.match(text(join()), /Apri Claude/);
+  assert.equal(panel.run("subscriptionLoginActive()"), true, "subscriptionLoginActive guards .account-join on visibilitychange");
+
+  // Simulate state becoming ready while user was in the OAuth tab, then returning (refreshSubscriptionViews)
+  state.subscriptions[0].status = "ready";
+  state.subscriptions[0].login = null;
+  panel.run("S.data.subscriptions")[0].status = "ready";
+  panel.run("S.data.subscriptions")[0].login = null;
+  panel.run("refreshSubscriptionViews()");
+  assert.equal(join(), null, "refreshSubscriptionViews closes .account-join once ready");
+  assert.equal(chain.primary().subscriptionId, "sub_222222222222");
+});
+
+test("disconnected resident server account offers inline Connect another account and owner-only Ricontrolla", async () => {
+  const owner = brain({ ...EXPIRED_CLAUDE, residentConnectsOnCheck: true }, { id: "ag_1", name: "Agent", model: "claude/claude-opus-5-5", subscriptionId: "" });
+  const ownerNotice = owner.chain.node.querySelector(".account-reconnect");
+  assert.ok(ownerNotice, "disconnected resident shows notice");
+  assert.match(text(ownerNotice), /account del server/i);
+  const recheckBtn = all(ownerNotice, (node) => node.tagName === "button" && text(node).includes("Ricontrolla"))[0];
+  assert.ok(recheckBtn, "owner sees Ricontrolla");
+  recheckBtn.click();
+  await settle();
+  assert.ok(owner.api.calls.some((call) => call.method === "POST" && call.url === "/api/subscriptions/resident/check"));
+  assert.equal(owner.chain.node.querySelector(".account-reconnect"), null, "notice clears once resident becomes ready");
+
+  const member = brain({ ...EXPIRED_CLAUDE, currentUser: { id: "u_2", role: "member" } }, { id: "ag_2", name: "M", model: "claude/claude-opus-5-5", subscriptionId: "" });
+  const memberNotice = member.chain.node.querySelector(".account-reconnect");
+  assert.ok(memberNotice);
+  assert.equal(all(memberNotice, (node) => node.tagName === "button" && text(node).includes("Ricontrolla")).length, 0, "member does not see owner-only Ricontrolla");
+  assert.ok(all(memberNotice, (node) => node.tagName === "button" && text(node).includes("Collega un altro account"))[0], "member can connect another account inline");
+});
+
+test("expired Mistral subscription can be reconnected in place with an API key without creating or deleting records", async () => {
+  const mistralData = {
+    ...EXPIRED_CLAUDE,
+    subscriptions: [{ id: "sub_444444444444", provider: "mistral", label: "Mistral", email: "ops@example.test", status: "disconnected" }],
+  };
+  const { chain, api, join, state } = brain(mistralData, { id: "ag_m", name: "Mistral", model: "mistral/mistral-large-4-0", subscriptionId: "sub_444444444444" });
+  const notice = chain.node.querySelector(".account-reconnect");
+  assert.ok(notice);
+  all(notice, (node) => node.tagName === "button" && text(node).includes("Usa una chiave API"))[0].click();
+  await settle();
+  assert.ok(join());
+  assert.match(text(join()), /Ricollega ops@example\.test/);
+  const keyField = all(join(), (node) => node.tagName === "input" && node.getAttribute("type") === "password")[0];
+  keyField.value = "bad-key";
+  keyField.dispatch("input");
+  all(join(), (node) => node.tagName === "button" && node.className.includes("subscription-key-submit"))[0].click();
+  await settle();
+  assert.equal(api.calls.filter((call) => call.method === "DELETE").length, 0, "failed key check never deletes existing subscription");
+  assert.ok(state.subscriptions.some((item) => item.id === "sub_444444444444"));
+
+  keyField.value = "good-mistral-key";
+  keyField.dispatch("input");
+  all(join(), (node) => node.tagName === "button" && node.className.includes("subscription-key-submit"))[0].click();
+  await settle();
+  assert.equal(api.calls.filter((call) => call.method === "POST" && call.url === "/api/subscriptions").length, 0);
+  assert.ok(api.calls.some((call) => call.method === "POST" && call.url === "/api/subscriptions/sub_444444444444/key" && call.body?.key === "good-mistral-key"));
+  assert.equal(join(), null);
+  assert.equal(chain.primary().subscriptionId, "sub_444444444444");
+});
+
+test("inline reconnect labels and notices translate cleanly in English", async () => {
+  const state = JSON.parse(JSON.stringify({ credentials: [], agents: [], keys: {}, customEndpoints: [], currentUser: { id: "u_1", role: "owner" }, ...EXPIRED_CLAUDE }));
+  const api = server(state);
+  const panel = shimmed(panelHarness({ fetch: api.fetch, language: "en" }));
+  panel.run(`S.data = ${JSON.stringify(state)}; globalThis.__timers = []; globalThis.setTimeout = (fn) => { globalThis.__timers.push(fn); return globalThis.__timers.length; };`);
+  const chain = panel.run("modelChain")({ id: "ag_en", name: "Agent", model: "claude/claude-opus-5-5", subscriptionId: "sub_222222222222" });
+  panel.run("document").body.append(chain.node);
+  chain.open();
+  const notice = chain.node.querySelector(".account-reconnect");
+  assert.ok(notice);
+  assert.match(text(notice), /buzz@dopamina\.it needs to be connected\. Reconnect it/);
+  assert.match(text(notice), /Reconnect/);
+
+  const select = all(chain.node, (node) => node.tagName === "select" && node.getAttribute("aria-label") === "Account of the main model")[0];
+  const wrap = select.parent;
+  wrap.querySelector(".search-select-pop").hidden = true;
+  wrap.querySelector(".search-select-button").click();
+  const rowButtons = wrap.querySelectorAll(".search-select-row-action");
+  assert.equal(rowButtons.length, 3);
+  assert.equal(text(rowButtons[0]).trim(), "Reconnect");
 });
