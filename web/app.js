@@ -9944,7 +9944,7 @@ function harnessUpdateCard(item, agent, answer) {
         : action.currentVersion ? compareSemver(info.version, action.currentVersion) > 0
           : startedHere
     );
-    const updated = !running && info?.state === "current" && Boolean(versionOk);
+    const updated = !running && !info?.error && Boolean(versionOk) && (info?.state === "current" || (info?.state === "outdated" && Boolean(action.requiredVersion || action.currentVersion)));
     const deferred = !running && info?.state === "deferred";
     const failed = !running && !updated && (info?.state === "failed" || (startedHere && Boolean(info?.error)));
 
