@@ -556,6 +556,7 @@ function fakeRouter() {
       const body = JSON.parse(Buffer.concat(chunks).toString("utf8"));
       state.requests.push(body);
       const reply = await state.reply(body);
+      if (reply.error) return json(reply.status, { error: { message: reply.error } });
       const message = { role: "assistant", content: reply.content ?? null };
       if (reply.tool_calls) message.tool_calls = reply.tool_calls.map((call, index) => ({ id: `call_${state.requests.length}_${index}`, type: "function", function: { name: call.name, arguments: JSON.stringify(call.arguments || {}) } }));
       return json(200, { id: "chatcmpl-1", object: "chat.completion", choices: [{ index: 0, message, finish_reason: message.tool_calls ? "tool_calls" : "stop" }] });
@@ -7304,6 +7305,44 @@ describe("talking with the agents", () => {
     assert.ok(posts("Olga").includes("Cora si è riavviata mentre lavoravo: riprendo da dove ero."));
     assert.match(resumePrompt, /Rifai l'inventario delle routine[\s\S]*Cora si è riavviata[\s\S]*list_routines \{"page":1\} → Nessuna routine\./);
     await quiet();
+  });
+
+  test("Cora harness: a 404 beside a crash or quota triggers a backup, but only the quota skips the next attempt", async () => {
+    const asked = [];
+    const failures = ["bad gateway 404 Not Found", "quota exceeded (404 Not Found)"];
+    replies.set("Olga", ({ model }) => {
+      asked.push(model);
+      if (model === "mixed-errors" && failures.length) throw new Error(failures.shift());
+      return { content: "Risponde il modello di riserva." };
+    });
+    const agent = { ...olga, model: "ollama/mixed-errors", fallbacks: [{ model: "ollama/test-model" }] };
+    for (const id of ["crash", "quota", "cooldown"]) {
+      const result = await app.brain.chatTurn({
+        agent, forced: true, computer: false, channel: { id: "web-" + agent.id, name: "QA" },
+        history: [{ id, kind: "owner", authorId: OWNER, authorName: "Seb", at: Date.now(), content: "Quale modello risponde?" }],
+      });
+      assert.match(result.text, /modello di riserva/);
+    }
+    assert.deepEqual(asked, ["mixed-errors", "test-model", "mixed-errors", "test-model", "test-model"]);
+  });
+
+  test("Cora harness: a router HTTP 404 with a JSON error uses a backup once and retries the primary next turn", async (t) => {
+    const original = orca.state.reply;
+    t.after(() => { orca.state.reply = original; });
+    let requests = 0;
+    orca.state.reply = () => ++requests === 1
+      ? { status: 404, error: "No route for this model" }
+      : { content: "Risponde di nuovo il modello principale." };
+    replies.set("Olga", () => ({ content: "Risponde il modello di riserva." }));
+    const agent = { ...olga, model: "orcarouter/openai/gpt-test", fallbacks: [{ model: "ollama/test-model" }] };
+    const turn = (id) => app.brain.chatTurn({
+      agent, forced: true, computer: false, channel: { id: "web-" + agent.id, name: "QA" },
+      history: [{ id, kind: "owner", authorId: OWNER, authorName: "Seb", at: Date.now(), content: "Quale modello risponde?" }],
+    });
+    assert.match((await turn("router-missing")).text, /modello di riserva/);
+    assert.equal(requests, 1);
+    assert.match((await turn("router-back")).text, /modello principale/);
+    assert.equal(requests, 2);
   });
 
   test("an agent on OrcaRouter runs on the Cora harness: the router's models, OpenAI-style tools and results, a task to the end", async (t) => {

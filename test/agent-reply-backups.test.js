@@ -20,10 +20,116 @@ test("an account that cannot answer is told apart from any other failure", () =>
 test("a model that broke down is told apart from a stop, a time-out or a refused request", () => {
   for (const message of ["API Error: 529 overloaded_error", "502 Bad Gateway", "claude exited with null and said nothing", "fetch failed", "You've hit your 5-hour limit",
     "grok: error_during_execution", "kimi: See log: /tmp/kimi-abc/logs/kimi-code.log", "kimi: failed to run prompt: Prompt turn ended with reason: failed",
-    "hermes: runtime failed to start (its Python environment did not come up)"]) assert.equal(modelFailed(new Error(message)), true, message);
-  for (const message of ["boom", "ENOENT", "Encrypted-only mode"]) assert.equal(modelFailed(new Error(message)), false, message);
+    "hermes: runtime failed to start (its Python environment did not come up)",
+    'gemini: {"error":{"code":404,"message":"Requested entity was not found.","status":"NOT_FOUND"}}',
+    "gemini: Error 404 (NOT_FOUND): Requested entity was not found.",
+    "gemini: Requested entity was not found.",
+    "gemini: 404 NOT_FOUND",
+    "gemini: NOT_FOUND",
+    "ollama local-model: 404",
+    "502 Bad Gateway after 404 tokens",
+    "ollama 404: model \'missing\' not found"]) assert.equal(modelFailed(new Error(message)), true, message);
+  for (const message of ["boom", "ENOENT", "Encrypted-only mode", "file not found", "404 items left"]) assert.equal(modelFailed(new Error(message)), false, message);
   assert.equal(modelFailed(Object.assign(new Error("overloaded"), { name: "AbortError" })), false);
   assert.equal(modelFailed(Object.assign(new Error("no answer within 600s"), { timedOut: true })), false);
+});
+
+test("NOT-318: a 404 in tool or harness output does not signal a missing model", () => {
+  for (const message of [
+    "codex: curl -sS https://api.example.test/health -> 404 Not Found",
+    "wget https://example.test returned 404 Not Found",
+    "remote: HTTP 404 Not Found",
+    "curl (22): 404 Not Found",
+    "curl: (22): 404 Not Found",
+    "  curl (22): 404 Not Found",
+    "git (origin): 404 Not Found",
+    "src/main.js: 404 Not Found",
+    "src/main.js:404 Not Found",
+    "codex: api/credits: 404 Not Found",
+    "GET https://example.test/credits -> 404 Not Found",
+    "https://example.test/500 -> HTTP 404 Not Found",
+    "HTTP 404 Not Found: /credits",
+    "credits: HTTP 404 Not Found",
+    "api/credits: 404 Not Found",
+    "codex: curl https://example.test/credits -> 404 for page",
+    "codex: curl https://example.test/credits\nHTTP 404 Not Found",
+    "codex: curl https://example.test/500 -> 404 Not Found",
+    "WP REST API: rest_no_route 404 Not Found",
+    "codex: API error: 404 Not Found",
+    "codex: command failed: API error (404) Not Found",
+    "codex: curl https://example.test/credits -> 404 Not Found",
+    "gemini: HTTP 404 Not Found",
+    "gemini: tool failed: 404 NOT_FOUND",
+    'gemini: {"error":{"code":404,"message":"Missing tool resource"}}',
+    'gemini: {"error":{"code":404,"status":"NOT_FOUND"',
+    "gemini: curl https://example.test/404 -> 404 Not Found",
+    'tool: {"error":{"code":404,"status":"NOT_FOUND","message":"Requested entity was not found."}}',
+    "NOT_FOUND",
+    "404 Not Found",
+  ]) {
+    const error = new Error(message);
+    assert.equal(modelFailed(error), false, message);
+    assert.equal(accountUnavailable(error), false, message);
+  }
+});
+
+test("NOT-318: a 404 on the same line does not hide a model failure", () => {
+  for (const message of [
+    "claude exited with null and said nothing 404 Not Found",
+    "codex: exited with null and said nothing HTTP 404 Not Found",
+    "bad gateway 404 Not Found",
+    "fetch failed 404 Not Found",
+    "bad gateway NOT_FOUND",
+    "claude exited with null HTTP 404 Not Found: /credits",
+  ]) {
+    const error = new Error(message);
+    assert.equal(modelFailed(error), true, message);
+    assert.equal(accountUnavailable(error), false, message);
+  }
+});
+
+test("NOT-318: a 404 on the same line does not hide an exhausted account", () => {
+  for (const message of [
+    "You've hit your usage limit 404 Not Found",
+    "quota exceeded (404 Not Found)",
+    "quota exceeded: Requested entity was not found.",
+    "quota exceeded https://example.test/credits -> 404 Not Found",
+    "grok: You've hit your 5-hour limit curl (22): 404 Not Found",
+  ]) {
+    const error = new Error(message);
+    assert.equal(modelFailed(error), true, message);
+    assert.equal(accountUnavailable(error), true, message);
+  }
+});
+
+test("NOT-318: a tool's 404 does not hide a crash or exhaust an account on a missing model", () => {
+  for (const message of [
+    "codex: exited with null and said nothing\nnpm ERR! 404 Not Found - GET https://registry.npmjs.org/x",
+    "codex: exited with null and said nothing npm ERR! 404 Not Found",
+    "bad gateway\nwget https://example.test/health returned 404 Not Found",
+    "deepseek/deepseek-v4.1-flash: 404",
+    "OrcaRouter some-model: 404",
+    "OrcaRouter vendor/model:cloud: 404",
+    "MartLLM (gpt-x): 404",
+    "ollama qwen3:cloud: 404",
+  ]) {
+    const error = new Error(message);
+    assert.equal(modelFailed(error), true, message);
+    assert.equal(accountUnavailable(error), false, message);
+  }
+});
+
+test("NOT-318: an independent account failure still counts next to a tool's 404", () => {
+  for (const message of [
+    "grok: You've hit your 5-hour limit\ncurl: (22) The requested URL returned error: 404",
+    "curl: (22) The requested URL returned error: 404\r\ngrok: You've hit your 5-hour limit",
+    "codex: You've hit your usage limit curl: (22) The requested URL returned error: 404",
+    "claude: not logged in\ngh: Not Found (HTTP 404)",
+  ]) {
+    const error = new Error(message);
+    assert.equal(modelFailed(error), true, message);
+    assert.equal(accountUnavailable(error), true, message);
+  }
 });
 
 test("an agent whose own account cannot answer replies on the space's backups, and a limit mid-task hands the work over", async (t) => {
