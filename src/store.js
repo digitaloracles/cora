@@ -1503,6 +1503,7 @@ CREATE INDEX IF NOT EXISTS thread_sessions_channel ON thread_sessions(channel_id
     if (item.traceId) meta.traceId = item.traceId;
     if (item.file) meta.file = item.file;
     if (item.request) meta.request = item.request;
+    if (item.action) meta.action = item.action;
     if (item.passive) meta.passive = true;
     if (item.voice) meta.voice = true;
     if (item.voiceOnly) meta.voiceOnly = true;

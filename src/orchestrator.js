@@ -18,6 +18,7 @@ import { AUDIO_LIMIT_BYTES, VOICE_LANGUAGES, speechParts } from "./voice.js";
 import { imageMime } from "./images.js";
 import { issueKeys, sharesTopic, spokenKeys, topicPlace } from "./thread-topics.js";
 import { L, withPromptLanguage } from "./prompt-lang.js";
+import { detectHarnessUpdateError, formatHarnessUpdateMessage } from "./harness-updates.js";
 
 const HUMAN_DEBOUNCE_MS = 1200;
 const MAX_THREAD_HANDOFF_DEPTH = 2;
@@ -1586,7 +1587,10 @@ export class Orchestrator {
         this.log({ type: "error", agentId: agent.id, channelId: state.id, text: error.message });
         if (error.answeredMessageIds?.length) this.acknowledge(state, agent.id, error.answeredMessageIds);
         const handled = [...new Set([queued?.id, ...(error.handledMessageIds || [])].filter(Boolean))];
-        if (isForced) result = { text: error.userMessage || `(non riesco a rispondere: ${error.message.slice(0, 180)})`, traceId: error.traceId, handledMessageIds: handled };
+        const update = this.harnessUpdateFailure(agent, state, error, queued?.content || "");
+        if (isForced) result = update
+          ? { text: update.text, action: update.action, traceId: error.traceId, handledMessageIds: handled }
+          : { text: error.userMessage || `(non riesco a rispondere: ${error.message.slice(0, 180)})`, traceId: error.traceId, handledMessageIds: handled };
         else {
           if (error.handledMessageIds?.length) this.acknowledge(state, agent.id, error.handledMessageIds);
           return;
@@ -1609,7 +1613,7 @@ export class Orchestrator {
         if (!isForced) postedOptional += 1;
         if (posted > 0) await sleep(700 + Math.random() * 1500);
         try {
-          await this.postAs(agent, state, result.text, undefined, result.traceId, { ...this.replyDelivery(result.replyTo || queued), delegationAuthorized, returnToAgentId: !result.stopped && !result.asked ? this.colleagueRequester(queued, state) : "" });
+          await this.postAs(agent, state, result.text, undefined, result.traceId, { ...this.replyDelivery(result.replyTo || queued), delegationAuthorized, returnToAgentId: !result.stopped && !result.asked ? this.colleagueRequester(queued, state) : "", ...(result.action ? { action: result.action } : {}) });
           posted += 1;
           if (queued?.callWork && !result.stopped) {
             this.callVoice?.workCompleted?.({ ...queued.callWork, summary: result.text }).catch(() => {});
@@ -2206,7 +2210,9 @@ export class Orchestrator {
       this.acknowledge(state, agent.id, result.handledMessageIds || []);
     } catch (error) {
       if (error.handledMessageIds?.length) this.acknowledge(state, agent.id, error.handledMessageIds);
-      if (error.userMessage) await this.postAs(agent, state, error.userMessage, undefined, error.traceId, this.replyDelivery(replyTo)).catch(() => {});
+      const update = this.harnessUpdateFailure(agent, state, error, replyTo?.content || "");
+      if (update) await this.postAs(agent, state, update.text, undefined, error.traceId, { ...this.replyDelivery(replyTo), action: update.action }).catch(() => {});
+      else if (error.userMessage) await this.postAs(agent, state, error.userMessage, undefined, error.traceId, this.replyDelivery(replyTo)).catch(() => {});
       throw error;
     } finally {
       working.stop();
@@ -2749,8 +2755,27 @@ export class Orchestrator {
     }
   }
 
-  async deliver(agent, state, text, file, traceId, { ping = "", tgMention = null, request, components, keyboard, slackButtons, passive = false, delegationAuthorized = false, returnToAgentId = "" } = {}) {
-    if (isWebRoom(state.id)) return this.postWeb(agent, state, text, file, traceId, { request, passive, delegationAuthorized, returnToAgentId });
+  harnessUpdateFailure(agent, state, error, retryMessage = "") {
+    const model = String(agent?.model || this.store.settings.defaultModel || "");
+    const providerHint = model.includes("/") ? model.split("/", 1)[0] : "";
+    const info = detectHarnessUpdateError(error, { providerHint });
+    if (!info) return null;
+    const inPanel = isWebRoom(state.id);
+    return {
+      text: formatHarnessUpdateMessage(info, { language: this.store.settings.language, inPanel }),
+      action: {
+        kind: "harness-update",
+        provider: info.provider,
+        product: info.product,
+        ...(info.currentVersion ? { currentVersion: info.currentVersion } : {}),
+        ...(info.requiredVersion ? { requiredVersion: info.requiredVersion } : {}),
+        ...(retryMessage ? { retryMessage: String(retryMessage).slice(0, 1500) } : {}),
+      },
+    };
+  }
+
+  async deliver(agent, state, text, file, traceId, { ping = "", tgMention = null, request, action, components, keyboard, slackButtons, passive = false, delegationAuthorized = false, returnToAgentId = "" } = {}) {
+    if (isWebRoom(state.id)) return this.postWeb(agent, state, text, file, traceId, { request, action, passive, delegationAuthorized, returnToAgentId });
     const chatId = telegramChatId(state.id);
     const slack = slackIds(state.id);
     const unavailable = await this.unreachableColleagues(agent, state.id, text);
@@ -2973,7 +2998,7 @@ export class Orchestrator {
     return `/#/agent/${agent.id}/chat`;
   }
 
-  postWeb(agent, state, text, file, traceId, { request, passive = false, silent = false, delegationAuthorized = false, voiceOnly = false, continuation = false, returnToAgentId = "" } = {}) {
+  postWeb(agent, state, text, file, traceId, { request, action, passive = false, silent = false, delegationAuthorized = false, voiceOnly = false, continuation = false, returnToAgentId = "" } = {}) {
     const item = {
       id: `web_${randomBytes(8).toString("hex")}`,
       at: Date.now(),
@@ -2985,6 +3010,7 @@ export class Orchestrator {
       traceId,
       file: file ? this.saveWebFile(file, agent) : undefined,
       request,
+      ...(action ? { action } : {}),
       passive,
       ...(returnToAgentId ? { returnToAgentId, handoffResult: true } : {}),
       ...(voiceOnly ? { voiceOnly: true } : {}),

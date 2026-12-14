@@ -33,6 +33,7 @@ import { pullModel } from "./llm.js";
 import { telegramBotEnvName } from "./telegram-bots.js";
 import { isAppThread, isWebRoom, isSalotto, ownerRoom, privateRoom, roomAgentId } from "./rooms.js";
 import { tagged } from "./orchestrator.js";
+import { HARNESS_SOURCES } from "./harness-updates.js";
 import { PreviewWindow } from "./preview.js";
 import { nextRuns } from "./scheduler.js";
 import { SHARED } from "./store.js";
@@ -1817,6 +1818,21 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       }
       await harnessUpdates.checkAll({ update: true });
       return send(res, 200, harnessUpdates.status());
+    }
+    const updateMatch = /^\/api\/harnesses\/([a-z]+)\/update$/.exec(path);
+    if (updateMatch && method === "POST") {
+      if (user.role !== "owner") throw new HttpError(403, "Solo il proprietario aggiorna gli harness.");
+      if (!harnessUpdates) throw new HttpError(404, "aggiornamento degli harness non disponibile");
+      const provider = updateMatch[1];
+      if (!HARNESS_SOURCES[provider]) throw new HttpError(400, "Harness sconosciuto.");
+      if (url.searchParams.get("background") === "1") {
+        void harnessUpdates.updateOne(provider, { waitForTurns: true }).then((state) => {
+          if (state?.state === "failed" && state.error) activity({ type: "error", text: `aggiornamento ${provider}: ${state.error}` });
+        }, (error) => activity({ type: "error", text: `aggiornamento ${provider}: ${error.message}` }));
+        return send(res, 202, { harnesses: harnessUpdates.status(), progress: harnessUpdates.progress || null });
+      }
+      const harness = await harnessUpdates.updateOne(provider, { waitForTurns: true });
+      return send(res, 200, { harness, harnesses: harnessUpdates.status() });
     }
     const installMatch = /^\/api\/harnesses\/([a-z]+)\/install$/.exec(path);
     if (installMatch && method === "POST") {
