@@ -2,6 +2,16 @@
 
 Release entries are copied into GitHub Releases. See the [public changelog](https://usecora.space/docs/changelog).
 
+## 0.22.4
+
+All changes since 0.22.3: [v0.22.3...v0.22.4](https://github.com/digitaloracles/cora/compare/v0.22.3...v0.22.4).
+
+### Fixed
+
+- **Claude Code MCP attachment reliability via Streamable HTTP (NOT-310).** `runClaude()` now connects Claude Code directly to Cora's loopback Streamable HTTP MCP endpoint (`${mcp.url}/mcp`) with env-expanded `Authorization: Bearer ${CORA_BRIDGE_TOKEN}` and loopback `NO_PROXY` (`127.0.0.1,localhost`), eliminating per-turn `src/mcp-server.js` subprocess spawning and keeping the run token off disk. If Streamable HTTP attachment fails on `system/init`, Cora aborts the attempt immediately and retries once over stdio under the same handshake verification. See [Harnesses and models](https://usecora.space/docs/models) and [Cora's harness](https://usecora.space/docs/harness).
+- **Explicit Claude Code `system/init` MCP/tool verification (NOT-310).** `messageStream()` now inspects `system/init` whenever a turn expects Cora tools, confirming that `mcp_servers` reports `cora` as `connected` and `tools` exposes `mcp__cora__*` tools. Missing, `failed`, or `pending` MCP servers—or `tools: []`—abort early and reject with `code: "MCP_UNAVAILABLE"` (eligible for `Brain.loop` fallback and recorded as an `error` trace instead of `done`), while preserving real provider auth/quota errors (`is_error: true`). See [Cora's harness](https://usecora.space/docs/harness).
+- **Defense-in-depth raw `<invoke>` XML tool-call leak guard (NOT-310).** Added `rawToolCallLeak()` and `toolLeakVerdict()` in `src/brain.js` (with EN/IT/ES/DE prompt translations) so unexecuted raw `<invoke name="...">` / `<function_calls>` markup outside Markdown code spans is never published as a chat reply. Cora blocks the leaked text, requests one clean rewrite without re-injecting the raw XML, and fails explicitly with `code: "RAW_TOOL_CALL_LEAK"` (triggering `Brain.loop` fallback and `status: "error"` telemetry) if the leak persists. See [Cora's harness](https://usecora.space/docs/harness).
+
 ## 0.22.3
 
 All changes since 0.22.2: [v0.22.2...v0.22.3](https://github.com/digitaloracles/cora/compare/v0.22.2...v0.22.3).
