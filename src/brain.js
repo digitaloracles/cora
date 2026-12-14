@@ -204,13 +204,16 @@ function providerNotFound(message) {
   }
 }
 
-// Codex can flatten stderr into one line. Keep any crash or quota before the tool output.
+// Codex can flatten an independent crash or quota and a tool's 404 onto one line.
 const TOOL_OUTPUT = /\b(?:curl|wget|httpie|gh|git|npm|npx|yarn|pnpm|pip|docker|kubectl)\b|remote:|rest_no_route|\b(?:GET|POST|PUT|PATCH|DELETE|HEAD)\s+\//i;
+const STATUS_404 = /\b(?:HTTP\s*)?404\b(?:\W*not[ -]?found\b)?|\bNOT_FOUND\b|requested entity was not found\.?/gi;
 function modelLines(message) {
   return message.split(/\r?\n/).map((line) => {
     const tool = line.search(TOOL_OUTPUT);
     const detail = tool < 0 ? line : line.slice(0, tool);
-    return NOT_FOUND.test(detail) ? "" : detail;
+    // Paths like /credits or /500 and bare labels like "credits:" are not failures.
+    const rest = detail.replace(/(?:^|\s)\S*\/\S*/g, " ").replace(STATUS_404, " ").trim();
+    return /^(?:[\w.()-]+:\s*)+$/.test(rest) ? "" : rest;
   }).join("\n");
 }
 

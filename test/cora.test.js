@@ -7307,6 +7307,25 @@ describe("talking with the agents", () => {
     await quiet();
   });
 
+  test("Cora harness: a 404 beside a crash or quota triggers a backup, but only the quota skips the next attempt", async () => {
+    const asked = [];
+    const failures = ["bad gateway 404 Not Found", "quota exceeded (404 Not Found)"];
+    replies.set("Olga", ({ model }) => {
+      asked.push(model);
+      if (model === "mixed-errors" && failures.length) throw new Error(failures.shift());
+      return { content: "Risponde il modello di riserva." };
+    });
+    const agent = { ...olga, model: "ollama/mixed-errors", fallbacks: [{ model: "ollama/test-model" }] };
+    for (const id of ["crash", "quota", "cooldown"]) {
+      const result = await app.brain.chatTurn({
+        agent, forced: true, computer: false, channel: { id: "web-" + agent.id, name: "QA" },
+        history: [{ id, kind: "owner", authorId: OWNER, authorName: "Seb", at: Date.now(), content: "Quale modello risponde?" }],
+      });
+      assert.match(result.text, /modello di riserva/);
+    }
+    assert.deepEqual(asked, ["mixed-errors", "test-model", "mixed-errors", "test-model", "test-model"]);
+  });
+
   test("Cora harness: a router HTTP 404 with a JSON error uses a backup once and retries the primary next turn", async (t) => {
     const original = orca.state.reply;
     t.after(() => { orca.state.reply = original; });

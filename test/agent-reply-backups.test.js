@@ -40,8 +40,16 @@ test("NOT-318: a 404 in tool or harness output does not signal a missing model",
     "wget https://example.test returned 404 Not Found",
     "remote: HTTP 404 Not Found",
     "curl (22): 404 Not Found",
+    "curl: (22): 404 Not Found",
+    "  curl (22): 404 Not Found",
     "git (origin): 404 Not Found",
     "src/main.js: 404 Not Found",
+    "src/main.js:404 Not Found",
+    "codex: api/credits: 404 Not Found",
+    "GET https://example.test/credits -> 404 Not Found",
+    "https://example.test/500 -> HTTP 404 Not Found",
+    "HTTP 404 Not Found: /credits",
+    "credits: HTTP 404 Not Found",
     "api/credits: 404 Not Found",
     "codex: curl https://example.test/credits -> 404 for page",
     "codex: curl https://example.test/credits\nHTTP 404 Not Found",
@@ -62,6 +70,35 @@ test("NOT-318: a 404 in tool or harness output does not signal a missing model",
     const error = new Error(message);
     assert.equal(modelFailed(error), false, message);
     assert.equal(accountUnavailable(error), false, message);
+  }
+});
+
+test("NOT-318: a 404 on the same line does not hide a model failure", () => {
+  for (const message of [
+    "claude exited with null and said nothing 404 Not Found",
+    "codex: exited with null and said nothing HTTP 404 Not Found",
+    "bad gateway 404 Not Found",
+    "fetch failed 404 Not Found",
+    "bad gateway NOT_FOUND",
+    "claude exited with null HTTP 404 Not Found: /credits",
+  ]) {
+    const error = new Error(message);
+    assert.equal(modelFailed(error), true, message);
+    assert.equal(accountUnavailable(error), false, message);
+  }
+});
+
+test("NOT-318: a 404 on the same line does not hide an exhausted account", () => {
+  for (const message of [
+    "You've hit your usage limit 404 Not Found",
+    "quota exceeded (404 Not Found)",
+    "quota exceeded: Requested entity was not found.",
+    "quota exceeded https://example.test/credits -> 404 Not Found",
+    "grok: You've hit your 5-hour limit curl (22): 404 Not Found",
+  ]) {
+    const error = new Error(message);
+    assert.equal(modelFailed(error), true, message);
+    assert.equal(accountUnavailable(error), true, message);
   }
 });
 
