@@ -12,6 +12,7 @@ import { SALOTTO, isWebRoom, privateRoom, ownerRoom } from "./rooms.js";
 import { AppThreads } from "./app-threads.js";
 import { SHARED, TRANSPORTS, decisionChain, replyChain } from "./store.js";
 import { subscriptionProviderOf } from "./harnesses.js";
+import { detectHarnessUpdateError } from "./harness-updates.js";
 import { encryptedOnly, ENCRYPTED_CHAT_TOOLS } from "./encrypted-space.js";
 import { MEMORY_TOOLS, OWN_TOOLS, THREAD_PLAN_TOOLS, TOOL_DEFS, executeTool, summarizeArgs } from "./tools.js";
 import { NO_TRACE } from "./traces.js";
@@ -2156,7 +2157,7 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
             error.harnessRecoveryChecked = true;
             controller.signal.throwIfAborted();
             trace.add({ type: "note", text: `Errore harness: ${String(error.message).slice(0, 1000)}`, harnessFailure: { code: error.code || "", exitCode: error.exitCode, signal: error.signal || "", timedOut: Boolean(error.timedOut) } });
-            if (recovered || !replace || halted || asked || blockedWork || error.name === "AbortError" || error.code === "GEMINI_QUOTA_EXHAUSTED" || error.code === "QWEN_QUOTA_EXHAUSTED" || error.code === "MCP_UNAVAILABLE" || error.code === "RAW_TOOL_CALL_LEAK" || accountUnavailable(error)) throw error;
+            if (recovered || !replace || halted || asked || blockedWork || error.name === "AbortError" || error.code === "GEMINI_QUOTA_EXHAUSTED" || error.code === "QWEN_QUOTA_EXHAUSTED" || error.code === "MCP_UNAVAILABLE" || error.code === "RAW_TOOL_CALL_LEAK" || accountUnavailable(error) || detectHarnessUpdateError(error)) throw error;
             const evidence = trace.full();
             evidence.pendingTools = pendingTools.size;
             const decision = await this.harnessRecovery({ agent, error, trace: evidence }, controller.signal);

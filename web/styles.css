@@ -1042,10 +1042,12 @@ input.num { width: 92px; text-align: right; font-family: var(--mono); }
 .harness-name small.harness-verified { color: var(--green); }
 .harness-name small.harness-error { color: var(--red); }
 .harness-row > .badge { flex: none; }
+.harness-row-actions { display: flex; align-items: center; gap: 8px; flex: none; flex-wrap: wrap; justify-content: flex-end; }
 @media (max-width: 480px) {
   .harness-panel > .panel-head .panel-actions { flex-basis: 100%; justify-content: flex-start; padding-left: 40px; }
   .harness-row { flex-wrap: wrap; gap: 8px; }
   .harness-row > .badge { margin-left: 0; }
+  .harness-row > .harness-row-actions { width: 100%; justify-content: flex-start; }
 }
 @media (prefers-reduced-motion: reduce) { .set-saved { transition: none; } }
 @media (max-width: 600px) {
@@ -1446,9 +1448,12 @@ details.raw summary::-webkit-details-marker, details.step summary::-webkit-detai
 .msg.request .bubble { border-color: var(--amber-line); border-left-color: var(--amber); background: var(--amber-wash); }
 .request-tag { display: inline-flex; align-items: center; gap: 5px; margin: 2px 0 4px; color: var(--amber); font: 600 12px/1 var(--body); }
 .request-tag .ico { width: 13px; height: 13px; }
-.choices-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 10px; }
-.choices-row .btn { background: var(--amber); color: var(--on-accent); border-color: var(--amber); }
-.choices-row .label { margin-left: 4px; }
+.choices-row, .action-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 10px; }
+.choices-row .btn, .action-row .btn.primary { background: var(--amber); color: var(--on-accent); border-color: var(--amber); }
+.choices-row .btn:hover:not(:disabled), .action-row .btn.primary:hover:not(:disabled) { background: var(--accent-strong); border-color: var(--accent-strong); }
+.choices-row .label, .action-row .label { margin-left: 4px; }
+.harness-update-card .request-tag.ok { color: var(--ok-text); }
+.harness-update-error { margin-top: 8px; color: var(--err-text); font: 500 13px/1.4 var(--body); overflow-wrap: anywhere; }
 
 /* ---------- reasoning ---------- */
 .steps-log { display: flex; flex-direction: column; gap: 8px; }

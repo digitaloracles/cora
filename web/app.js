@@ -97,9 +97,45 @@ async function installHarness(key) {
   refreshHarnessViews();
 }
 
+async function updateHarness(provider) {
+  const info = S.data?.harnesses?.find((item) => item.provider === provider);
+  if (info) { info.state = "updating"; info.error = ""; }
+  refreshHarnessViews();
+  const accepted = await guard(api(`/api/harnesses/${provider}/update?background=1`, { method: "POST" }));
+  if (accepted?.harnesses) S.data.harnesses = accepted.harnesses;
+  if (accepted?.progress) S.data.harnessProgress = accepted.progress;
+  else if (!accepted && info && info.state === "updating") info.state = "outdated";
+  refreshHarnessViews();
+  return accepted;
+}
+
+function compareSemver(a, b) {
+  if (!a || !b) return 0;
+  const split = (value) => {
+    const [core, pre = ""] = String(value).split("-", 2);
+    return { core: core.split(".").map(Number), pre: pre ? pre.split(".") : [] };
+  };
+  const left = split(a), right = split(b);
+  for (let index = 0; index < 3; index += 1) {
+    const diff = (left.core[index] || 0) - (right.core[index] || 0);
+    if (diff) return Math.sign(diff);
+  }
+  if (!left.pre.length || !right.pre.length) return left.pre.length === right.pre.length ? 0 : left.pre.length ? -1 : 1;
+  for (let index = 0; index < Math.max(left.pre.length, right.pre.length); index += 1) {
+    const x = left.pre[index], y = right.pre[index];
+    if (x === undefined) return -1;
+    if (y === undefined) return 1;
+    const nx = Number(x), ny = Number(y);
+    const diff = Number.isFinite(nx) && Number.isFinite(ny) ? nx - ny : x.localeCompare(y);
+    if (diff) return Math.sign(diff);
+  }
+  return 0;
+}
+
 function refreshHarnessViews() {
   refreshHarnessPane();
   for (const node of document.querySelectorAll(".brain")) node.refreshHarness?.();
+  for (const node of document.querySelectorAll(".harness-update-card")) node.refreshHarness?.();
 }
 
 /** The makers' own logos, served from the panel's assets (from @lobehub/icons and Simple Icons, the Slack mark from Slack). */
@@ -1104,7 +1140,7 @@ function connectEvents() {
   if (S.events) return;
   S.events = new EventSource("/api/events");
   S.events.onopen = () => {
-    if (route()[0] === "settings" && route()[1] === "harness") guard(loadState()).then(refreshHarnessPane);
+    if (route()[0] === "settings" && route()[1] === "harness" || document.querySelector(".harness-update-card")) guard(loadState()).then(refreshHarnessViews);
   };
   S.events.onmessage = (event) => {
     let entry;
@@ -9882,8 +9918,111 @@ function markdown(text, { wiki = false } = {}) {
   return blocks;
 }
 
+function harnessUpdateCard(item, agent, answer) {
+  const action = item.action;
+  const provider = action.provider;
+  const product = action.product || HARNESSES[provider]?.label || provider;
+  const tagSlot = h("div", { class: "request-tag" });
+  const body = h("div", { class: "text md" }, markdown(
+    action.requiredVersion
+      ? tr("Per rispondere con questo modello serve aggiornare {product} (versione {version} o successiva).", { product, version: action.requiredVersion })
+      : tr("Per rispondere con questo modello serve aggiornare {product}.", { product }),
+  ));
+  const errSlot = h("div", { class: "harness-update-error", hidden: true });
+  const row = h("div", { class: "action-row" });
+  let localSubmitting = false;
+  let startedHere = false;
+  let retried = false;
+
+  const draw = () => {
+    const manage = S.data?.access?.canManage !== false;
+    const info = S.data?.harnesses?.find((entry) => entry.provider === provider) || null;
+    const progress = S.data?.harnessProgress;
+    const running = localSubmitting || info?.state === "updating" || Boolean(progress?.active && progress.provider === provider);
+    const versionOk = info?.version && (
+      action.requiredVersion ? compareSemver(info.version, action.requiredVersion) >= 0
+        : action.currentVersion ? compareSemver(info.version, action.currentVersion) > 0
+          : startedHere
+    );
+    const updated = !running && info?.state === "current" && Boolean(versionOk);
+    const deferred = !running && info?.state === "deferred";
+    const failed = !running && !updated && (info?.state === "failed" || (startedHere && Boolean(info?.error)));
+
+    tagSlot.className = `request-tag${updated ? " ok" : ""}`;
+    if (running) {
+      tagSlot.replaceChildren(icon("refresh"), tr("Aggiornamento in corso"));
+    } else if (updated) {
+      tagSlot.replaceChildren(icon("check"), tr("Aggiornamento completato"));
+    } else {
+      tagSlot.replaceChildren(icon("upgrade"), tr("Aggiornamento richiesto"));
+    }
+
+    errSlot.hidden = !failed;
+    if (failed) {
+      errSlot.textContent = info?.error
+        ? tr("Aggiornamento non riuscito: {reason}", { reason: info.error })
+        : tr("Aggiornamento non riuscito. Riprova.");
+    }
+
+    if (running) {
+      const phase = tr(HARNESS_PHASES[progress?.phase] || "Installazione in corso");
+      row.replaceChildren(
+        btn("Aggiornamento in corso…", { icon: "refresh", cls: "sm primary", disabled: true }),
+        h("span", { class: "label" }, raw(phase)),
+      );
+      return;
+    }
+
+    if (updated) {
+      const doneText = info?.version
+        ? tr("{product} aggiornato alla {version}", { product, version: info.version })
+        : tr("{product} aggiornato", { product });
+      row.replaceChildren(
+        ...(!retried && action.retryMessage && answer ? [btn("Riprova", { icon: "refresh", cls: "sm primary", onclick: () => { retried = true; draw(); answer(action.retryMessage); } })] : []),
+        h("span", { class: "label" }, raw(doneText)),
+      );
+      return;
+    }
+
+    if (!manage) {
+      row.replaceChildren(h("span", { class: "label" }, tr("Chiedi al proprietario di aggiornare {product}.", { product })));
+      return;
+    }
+
+    row.replaceChildren(
+      btn("Clicca qui per aggiornare", {
+        icon: "upgrade",
+        cls: "sm primary",
+        onclick: async () => {
+          if (localSubmitting) return;
+          localSubmitting = true;
+          startedHere = true;
+          draw();
+          await updateHarness(provider);
+          localSubmitting = false;
+          draw();
+        },
+      }),
+      ...(deferred ? [h("span", { class: "label" }, tr("Aspetta la fine dei turni"))] : []),
+    );
+  };
+
+  const el = h("div", { class: "msg agent request harness-update-card", "data-id": item.id, "data-provider": provider },
+    agent ? avatar(agent, "sm") : null,
+    h("div", { class: "bubble", vars: agent?.color ? { "--ring": agent.color } : null },
+      h("div", { class: "meta" },
+        h("b", {}, raw(item.authorName)),
+        h("time", {}, fmtTime(item.at)),
+        item.traceId && agent ? h("a", { class: "why", href: `#/agent/${agent.id}/ragionamento/${item.traceId}`, title: "Ragionamento" }, icon("bulb"), "perché") : null),
+      tagSlot, body, errSlot, row));
+  el.refreshHarness = draw;
+  draw();
+  return el;
+}
+
 function chatMessage(item, answer) {
   const agent = item.agentId ? S.data.agents.find((entry) => entry.id === item.agentId) : null;
+  if (item.action?.kind === "harness-update") return harnessUpdateCard(item, agent, answer);
   const mine = item.kind === "owner" && (!S.data.currentUser || item.authorId === S.data.currentUser.id || item.authorId === "panel");
   const text = item.voiceOnly ? "" : item.file ? item.content.replace(/\s*\[file: [^\]]*\]$/, "") : item.content;
   const choices = item.request && answer
@@ -9907,6 +10046,7 @@ async function chatPanel(room, { placeholder = "Scrivi…", hint = null, isCurre
   if (!isCurrent()) return null;
   if (!data) return panel({ icon: "alert", title: "Chat non disponibile" });
   const seen = new Set();
+  const actionTraces = new Set();
   const log = h("div", { class: "chat-log", role: "log", "aria-live": "polite" });
   const working = h("div", { class: "chat-working" });
   const cards = new Map();
@@ -9940,15 +10080,20 @@ async function chatPanel(room, { placeholder = "Scrivi…", hint = null, isCurre
   const add = (item, force = false) => {
     if (settle(item) || seen.has(item.id)) return;
     seen.add(item.id);
+    if (item.action && item.traceId) {
+      actionTraces.add(item.traceId);
+      log.querySelector(`.chat-note[data-trace="${item.traceId}"]`)?.remove();
+    }
     log.querySelector(".empty")?.remove();
     if (item.kind === "owner") log.querySelectorAll(".choices-row").forEach((row) => row.remove());
     log.append(chatMessage(item, (choice) => answer?.(choice)));
     follow(force);
   };
   const note = (trace) => {
+    if (actionTraces.has(trace.id)) return;
     const agent = S.data.agents.find((entry) => entry.id === trace.agentId);
     const [label] = TRACE_STATUS[trace.status] || [trace.status];
-    log.append(h("a", { class: `chat-note ${trace.status}`, href: `#/agent/${trace.agentId}/ragionamento/${trace.id}` },
+    log.append(h("a", { class: `chat-note ${trace.status}`, "data-trace": trace.id, href: `#/agent/${trace.agentId}/ragionamento/${trace.id}` },
       icon(trace.status === "pass" ? "next" : "alert"),
       h("span", {}, raw(`${agent?.name || "?"} ${trace.status === "pass" ? tr("passa") : `· ${tr(label)}${trace.error ? `: ${trace.error}` : ""}`}`)),
       h("b", {}, "perché ›")));
@@ -15065,7 +15210,7 @@ function refreshHarnessPane() {
   entry.querySelector(".led").className = "led " + (led || "none");
 }
 
-const HARNESS_METHODS = { mise: "mise", npm: "npm", command: "aggiornamento proprio", self: "si aggiorna da solo", git: "checkout git", manual: "installato a mano" };
+const HARNESS_METHODS = { mise: "mise", npm: "npm", brew: "Homebrew", command: "aggiornamento proprio", self: "si aggiorna da solo", git: "checkout git", installer: "installer ufficiale", manual: "installato a mano" };
 
 /** The Settings line of the Harness entry: how many are behind, or that all are current. */
 function harnessState() {
@@ -15139,7 +15284,11 @@ function harnessPane() {
           item.error ? h("small", { class: "harness-error" }, raw(item.error)) : null),
         item.state === "installing" ? harnessAction(key)
           : item.state === "missing" && item.installable && manage ? btn(item.error ? "Riprova" : "Installa", { icon: "download", cls: "sm", onclick: () => installHarness(item.provider) })
-            : badge(tr(label), cls, mark));
+            : ["outdated", "failed"].includes(item.state) && item.auto && manage && !running
+              ? h("div", { class: "harness-row-actions" },
+                badge(tr(label), cls, mark),
+                btn(item.state === "failed" ? "Clicca qui per aggiornare" : "Aggiorna", { icon: "upgrade", cls: "sm primary", disabled: Boolean(active), onclick: () => updateHarness(item.provider) }))
+              : badge(tr(label), cls, mark));
     }));
   };
   const toggle = switchInput("harnessAutoUpdate", "", S.data.settings.harnessAutoUpdate !== false);

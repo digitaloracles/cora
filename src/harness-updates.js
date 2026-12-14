@@ -13,9 +13,9 @@ import { setTimeout as wait } from "node:timers/promises";
  * tool (Mistral Vibe) through its maker's installer, which upgrades what it installed.
  */
 export const HARNESS_SOURCES = {
-  claude: { product: "Claude Code", package: "@anthropic-ai/claude-code" },
-  codex: { product: "Codex", package: "@openai/codex" },
-  grok: { product: "Grok Build", package: "@xai-official/grok" },
+  claude: { product: "Claude Code", package: "@anthropic-ai/claude-code", nativeUpdate: ["update"] },
+  codex: { product: "Codex", package: "@openai/codex", nativeUpdate: ["update"] },
+  grok: { product: "Grok Build", package: "@xai-official/grok", nativeUpdate: ["update"] },
   gemini: { product: "Antigravity CLI", selfUpdate: ["update"] },
   muse: { product: "Muse Code", self: true },
   kimi: { product: "Kimi Code", package: "@moonshot-ai/kimi-code" },
@@ -49,6 +49,67 @@ const VERSION = /\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?/;
 
 export function parseVersion(text) {
   return VERSION.exec(String(text || ""))?.[0] || "";
+}
+
+const UPDATE_REQUIRED_VERSION = /(?:does not support this model[^.\n]*version\s+v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)\s+or\s+(?:newer|later|higher|above)\s+is\s+required|version\s+v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)\s+or\s+(?:newer|later|higher|above)\s+is\s+required|requires?\s+(?:[\w\s-]{0,30}?\s+)?version\s+v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)(?:\s+or\s+(?:newer|later|higher|\+))?|minimum\s+(?:supported\s+)?(?:cli\s+|client\s+)?version(?:\s+is)?\s+v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)|upgrade\s+to\s+v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?))/i;
+const UPDATE_REQUIRED_PHRASE = /(?:run\s+['"`]?(?:claude|codex|grok|agy|hermes|vibe|kimi|qwen|pi|dsh)\s+update['"`]?|(?:claude\s+code|codex(?:\s+cli)?|grok(?:\s+build|\s+cli)?|antigravity(?:\s+cli)?|kimi\s+code|qwen\s+code|mistral\s+vibe|hermes|deepseek(?:\s+harness)?|cli|client\s+version)\s+(?:v?\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?\s+)?(?:is\s+)?(?:outdated|too\s+old|no\s+longer\s+supported|unsupported(?:\s+version)?)|please\s+(?:update|upgrade)\s+(?:your\s+)?(?:claude(?:\s+code)?|codex|grok|antigravity|agy|kimi|qwen|mistral|vibe|pi|hermes|deepseek)(?:\s+cli)?)/i;
+const PROVIDER_PREFIX = /^\s*(claude|codex|grok|gemini|muse|kimi|qwen|mistral|pi|hermes|deepseek)\s*:/i;
+const PROVIDER_PATTERNS = [
+  ["claude", /\bclaude\s+(?:code|update|cli)\b/i],
+  ["codex", /\bcodex\b/i],
+  ["grok", /\bgrok\b/i],
+  ["gemini", /\b(?:antigravity|agy)\b/i],
+  ["muse", /\bmuse\s+code\b/i],
+  ["kimi", /\bkimi\b/i],
+  ["qwen", /\bqwen\b/i],
+  ["mistral", /\b(?:mistral\s+vibe|vibe)\b/i],
+  ["hermes", /\bhermes\b/i],
+  ["deepseek", /\b(?:deepseek|dsh)\b/i],
+];
+
+/** Recognizes CLI/API errors caused by an outdated harness and identifies which harness must be updated. */
+export function detectHarnessUpdateError(error, { providerHint = "" } = {}) {
+  const raw = String(typeof error === "string" ? error : error?.message || "").trim();
+  if (!raw) return null;
+  const versionMatch = UPDATE_REQUIRED_VERSION.exec(raw);
+  const phraseMatch = UPDATE_REQUIRED_PHRASE.exec(raw);
+  if (!versionMatch && !phraseMatch) return null;
+
+  let provider = PROVIDER_PREFIX.exec(raw)?.[1]?.toLowerCase() || "";
+  if (!provider) {
+    for (const [candidate, pattern] of PROVIDER_PATTERNS) {
+      if (pattern.test(raw)) { provider = candidate; break; }
+    }
+  }
+  if (!provider && providerHint && HARNESS_SOURCES[providerHint]) provider = providerHint;
+  if (!provider || !HARNESS_SOURCES[provider]) return null;
+
+  const requiredVersion = (versionMatch?.slice(1).find(Boolean)) || "";
+  const currentMatch = /(?:claude\s+code|codex(?:\s+cli)?|grok(?:\s+build|\s+cli)?|antigravity(?:\s+cli)?|kimi\s+code|qwen\s+code|mistral\s+vibe|hermes|deepseek(?:\s+harness)?|version)\s+v?(\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)/i.exec(raw);
+  const currentVersion = currentMatch?.[1] && currentMatch[1] !== requiredVersion ? currentMatch[1] : "";
+
+  return {
+    provider,
+    product: HARNESS_SOURCES[provider].product,
+    currentVersion,
+    requiredVersion,
+  };
+}
+
+/** Human-readable chat explanation for an outdated-harness error (panel card or external chat). */
+export function formatHarnessUpdateMessage(info, { language = "it", inPanel = true } = {}) {
+  const product = info?.product || HARNESS_SOURCES[info?.provider]?.product || "l'harness";
+  const required = info?.requiredVersion || "";
+  if (language === "en") {
+    const base = required
+      ? `To reply with this model, ${product} needs an update (version ${required} or newer).`
+      : `To reply with this model, ${product} needs an update.`;
+    return inPanel ? base : `${base} Open Settings → Harness in Cora to update it.`;
+  }
+  const base = required
+    ? `Per rispondere con questo modello serve aggiornare ${product} (versione ${required} o successiva).`
+    : `Per rispondere con questo modello serve aggiornare ${product}.`;
+  return inPanel ? base : `${base} Apri Impostazioni → Harness in Cora per aggiornarlo.`;
 }
 
 /** -1, 0 or 1. A prerelease sorts before its release; parts are compared as numbers where they are numbers. */
@@ -122,21 +183,24 @@ export class HarnessUpdates {
     this.commandTimeoutMs = commandTimeoutMs;
     this.states = { ...(store.value("harnessVersions", {}) || {}) };
     this.timer = null;
-    for (const state of Object.values(this.states)) {
+    for (const [provider, state] of Object.entries(this.states)) {
       if (state.state === "updating") state.state = "unknown";
+      if (state.state === "installing") state.state = "missing";
+      if (state.method === "manual" && (HARNESS_SOURCES[provider]?.nativeUpdate || /\/(?:Caskroom|Cellar)\//.test(real(state.path || "")))) {
+        state.auto = true;
+        if (/installato a mano/i.test(state.error || "")) state.error = "";
+      }
     }
     this.running = null;
     this.progress = null;
     this.installations = new Map();
     this.installing = new Map();
+    this.updating = new Map();
     // Where the panel installs a missing harness: the Mac app's own folder, or ~/.local here.
     this.prefix = env.CORA_HARNESS_PREFIX || join(env.HOME || homedir(), ".local");
     this.npmCli = env.CORA_NPM_CLI || "";
     const installBin = join(this.prefix, "bin");
     if (!String(env.PATH || "").split(":").includes(installBin)) env.PATH = [env.PATH, installBin].filter(Boolean).join(":");
-    for (const state of Object.values(this.states)) {
-      if (state.state === "installing") state.state = "missing";
-    }
   }
 
   installable(provider) {
@@ -319,7 +383,7 @@ export class HarnessUpdates {
     const source = HARNESS_SOURCES[provider];
     if (source.self) return { kind: "self" };
     if (source.git) return { kind: "git" };
-    if (source.selfUpdate) return { kind: "command" };
+    if (source.selfUpdate) return { kind: "command", args: source.selfUpdate };
     if (source.pypi) {
       // The maker's installer upgrades what uv or Homebrew installed; a pip or pipx copy is the owner's.
       const target = real(path);
@@ -339,6 +403,11 @@ export class HarnessUpdates {
     if (global) return { kind: "npm", prefix: global[1], global: true };
     const local = new RegExp(`^(.*)/node_modules/${name}/`).exec(target);
     if (local) return { kind: "npm", prefix: local[1], global: false };
+    const cask = /^(.*)\/Caskroom\/([^/]+)\//.exec(target);
+    if (cask) return { kind: "brew", cask: true, formula: cask[2], prefix: cask[1] };
+    const cellar = /^(.*)\/Cellar\/([^/]+)\//.exec(target);
+    if (cellar) return { kind: "brew", cask: false, formula: cellar[2], prefix: cellar[1] };
+    if (source.nativeUpdate) return { kind: "command", args: source.nativeUpdate };
     return { kind: "manual" };
   }
 
@@ -381,7 +450,13 @@ export class HarnessUpdates {
       const [command, before] = this.npmCli ? [process.execPath, [this.npmCli]] : ["npm", []];
       return this.run(command, [...before, ...args], { timeoutMs, env: { npm_config_update_notifier: "false" } });
     }
-    if (method.kind === "command") return this.run(this.states[provider]?.path || this.bins[provider], source.selfUpdate, { timeoutMs });
+    if (method.kind === "brew") {
+      const sibling = method.prefix ? join(method.prefix, "bin", "brew") : "";
+      const brew = (sibling && existsSync(sibling) ? sibling : "") || which("brew", this.env.PATH) || "brew";
+      const args = method.cask ? ["upgrade", "--cask", method.formula] : ["upgrade", method.formula];
+      return this.run(brew, args, { timeoutMs, env: { HOMEBREW_NO_ENV_HINTS: "1" } });
+    }
+    if (method.kind === "command") return this.run(this.states[provider]?.path || this.bins[provider], method.args || source.selfUpdate || source.nativeUpdate, { timeoutMs });
     if (method.kind === "installer") {
       const existing = this.states[provider]?.path;
       const prefix = existing && dirname(existing).endsWith("/bin") ? dirname(dirname(existing)) : this.prefix;
@@ -506,7 +581,7 @@ export class HarnessUpdates {
     }
     const version = await this.readVersion(provider, path);
     const method = await this.method(provider, path);
-    this.set(provider, { path, version, method: method.kind, checkedAt, auto: ["mise", "npm", "command", "git", "installer"].includes(method.kind) });
+    this.set(provider, { path, version, method: method.kind, checkedAt, auto: ["mise", "npm", "brew", "command", "git", "installer"].includes(method.kind) });
     if (method.kind === "self") {
       this.set(provider, { state: "self", latest: "", error: "" });
       return this.states[provider];
@@ -526,7 +601,7 @@ export class HarnessUpdates {
       this.set(provider, { state: "outdated", latest, error: "" });
     }
     if (!update || method.kind === "manual") {
-      if (method.kind === "manual" && latest) this.set(provider, { error: "installato a mano: aggiornalo sul server" });
+      if (method.kind === "manual" && latest) this.set(provider, { error: "installato a mano: aggiornalo su questa macchina" });
       if (!versioned) this.set(provider, { state: "unknown", latest: "" });
       return this.states[provider];
     }
@@ -541,7 +616,7 @@ export class HarnessUpdates {
       this.phase(provider, "installing");
       const result = await this.update(provider, method, latest);
       this.phase(provider, "restarting");
-      if (provider === "grok") this.relinkGrok(version);
+      if (provider === "grok" && (method.kind === "npm" || method.kind === "mise")) this.relinkGrok(version);
       // Agents start a fresh CLI for each turn. Launch the installed executable through the
       // same path before releasing any waiting turns, then check it in a second fresh process.
       const started = await this.readVersion(provider, path);
@@ -549,7 +624,14 @@ export class HarnessUpdates {
       const now = started && await this.readVersion(provider, path);
       const advanced = now && (!version || compareVersions(now, version) > 0);
       const verified = now && now === started && (!latest || compareVersions(now, latest) >= 0);
+      const channelLag = !verified && result.code === 0 && now && now === started && advanced && ["brew", "command"].includes(method.kind);
       const noChange = !versioned && result.code === 0 && now === version;
+      if (channelLag) {
+        const verifiedAt = new Date().toISOString();
+        this.set(provider, { version: now, previous: version, updatedAt: verifiedAt, checkedAt: verifiedAt, state: "outdated", error: "" });
+        await this.changed(provider);
+        return this.states[provider];
+      }
       if (!verified || (!advanced && !noChange)) {
         const detail = result.code !== 0
           ? result.output.trim().split("\n").filter(Boolean).pop() || "uscito con codice " + result.code
@@ -577,7 +659,7 @@ export class HarnessUpdates {
     const deferred = [];
     let done = 0;
     const check = async (provider) => {
-      if (this.installing.has(provider)) return this.states[provider];
+      if (this.installing.has(provider) || this.updating.has(provider)) return this.states[provider];
       this.publishProgress({ active: true, provider, phase: "checking", done, total: providers.length });
       try {
         return await this.checkOne(provider, { update, interrupt: waitForTurns });
@@ -599,6 +681,36 @@ export class HarnessUpdates {
       done++;
     }
     return providers.map((provider) => ({ provider, ...this.states[provider] }));
+  }
+
+  /** Checks and updates one harness, sharing live progress events and deduplicating clicks. */
+  updateOne(provider, { waitForTurns = true } = {}) {
+    if (!HARNESS_SOURCES[provider]) return Promise.reject(new Error("harness sconosciuto"));
+    if (this.updating.has(provider)) return this.updating.get(provider);
+    if (this.installing.has(provider)) return this.installing.get(provider);
+    const run = async () => {
+      if (this.running) await this.running.catch(() => {});
+      this.publishProgress({ active: true, provider, phase: "checking", done: 0, total: 1 });
+      try {
+        let item = await this.checkOne(provider, { update: true, interrupt: waitForTurns });
+        if (waitForTurns && item.state === "deferred") {
+          const deadline = Date.now() + 120000;
+          this.publishProgress({ provider, phase: "waiting", done: 0, total: 1 });
+          while (this.busy(provider) && Date.now() < deadline) await wait(1000, undefined, { ref: false });
+          if (!this.busy(provider)) item = await this.checkOne(provider, { update: true, interrupt: waitForTurns });
+        }
+        return item;
+      } catch (error) {
+        this.set(provider, { state: this.states[provider]?.state === "updating" ? "failed" : "unknown", error: error.message });
+        return this.states[provider];
+      } finally {
+        this.updating.delete(provider);
+        this.publishProgress({ active: Boolean(this.running || this.updating.size), provider: "", phase: "", done: 1, total: 1 });
+      }
+    };
+    const job = run();
+    this.updating.set(provider, job);
+    return job;
   }
 
   /** Join a compatible check. A manual update following a read-only check still installs. */
