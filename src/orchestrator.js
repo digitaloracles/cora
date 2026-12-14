@@ -848,7 +848,7 @@ export class Orchestrator {
     const addressedForExit = named.length ? candidates.filter((agent) => named.includes(agent.id)) : candidates;
     const windows = addressedForExit.length > 1 ? mentionWindows(item.content, addressedForExit) : new Map();
     const recipientsForExit = addressedForExit.filter((agent) => !keepsWorkingInThreads(windows.get(agent.id) || item.content));
-    const decision = recipientsForExit.length ? await this.brain.disengagement({ message: item.content, agents: recipientsForExit, history: state.history.filter((entry) => entry.id !== item.id), reminded: Boolean(state.focus?.remindedAt) }) : null;
+    const decision = recipientsForExit.length ? await this.brain.disengagement({ message: item.content, agents: recipientsForExit, history: state.history.filter((entry) => entry.id !== item.id), reminded: Boolean(state.focus?.remindedAt), channelId: state.id }) : null;
     const exits = decision === null ? listenersLeaving(item.content, recipientsForExit) : recipientsForExit.filter((agent) => decision.includes(agent.id)).map((agent) => agent.id);
     // A "no" to the inactivity question lets go of whoever it was asked for, or of those it tags.
     const declined = decision === null && !exits.length && state.focus?.remindedAt && idleDecline(item.content) ? recipientsForExit.filter((agent) => previous.includes(agent.id)).map((agent) => agent.id) : [];
