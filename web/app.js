@@ -364,10 +364,39 @@ function icon(name, cls = "") {
   return svg;
 }
 
-function btn(label, { icon: name, cls = "", onclick, href, type = "button", disabled, title, target } = {}) {
+function authorizationBrowser() {
+  return window.webkit?.messageHandlers?.coraAuthorization;
+}
+
+function openAuthorization(address) {
+  const handler = authorizationBrowser();
+  if (!handler) return false;
+  const url = new URL(address, location.href);
+  if (url.username || url.password || (url.protocol !== "https:" &&
+      !(url.origin === location.origin && url.hash.startsWith("#/authorize-browser/")))) return false;
+  handler.postMessage(url.href);
+  return true;
+}
+
+function authorizationClick(event) {
+  if (openAuthorization(event.currentTarget.href)) event.preventDefault();
+}
+
+function externalConnector(result, refresh) {
+  if (!authorizationBrowser()) return false;
+  if (!openAuthorization(result.url)) throw new Error("Invalid authorization URL");
+  if (refresh) window.addEventListener("focus", refresh, { once: true });
+  return true;
+}
+
+function authorizationPath(path) {
+  return authorizationBrowser() ? path + (path.includes("?") ? "&" : "?") + "browser=system" : path;
+}
+
+function btn(label, { icon: name, cls = "", onclick, href, type = "button", disabled, title, target, authorization = false } = {}) {
   const kids = [name ? icon(name) : null, label ? h("span", {}, label) : null];
   const classes = `btn${label ? "" : " only-icon"}${cls ? ` ${cls}` : ""}`;
-  if (href) return h("a", { class: classes, href, target, rel: target ? "noopener" : null, title, "aria-label": label ? null : title }, kids);
+  if (href) return h("a", { class: classes, href, target, rel: target ? "noopener" : null, onclick: authorization ? authorizationClick : null, title, "aria-label": label ? null : title }, kids);
   return h("button", { type, class: classes, onclick, disabled, title, "aria-label": label ? null : title }, kids);
 }
 
@@ -2775,7 +2804,7 @@ function brainPanel(agent) {
       out.push(h("div", { class: "notice warn" }, icon("alert"), h("div", { class: "stack-sm" },
         h("span", {}, h("b", {}, tr("Ollama Cloud non è collegato a questa macchina.")), " ",
           tr("I suoi modelli compaiono perché l'Ollama locale li elenca, ma rispondono solo dopo il collegamento.")),
-        cloud.signinUrl ? h("span", {}, btn("Collega Ollama Cloud", { icon: "external", cls: "sm", href: cloud.signinUrl, target: "_blank" })) : null)));
+        cloud.signinUrl ? h("span", {}, btn("Collega Ollama Cloud", { icon: "external", cls: "sm", href: cloud.signinUrl, authorization: true, target: "_blank" })) : null)));
     }
     // Under a subscription the provider is the harness itself: saying it on every row is noise.
     const subtitleOf = (model) => (SUBSCRIPTION_HARNESSES.includes(harness) ? "" : tr(model.via || PROVIDERS[model.provider] || model.provider));
@@ -4038,7 +4067,7 @@ function modelChain(source, {
       ? h("div", { class: "notice warn" }, icon("alert"), h("div", { class: "stack-sm" },
         h("span", {}, h("b", {}, tr("Ollama Cloud non è collegato a questa macchina.")), " ",
           tr("I suoi modelli compaiono perché l'Ollama locale li elenca, ma rispondono solo dopo il collegamento.")),
-        cloud.signinUrl ? h("span", {}, btn("Collega Ollama Cloud", { icon: "external", cls: "sm", href: cloud.signinUrl, target: "_blank" })) : null)) : null;
+        cloud.signinUrl ? h("span", {}, btn("Collega Ollama Cloud", { icon: "external", cls: "sm", href: cloud.signinUrl, authorization: true, target: "_blank" })) : null)) : null;
     const keyOf = (item) => `${item.model}|${item.subscriptionId || ""}|${item.credentialId || ""}`;
     const twin = first || !entry.model ? "" : keyOf(entry) === keyOf(primary) ? tr("È uguale al principale: scegli un altro account o un altro modello.")
       : links.some((item, at) => at < index - 1 && keyOf(item) === keyOf(entry)) ? tr("È già nella catena: scegli un altro account o un altro modello.") : "";
@@ -4408,7 +4437,7 @@ function subscriptionLoginSteps(record, name, { authCode, act, busy = false }) {
   authCode.disabled = busy || verifying;
   const step = (number, title, ...children) => h("li", {}, h("span", { class: "subscription-step", "aria-hidden": "true" }, number), h("div", { class: "subscription-step-body" }, h("b", {}, title), ...children));
   if (record.login?.url) {
-    const open = btn(tr("Apri {provider}", { provider: name }), { icon: "external", cls: "primary", href: record.login.url, target: "_blank" });
+    const open = btn(tr("Apri {provider}", { provider: name }), { icon: "external", cls: "primary", href: record.login.url, authorization: true, target: "_blank" });
     const steps = h("ol", { class: "subscription-steps" });
     if (record.login.userCode) {
       // Grok and Meta open the page with the code already in it: there it only has to match.
@@ -6166,7 +6195,7 @@ function githubAccount(agent) {
   // Each organization, its repositories and whether the agent uses it; one more is added on GitHub.
   const add = btn(gh.installations.length ? "Aggiungi un'organizzazione" : "Installa su GitHub", { icon: "plus", cls: gh.installations.length ? "ghost" : "primary", onclick: async () => {
     const link = await guard(api(`/api/agents/${agent.id}/github/install`, { method: "POST" }));
-    if (link?.url) location.href = link.url;
+    if (link?.url && !openAuthorization(link.url)) location.href = link.url;
   } });
   const decide = (installation, approved) => async () => {
     if (await guard(api(`/api/agents/${agent.id}/github/installations/${installation.id}`, { method: "PUT", body: { approved } }), approved ? tr("Ora lavora su {account}", { account: installation.account }) : tr("Non usa più {account}", { account: installation.account }))) refresh();
@@ -6260,10 +6289,10 @@ function discordAccount(agent) {
   if (off) {
     rows.push(setRow("Bot suo", h("span", {}, "Token salvato in hush (", h("code", {}, bot.env), bot.app ? h("span", {}, ", bot ", h("b", {}, raw(bot.app.username))) : null,
       "). ", h("b", {}, raw(agent.name)), " è spento: accendilo e il bot si collega, con il nome e la foto del pannello."),
-      bot.inviteUrl ? btn("Invita nel server", { icon: "external", href: bot.inviteUrl, target: "_blank", cls: "primary" }) : null));
+      bot.inviteUrl ? btn("Invita nel server", { icon: "external", href: bot.inviteUrl, authorization: true, target: "_blank", cls: "primary" }) : null));
   } else if (bot.user) {
     rows.push(setRow("Bot suo", h("span", {}, "Collegato come ", h("b", {}, raw(bot.user.username)), ". ", bot.inGuild ? "È nel server." : "Non è ancora nel server."),
-      bot.inGuild ? null : btn("Invita nel server", { icon: "external", href: bot.inviteUrl, target: "_blank", cls: "primary" })));
+      bot.inGuild ? null : btn("Invita nel server", { icon: "external", href: bot.inviteUrl, authorization: true, target: "_blank", cls: "primary" })));
   } else {
     rows.push(setRow("Bot suo", bot.configured ? tr("Il token salvato non funziona ({error}): incollane uno nuovo.", { error: bot.error || bot.state }) : "Ora parla tramite il bot principale, con nome e avatar suoi. Con un bot tutto suo è online, menzionabile e «sta scrivendo…» a nome suo.",
       h("div", { class: "stack-sm" }, steps(
@@ -6724,11 +6753,13 @@ function connectorsPane() {
   // Quick access opens the service in a new tab instead: the owner comes back here to paste the address it ends on.
   const authorizeButton = (service, label, record = null, { mode = "" } = {}) => { const button = btn(label, { icon: mode ? "external" : "link", cls: "primary", disabled: !data.canManage, onclick: async () => {
     button.disabled = true;
-    const tab = mode ? window.open("about:blank", "_blank") : null;
+    const tab = mode && !authorizationBrowser() ? window.open("about:blank", "_blank") : null;
     try {
       const path = connectorPath(service.id, record, "/authorize");
-      const result = await api(mode ? `${path}${path.includes("?") ? "&" : "?"}mode=${encodeURIComponent(mode)}` : path, { method: "POST" });
-      if (tab) { tab.opener = null; tab.location.href = result.url; button.disabled = !data.canManage; }
+      const start = mode ? `${path}${path.includes("?") ? "&" : "?"}mode=${encodeURIComponent(mode)}` : path;
+      const result = await api(authorizationPath(start), { method: "POST" });
+      if (externalConnector(result, mode === "quick" ? null : () => { if (button.isConnected) load(); })) button.disabled = !data.canManage;
+      else if (tab) { tab.opener = null; tab.location.href = result.url; button.disabled = !data.canManage; }
       else if (mode) { window.open(result.url, "_blank", "noopener"); button.disabled = !data.canManage; }
       else window.location.assign(result.url);
     }
@@ -6860,7 +6891,11 @@ function connectorsPane() {
   const googleDetail = () => {
     const connect = btn(data.connections.length ? "Collega un altro account Google" : "Collega account Google", { icon: "plus", cls: "primary", disabled: !data.canManage || !data.available, onclick: async (event) => {
       const button = event.currentTarget; button.disabled = true;
-      try { const result = await api("/api/connectors/google", { method: "POST" }); window.location.assign(result.url); }
+      try {
+        const result = await api(authorizationPath("/api/connectors/google"), { method: "POST" });
+        if (externalConnector(result, () => { if (button.isConnected) load(); })) button.disabled = !data.canManage || !data.available;
+        else window.location.assign(result.url);
+      }
       catch (error) { toast(error.message, true); button.disabled = !data.canManage || !data.available; }
     } });
     const accountNodes = data.connections.map((connection) => {
@@ -9612,7 +9647,7 @@ async function accessPanel(agent) {
       body = [
         h("p", { class: "lead" }, "Autorizzalo con il tuo account Tailscale, poi torna qui."),
         h("div", { class: "row" },
-          btn("Autorizza su Tailscale", { icon: "external", href: status.authUrl, target: "_blank", cls: "primary" }),
+          btn("Autorizza su Tailscale", { icon: "external", href: status.authUrl, authorization: true, target: "_blank", cls: "primary" }),
           btn("Fatto, controlla", { icon: "refresh", onclick: async () => draw((await guard(api(`/api/agents/${agent.id}/box/access`)))?.tailscale || status) })),
       ];
     } else {
@@ -15391,8 +15426,12 @@ function sharedMeetSettings() {
     body.inert = true;
     status.textContent = tr("Caricamento…");
     try {
-      const data = await api(endpoint, { method });
-      if (method === "POST") { location.assign(data.url); return; }
+      const data = await api(method === "POST" ? authorizationPath(endpoint) : endpoint, { method });
+      if (method === "POST") {
+        if (externalConnector(data, () => { if (pane.isConnected) request(); })) status.textContent = "";
+        else location.assign(data.url);
+        return;
+      }
       const account = data.account;
       const actions = h("div", { class: "actions" },
         btn(account ? "Cambia account Google" : "Collega account Google", { cls: "sm primary", onclick: () => request("POST") }));
@@ -16581,7 +16620,7 @@ function renderSettings() {
               configured ? null
                 : cloud.signedIn ? h("p", { class: "muted" }, "Non serve: questa macchina è già collegata a Ollama Cloud.")
                   : h("p", { class: "muted" }, "In alternativa alla chiave, collega questa macchina al tuo account Ollama.",
-                    cloud.signinUrl ? [" ", h("a", { href: cloud.signinUrl, target: "_blank", rel: "noopener" }, tr("Collega questa macchina"))] : null));
+                    cloud.signinUrl ? [" ", h("a", { href: cloud.signinUrl, onclick: authorizationClick, target: "_blank", rel: "noopener" }, tr("Collega questa macchina"))] : null));
     const card = panel({ icon: mark, title: name, actions: [hint, status] }, h("div", { class: "provider-key" }, about),
       setRows(setRow("Chiave API", "Salvata in hush, non si rivede più.", h("div", { class: "input-row" }, pasteField(key, { confirm: save }), save), { stack: true })));
     card.setAttribute("data-settings-unconfigured", String(keyState(provider)[0] === "off"));
@@ -18128,12 +18167,22 @@ function bootSkeleton() {
 }
 
 async function boot() {
-  const [outline, title] = bootSkeleton();
-  shell(outline, { title });
+  const authorization = /^#\/authorize-browser\/(local\/)?([A-Za-z0-9_-]{32})$/.exec(location.hash);
+  if (!authorization) {
+    const [outline, title] = bootSkeleton();
+    shell(outline, { title });
+  }
   const me = await fetch("/api/me", { credentials: "same-origin" }).then((response) => response.json()).catch(() => ({}));
   S.cloud = me.cloud || null;
-  if (!me.authed) return renderLogin();
+  if (!me.authed && !authorization?.[1]) return renderLogin();
   try {
+    if (authorization) {
+      history.replaceState(null, "", "/#/settings/connettori");
+      const endpoint = authorization[1] ? "/api/connectors/authorize-browser/local" : "/api/connectors/authorize-browser";
+      const result = await api(endpoint, { method: "POST", body: { id: authorization[2] } });
+      location.replace(result.url);
+      return;
+    }
     await loadState();
     S.activity = await api("/api/activity");
   } catch (error) {

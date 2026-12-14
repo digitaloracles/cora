@@ -15,6 +15,7 @@ function firstExisting(paths) {
 export const config = {
   home: setting("HOME") || join(homedir(), ".cora"),
   host: setting("LISTEN_HOST") || "127.0.0.1",
+  desktopBuild: Boolean(setting("APP_BUILD")),
   port: Number(env.PORT || setting("PORT") || 4370),
   adminPassword: setting("ADMIN_PASSWORD") || "",
   sessionKey: setting("SESSION_KEY") || "",

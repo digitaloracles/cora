@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { startCora } from "../src/main.js";
 import { fakeDocker, fakeOllama, tempHome } from "./helpers.js";
 
-export async function mailWorld(t = null) {
+export async function mailWorld(t = null, { desktopBuild = false } = {}) {
   const previousReply = fakeOllama.current;
   const state = { requests: [], messages: new Map(), clientKeys: new Map(), webhooks: new Map(), sent: [], accounts: new Map(), routes: new Map(), relayAccounts: new Map(), mailboxes: new Map(), dnsReady: new Set(), refuse: false, relayRefuse: false };
   const keyA = "re_fixture_account_alpha", keyB = "re_fixture_account_beta";
@@ -124,7 +124,7 @@ export async function mailWorld(t = null) {
   const home = tempHome();
   const ollama = await fakeOllama(() => ({ content: "PASS" }));
   const vault = new Map();
-  const app = startCora({ home, host: "127.0.0.1", port: 0, adminPassword: "fixture-password", sessionKey: "fixture-mail-session", insecureCookies: true,
+  const app = startCora({ home, desktopBuild, host: "127.0.0.1", port: 0, adminPassword: "fixture-password", sessionKey: "fixture-mail-session", insecureCookies: true,
     discordToken: "", telegramToken: "", slackToken: "", slackAppToken: "", ollamaUrl: ollama.url, ollamaKey: "", orcaKey: "", sonioxKey: "", cloudUrl: "", cloudKey: "", cloudSpace: "", brainDatabaseUrl: "",
     useResidentSubscriptions: false, claudeBin: "/missing/claude", codexBin: "/missing/codex", grokBin: "/missing/grok", museBin: "/missing/muse", hermesBin: "/missing/hermes", deepseekBin: "/missing/dsh",
     botTokenFor: (name) => vault.get(name) || "", storeSecret: async (name, value) => { vault.set(name, value); },
