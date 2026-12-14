@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { mkdtempSync, readdirSync, rmSync } from "node:fs";
+import http from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -16,6 +17,7 @@ test("claudeMcpConfig builds Streamable HTTP with env-expanded bearer token by d
   assert.equal(httpConfig.mcpServers.cora.type, "http");
   assert.equal(httpConfig.mcpServers.cora.url, "http://127.0.0.1:41234/mcp");
   assert.equal(httpConfig.mcpServers.cora.headers.Authorization, "Bearer ${CORA_BRIDGE_TOKEN}");
+  assert.equal(httpConfig.mcpServers.cora.alwaysLoad, true);
   assert.ok(!JSON.stringify(httpConfig).includes("secret-run-token-xyz"), "run token never lands in HTTP mcp-config file");
 
   const stdioConfig = claudeMcpConfig(mcp, "stdio");
@@ -23,6 +25,7 @@ test("claudeMcpConfig builds Streamable HTTP with env-expanded bearer token by d
   assert.deepEqual(stdioConfig.mcpServers.cora.args, [MCP_SCRIPT]);
   assert.equal(stdioConfig.mcpServers.cora.env.CORA_BRIDGE_URL, mcp.url);
   assert.equal(stdioConfig.mcpServers.cora.env.CORA_BRIDGE_TOKEN, mcp.token);
+  assert.equal(stdioConfig.mcpServers.cora.alwaysLoad, true);
 });
 
 test("rawToolCallLeak catches leaked <invoke> / <function_calls> markup without false positives on code spans or prose", () => {
@@ -85,7 +88,7 @@ test("runClaude uses Streamable HTTP first, verifies system/init, sets loopback 
     toolNames: ["ping_cora"],
     workDir,
     timeoutMs: 10000,
-    authEnv: { ...process.env, CLAUDE_CONFIG_DIR: workDir, NO_PROXY: "internal.local" },
+    authEnv: { ...process.env, CLAUDE_CONFIG_DIR: workDir, NO_PROXY: "internal.local", ENABLE_TOOL_SEARCH: "true", MCP_CONNECTION_NONBLOCKING: "1" },
   });
 
   assert.equal(result.text, "Fatto. [pong:ok]");
@@ -95,6 +98,13 @@ test("runClaude uses Streamable HTTP first, verifies system/init, sets loopback 
   assert.equal(calls[0].claudeMcp.type, "http");
   assert.equal(calls[0].claudeMcp.url, `${run.url}/mcp`);
   assert.equal(calls[0].claudeMcp.headers.Authorization, "Bearer ${CORA_BRIDGE_TOKEN}");
+  assert.equal(calls[0].claudeMcp.alwaysLoad, true);
+  assert.equal(calls[0].env.ENABLE_TOOL_SEARCH, "false");
+  assert.equal(calls[0].env.MCP_CONNECTION_NONBLOCKING, "false");
+  assert.deepEqual(JSON.parse(calls[0].argv[calls[0].argv.indexOf("--settings") + 1]), {
+    disableAllHooks: true,
+    env: { ENABLE_TOOL_SEARCH: "false", MCP_CONNECTION_NONBLOCKING: "false" },
+  });
   assert.ok(calls[0].noProxy.includes("127.0.0.1") && calls[0].noProxy.includes("localhost") && calls[0].noProxy.includes("internal.local"));
   assert.deepEqual(readdirSync(workDir).filter((name) => name.startsWith("mcp-")), []);
 });
@@ -273,4 +283,32 @@ test("Brain blocks raw <invoke> leaks, retries once cleanly, and falls back to b
   assert.ok(errored.length >= 2, `expected error traces for persistent leak and MCP failure, got ${JSON.stringify(traces.map((x) => ({ status: x.status, error: x.error })))}`);
   assert.ok(errored.some((item) => /raw tool-call XML/i.test(item.error || "")));
   assert.ok(errored.some((item) => /MCP server "cora" not connected/i.test(item.error || "")));
+});
+
+test("ToolBridge swallows client-aborted POST /mcp requests without unhandled rejections", async (t) => {
+  const bridge = new ToolBridge();
+  await bridge.start();
+  const unhandled = [];
+  const onUnhandled = (error) => unhandled.push(error);
+  process.on("unhandledRejection", onUnhandled);
+  t.after(async () => {
+    process.off("unhandledRejection", onUnhandled);
+    await bridge.stop();
+  });
+  const run = bridge.register({
+    tools: [{ name: "say", description: "Say", parameters: { type: "object", properties: {} } }],
+    execute: async () => ({ text: "ok" }),
+  });
+  t.after(run.dispose);
+  await new Promise((resolve) => {
+    const req = http.request(`${run.url}/mcp`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${run.token}`, "Content-Type": "application/json", "Content-Length": "1000" },
+    });
+    req.on("error", () => resolve());
+    req.write("{\"jsonrpc\":\"2.0\"");
+    setTimeout(() => req.destroy(), 20);
+  });
+  await new Promise((resolve) => setTimeout(resolve, 60));
+  assert.deepEqual(unhandled, []);
 });

@@ -3980,7 +3980,7 @@ describe("agents in Discord", () => {
     assert.equal(run.argv[run.argv.indexOf("--model") + 1], "claude-sonnet-5-5");
     assert.equal(run.argv[run.argv.indexOf("--tools") + 1], "", "Claude Code's own tools are off");
     assert.ok(run.argv.includes("--no-session-persistence"));
-    assert.deepEqual(JSON.parse(run.argv[run.argv.indexOf("--settings") + 1]), { disableAllHooks: true }, "the owner's hooks stay out: the Cora harness runs doc");
+    assert.deepEqual(JSON.parse(run.argv[run.argv.indexOf("--settings") + 1]), { disableAllHooks: true, env: { ENABLE_TOOL_SEARCH: "false", MCP_CONNECTION_NONBLOCKING: "false" } }, "the owner's hooks stay out and MCP startup stays blocking for Cora tools");
     assert.equal(run.argv[run.argv.indexOf("--thinking-display") + 1], "summarized", "the thinking arrives readable, not empty");
     assert.deepEqual(run.secretEnv, [], "no bot token reaches the CLI");
     assert.match(run.argv[run.argv.indexOf("--system-prompt") + 1], /^Sei Clara\./);

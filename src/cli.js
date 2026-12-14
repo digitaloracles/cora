@@ -682,10 +682,16 @@ function loopbackNoProxy(base = {}) {
   return { NO_PROXY: value, no_proxy: value };
 }
 
+const CLAUDE_MCP_ENV = {
+  ENABLE_TOOL_SEARCH: "false",
+  MCP_CONNECTION_NONBLOCKING: "false",
+};
+
 /**
  * Claude Code's MCP config for a turn: Streamable HTTP against Cora's loopback ToolBridge by
  * default (no Node subprocess spawning, token resolved from CORA_BRIDGE_TOKEN), with stdio as
- * an explicit fallback if a CLI cannot attach over HTTP.
+ * an explicit fallback if a CLI cannot attach over HTTP. `alwaysLoad: true` tells Claude Code
+ * to block startup until "cora" connects and never defer its tools behind tool search.
  */
 export function claudeMcpConfig(mcp, transport = "http") {
   if (transport === "stdio") {
@@ -695,6 +701,7 @@ export function claudeMcpConfig(mcp, transport = "http") {
           command: process.execPath,
           args: [MCP_SCRIPT],
           env: { CORA_BRIDGE_URL: mcp.url, CORA_BRIDGE_TOKEN: mcp.token },
+          alwaysLoad: true,
         },
       },
     };
@@ -705,6 +712,7 @@ export function claudeMcpConfig(mcp, transport = "http") {
         type: "http",
         url: `${mcp.url}/mcp`,
         headers: { Authorization: "Bearer ${CORA_BRIDGE_TOKEN}" },
+        alwaysLoad: true,
       },
     },
   };
@@ -724,16 +732,20 @@ export async function runClaude({ bin, model, system, prompt, mcp, toolNames = [
     mkdirSync(customCfg, { recursive: true, mode: 0o700 });
   }
   const effectiveModel = customEndpoint ? customEndpoint.model : model;
+  const expectMcp = Boolean(mcp && toolNames.length);
   // The owner's own hooks stay out: the Cora harness runs doc's checks itself, for every model.
   // Thinking arrives empty unless the session asks for summaries with --thinking-display.
-  const baseArgs = ["-p", ...(customEndpoint ? ["--bare"] : []), "--output-format", "stream-json", "--verbose", ...(effort ? ["--effort", effort] : []), "--model", effectiveModel, "--system-prompt", system, "--tools", "", "--no-session-persistence", "--thinking-display", "summarized", "--strict-mcp-config", "--settings", JSON.stringify({ disableAllHooks: true })];
+  // When Cora tools are expected, disable tool search and non-blocking MCP startup in both
+  // --settings and env so Claude Code waits for "cora" before system/init even if user settings
+  // or a server rollout enables deferred loading (fixes status: "pending" + tools: []).
+  const claudeSettings = expectMcp ? { disableAllHooks: true, env: CLAUDE_MCP_ENV } : { disableAllHooks: true };
+  const baseArgs = ["-p", ...(customEndpoint ? ["--bare"] : []), "--output-format", "stream-json", "--verbose", ...(effort ? ["--effort", effort] : []), "--model", effectiveModel, "--system-prompt", system, "--tools", "", "--no-session-persistence", "--thinking-display", "summarized", "--strict-mcp-config", "--settings", JSON.stringify(claudeSettings)];
   // Claude Code has a goal mode of its own: `/goal <condition>` makes it check after each
   // turn whether the condition holds and go back to work until it does, inside one session.
   // Sent as two streamed messages, the goal first, so the task keeps all its context.
   if (goal) baseArgs.push("--input-format", "stream-json");
   const message = (text) => `${JSON.stringify({ type: "user", message: { role: "user", content: [{ type: "text", text }] } })}\n`;
   const input = goal ? `${message(`/goal ${goal}`)}${message(prompt)}` : prompt;
-  const expectMcp = Boolean(mcp && toolNames.length);
   const args = expectMcp ? [...baseArgs, "--mcp-config", mcpFile, "--allowedTools", toolNames.map((name) => `mcp__cora__${name}`).join(",")] : baseArgs;
   let customAuthEnv;
   if (customEndpoint) {
@@ -760,6 +772,7 @@ export async function runClaude({ bin, model, system, prompt, mcp, toolNames = [
       });
       const env = {
         ...loopbackNoProxy(effectiveAuthEnv || childEnv()),
+        ...(expectMcp ? CLAUDE_MCP_ENV : {}),
         ...(expectMcp && transport === "http" ? { CORA_BRIDGE_TOKEN: mcp.token } : {}),
       };
       const remaining = Math.max(5000, deadline - Date.now());
@@ -840,6 +853,9 @@ function messageStream(onStep, { expectMcp = false, onMcpFailure = null } = {}) 
         throw new Error(`${name}: ${String(why || data.result || data.subtype || "error").slice(0, 240)}`);
       }
       if (expectMcp && !mcpOk) {
+        if (!initSeen && !mcpFailure && out.code !== 0 && String(out.stderr || "").trim()) {
+          throw cliFailure(`${name}: ${out.stderr.trim().slice(-240)}`, out);
+        }
         const why = mcpFailure || (initSeen ? `${name}: MCP server "cora" did not attach tools` : `${name}: missing system/init MCP handshake`);
         throw Object.assign(cliFailure(why, out), { code: "MCP_UNAVAILABLE" });
       }
