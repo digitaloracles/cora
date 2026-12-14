@@ -68,3 +68,36 @@ test("the native panel opens an arbitrary provider externally and leaves ordinar
   assert.equal(panel.run("sent.length"), 1);
   assert.equal(panel.run('delete window.webkit; openAuthorization("https://new.example.test/consent")'), false);
 });
+
+test("the desktop owner opens one local connector without giving the external browser a panel session", async (t) => {
+  const f = await mailWorld(t, { desktopBuild: true });
+  await googleConnectorFixture(t, f);
+  const post = (path, body, headers = {}) => fetch(f.base + path, { method: "POST", headers: {
+    "X-Cora": "1", "Content-Type": "application/json", Origin: f.base, ...headers,
+  }, body: JSON.stringify(body) });
+  const session = await post("/api/login", { password: "fixture-password" });
+  const owner = { Cookie: session.headers.get("set-cookie").split(";")[0] };
+  const path = "/api/connectors/authorize-browser/local";
+  const issue = async () => {
+    const started = await post("/api/connectors/google?browser=system", {}, owner);
+    assert.equal(started.status, 200);
+    const { url } = await started.json();
+    assert.match(url, /^\/#\/authorize-browser\/local\/[A-Za-z0-9_-]{32}$/);
+    return { id: url.split("/").at(-1) };
+  };
+  assert.equal((await post("/api/connectors/google?browser=system", {})).status, 401);
+  const handoff = await issue();
+  assert.equal((await post(path, handoff, { Origin: "https://example.test" })).status, 403);
+  assert.equal((await post(path, handoff, { "X-Forwarded-For": "192.0.2.1" })).status, 403);
+  assert.equal((await post("/api/connectors/authorize-browser", handoff, owner)).status, 403);
+  const started = await post(path, handoff);
+  assert.equal(started.status, 200);
+  const cookie = started.headers.get("set-cookie");
+  assert.match(cookie, /^cora_google=.*HttpOnly; SameSite=Lax/);
+  assert.doesNotMatch(cookie, /cora_session/);
+  assert.equal((await (await fetch(f.base + "/api/me", { headers: { Cookie: cookie.split(";")[0] } })).json()).authed, false);
+  assert.equal((await post(path, handoff)).status, 403);
+  const revoked = await issue();
+  assert.equal((await post("/api/logout", {}, owner)).status, 200);
+  assert.equal((await post(path, revoked)).status, 403);
+});

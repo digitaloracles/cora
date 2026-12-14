@@ -935,14 +935,25 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
   // The provider must return to the same browser that received the nonce cookie.
   // A short-lived reference alone grants neither panel access nor the right to link another person's account.
   const browserAuthorizations = new Map();
-  function authorizationStart(res, user, started, name, external) {
+  function desktopBrowser(req) {
+    const host = `127.0.0.1:${req.socket.localPort}`;
+    return config.desktopBuild && !cloud && !config.publicHost && config.host === "127.0.0.1"
+      && req.socket.remoteAddress === "127.0.0.1" && req.headers.host === host
+      && req.headers.origin === `http://${host}` && !req.headers.forwarded && !req.headers["x-forwarded-for"];
+  }
+
+  function authorizationStart(req, res, user, started, name, external) {
     const cookie = `${name}=${started.nonce}; Path=/; HttpOnly; SameSite=Lax; Max-Age=900${config.insecureCookies ? "" : "; Secure"}`;
     if (!external) return send(res, 200, { url: started.url }, { "Set-Cookie": cookie });
     const now = Date.now();
     for (const [id, item] of browserAuthorizations) if (item.expires <= now) browserAuthorizations.delete(id);
     const id = randomBytes(24).toString("base64url");
-    browserAuthorizations.set(id, { userId: user.id, expires: now + 300000, cookie, url: started.url });
-    return send(res, 200, { url: `/#/authorize-browser/${id}` });
+    // The local app signs in with a generated password. Grant only this one callback to the browser.
+    const [version, token] = sessionValue(req).value.split(".");
+    const local = version === "v2" && user.id === "local-owner" && desktopBrowser(req);
+    const session = local ? sessionHash(token) : "";
+    browserAuthorizations.set(id, { userId: user.id, session, expires: now + (local ? 60000 : 300000), cookie, url: started.url });
+    return send(res, 200, { url: `/#/authorize-browser/${local ? "local/" : ""}${id}` });
   }
 
   async function api(req, res, url, actingUser = null) {
@@ -965,6 +976,16 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       return send(res, 200, { ok: true }, { "Set-Cookie": sessionCookie() });
     }
     const user = actingUser ? store.panelUser(actingUser.id) : sessionUser(req);
+    if (path === "/api/connectors/authorize-browser/local" && method === "POST") {
+      if (actingUser || !desktopBrowser(req) || (user && user.id !== "local-owner")) throw new HttpError(403, "Local browser required.");
+      const { id } = await readJson(req, 256);
+      const item = browserAuthorizations.get(id);
+      if (!item?.session || item.expires <= Date.now() || store.panelSession(item.session)?.id !== item.userId) {
+        throw new HttpError(403, "Authorization expired.");
+      }
+      browserAuthorizations.delete(id);
+      return send(res, 200, { url: item.url }, { "Set-Cookie": item.cookie });
+    }
     if (!user) throw new HttpError(401, "login richiesto");
     if (actingUser && !store.allowsPanelUser({ ...user, emailVerified: true })) throw new HttpError(401, "Accesso revocato.");
     if (!["GET", "HEAD"].includes(method) && path !== "/api/logout") {
@@ -1062,7 +1083,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       if (actingUser) throw new HttpError(403, "Browser session required.");
       const { id } = await readJson(req, 256);
       const item = browserAuthorizations.get(id);
-      if (!item || item.userId !== user.id || item.expires <= Date.now()) throw new HttpError(403, "Authorization expired or started by another account.");
+      if (!item || item.session || item.userId !== user.id || item.expires <= Date.now()) throw new HttpError(403, "Authorization expired or started by another account.");
       browserAuthorizations.delete(id);
       return send(res, 200, { url: item.url }, { "Set-Cookie": item.cookie });
     }
@@ -1073,7 +1094,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       if (actingUser) return send(res, 409, { error: "OAuth sign-in requires your browser session. Open the returned Cora page and authorise the app there.", browserAction: { path: `/#/settings/connettori/${oauthStart[1]}`, identity: user.id } });
       const started = await keyConnectors.beginOAuth(oauthStart[1], user, `${connectorOrigin(req)}/connectors/oauth/${oauthStart[1]}/callback`, url.searchParams.get("connection") || "", url.searchParams.get("mode") || "");
       const name = config.insecureCookies ? "cora_oauth" : "__Host-cora_oauth";
-      return authorizationStart(res, user, started, name, url.searchParams.get("browser") === "system" && url.searchParams.get("mode") !== "quick");
+      return authorizationStart(req, res, user, started, name, url.searchParams.get("browser") === "system" && url.searchParams.get("mode") !== "quick");
     }
     const keyConnector = /^\/api\/connectors\/keys\/([a-z][a-z0-9-]{1,40})$/.exec(path);
     if (keyConnector) {
@@ -1127,7 +1148,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
         return send(res, 409, { error: "Google sign-in requires your browser session. Open the returned Cora page and connect the account there.", browserAction: { path: meetIdentityRoute ? "/#/settings/google-meet" : "/#/settings/connettori/google", identity: user.id } });
       }
       const name = config.insecureCookies ? "cora_google" : "__Host-cora_google";
-      return authorizationStart(res, user, started, name, url.searchParams.get("browser") === "system");
+      return authorizationStart(req, res, user, started, name, url.searchParams.get("browser") === "system");
     }
     const connector = /^\/api\/connectors\/(gc_[a-f0-9]{16})$/.exec(path);
     if (connector && ["PUT", "DELETE"].includes(method)) {
@@ -3909,7 +3930,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
           await googleConnector.finish({ ...Object.fromEntries(url.searchParams), nonce });
           if (!forMeet) store.setValue("googleConnectorNotice", message);
         } catch { status = 400; message = forMeet ? "Collegamento Google Meet non riuscito. Riprova dalle impostazioni." : "Collegamento Google non riuscito o scaduto. Riprova da Connettori."; if (!forMeet) store.setValue("googleConnectorNotice", message); }
-        const body = `<!doctype html><html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${status === 200 ? `<meta http-equiv="refresh" content="1;url=${back}">` : ""}<title>Google · Cora</title><style>${SEND_STYLE}</style></head><body><main>${SEND_MARK}<h1>Google</h1><p>${message}</p><a class="button" href="${back}">${forMeet ? "Torna a Google Meet" : "Torna a Connettori"}</a></main></body></html>`;
+        const body = `<!doctype html><html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${status === 200 && (!config.desktopBuild || authed(req)) ? `<meta http-equiv="refresh" content="1;url=${back}">` : ""}<title>Google · Cora</title><style>${SEND_STYLE}</style></head><body><main>${SEND_MARK}<h1>Google</h1><p>${message}</p><a class="button" href="${back}">${forMeet ? "Torna a Google Meet" : "Torna a Connettori"}</a></main></body></html>`;
         return send(res, status, body, { "Content-Type": "text/html; charset=utf-8", "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; font-src 'self'; base-uri 'none'; frame-ancestors 'none'", "Set-Cookie": `${name}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${config.insecureCookies ? "" : "; Secure"}` });
       }
       const oauthBack = url.pathname === "/connectors/microsoft/callback" ? [url.pathname, "outlook"] : /^\/connectors\/oauth\/([a-z][a-z0-9-]{1,40})\/callback$/.exec(url.pathname);
@@ -3921,7 +3942,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
         catch (error) { status = 400; message = error instanceof KeyConnectorError ? error.message : `Autorizzazione ${title} non riuscita. Riprova da Connettori.`; }
         const escape = (text) => String(text).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
         const back = `/#/settings/connettori/${service}`;
-        const body = `<!doctype html><html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${status === 200 ? `<meta http-equiv="refresh" content="1;url=${back}">` : ""}<title>${escape(title)} · Cora</title><style>${SEND_STYLE}</style></head><body><main>${SEND_MARK}<h1>${escape(title)}</h1><p>${escape(message)}</p><a class="button" href="${back}">Torna a Connettori</a></main></body></html>`;
+        const body = `<!doctype html><html lang="it"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${status === 200 && (!config.desktopBuild || authed(req)) ? `<meta http-equiv="refresh" content="1;url=${back}">` : ""}<title>${escape(title)} · Cora</title><style>${SEND_STYLE}</style></head><body><main>${SEND_MARK}<h1>${escape(title)}</h1><p>${escape(message)}</p><a class="button" href="${back}">Torna a Connettori</a></main></body></html>`;
         return send(res, status, body, { "Content-Type": "text/html; charset=utf-8", "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; font-src 'self'; base-uri 'none'; frame-ancestors 'none'", "Set-Cookie": `${name}=; Path=/; HttpOnly; SameSite=Lax; Max-Age=0${config.insecureCookies ? "" : "; Secure"}` });
       }
       if (url.pathname.startsWith("/github/") && github && (req.method === "GET" || req.method === "HEAD")) return await githubReturn(res, url);

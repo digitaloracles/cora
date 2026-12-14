@@ -18167,16 +18167,19 @@ function bootSkeleton() {
 }
 
 async function boot() {
-  const [outline, title] = bootSkeleton();
-  shell(outline, { title });
+  const authorization = /^#\/authorize-browser\/(local\/)?([A-Za-z0-9_-]{32})$/.exec(location.hash);
+  if (!authorization) {
+    const [outline, title] = bootSkeleton();
+    shell(outline, { title });
+  }
   const me = await fetch("/api/me", { credentials: "same-origin" }).then((response) => response.json()).catch(() => ({}));
   S.cloud = me.cloud || null;
-  if (!me.authed) return renderLogin();
+  if (!me.authed && !authorization?.[1]) return renderLogin();
   try {
-    const authorization = /^#\/authorize-browser\/([A-Za-z0-9_-]{32})$/.exec(location.hash);
     if (authorization) {
       history.replaceState(null, "", "/#/settings/connettori");
-      const result = await api("/api/connectors/authorize-browser", { method: "POST", body: { id: authorization[1] } });
+      const endpoint = authorization[1] ? "/api/connectors/authorize-browser/local" : "/api/connectors/authorize-browser";
+      const result = await api(endpoint, { method: "POST", body: { id: authorization[2] } });
       location.replace(result.url);
       return;
     }
