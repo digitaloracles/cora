@@ -39,6 +39,13 @@ test("NOT-318: a 404 in tool or harness output does not signal a missing model",
     "codex: curl -sS https://api.example.test/health -> 404 Not Found",
     "wget https://example.test returned 404 Not Found",
     "remote: HTTP 404 Not Found",
+    "curl (22): 404 Not Found",
+    "git (origin): 404 Not Found",
+    "src/main.js: 404 Not Found",
+    "api/credits: 404 Not Found",
+    "codex: curl https://example.test/credits -> 404 for page",
+    "codex: curl https://example.test/credits\nHTTP 404 Not Found",
+    "codex: curl https://example.test/500 -> 404 Not Found",
     "WP REST API: rest_no_route 404 Not Found",
     "codex: API error: 404 Not Found",
     "codex: command failed: API error (404) Not Found",
@@ -55,6 +62,36 @@ test("NOT-318: a 404 in tool or harness output does not signal a missing model",
     const error = new Error(message);
     assert.equal(modelFailed(error), false, message);
     assert.equal(accountUnavailable(error), false, message);
+  }
+});
+
+test("NOT-318: a tool's 404 does not hide a crash or exhaust an account on a missing model", () => {
+  for (const message of [
+    "codex: exited with null and said nothing\nnpm ERR! 404 Not Found - GET https://registry.npmjs.org/x",
+    "codex: exited with null and said nothing npm ERR! 404 Not Found",
+    "bad gateway\nwget https://example.test/health returned 404 Not Found",
+    "deepseek/deepseek-v4.1-flash: 404",
+    "OrcaRouter some-model: 404",
+    "OrcaRouter vendor/model:cloud: 404",
+    "MartLLM (gpt-x): 404",
+    "ollama qwen3:cloud: 404",
+  ]) {
+    const error = new Error(message);
+    assert.equal(modelFailed(error), true, message);
+    assert.equal(accountUnavailable(error), false, message);
+  }
+});
+
+test("NOT-318: an independent account failure still counts next to a tool's 404", () => {
+  for (const message of [
+    "grok: You've hit your 5-hour limit\ncurl: (22) The requested URL returned error: 404",
+    "curl: (22) The requested URL returned error: 404\r\ngrok: You've hit your 5-hour limit",
+    "codex: You've hit your usage limit curl: (22) The requested URL returned error: 404",
+    "claude: not logged in\ngh: Not Found (HTTP 404)",
+  ]) {
+    const error = new Error(message);
+    assert.equal(modelFailed(error), true, message);
+    assert.equal(accountUnavailable(error), true, message);
   }
 });
 

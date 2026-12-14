@@ -183,34 +183,52 @@ export function asksToStop(text) {
   return STOP.test(value) || /(?:^|\b)basta(?:\b|$)/i.test(value);
 }
 
+const ACCOUNT_FAILURE = /subscription da collegare|collega la subscription|not logged in|not signed in|sign in again|unauthori[sz]ed|invalid.{0,20}(api.?key|token)|\b40[123]\b|\b429\b|quota|usage limit|rate.?limit|credit|insufficient balance|hit your (?:[\w-]+ )*limit|limit (?:reached|exceeded)|limit (?:will )?resets?|out of extra usage|spend limit|disabled .{0,40}(?:subscription|access)/i;
+const HARD_MODEL_FAILURE = /overloaded|\b(?:500|502|503|504|529)\b|internal server error|service unavailable|bad gateway|server error|at capacity|ECONNRESET|ECONNREFUSED|EAI_AGAIN|ENOTFOUND|socket hang up|fetch failed|exited with (?:null|\d+)|returned no content|said nothing|error_during_execution|failed to run prompt|see log|ermes runtime|runtime failed to start|installing python dependencies/i;
+const NOT_FOUND = /\bNOT_FOUND\b|requested entity was not found|\b404\b\W*(?:not[ -]?found\b|$)|\b(?:error|code|status|http|returned)\b\W*404\b|(?:->|=>)\s*404\b/im;
+const MODEL_404 = /^(?:(?:deepseek|martllm|ollama|orcarouter)\/\S+|(?:DeepSeek|MartLLM) \([^\n)]+\)|(?:OrcaRouter|ollama) \S+): 404(?: Not Found)?$/i;
+
+// CLI errors only carry text. A path or a command with a 404 is not a model id.
+function providerNotFound(message) {
+  if (MODEL_404.test(message.trim()) || /^ollama 404: model\b[^\n]*\bnot found\b/i.test(message)) return true;
+  const gemini = message.match(/^gemini:\s*(?:(?:api )?error[:\s]+)?([\s\S]+)$/i)?.[1];
+  if (!gemini) return false;
+  if (/^(?:404[\s:(-]+)?(?:NOT_FOUND\b|Requested entity was not found\b)/i.test(gemini)) return true;
+  if (!gemini.startsWith("{")) return false;
+  try {
+    const data = JSON.parse(gemini);
+    const error = data.error || data;
+    return error.code === 404 && (error.status === "NOT_FOUND" || error.message === "Requested entity was not found.");
+  } catch {
+    return false;
+  }
+}
+
+// Codex can flatten stderr into one line. Keep any crash or quota before the tool output.
+const TOOL_OUTPUT = /\b(?:curl|wget|httpie|gh|git|npm|npx|yarn|pnpm|pip|docker|kubectl)\b|remote:|rest_no_route|\b(?:GET|POST|PUT|PATCH|DELETE|HEAD)\s+\//i;
+function modelLines(message) {
+  return message.split(/\r?\n/).map((line) => {
+    const tool = line.search(TOOL_OUTPUT);
+    const detail = tool < 0 ? line : line.slice(0, tool);
+    return NOT_FOUND.test(detail) ? "" : detail;
+  }).join("\n");
+}
+
+function failureKind(error) {
+  if (error.code === "GEMINI_QUOTA_EXHAUSTED" || error.code === "QWEN_QUOTA_EXHAUSTED") return "account";
+  const message = String(error.message || error);
+  if (error.code === "MODEL_HTTP_404" || providerNotFound(message)) return "model";
+  const other404 = NOT_FOUND.test(message);
+  const own = other404 ? modelLines(message) : message;
+  if (ACCOUNT_FAILURE.test(own)) return "account";
+  if (HARD_MODEL_FAILURE.test(own) || (!other404 && /api error/i.test(own))) return "model";
+  return other404 ? "other404" : "";
+}
+
 /** The account cannot answer at all (disconnected, refused, out of quota): another model may. */
 export function accountUnavailable(error) {
   if (!error || error.name === "AbortError") return false;
-  if (error.code === "GEMINI_QUOTA_EXHAUSTED" || error.code === "QWEN_QUOTA_EXHAUSTED") return true;
-  const message = String(error.message || "");
-  if (notFoundSource(message)) return false;
-  return /subscription da collegare|collega la subscription|not logged in|not signed in|sign in again|unauthori[sz]ed|invalid.{0,20}(api.?key|token)|\b40[123]\b|\b429\b|quota|usage limit|rate.?limit|credit|insufficient balance|hit your (?:[\w-]+ )*limit|limit (?:reached|exceeded)|limit (?:will )?resets?|out of extra usage|spend limit|disabled .{0,40}(?:subscription|access)/i.test(message);
-}
-
-// Tool output can carry the same HTTP status as a missing model or session.
-// Only the provider's error format qualifies for a model switch or recovery.
-function notFoundSource(message) {
-  if (/^ollama (?:404: model\b[^\n]*\bnot found\b|\S+: 404$)/i.test(message)) return "provider";
-  if (!/\bNOT_FOUND\b|requested entity was not found|\b404\b\W*(?:not[ -]?found\b|$)|\b(?:error|code|status|http)\b\W*404\b/i.test(message)) return "";
-  const gemini = message.match(/^gemini:\s*(?:(?:api )?error[:\s]+)?([\s\S]+)$/i)?.[1];
-  if (gemini) {
-    if (/^(?:404[\s:(-]+)?(?:NOT_FOUND\b|Requested entity was not found\b)/i.test(gemini)) return "provider";
-    if (gemini.startsWith("{")) {
-      try {
-        const data = JSON.parse(gemini);
-        const error = data.error || data;
-        if (error.code === 404 && (error.status === "NOT_FOUND" || error.message === "Requested entity was not found.")) return "provider";
-      } catch {
-        return "other";
-      }
-    }
-  }
-  return "other";
+  return failureKind(error) === "account";
 }
 
 /**
@@ -220,11 +238,8 @@ function notFoundSource(message) {
 export function modelFailed(error) {
   if (!error || error.name === "AbortError" || error.timedOut || error.status === 409) return false;
   if (error.code === "MCP_UNAVAILABLE" || error.code === "RAW_TOOL_CALL_LEAK") return true;
-  const message = String(error.message || "");
-  const source = notFoundSource(message);
-  if (source) return source === "provider";
-  if (accountUnavailable(error)) return true;
-  return /overloaded|\b(?:500|502|503|504|529)\b|internal server error|service unavailable|bad gateway|api error|server error|at capacity|ECONNRESET|ECONNREFUSED|EAI_AGAIN|ENOTFOUND|socket hang up|fetch failed|exited with (?:null|\d+)|returned no content|said nothing|error_during_execution|failed to run prompt|see log|ermes runtime|runtime failed to start|installing python dependencies/i.test(message);
+  const kind = failureKind(error);
+  return kind === "model" || kind === "account";
 }
 
 /** Extracts bounded <link> excerpts already resolved for a turn so goalFor sees what "vedi qui" points to. */
@@ -1118,7 +1133,7 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
 
   async harnessRecovery({ agent, error, trace }, signal) {
     const message = String(error.message || error);
-    if (notFoundSource(message) === "other") return { restart: false, reason: "Nessuna evidenza di un 404 del provider.", usage: null };
+    if (failureKind(error) === "other404") return { restart: false, reason: "Nessuna evidenza di un 404 del provider.", usage: null };
     const failure = { message: message.slice(0, 1000), code: error.code || "", exitCode: error.exitCode, signal: error.signal || "", timedOut: Boolean(error.timedOut) };
     const completedSteps = (trace.steps || []).filter((step) => step.type === "tool" || step.type === "text").length;
     const evidence = {
