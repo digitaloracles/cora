@@ -2,6 +2,18 @@
 
 Release entries are copied into GitHub Releases. See the [public changelog](https://usecora.space/docs/changelog).
 
+## 0.25.0
+
+All changes since 0.24.0: [v0.24.0...v0.25.0](https://github.com/digitaloracles/cora/compare/v0.24.0...v0.25.0).
+
+### New
+
+- **Control Desk Health tab for Decider telemetry and conversation health (NOT-319).** Added a dedicated **Health** (`Salute`) tab in the Control Desk (`#/banco/salute`) backed by live SSE updates and `GET /api/decider/health?window=1h|24h|7d|all`. It displays live per-model `ModelHealth` status (`ready`, soft `cooldown` with remaining time, hard `blocked`), requests processed, OK/error/timeout/fallback counts, and average/p95 latency; live conversation health (active turns, Decider overhead, slowest turns, loop pauses, `goalCheck` retries/stalls, and harness recoveries); and a filterable recent call log across all 8 Decider operations (`goalFor`, `goalCheck`, `evaluateMessage`, `workBlockCheck`, `disengagement`, `harnessRecovery`, `assessProgress`, `voiceReplyMode`) with expandable attempt trails and direct turn links. Decider notes inside Reasoning traces (`#/banco/ragionamenti`) now include inline model, duration, and fallback/error/timeout badges. See [The panel](https://usecora.space/docs/panel).
+
+### Fixed
+
+- **Quote-aware language checks, provider 404 distinction, and `<link>` context in turns (NOT-318).** Reply language verification now ignores quoted text and tool output while honoring the dominant reply language. Error classification distinguishes real provider/model 404 failures from tool or URL 404 lines while preserving co-occurring crash, quota, and model-failure signals, preventing false account exhaustion and ensuring fallback and recovery work reliably on Gemini and other harnesses. Turn `goalContext` now retains `<link>` references. See [Harnesses and models](https://usecora.space/docs/models).
+
 ## 0.24.0
 
 All changes since 0.23.1: [v0.23.1...v0.24.0](https://github.com/digitaloracles/cora/compare/v0.23.1...v0.24.0).
