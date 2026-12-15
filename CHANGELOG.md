@@ -2,6 +2,15 @@
 
 Release entries are copied into GitHub Releases. See the [public changelog](https://usecora.space/docs/changelog).
 
+## 0.24.0
+
+All changes since 0.23.1: [v0.23.1...v0.24.0](https://github.com/digitaloracles/cora/compare/v0.23.1...v0.24.0).
+
+### New
+
+- **Update Homebrew and native CLI harnesses from inside Cora (NOT-320).** `HarnessUpdates` now recognizes Homebrew Cask and Formula installations (`brew upgrade [--cask] <pkg>`) and native self-updating binaries for Claude Code, Codex, and Grok Build (`claude update`, `codex update`, `grok update`, preserving native `~/.grok/bin/grok` symlinks), clears stale legacy "installed by hand" errors on startup, handles Homebrew/native channel lag cleanly, and exposes owner-only `POST /api/harnesses/:provider/update` (sync and background) with per-row inline **Update** / **Click here to update** actions in **Settings → Harness**. See [Harnesses and models](https://usecora.space/docs/models).
+- **Actionable in-chat update card for outdated harnesses (NOT-320).** When an agent turn fails because the installed CLI is too old for the selected model, Cora intercepts the raw CLI/API error, skips futile harness-recovery restarts, persists structured `action` metadata on the chat message, and renders a request-style card with a direct **Click here to update** button, live SSE progress, inline failure recovery, and a one-click **Retry** button once the update completes (including when a Homebrew/native upgrade satisfies the required version). See [Harnesses and models](https://usecora.space/docs/models).
+
 ## 0.23.1
 
 All changes since 0.23.0: [v0.23.0...v0.23.1](https://github.com/digitaloracles/cora/compare/v0.23.0...v0.23.1).

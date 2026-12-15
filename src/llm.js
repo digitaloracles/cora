@@ -40,6 +40,13 @@ const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
  */
 const isLocalUrl = (value) => /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\]|0\.0\.0\.0|10\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.)/i.test(String(value || ""));
 
+// Keep the HTTP origin even when a provider's JSON body replaces the status in the message.
+function modelHttpError(response, message) {
+  const error = new Error(message);
+  if (response.status === 404) error.code = "MODEL_HTTP_404";
+  return error;
+}
+
 /** Ollama refuses a model it cannot read yet: that deserves the real sentence, not a number. */
 function pullFailure(status, text) {
   if (status === 412 || /newer version of ollama/i.test(text)) return "questo modello richiede un Ollama più recente di quello installato";
@@ -580,7 +587,7 @@ export class LLM {
       signal: AbortSignal.timeout(120000),
     });
     const data = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(`${model}: ${data.error || response.status}`);
+    if (!response.ok) throw modelHttpError(response, `${model}: ${data.error || response.status}`);
     return data.embeddings;
   }
 
@@ -1465,7 +1472,7 @@ export class LLM {
         return await this.chatOnce(options);
       } catch (error) {
         options.signal?.throwIfAborted();
-        if (attempt >= RETRIES || !TRANSIENT.test(String(error.message || ""))) throw error;
+        if (error.code === "MODEL_HTTP_404" || attempt >= RETRIES || !TRANSIENT.test(String(error.message || ""))) throw error;
         await wait(RETRY_WAIT_MS * (attempt + 1));
       }
     }
@@ -1514,7 +1521,7 @@ export class LLM {
       signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]) : AbortSignal.timeout(REQUEST_TIMEOUT_MS),
     });
     const data = await response.json().catch(() => ({}));
-    if (!response.ok || data.error) throw new Error(`ollama ${name}: ${String(data.error || response.status).slice(0, 200)}`);
+    if (!response.ok || data.error) throw modelHttpError(response, `ollama ${name}: ${String(data.error || response.status).slice(0, 200)}`);
     const message = data.message || {};
     return {
       usage: { in: Number(data.prompt_eval_count) || 0, out: Number(data.eval_count) || 0 },
@@ -1567,7 +1574,7 @@ export class LLM {
     const data = await response.json().catch(() => ({}));
     if (!response.ok || data.error) {
       const reason = data.error?.message || data.error || data.message || response.status;
-      throw new Error(`${ROUTERS[provider].label} ${name}: ${String(reason).slice(0, 200)}`);
+      throw modelHttpError(response, `${ROUTERS[provider].label} ${name}: ${String(reason).slice(0, 200)}`);
     }
     const message = data.choices?.[0]?.message || {};
     const text = Array.isArray(message.content) ? message.content.map((part) => part.text || "").join("") : message.content || "";
@@ -1640,7 +1647,7 @@ export class LLM {
     const data = await response.json().catch(() => ({}));
     if (!response.ok || data.error) {
       const reason = data.error?.message || data.error || data.message || response.status;
-      throw new Error(`${ep.name} (${name}): ${String(reason).slice(0, 200)}`);
+      throw modelHttpError(response, `${ep.name} (${name}): ${String(reason).slice(0, 200)}`);
     }
     const message = data.choices?.[0]?.message || {};
     const text = Array.isArray(message.content) ? message.content.map((part) => part.text || "").join("") : message.content || "";
@@ -1733,7 +1740,7 @@ export class LLM {
     const data = await response.json().catch(() => ({}));
     if (!response.ok || data.type === "error" || data.error) {
       const reason = data.error?.message || data.error || data.message || response.status;
-      throw new Error(`${ep.name} (${name}): ${String(reason).slice(0, 200)}`);
+      throw modelHttpError(response, `${ep.name} (${name}): ${String(reason).slice(0, 200)}`);
     }
     const content = Array.isArray(data.content) ? data.content : [];
     const textParts = [];
