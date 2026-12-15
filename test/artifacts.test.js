@@ -278,3 +278,180 @@ test("artifact level policy is shared by the space owner identities on legacy sh
   assert.equal(artifacts.levelPolicy("crm", OWNER).policy, "review");
   assert.equal(artifacts.folderView(folder).policy, "review");
 });
+
+test("direct folder: repeated pushes from a pulled directory advance the marker and never conflict or ask for review", async () => {
+  const { artifacts, store, homes, write, notices, pushes } = desktops();
+  const folder = artifacts.createFolder({ path: "progetti/biblioteca", description: "Biblioteca", policy: "direct", createdBy: { kind: "user", id: OWNER.id, name: "Owner" } });
+  write(NICO, "seed/LISTA.md", "v0\n");
+  write(NICO, "seed/README.md", "readme\n");
+  const c0 = await artifacts.push({ agent: NICO, folder: folder.path, path: "/home/agent/work/seed", message: "init", channelId: "ch_1" });
+  assert.equal(c0.commit.status, "published");
+
+  await artifacts.pull({ agent: NICO, folder: folder.path });
+  const pulled = join(homes[NICO.id], "work", "artifacts", "progetti", "biblioteca");
+  assert.equal(JSON.parse(readFileSync(join(pulled, ".cora-artifact.json"), "utf8")).commit, c0.commit.id);
+
+  writeFileSync(join(pulled, "LISTA.md"), "v1\n");
+  const c1 = await artifacts.push({ agent: NICO, folder: folder.path, path: "/home/agent/work/artifacts/progetti/biblioteca", message: "first update", channelId: "ch_1" });
+  assert.equal(c1.commit.status, "published");
+  assert.equal(c1.commit.rebasedFrom, undefined);
+  assert.equal(JSON.parse(readFileSync(join(pulled, ".cora-artifact.json"), "utf8")).commit, c1.commit.id);
+
+  writeFileSync(join(pulled, "LISTA.md"), "v2\n");
+  writeFileSync(join(pulled, "nuovo.md"), "extra\n");
+  const c2 = await artifacts.push({ agent: NICO, folder: folder.path, path: "/home/agent/work/artifacts/progetti/biblioteca", message: "second update", channelId: "ch_1" });
+  assert.equal(c2.commit.status, "published");
+  assert.equal(c2.commit.rebasedFrom, undefined);
+  assert.equal(JSON.parse(readFileSync(join(pulled, ".cora-artifact.json"), "utf8")).commit, c2.commit.id);
+
+  const served = artifacts.treeOf(store.artifactFolder(folder.id).head);
+  assert.equal(served.get("LISTA.md").sha, sha("v2\n"));
+  assert.equal(served.get("nuovo.md").sha, sha("extra\n"));
+  assert.equal(artifacts.reviewsFor(OWNER).length, 0);
+  assert.equal(artifacts.folderView(store.artifactFolder(folder.id)).conflicts, 0);
+  assert.equal(pushes.length, 0);
+  assert.equal(notices.length, 0);
+});
+
+test("direct folder: stale marker resolves self-only edits cleanly while preserving other agents' disjoint files", async () => {
+  const { artifacts, store, homes, write, notices, pushes } = desktops();
+  const folder = artifacts.createFolder({ path: "progetti/archivio", description: "Archivio", policy: "direct", createdBy: { kind: "user", id: OWNER.id, name: "Owner" } });
+  write(NICO, "init/LISTA.md", "v0\n");
+  write(NICO, "init/altri.md", "a0\n");
+  const c0 = await artifacts.push({ agent: NICO, folder: folder.path, path: "/home/agent/work/init", message: "init" });
+  await artifacts.pull({ agent: NICO, folder: folder.path });
+  const pulled = join(homes[NICO.id], "work", "artifacts", "progetti", "archivio");
+
+  write(NICO, "single/LISTA.md", "v1\n");
+  const c1 = await artifacts.push({ agent: NICO, folder: folder.path, path: "/home/agent/work/single/LISTA.md", message: "single push by Nico" });
+  assert.equal(c1.commit.status, "published");
+
+  write(VERA, "vera/altri.md", "by-vera\n");
+  const c2 = await artifacts.push({ agent: VERA, folder: folder.path, path: "/home/agent/work/vera/altri.md", message: "disjoint push by Vera" });
+  assert.equal(c2.commit.status, "published");
+
+  writeFileSync(join(pulled, "LISTA.md"), "v2\n");
+  const c3 = await artifacts.push({ agent: NICO, folder: folder.path, path: "/home/agent/work/artifacts/progetti/archivio", message: "pulled push 1", channelId: "ch_1" });
+  assert.equal(c3.commit.status, "published");
+  assert.equal(c3.commit.review.decision, "approve");
+  assert.equal(artifacts.treeOf(store.artifactFolder(folder.id).head).get("LISTA.md").sha, sha("v2\n"));
+  assert.equal(artifacts.treeOf(store.artifactFolder(folder.id).head).get("altri.md").sha, sha("by-vera\n"));
+  assert.equal(JSON.parse(readFileSync(join(pulled, ".cora-artifact.json"), "utf8")).commit, c0.commit.id, "marker stays at base when head has remote files absent from disk");
+
+  writeFileSync(join(pulled, "LISTA.md"), "v3\n");
+  const c4 = await artifacts.push({ agent: NICO, folder: folder.path, path: "/home/agent/work/artifacts/progetti/archivio", message: "pulled push 2", channelId: "ch_1" });
+  assert.equal(c4.commit.status, "published");
+  assert.equal(artifacts.treeOf(store.artifactFolder(folder.id).head).get("LISTA.md").sha, sha("v3\n"));
+  assert.equal(artifacts.treeOf(store.artifactFolder(folder.id).head).get("altri.md").sha, sha("by-vera\n"));
+  assert.equal(artifacts.reviewsFor(OWNER).length, 0);
+  assert.equal(artifacts.folderView(store.artifactFolder(folder.id)).conflicts, 0);
+  assert.equal(pushes.length, 0);
+  assert.equal(notices.length, 0);
+});
+
+test("direct folder: real conflicts with another agent or owner restore refuse overwrite without creating owner reviews", async () => {
+  const { artifacts, store, homes, write, notices, pushes } = desktops();
+  const folder = artifacts.createFolder({ path: "crm/zonzo", description: "CRM", policy: "direct", createdBy: { kind: "user", id: OWNER.id, name: "Owner" } });
+  write(NICO, "seed/cards.csv", "v0\n");
+  const c0 = await artifacts.push({ agent: NICO, folder: folder.path, path: "/home/agent/work/seed", message: "init" });
+  await artifacts.pull({ agent: NICO, folder: folder.path });
+  const pulled = join(homes[NICO.id], "work", "artifacts", "crm", "zonzo");
+
+  write(VERA, "vera/cards.csv", "by-vera\n");
+  const c1 = await artifacts.push({ agent: VERA, folder: folder.path, path: "/home/agent/work/vera/cards.csv", message: "vera edit" });
+  assert.equal(c1.commit.status, "published");
+
+  writeFileSync(join(pulled, "cards.csv"), "by-nico\n");
+  const clash = await artifacts.push({ agent: NICO, folder: folder.path, path: "/home/agent/work/artifacts/crm/zonzo", message: "nico stale edit", channelId: "ch_1" });
+  assert.equal(clash.commit.status, "conflict");
+  assert.equal(clash.persisted, false);
+  assert.deepEqual(clash.published.conflict, ["cards.csv"]);
+  assert.equal(store.artifactCommit(clash.commit.id), null, "direct folder conflict does not persist a pending review commit");
+  assert.equal(artifacts.treeOf(store.artifactFolder(folder.id).head).get("cards.csv").sha, sha("by-vera\n"), "other agent's edit is protected");
+  assert.equal(artifacts.reviewsFor(OWNER).length, 0);
+  assert.equal(artifacts.folderView(store.artifactFolder(folder.id)).conflicts, 0);
+  assert.equal(pushes.length, 0);
+  assert.equal(notices.length, 0);
+  const receipt = artifacts.pushReceipt(clash);
+  assert.match(receipt, /^CONFLICT: nothing was published/);
+  assert.match(receipt, /cards\.csv/);
+  assert.doesNotMatch(receipt, /#\/artefatti\//);
+
+  await artifacts.pull({ agent: NICO, folder: folder.path, overwrite: true });
+  writeFileSync(join(pulled, "cards.csv"), "by-nico-2\n");
+  const c2 = await artifacts.push({ agent: NICO, folder: folder.path, path: "/home/agent/work/artifacts/crm/zonzo", message: "nico merged" });
+  assert.equal(c2.commit.status, "published");
+
+  await artifacts.restore(folder.id, c0.commit.id, OWNER);
+  writeFileSync(join(pulled, "cards.csv"), "by-nico-3\n");
+  const afterRestore = await artifacts.push({ agent: NICO, folder: folder.path, path: "/home/agent/work/artifacts/crm/zonzo", message: "stale over restore", channelId: "ch_1" });
+  assert.equal(afterRestore.commit.status, "conflict");
+  assert.equal(afterRestore.persisted, false);
+  assert.equal(artifacts.treeOf(store.artifactFolder(folder.id).head).get("cards.csv").sha, sha("v0\n"), "owner restore is protected");
+  assert.equal(artifacts.reviewsFor(OWNER).length, 0);
+  assert.equal(pushes.length, 0);
+  assert.equal(notices.length, 0);
+
+  await artifacts.pull({ agent: NICO, folder: folder.path, overwrite: true });
+  await artifacts.functionWrite(folder.id, { by: { kind: "function", id: folder.id, name: "fn" }, path: "cards.csv", data: Buffer.from("by-fn\n") });
+  writeFileSync(join(pulled, "cards.csv"), "by-nico-4\n");
+  const afterFn = await artifacts.push({ agent: NICO, folder: folder.path, path: "/home/agent/work/artifacts/crm/zonzo", message: "stale over function", channelId: "ch_1" });
+  assert.equal(afterFn.commit.status, "conflict");
+  assert.equal(afterFn.persisted, false);
+  assert.equal(artifacts.treeOf(store.artifactFolder(folder.id).head).get("cards.csv").sha, sha("by-fn\n"), "function write is protected");
+  assert.equal(artifacts.reviewsFor(OWNER).length, 0);
+  assert.equal(pushes.length, 0);
+  assert.equal(notices.length, 0);
+});
+
+test("newer push supersedes prior conflict commits and startup clears legacy direct-folder agent conflicts only", async () => {
+  const { artifacts, store, homes, write, directory } = desktops();
+  write(NICO, "r/a.md", "a1");
+  const start = await artifacts.push({ agent: NICO, folder: "team/rev", path: "/home/agent/work/r", requester: REQUESTER, create: { description: "Review folder" } });
+  await artifacts.review(start.commit.id, { decision: "approve", user: OWNER });
+  write(NICO, "r/a.md", "a2-nico");
+  write(VERA, "r/a.md", "a2-vera");
+  const p1 = await artifacts.push({ agent: NICO, folder: "team/rev", path: "/home/agent/work/r/a.md" });
+  const p2 = await artifacts.push({ agent: VERA, folder: "team/rev", path: "/home/agent/work/r/a.md" });
+  await artifacts.review(p1.commit.id, { decision: "approve", user: OWNER });
+  const revConflict = await artifacts.review(p2.commit.id, { decision: "approve", user: OWNER });
+  assert.equal(revConflict.commit.status, "conflict");
+
+  await artifacts.pull({ agent: VERA, folder: "team/rev" });
+  const veraPulled = join(homes[VERA.id], "work", "artifacts", "team", "rev");
+  writeFileSync(join(veraPulled, "a.md"), "a3-vera-merged");
+  const p3 = await artifacts.push({ agent: VERA, folder: "team/rev", path: "/home/agent/work/artifacts/team/rev", message: "merged fix" });
+  assert.equal(p3.commit.status, "proposed");
+  assert.equal(store.artifactCommit(p2.commit.id).status, "superseded");
+  assert.equal(store.artifactCommit(p2.commit.id).supersededBy, p3.commit.id);
+  assert.deepEqual(artifacts.reviewsFor(OWNER).map((c) => c.id), [p3.commit.id]);
+
+  // Simulate legacy pre-upgrade DB rows and verify one-time startup migration.
+  const direct = artifacts.createFolder({ path: "legacy/direct", description: "Direct", policy: "direct", createdBy: { kind: "user", id: OWNER.id, name: "Owner" } });
+  const review = artifacts.createFolder({ path: "legacy/review", description: "Review", policy: "review", createdBy: { kind: "user", id: OWNER.id, name: "Owner" } });
+  const tree = artifacts.writeTree(new Map([["x.txt", { sha: artifacts.putBytes("x"), size: 1 }]]));
+  const mk = (id, folderId, status, author, createdAt) => ({
+    id, folderId, parent: "", base: "", tree, to: "", mirror: false, message: id, author,
+    requestedBy: null, channelId: "", traceId: "", status,
+    changes: { added: { count: 1, paths: ["x.txt"] }, modified: { count: 0, paths: [] }, deleted: { count: 0, paths: [] } },
+    files: 1, bytes: 1, sent: 1, skipped: 0, createdAt, conflicts: status === "conflict" ? ["x.txt"] : [],
+  });
+  store.writeArtifactCommit(mk("ac_111111111111", direct.id, "conflict", { kind: "agent", id: NICO.id, name: NICO.name }, 1000));
+  store.writeArtifactCommit(mk("ac_222222222222", direct.id, "published", { kind: "agent", id: NICO.id, name: NICO.name }, 2000));
+  store.writeArtifactCommit(mk("ac_333333333333", direct.id, "conflict", { kind: "agent", id: NICO.id, name: NICO.name }, 3000));
+  store.writeArtifactCommit(mk("ac_444444444444", direct.id, "proposed", { kind: "agent", id: NICO.id, name: NICO.name }, 4000));
+  store.writeArtifactCommit(mk("ac_555555555555", direct.id, "conflict", { kind: "user", id: OWNER.id, name: OWNER.name }, 5000));
+  store.writeArtifactCommit(mk("ac_666666666666", review.id, "conflict", { kind: "agent", id: NICO.id, name: NICO.name }, 6000));
+  store.setValue("artifactDirectConflictVersion", 0);
+
+  const restarted = new Artifacts({ store, home: join(directory, "cora") });
+  assert.equal(store.artifactCommit("ac_111111111111").status, "superseded");
+  assert.equal(store.artifactCommit("ac_111111111111").supersededBy, "ac_222222222222");
+  assert.equal(store.artifactCommit("ac_333333333333").status, "superseded");
+  assert.equal(store.artifactCommit("ac_444444444444").status, "proposed", "existing proposals stay pending review");
+  assert.equal(store.artifactCommit("ac_555555555555").status, "conflict", "human panel conflicts stay pending review");
+  assert.equal(store.artifactCommit("ac_666666666666").status, "conflict", "review folder conflicts stay pending review");
+  const waitingIds = restarted.reviewsFor(OWNER).map((c) => c.id);
+  assert.ok(!waitingIds.includes("ac_111111111111") && !waitingIds.includes("ac_333333333333"));
+  assert.ok(waitingIds.includes("ac_444444444444") && waitingIds.includes("ac_555555555555") && waitingIds.includes("ac_666666666666"));
+});

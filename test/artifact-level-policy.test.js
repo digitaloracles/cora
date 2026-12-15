@@ -148,3 +148,46 @@ test("where every owner keeps their own, an agent makes a folder publish at once
   assert.equal((await update("progetti/altra", { kind: "owner", id: f.alice.user.id, name: "alice" }, { policy: "review" })).text, "progetti/altra updated. Who may push: all agents. Publishing: each push waits for a reviewer. Title: Altra di Alice.", "from the panel chat, the owner is the member talking");
   assert.equal(policy("progetti/altra"), "review");
 });
+
+test("inherited direct level policy keeps /api/artifacts reviews empty across repeated pulls/pushes and real multi-agent conflicts", async (t) => {
+  const docker = fakeDocker();
+  const f = await knowledgeWorld({ docker: docker.path }); t.after(f.close);
+  const folder = (await f.request(f.alice, "/api/artifacts/folders", { method: "POST", body: { path: "crm/acme/leads" } })).data;
+  assert.equal((await f.request(f.alice, level("crm", "/settings"), { method: "PUT", body: { policy: "direct" } })).status, 200);
+  const a1 = f.app.store.createAgent({ name: "Lead writer 1", model: "ollama/test-model", brainOwnerId: f.alice.user.id, tools: true });
+  const a2 = f.app.store.createAgent({ name: "Lead writer 2", model: "ollama/test-model", brainOwnerId: f.alice.user.id, tools: true });
+
+  const seed = join(docker.desktop(a1.id), "work", "seed"); mkdirSync(seed, { recursive: true });
+  writeFileSync(join(seed, "leads.csv"), "id,name\n1,Alpha\n");
+  const c0 = await f.app.artifacts.push({ agent: a1, folder: folder.path, path: "/home/agent/work/seed", message: "seed" });
+  assert.equal(c0.commit.status, "published");
+
+  await f.app.artifacts.pull({ agent: a1, folder: folder.path });
+  const pulled = join(docker.desktop(a1.id), "work", "artifacts", "crm", "acme", "leads");
+  writeFileSync(join(pulled, "leads.csv"), "id,name\n1,Alpha\n2,Beta\n");
+  const c1 = await f.app.artifacts.push({ agent: a1, folder: folder.path, path: "/home/agent/work/artifacts/crm/acme/leads", message: "add Beta" });
+  assert.equal(c1.commit.status, "published");
+
+  writeFileSync(join(pulled, "leads.csv"), "id,name\n1,Alpha\n2,Beta\n3,Gamma\n");
+  const c2 = await f.app.artifacts.push({ agent: a1, folder: folder.path, path: "/home/agent/work/artifacts/crm/acme/leads", message: "add Gamma" });
+  assert.equal(c2.commit.status, "published");
+
+  const other = join(docker.desktop(a2.id), "work", "other"); mkdirSync(other, { recursive: true });
+  writeFileSync(join(other, "leads.csv"), "id,name\n1,Alpha\n2,Beta\n3,Gamma\n4,Delta\n");
+  const c3 = await f.app.artifacts.push({ agent: a2, folder: folder.path, path: "/home/agent/work/other", message: "add Delta by a2" });
+  assert.equal(c3.commit.status, "published");
+
+  writeFileSync(join(pulled, "leads.csv"), "id,name\n1,Alpha\n2,Beta\n3,Gamma\n5,Epsilon\n");
+  const clash = await f.app.artifacts.push({ agent: a1, folder: folder.path, path: "/home/agent/work/artifacts/crm/acme/leads", message: "stale push by a1" });
+  assert.equal(clash.commit.status, "conflict");
+  assert.equal(clash.persisted, false);
+
+  const overview = await f.request(f.alice, "/api/artifacts");
+  assert.equal(overview.status, 200);
+  assert.deepEqual(overview.data.reviews, []);
+  const info = await f.request(f.alice, `/api/artifacts/folders/${folder.id}`);
+  assert.equal(info.status, 200);
+  assert.equal(info.data.folder.conflicts, 0);
+  assert.equal(info.data.folder.pending, 0);
+  assert.equal(info.data.folder.head, c3.commit.id);
+});
