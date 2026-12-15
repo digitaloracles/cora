@@ -19,6 +19,11 @@ const ACCOUNT_AUTH_PROVIDERS = new Set([
 const ISO_RESET = /resets?\s*(?:at\s*)?:?\s*(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2}))/i;
 const RETRY_AFTER = /retry[- ]after\s*[:=]?\s*(\d+)\s*(ms|s|sec|seconds|m|min|minutes)?\b/i;
 
+function briefError(error) {
+  if (!error) return "";
+  return String(error?.message || error).replace(/\s+/g, " ").trim().slice(0, 160);
+}
+
 export function modelEntryKey(entry) {
   return `${entry?.model || ""}|${entry?.subscriptionId || ""}|${entry?.credentialId || ""}`;
 }
@@ -100,6 +105,8 @@ export class ModelHealth {
     this.accounts = new Map();
     this.hardEntries = new Map();
     this.hardAccounts = new Map();
+    this.entryMeta = new Map();
+    this.accountMeta = new Map();
   }
 
   reset() {
@@ -107,15 +114,23 @@ export class ModelHealth {
     this.accounts.clear();
     this.hardEntries.clear();
     this.hardAccounts.clear();
+    this.entryMeta.clear();
+    this.accountMeta.clear();
   }
 
   until(entry, now = Date.now()) {
     const eKey = modelEntryKey(entry);
     const eUntil = this.entries.get(eKey) || 0;
-    if (eUntil && eUntil <= now) this.entries.delete(eKey);
+    if (eUntil && eUntil <= now) {
+      this.entries.delete(eKey);
+      this.entryMeta.delete(eKey);
+    }
     const aKey = modelAccountKey(entry);
     const aUntil = aKey ? (this.accounts.get(aKey) || 0) : 0;
-    if (aUntil && aUntil <= now) this.accounts.delete(aKey);
+    if (aUntil && aUntil <= now) {
+      this.accounts.delete(aKey);
+      this.accountMeta.delete(aKey);
+    }
     return Math.max(eUntil > now ? eUntil : 0, aUntil > now ? aUntil : 0);
   }
 
@@ -135,6 +150,33 @@ export class ModelHealth {
 
   isHardCooling(entry, now = Date.now()) {
     return this.hardUntil(entry, now) > now;
+  }
+
+  /** Live health snapshot for one model entry: ready, cooldown (soft), or blocked (hard). */
+  inspect(entry, now = Date.now()) {
+    const softUntil = this.until(entry, now);
+    const hardUntil = this.hardUntil(entry, now);
+    const until = Math.max(softUntil, hardUntil);
+    if (until <= now) {
+      return { state: "ready", until: 0, remainingMs: 0, status: "", reason: "", scope: "" };
+    }
+    const eKey = modelEntryKey(entry);
+    const aKey = modelAccountKey(entry);
+    const eUntil = this.entries.get(eKey) || 0;
+    const aUntil = aKey ? (this.accounts.get(aKey) || 0) : 0;
+    const useAccount = aUntil >= eUntil && aUntil > now && this.accountMeta.has(aKey);
+    const meta = (useAccount ? this.accountMeta.get(aKey) : this.entryMeta.get(eKey))
+      || this.entryMeta.get(eKey)
+      || (aKey ? this.accountMeta.get(aKey) : null)
+      || {};
+    return {
+      state: hardUntil > now ? "blocked" : "cooldown",
+      until,
+      remainingMs: Math.max(0, until - now),
+      status: meta.status || "",
+      reason: meta.reason || "",
+      scope: useAccount ? "account" : "model",
+    };
   }
 
   order(chain, now = Date.now()) {
@@ -159,10 +201,12 @@ export class ModelHealth {
     const eKey = modelEntryKey(entry);
     this.entries.delete(eKey);
     this.hardEntries.delete(eKey);
+    this.entryMeta.delete(eKey);
     const aKey = modelAccountKey(entry);
     if (aKey) {
       this.accounts.delete(aKey);
       this.hardAccounts.delete(aKey);
+      this.accountMeta.delete(aKey);
     }
   }
 
@@ -176,13 +220,18 @@ export class ModelHealth {
     const resetUntil = status === "rate_limit" ? parseModelResetAt(error, now) : 0;
     const until = resetUntil > now ? resetUntil : now + baseMs;
     const hard = status === "authentication" || (status === "rate_limit" && resetUntil > now);
+    const meta = { status, reason: briefError(error), at: now, until, hard };
     const eKey = modelEntryKey(entry);
-    this.entries.set(eKey, Math.max(this.entries.get(eKey) || 0, until));
+    const nextEntryUntil = Math.max(this.entries.get(eKey) || 0, until);
+    this.entries.set(eKey, nextEntryUntil);
+    this.entryMeta.set(eKey, { ...meta, until: nextEntryUntil, hard: hard || (this.hardEntries.get(eKey) || 0) > now });
     if (hard) this.hardEntries.set(eKey, Math.max(this.hardEntries.get(eKey) || 0, until));
     if (isAccountWideFailure(entry, status, error)) {
       const aKey = modelAccountKey(entry);
       if (aKey) {
-        this.accounts.set(aKey, Math.max(this.accounts.get(aKey) || 0, until));
+        const nextAccUntil = Math.max(this.accounts.get(aKey) || 0, until);
+        this.accounts.set(aKey, nextAccUntil);
+        this.accountMeta.set(aKey, { ...meta, until: nextAccUntil, hard: hard || (this.hardAccounts.get(aKey) || 0) > now });
         if (hard) this.hardAccounts.set(aKey, Math.max(this.hardAccounts.get(aKey) || 0, until));
       }
     }
@@ -200,10 +249,14 @@ export class ModelHealth {
     const aKey = `${provider}|${subscriptionId || ""}|${credentialId || ""}`;
     this.accounts.delete(aKey);
     this.hardAccounts.delete(aKey);
+    this.accountMeta.delete(aKey);
     const prefix = `${provider}/`;
     const suffix = `|${subscriptionId || ""}|${credentialId || ""}`;
     for (const key of this.entries.keys()) {
-      if (key.startsWith(prefix) && key.endsWith(suffix)) this.entries.delete(key);
+      if (key.startsWith(prefix) && key.endsWith(suffix)) {
+        this.entries.delete(key);
+        this.entryMeta.delete(key);
+      }
     }
     for (const key of this.hardEntries.keys()) {
       if (key.startsWith(prefix) && key.endsWith(suffix)) this.hardEntries.delete(key);

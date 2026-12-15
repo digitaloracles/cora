@@ -27,6 +27,7 @@ import { Fcm } from "./fcm.js";
 import { QuotaAlerts } from "./quota-alerts.js";
 import { Brain } from "./brain.js";
 import { ModelHealth } from "./model-health.js";
+import { DeciderHealth } from "./decider-health.js";
 import { ToolBridge } from "./bridge.js";
 import { Boxes, plainKeys } from "./box.js";
 import { config, resolveDiscordToken } from "./config.js";
@@ -222,11 +223,13 @@ export function startCora(overrides = {}) {
     if (desktop.exists || agent.tools) await boxes.upgrade(agent);
   };
   const modelHealth = new ModelHealth();
+  const deciderHealth = new DeciderHealth({ store, modelHealth, emit: live });
   const brain = new Brain({ store, llm, boxes, channels, timezone: cfg.timezone, log: activity, ownerInstructionsPath: cfg.ownerInstructions, traces, push, doc, companyBrain,
     knowledge,
     gitAttribution: { enabled: cfg.gitAttribution, email: cfg.gitCoauthorEmail },
     mailboxFor,
     modelHealth,
+    deciderHealth,
   });
   const skills = new Skills({ store, boxes, home: cfg.home, githubApi: cfg.githubApi, githubRaw: cfg.githubRaw, skillsApi: cfg.skillsApi, auditApi: cfg.skillsAuditApi, githubToken: cfg.skillsGithubToken, log: activity });
   brain.skills = skills;
@@ -424,7 +427,7 @@ export function startCora(overrides = {}) {
     log: activity,
   });
   brain.payments = payments;
-  web = createWeb({ storage, config: { ...cfg, filesDir }, store, subscriptions, discord, telegram, slack, channels, boxes, llm, orchestrator, brain, bots, tgBots, skBots, activity, storeSecret, traces, push, voice, companyBrain, librarian, slackApps, syncMainSlackApp, artifacts, vault, functions, credentials, customEndpoints, github, mailDomains, email, googleConnector, keyConnectors, knowledge, agentTransfer, voiceCalls, harnessUpdates, serverUpdates, skills, meet, appPages, payments });
+  web = createWeb({ storage, config: { ...cfg, filesDir }, store, subscriptions, discord, telegram, slack, channels, boxes, llm, orchestrator, brain, deciderHealth, bots, tgBots, skBots, activity, storeSecret, traces, push, voice, companyBrain, librarian, slackApps, syncMainSlackApp, artifacts, vault, functions, credentials, customEndpoints, github, mailDomains, email, googleConnector, keyConnectors, knowledge, agentTransfer, voiceCalls, harnessUpdates, serverUpdates, skills, meet, appPages, payments });
 
   discord.on("message", (message) => {
     // An agent already receives guild messages on its own gateway.

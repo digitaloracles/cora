@@ -249,6 +249,20 @@ CREATE TABLE IF NOT EXISTS vault_requests (token_hash TEXT PRIMARY KEY, status T
 CREATE TABLE IF NOT EXISTS vault_sends (token_hash TEXT PRIMARY KEY, id TEXT NOT NULL UNIQUE, status TEXT NOT NULL, expires_at INTEGER NOT NULL, data TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS vault_events (id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, kind TEXT NOT NULL, name TEXT NOT NULL, data TEXT NOT NULL);
 CREATE INDEX IF NOT EXISTS vault_events_kind ON vault_events (kind, name);
+CREATE TABLE IF NOT EXISTS decider_calls (
+  id TEXT PRIMARY KEY,
+  at INTEGER NOT NULL,
+  op TEXT NOT NULL,
+  model TEXT NOT NULL DEFAULT '',
+  outcome TEXT NOT NULL,
+  elapsed_ms INTEGER NOT NULL DEFAULT 0,
+  agent_id TEXT NOT NULL DEFAULT '',
+  channel_id TEXT NOT NULL DEFAULT '',
+  trace_id TEXT NOT NULL DEFAULT '',
+  data TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS decider_calls_at ON decider_calls (at DESC);
+CREATE INDEX IF NOT EXISTS decider_calls_trace ON decider_calls (trace_id);
 `;
 export const TRACES_KEPT_PER_AGENT = 300;
 
@@ -811,6 +825,12 @@ CREATE INDEX IF NOT EXISTS thread_sessions_channel ON thread_sessions(channel_id
       return;
     }
     this.stmt("INSERT INTO settings(key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value").run(`value:${key}`, JSON.stringify(value));
+  }
+
+  valuesByPrefix(prefix) {
+    return this.stmt("SELECT key, value FROM settings WHERE key LIKE ?")
+      .all(`value:${prefix}%`)
+      .map((row) => ({ key: row.key.slice(6), value: JSON.parse(row.value) }));
   }
 
   updateSettings(input) {
@@ -1890,6 +1910,33 @@ CREATE INDEX IF NOT EXISTS thread_sessions_channel ON thread_sessions(channel_id
       .all(limit).map((row) => traceRow(row, false));
   }
 
+  recentTracesSince(sinceIso = "", limit = 250) {
+    if (sinceIso) {
+      return this.stmt("SELECT id, agent_id, kind, channel_id, model, started_at, ended_at, status, step_count, tools, output, error, tokens_in, tokens_out, goal, meter FROM traces WHERE started_at >= ? ORDER BY started_at DESC LIMIT ?")
+        .all(sinceIso, limit).map((row) => traceRow(row, false));
+    }
+    return this.stmt("SELECT id, agent_id, kind, channel_id, model, started_at, ended_at, status, step_count, tools, output, error, tokens_in, tokens_out, goal, meter FROM traces ORDER BY started_at DESC LIMIT ?")
+      .all(limit).map((row) => traceRow(row, false));
+  }
+
+  countGoalStallsSince(sinceIso = "", filterTrace = () => true) {
+    const sql = sinceIso
+      ? "SELECT id, agent_id, kind, channel_id, steps FROM traces WHERE started_at >= ? AND (steps LIKE '%\"goalStalled\":true%' OR steps LIKE '%stallo su vincolo non modificabile%')"
+      : "SELECT id, agent_id, kind, channel_id, steps FROM traces WHERE steps LIKE '%\"goalStalled\":true%' OR steps LIKE '%stallo su vincolo non modificabile%'";
+    const rows = sinceIso ? this.stmt(sql).all(sinceIso) : this.stmt(sql).all();
+    let count = 0;
+    for (const row of rows) {
+      if (!filterTrace({ id: row.id, agentId: row.agent_id, kind: row.kind, channelId: row.channel_id || "" })) continue;
+      try {
+        const steps = JSON.parse(row.steps || "[]");
+        count += steps.filter((step) => step?.type === "note" && (step.goalStalled || String(step.text || "").includes("stallo su vincolo non modificabile"))).length;
+      } catch {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
   /**
    * What every agent spent, one row per agent per local day: the heatmap reads
    * this straight. Days with nothing simply do not appear.
@@ -2258,5 +2305,49 @@ CREATE INDEX IF NOT EXISTS thread_sessions_channel ON thread_sessions(channel_id
 
   recentActivity(limit = 200) {
     return this.stmt("SELECT data FROM activity ORDER BY id DESC LIMIT ?").all(limit).map((row) => JSON.parse(row.data)).reverse();
+  }
+
+  /* ---------- decider health log ---------- */
+  appendDeciderCall(record) {
+    try {
+      this.stmt(`INSERT OR REPLACE INTO decider_calls(id, at, op, model, outcome, elapsed_ms, agent_id, channel_id, trace_id, data)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+        record.id, Number(record.at) || Date.now(), String(record.op || ""), String(record.model || ""),
+        String(record.outcome || "error"), Math.max(0, Math.round(Number(record.elapsedMs) || 0)),
+        String(record.agentId || ""), String(record.channelId || ""), String(record.traceId || ""),
+        JSON.stringify(record),
+      );
+      if (Math.random() < 0.02) {
+        this.stmt("DELETE FROM decider_calls WHERE id NOT IN (SELECT id FROM decider_calls ORDER BY at DESC LIMIT 5000)").run();
+      }
+    } catch {}
+  }
+
+  attachDeciderCallTrace(callId, traceId) {
+    try {
+      const row = this.stmt("SELECT data FROM decider_calls WHERE id = ?").get(String(callId));
+      if (!row) return;
+      const data = JSON.parse(row.data);
+      data.traceId = String(traceId);
+      this.stmt("UPDATE decider_calls SET trace_id = ?, data = ? WHERE id = ?").run(String(traceId), JSON.stringify(data), String(callId));
+    } catch {}
+  }
+
+  markDeciderCallPause(callId, reason = "loop") {
+    try {
+      const row = this.stmt("SELECT data FROM decider_calls WHERE id = ?").get(String(callId));
+      if (!row) return;
+      const data = JSON.parse(row.data);
+      data.triggeredPause = String(reason || "loop");
+      this.stmt("UPDATE decider_calls SET data = ? WHERE id = ?").run(JSON.stringify(data), String(callId));
+    } catch {}
+  }
+
+  recentDeciderCalls({ since = 0, limit = 2000 } = {}) {
+    const cap = Math.min(5000, Math.max(1, Number(limit) || 2000));
+    const rows = since > 0
+      ? this.stmt("SELECT data FROM decider_calls WHERE at >= ? ORDER BY at DESC LIMIT ?").all(Math.round(since), cap)
+      : this.stmt("SELECT data FROM decider_calls ORDER BY at DESC LIMIT ?").all(cap);
+    return rows.map((row) => JSON.parse(row.data));
   }
 }

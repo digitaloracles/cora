@@ -1222,9 +1222,14 @@ function connectEvents() {
       }
       return;
     }
+    if (entry.type === "decider") {
+      S.onDecider?.(entry);
+      return;
+    }
     if (["web-message", "web-typing", "trace"].includes(entry.type)) {
       pingSideThreads(entry);
       S.live?.(entry);
+      if (entry.type === "trace" && ["start", "end"].includes(entry.event)) S.onDecider?.(entry);
       app.querySelector(".agent-chat-widget")?.onLiveEntry?.(entry);
       return;
     }
@@ -1667,7 +1672,380 @@ const BANCO_TABS = [
   ["panoramica", "Panoramica", "grid"],
   ["attivita", "Attività", "pulse"],
   ["ragionamenti", "Ultimi ragionamenti", "bulb"],
+  ["salute", "Salute", "shield"],
 ];
+
+const DECIDER_OP_LABELS = {
+  goalFor: "Obiettivo",
+  goalCheck: "Verifica obiettivo",
+  evaluateMessage: "Valutazione messaggio",
+  workBlockCheck: "Controllo blocco",
+  disengagement: "Disingaggio",
+  harnessRecovery: "Recupero harness",
+  assessProgress: "Giudice progressi",
+  voiceReplyMode: "Formato vocale",
+};
+
+const DECIDER_OUTCOME_META = {
+  ok: ["OK", "ok"],
+  fallback: ["Fallback", "warn"],
+  error: ["Errore", "err"],
+  timeout: ["Timeout", "err"],
+};
+
+const DECIDER_WINDOWS = [
+  ["1h", "1 ora"],
+  ["24h", "24 ore"],
+  ["7d", "7 giorni"],
+  ["all", "Tutto"],
+];
+
+function fmtMs(ms) {
+  const value = Math.max(0, Math.round(Number(ms) || 0));
+  if (value < 1000) return `${value} ms`;
+  if (value < 60000) return `${(value / 1000).toFixed(value < 10000 ? 2 : 1)} s`;
+  const mins = Math.floor(value / 60000);
+  const secs = Math.round((value % 60000) / 1000);
+  return secs ? `${mins}m ${secs}s` : `${mins}m`;
+}
+
+function fmtClockSec(ts) {
+  const date = new Date(ts);
+  if (Number.isNaN(date.getTime())) return "";
+  return new Intl.DateTimeFormat(LOCALE, {
+    timeZone: S.data?.timezone || "Europe/Rome",
+    hour: "2-digit", minute: "2-digit", second: "2-digit",
+  }).format(date);
+}
+
+function fmtDeciderVerdict(op, verdict) {
+  if (!verdict) return "";
+  if (op === "goalCheck") {
+    if (verdict === "met") return tr("obiettivo raggiunto");
+    if (verdict === "retry") return tr("rimandato al lavoro");
+    if (verdict === "blocked") return tr("bloccato");
+  }
+  if (op === "goalFor") {
+    if (verdict === "definito") return tr("obiettivo definito");
+    if (verdict === "nessuno") return tr("nessun obiettivo");
+  }
+  if (op === "workBlockCheck") return verdict === "blocked" ? tr("dipendenza esterna") : tr("nessun blocco");
+  if (op === "assessProgress") return verdict === "loop" ? tr("loop rilevato") : tr("avanzamento ok");
+  if (op === "harnessRecovery") return verdict === "restart" ? tr("riprendi harness") : tr("non ripartire");
+  if (op === "voiceReplyMode") {
+    if (verdict === "voice") return tr("risposta vocale");
+    if (verdict === "text") return tr("risposta scritta");
+    if (verdict === "both") return tr("vocale e testo");
+  }
+  if (op === "disengagement") {
+    if (verdict === "stay") return tr("resta in ascolto");
+    if (verdict.startsWith("leave:")) return tr("sgancio ({count})", { count: verdict.slice(6) });
+  }
+  return verdict;
+}
+
+function fmtModelReason(reason) {
+  if (reason === "rate_limit") return tr("limite richieste");
+  if (reason === "timeout") return tr("timeout");
+  if (reason === "authentication") return tr("autenticazione");
+  if (reason === "disconnected") return tr("account da collegare");
+  if (reason === "invalid_verdict") return tr("risposta non valida");
+  if (reason === "invalid_evidence") return tr("evidenze insufficienti");
+  return reason || "";
+}
+
+function deciderHealthPane() {
+  const root = h("div", { class: "salute-view" }, skeleton("rows", 4));
+  let selectedWindow = "24h";
+  let selectedOp = "all";
+  let onlyProblems = false;
+  let lastData = null;
+  let loading = false;
+  let queued = false;
+
+  const paint = (data) => {
+    lastData = data;
+    const { summary, chain = [], operations = [], recentCalls = [], conversations = {} } = data;
+    const statusInfo = {
+      ok: { led: "on", title: "Decisore operativo", sub: tr("{ready} su {total} modelli pronti nella catena", { ready: summary.chainReady, total: summary.chainTotal }) },
+      idle: { led: "on", title: "Decisore pronto", sub: tr("{ready} su {total} modelli pronti · nessuna chiamata nella finestra", { ready: summary.chainReady, total: summary.chainTotal }) },
+      degraded: { led: "warn", title: "Decisore degradato", sub: tr("{ready} su {total} modelli pronti · controlla cooldown, fallback o errori", { ready: summary.chainReady, total: summary.chainTotal }) },
+      down: { led: "err", title: "Decisore non disponibile", sub: summary.chainTotal ? tr("Nessun modello pronto su {total} nella catena", { total: summary.chainTotal }) : tr("Nessun modello configurato nella catena del Decisore") },
+    }[summary.status] || { led: "warn", title: "Stato Decisore", sub: "" };
+
+    const winPicker = h("div", { class: "segmented", role: "group", "aria-label": tr("Finestra temporale") },
+      DECIDER_WINDOWS.map(([key, label]) => h("button", {
+        type: "button", class: key === selectedWindow ? "on" : "", "aria-pressed": String(key === selectedWindow),
+        onclick: () => { if (selectedWindow !== key) { selectedWindow = key; void load(); } },
+      }, label)));
+
+    const topBar = h("div", { class: "salute-bar" },
+      h("div", { class: "salute-status" },
+        h("span", { class: `salute-led ${statusInfo.led}`, "aria-hidden": "true" }),
+        h("div", { class: "salute-status-text" }, h("b", {}, statusInfo.title), h("small", {}, raw(statusInfo.sub)))),
+      h("div", { class: "salute-controls" },
+        winPicker,
+        btn("Aggiorna", { icon: "refresh", cls: "ghost sm", onclick: () => void load() })));
+
+    const okRate = summary.totalCalls > 0 ? `${((summary.succeededCalls / summary.totalCalls) * 100).toFixed(1)}%` : "—";
+    const overhead = conversations.overhead || {};
+    const statsGrid = h("div", { class: "stats salute-stats" },
+      statCard({
+        icon: "pulse",
+        value: raw(String(summary.totalCalls)),
+        label: "richieste processate",
+        sub: summary.fallbackCalls > 0 ? raw(tr("{count} in fallback", { count: summary.fallbackCalls })) : raw(tr("{count} sul primario", { count: summary.okCalls })),
+      }),
+      statCard({
+        icon: "check",
+        value: raw(okRate),
+        label: "esito valido",
+        sub: raw(`${summary.errorCalls === 1 ? tr("1 errore") : tr("{count} errori", { count: summary.errorCalls })} · ${summary.timeoutCalls === 1 ? tr("1 timeout") : tr("{count} timeout", { count: summary.timeoutCalls })}`),
+      }),
+      statCard({
+        icon: "clock",
+        value: raw(summary.totalCalls ? fmtMs(summary.avgMs) : "—"),
+        label: "latenza media",
+        sub: raw(summary.totalCalls ? tr("p95 {p95} · picco {max}", { p95: fmtMs(summary.p95Ms), max: fmtMs(summary.maxMs) }) : tr("nessun campione")),
+      }),
+      statCard({
+        icon: "sliders",
+        value: raw(overhead.turnsAnalyzed ? `${overhead.overheadPct}%` : "—"),
+        label: "overhead decisore",
+        sub: raw(overhead.turnsWithDecider ? tr("media {ms} / turno", { ms: fmtMs(overhead.avgDeciderMsPerTurn) }) : tr("nessun turno con decisore")),
+      }));
+
+    // 1. Decider Chain panel
+    const maxLatency = Math.max(1000, ...chain.map((row) => Math.max(row.p95Ms || 0, row.avgMs || 0)));
+    const chainRows = chain.length ? h("div", { class: "salute-chain" }, chain.map((row) => {
+      const ledCls = row.state === "ready" ? "on" : row.state === "cooldown" ? "warn" : "err";
+      const stateTag = row.state === "ready"
+        ? tag("Pronto", "ok")
+        : row.state === "cooldown"
+          ? tag(raw(row.remainingMs > 0 ? tr("Cooldown · {time}", { time: fmtMs(row.remainingMs) }) : tr("Cooldown")), "warn")
+          : tag(raw(row.remainingMs > 0 ? tr("Bloccato · {time}", { time: fmtMs(row.remainingMs) }) : tr("Bloccato")), "err");
+      const roleTag = row.role === "primary"
+        ? tag("Primario", "agent")
+        : row.role === "backup"
+          ? tag(raw(tr("Riserva {n}", { n: row.index })))
+          : tag("Storico");
+      const fbValue = row.role === "primary" ? row.fallbacksOut : row.fallbacksIn;
+      const fbSub = row.role === "primary"
+        ? (row.skipped > 0 ? (row.skipped === 1 ? tr("1 salto") : tr("{count} salti", { count: row.skipped })) : (row.fallbacksOut > 0 ? tr("cedute") : ""))
+        : (row.fallbacksIn > 0 ? tr("come riserva") : (row.fallbacksOut > 0 ? tr("{count} cedute", { count: row.fallbacksOut }) : ""));
+      const avgPct = row.requests ? Math.min(100, Math.max(2, Math.round((row.avgMs / maxLatency) * 100))) : 0;
+      const p95Pct = row.requests ? Math.min(100, Math.max(2, Math.round((row.p95Ms / maxLatency) * 100))) : 0;
+      const reasonLine = row.state !== "ready"
+        ? [fmtModelReason(row.stateReason), row.stateScope === "account" ? tr("account") : "", row.stateDetail].filter(Boolean).join(" · ")
+        : "";
+      return h("div", { class: `salute-chain-row${row.role === "historical" ? " is-historical" : ""}` },
+        h("div", { class: "salute-chain-id" },
+          h("span", { class: `salute-led ${ledCls}`, "aria-hidden": "true" }),
+          h("div", { class: "salute-chain-meta" },
+            h("div", { class: "salute-chain-head" },
+              roleTag,
+              h("b", {}, raw(modelLabel(row.model, { short: true }) || row.model)),
+              stateTag),
+            row.accountLabel ? h("div", { class: "salute-chain-sub" }, raw(row.accountLabel)) : null,
+            reasonLine ? h("div", { class: `salute-chain-detail${row.state === "cooldown" ? " warn" : ""}` }, raw(reasonLine)) : null)),
+        h("div", { class: "salute-metrics" },
+          h("div", { class: "salute-metric" }, h("span", {}, "Richieste"), h("b", {}, raw(String(row.requests)))),
+          h("div", { class: "salute-metric" }, h("span", {}, "OK"), h("b", { class: row.ok > 0 ? "ok" : "" }, raw(String(row.ok)))),
+          h("div", { class: "salute-metric" }, h("span", {}, "Errori"), h("b", { class: row.errors > 0 ? "err" : "" }, raw(String(row.errors)))),
+          h("div", { class: "salute-metric" }, h("span", {}, "Timeout"), h("b", { class: row.timeouts > 0 ? "err" : "" }, raw(String(row.timeouts)))),
+          h("div", { class: "salute-metric" },
+            h("span", {}, "Fallback"),
+            h("b", { class: fbValue > 0 ? "warn" : "" }, raw(String(fbValue))),
+            fbSub ? h("small", {}, raw(fbSub)) : null)),
+        h("div", { class: "salute-lat" },
+          h("div", { class: "salute-lat-nums" },
+            h("span", {}, tr("media"), " ", h("strong", {}, raw(row.requests ? fmtMs(row.avgMs) : "—"))),
+            h("span", {}, "p95 ", h("strong", {}, raw(row.requests ? fmtMs(row.p95Ms) : "—")))),
+          h("div", { class: "salute-lat-track", title: row.requests ? tr("Media {avg} · p95 {p95}", { avg: fmtMs(row.avgMs), p95: fmtMs(row.p95Ms) }) : tr("Nessuna chiamata") },
+            row.requests ? h("span", { class: "salute-lat-avg", vars: { "--avg": `${avgPct}%` } }) : null,
+            row.requests ? h("span", { class: "salute-lat-p95", vars: { "--p95": `${p95Pct}%` } }) : null)));
+    })) : empty("chip", "Nessun modello configurato nella catena del Decisore.");
+
+    const chainActions = S.data.currentUser?.role === "owner"
+      ? btn("Configura catena", { icon: "sliders", cls: "ghost sm", href: "#/settings/regia" })
+      : null;
+    const chainPanel = panel({
+      icon: "chip", title: "Catena del Decisore",
+      hint: "Stato in diretta di ogni modello configurato, con richieste processate, esiti, fallback e latenze.",
+      actions: chainActions,
+    }, chainRows);
+
+    // 2. Conversation Health panel
+    const activeTurns = conversations.activeTurns || [];
+    const pauses = conversations.pauses || { activeCount: 0, windowCount: 0, active: [] };
+    const goalChecks = conversations.goalChecks || { total: 0, met: 0, retries: 0, blocked: 0, failed: 0, turnsWithRetries: 0, stalled: 0 };
+    const recoveries = conversations.recoveries || { total: 0, restarted: 0, declined: 0, failed: 0 };
+
+    const pauseBanner = pauses.active?.length
+      ? h("div", { class: "notice warn" },
+        icon("alert"),
+        h("div", { class: "grow" },
+          h("b", {}, raw(pauses.active.length === 1 ? tr("1 agente in pausa loop") : tr("{count} agenti in pausa loop", { count: pauses.active.length }))),
+          h("div", { class: "salute-pauses-list" }, pauses.active.map((pause) => h("div", { class: "salute-pause-item" },
+            h("b", {}, raw(pause.agentName || pause.agentId)),
+            pause.where ? h("span", {}, raw(pause.where)) : null,
+            tag(pause.reason === "judge_unavailable" ? "Giudice non disponibile" : "Loop rilevato", "warn"),
+            pause.at ? h("small", { class: "muted" }, raw(fmtTime(pause.at, true))) : null)))))
+      : null;
+
+    const activeTurnsCard = h("div", { class: "salute-card" },
+      h("div", { class: "salute-card-head" },
+        h("span", { class: "salute-card-title" }, icon("radio"), "Turni in corso"),
+        activeTurns.length ? h("span", { class: "salute-led live", "aria-hidden": "true" }) : null),
+      h("div", { class: "salute-card-big" }, raw(String(activeTurns.length))),
+      activeTurns.length
+        ? h("div", { class: "salute-mini-list" }, activeTurns.slice(0, 5).map((turn) => h("a", {
+          class: "salute-mini-row", href: `#/agent/${turn.agentId}/ragionamento/${turn.traceId}`,
+        },
+          h("span", { class: "salute-mini-main" },
+            h("b", {}, raw(`${turn.agentName || turn.agentId}${turn.where ? ` · ${turn.where}` : ""}`)),
+            h("small", {}, raw(turn.goal || tr("{count} passi", { count: turn.stepCount })))),
+          h("span", { class: "salute-mini-right" },
+            raw(fmtMs(turn.elapsedMs)),
+            h("small", {}, raw(turn.deciderCalls ? tr("decisore {ms} ({pct}%)", { ms: fmtMs(turn.deciderMs), pct: turn.overheadPct }) : tr("0 chiamate decisore")))))))
+        : h("p", { class: "salute-card-sub" }, "Nessun turno attivo in questo momento."));
+
+    const overheadPct = Number(overhead.overheadPct) || 0;
+    const overheadTone = overheadPct >= 25 ? "err" : overheadPct >= 10 ? "warn" : "ok";
+    const overheadCard = h("div", { class: "salute-card" },
+      h("div", { class: "salute-card-head" },
+        h("span", { class: "salute-card-title" }, icon("clock"), "Overhead del decisore"),
+        overhead.turnsWithDecider ? tag(raw(tr("{pct}% del tempo turno", { pct: overheadPct })), overheadTone) : null),
+      h("div", { class: `salute-card-big ${overhead.turnsWithDecider ? overheadTone : ""}` }, raw(overhead.turnsAnalyzed ? `${overheadPct}%` : "—")),
+      h("div", { class: "salute-meter" }, h("div", { class: `salute-meter-fill ${overheadTone}`, vars: { "--pct": `${Math.min(100, overheadPct)}%` } })),
+      h("p", { class: "salute-card-sub" }, raw(overhead.turnsWithDecider
+        ? tr("{dec} spesi dal decisore su {turns} turni ({total} analizzati) · media {avg} e {calls} chiamate per turno.", {
+          dec: fmtMs(overhead.totalDeciderMs), turns: overhead.turnsWithDecider, total: overhead.turnsAnalyzed,
+          avg: fmtMs(overhead.avgDeciderMsPerTurn), calls: overhead.avgCallsPerTurn,
+        })
+        : tr("Nessun turno con chiamate del decisore in questa finestra."))),
+      overhead.slowestTurns?.length
+        ? h("div", { class: "salute-mini-list" }, overhead.slowestTurns.slice(0, 3).map((turn) => h("a", {
+          class: "salute-mini-row", href: `#/agent/${turn.agentId}/ragionamento/${turn.traceId}`,
+        },
+          h("span", { class: "salute-mini-main" },
+            h("b", {}, raw(`${turn.agentName || turn.agentId}${turn.where ? ` · ${turn.where}` : ""}`)),
+            h("small", {}, raw(tr(turn.deciderCalls === 1 ? "1 chiamata · durata turno {turn}" : "{calls} chiamate · durata turno {turn}", { calls: turn.deciderCalls, turn: fmtMs(turn.turnMs) })))),
+          h("span", { class: "salute-mini-right" },
+            raw(fmtMs(turn.deciderMs)),
+            h("small", {}, raw(`${turn.overheadPct}%`))))))
+        : null);
+
+    const goalCard = h("div", { class: "salute-card" },
+      h("div", { class: "salute-card-head" },
+        h("span", { class: "salute-card-title" }, icon("check"), "Retry verifica obiettivo"),
+        !data.goalMode ? tag("Obiettivi spenti") : null),
+      h("div", { class: "salute-kv" },
+        h("div", { class: "salute-kv-item" }, h("span", {}, "Retry (rimandati)"), h("b", { class: goalChecks.retries > 0 ? "warn" : "" }, raw(String(goalChecks.retries)))),
+        h("div", { class: "salute-kv-item" }, h("span", {}, "Obiettivi raggiunti"), h("b", { class: goalChecks.met > 0 ? "ok" : "" }, raw(String(goalChecks.met)))),
+        h("div", { class: "salute-kv-item" }, h("span", {}, "Bloccati"), h("b", {}, raw(String(goalChecks.blocked)))),
+        h("div", { class: "salute-kv-item" }, h("span", {}, "Turni con retry"), h("b", {}, raw(String(goalChecks.turnsWithRetries))))),
+      h("p", { class: "salute-card-sub" }, raw(tr("{total} controlli totali · {failed} falliti · {stalled} stalli chiusi.", {
+        total: goalChecks.total, failed: goalChecks.failed, stalled: goalChecks.stalled || 0,
+      }))));
+
+    const pausesRecoveriesCard = h("div", { class: "salute-card" },
+      h("div", { class: "salute-card-head" },
+        h("span", { class: "salute-card-title" }, icon("shield"), "Pause loop e recuperi harness")),
+      h("div", { class: "salute-kv" },
+        h("div", { class: "salute-kv-item" }, h("span", {}, "Pause loop attive"), h("b", { class: pauses.activeCount > 0 ? "err" : "ok" }, raw(String(pauses.activeCount)))),
+        h("div", { class: "salute-kv-item" }, h("span", {}, "Pause nella finestra"), h("b", { class: pauses.windowCount > 0 ? "warn" : "" }, raw(String(pauses.windowCount)))),
+        h("div", { class: "salute-kv-item" }, h("span", {}, "Recuperi ripartiti"), h("b", { class: recoveries.restarted > 0 ? "warn" : "" }, raw(String(recoveries.restarted)))),
+        h("div", { class: "salute-kv-item" }, h("span", {}, "Recuperi negati"), h("b", {}, raw(String(recoveries.declined))))),
+      h("p", { class: "salute-card-sub" }, raw(tr(recoveries.total === 1 ? "1 valutazione di recupero harness · {failed} senza risposta." : "{total} valutazioni di recupero harness · {failed} senza risposta.", {
+        total: recoveries.total, failed: recoveries.failed,
+      }))));
+
+    const convPanel = panel({
+      icon: "pulse", title: "Andamento conversazioni",
+      hint: "Impatto del Decisore sui turni reali: tempi aggiunti, pause loop, retry su verifica obiettivo e recuperi harness.",
+    }, pauseBanner, h("div", { class: "salute-conv-grid" }, activeTurnsCard, overheadCard, goalCard, pausesRecoveriesCard));
+
+    // 3. Recent Decider Calls panel (all 8 operations)
+    const problemCount = recentCalls.filter((c) => c.outcome !== "ok").length;
+    const filteredCalls = recentCalls.filter((call) => {
+      if (selectedOp !== "all" && call.op !== selectedOp) return false;
+      if (onlyProblems && call.outcome === "ok") return false;
+      return true;
+    });
+
+    const opChips = h("div", { class: "salute-ops", role: "group", "aria-label": tr("Filtra per funzione del Decisore") },
+      h("button", {
+        type: "button", class: `salute-op-chip${selectedOp === "all" ? " on" : ""}`, "aria-pressed": String(selectedOp === "all"),
+        onclick: () => { selectedOp = "all"; paint(lastData); },
+      }, "Tutte", h("span", { class: "count" }, raw(String(summary.totalCalls)))),
+      ...operations.map((op) => h("button", {
+        type: "button", class: `salute-op-chip${selectedOp === op.op ? " on" : ""}`, "aria-pressed": String(selectedOp === op.op),
+        onclick: () => { selectedOp = selectedOp === op.op ? "all" : op.op; paint(lastData); },
+      },
+        DECIDER_OP_LABELS[op.op] || raw(op.op),
+        h("span", { class: "count" }, raw(String(op.calls))),
+        op.calls > 0 ? h("span", { class: "ms" }, raw(fmtMs(op.avgMs))) : null)));
+
+    const problemToggle = h("div", { class: "segmented", role: "group", "aria-label": tr("Filtra per esito") },
+      h("button", { type: "button", class: !onlyProblems ? "on" : "", "aria-pressed": String(!onlyProblems), onclick: () => { onlyProblems = false; paint(lastData); } }, "Tutti gli esiti"),
+      h("button", { type: "button", class: onlyProblems ? "on" : "", "aria-pressed": String(onlyProblems), onclick: () => { onlyProblems = true; paint(lastData); } }, raw(tr("Solo problemi ({count})", { count: problemCount }))));
+
+    const callsList = filteredCalls.length ? h("div", { class: "salute-calls" }, filteredCalls.map((call) => {
+      const [outLabel, outCls] = DECIDER_OUTCOME_META[call.outcome] || [call.outcome, ""];
+      const opLabel = DECIDER_OP_LABELS[call.op] || call.op;
+      const verdictText = fmtDeciderVerdict(call.op, call.verdict);
+      const traceHref = call.traceId && call.agentId ? `#/agent/${call.agentId}/ragionamento/${call.traceId}` : "";
+      const showAttempts = (call.attempts?.length || 0) > 1 || call.primarySkipped || (call.outcome !== "ok" && (call.attempts?.length || 0) > 0);
+      return h("div", { class: "salute-call" },
+        h("div", { class: "salute-call-head" },
+          tag(outLabel, outCls),
+          h("span", { class: "salute-call-op" }, DECIDER_OP_LABELS[call.op] ? opLabel : raw(opLabel)),
+          call.model ? h("span", { class: "salute-call-model" }, raw(modelLabel(call.model, { short: true }) || call.model)) : null,
+          h("span", { class: "salute-call-right" },
+            h("span", { class: "salute-call-ms" }, raw(fmtMs(call.elapsedMs))),
+            h("span", { class: "salute-call-time" }, raw(fmtClockSec(call.at))))),
+        h("div", { class: "salute-call-sub" },
+          call.agentName ? h("b", {}, raw(call.agentName)) : null,
+          call.where ? h("span", {}, raw(call.where)) : null,
+          verdictText ? h("span", {}, raw(tr("esito: {v}", { v: verdictText }))) : null,
+          call.primarySkipped && call.primaryModel ? h("span", {}, raw(tr("primario {model} saltato", { model: modelLabel(call.primaryModel, { short: true }) || call.primaryModel }))) : null,
+          traceHref ? h("a", { class: "salute-call-link", href: traceHref }, "Apri turno") : null),
+        call.error ? h("div", { class: "salute-call-err" }, raw(call.error)) : null,
+        showAttempts ? h("details", { class: "salute-attempts" },
+          h("summary", {}, raw(tr("{count} tentativi nella catena", { count: call.attempts.length }))),
+          h("div", { class: "salute-attempts-list" }, call.attempts.map((att) => h("div", { class: "salute-attempt-row" },
+            tag(att.status === "ok" ? "OK" : (att.status === "timeout" ? "Timeout" : "Errore"), att.status === "ok" ? "ok" : "err"),
+            h("span", {}, raw(modelLabel(att.model, { short: true }) || att.model)),
+            h("span", {}, raw(fmtMs(att.elapsedMs))),
+            att.error ? h("span", { class: "salute-call-err" }, raw(att.error)) : null)))) : null);
+    })) : empty("shield", onlyProblems || selectedOp !== "all"
+      ? "Nessuna chiamata del Decisore corrisponde ai filtri scelti."
+      : "Nessuna chiamata del Decisore in questa finestra. Appena parte una conversazione o una verifica, qui compaiono stato, latenze e fallback.");
+
+    const callsPanel = panel({
+      icon: "list", title: "Chiamate recenti",
+      hint: "Log completo di tutte le 8 funzioni del Decisore, con durata, modello usato, esito e link al turno.",
+      actions: problemToggle,
+    }, h("div", { class: "salute-toolbar" }, opChips), callsList);
+
+    root.replaceChildren(topBar, statsGrid, chainPanel, convPanel, callsPanel);
+  };
+
+  const load = async () => {
+    if (loading) { queued = true; return; }
+    loading = true;
+    try {
+      const data = await guard(api(`/api/decider/health?window=${encodeURIComponent(selectedWindow)}`));
+      if (root.isConnected && data) paint(data);
+    } finally {
+      loading = false;
+      if (queued && root.isConnected) { queued = false; void load(); }
+    }
+  };
+
+  return { node: root, load };
+}
 
 /**
  * Children that did not change stay the same nodes: only the ones whose content differs are
@@ -1739,11 +2117,13 @@ async function renderDashboard() {
   const disk = S.data.currentUser?.role === "owner" && !S.data.preview ? storagePane("banco") : null;
   const agentsBody = h("div", { class: "banco-roster" }, roster);
   const traces = h("div", { class: "banco-traces" }, skeleton());
+  const salute = deciderHealthPane();
   const panes = new Map([
     ["panoramica", [notices, stats, disk,
       panel({ icon: "users", title: "Agenti", hint: "Ognuno con il suo cervello, la sua memoria e il suo computer.", actions: btn("", { icon: "plus", href: "#/new", title: "Nuovo agente" }) }, agentsBody)]],
     ["attivita", [panel({ icon: "pulse", title: "Attività", hint: "Tutto quello che succede, in diretta.", cls: "teletype" }, feed())]],
     ["ragionamenti", [panel({ icon: "bulb", title: "Ultimi ragionamenti", hint: "Cosa hanno pensato e fatto, turno per turno." }, traces)]],
+    ["salute", [salute.node]],
   ].map(([key, content]) => [key, h("section", { class: "stack banco-pane", role: "tabpanel", id: `banco-${key}`, "aria-labelledby": `banco-tab-${key}` }, content)]));
   const tabs = new Map(BANCO_TABS.map(([key, label, name]) => [key, h("a", {
     href: key === "panoramica" ? "#/banco" : `#/banco/${key}`, id: `banco-tab-${key}`, role: "tab", "aria-controls": `banco-${key}`,
@@ -1769,6 +2149,7 @@ async function renderDashboard() {
     for (const [id, tab] of tabs) { tab.className = id === key ? "active" : ""; tab.setAttribute("aria-selected", String(id === key)); }
     history.replaceState(null, "", key === "panoramica" ? "#/banco" : `#/banco/${key}`);
     if (key === "ragionamenti") void loadTraces();
+    if (key === "salute") void salute.load();
   }
   shell([root], { title: "Banco" });
   show(current);
@@ -1785,7 +2166,13 @@ async function renderDashboard() {
       patchChildren(roster, [...nextRoster.children]);
     } else roster = patchNode(roster, nextRoster);
     if (current === "ragionamenti") void loadTraces();
+    if (current === "salute") void salute.load();
     return true;
+  };
+  let deciderTimer = null;
+  S.onDecider = () => {
+    if (!root.isConnected || current !== "salute" || deciderTimer) return;
+    deciderTimer = setTimeout(() => { deciderTimer = null; if (root.isConnected && current === "salute") void salute.load(); }, 700);
   };
   S.timers.push(setInterval(() => { if (!document.hidden) refreshDesktopShots(); }, 20000));
   S.timers.push(setInterval(() => { if (!document.hidden) scheduleRefresh(); }, 30000));
@@ -10809,7 +11196,14 @@ function stepEl(step, startedAt) {
       h("div", { class: "body" }, step.hidden ? "Ha ragionato qui; Claude Code non ne mostra il testo." : raw(step.text)));
   }
   if (step.type === "text") return h("div", { class: "step text" }, h("div", { class: "step-head" }, h("span", { class: "step-ico" }, icon("edit")), h("b", {}, "Scrive"), at), h("div", { class: "body" }, raw(step.text)));
-  return h("div", { class: "step note" }, h("div", { class: "step-head" }, h("span", { class: "step-ico" }, icon("info")), h("b", {}, "Nota"), at), h("div", { class: "body" }, raw(step.text || "")));
+  const dec = step.decider;
+  const decMeta = dec ? h("span", { class: "step-decider" },
+    dec.model ? tag(raw(modelLabel(dec.model, { short: true }) || dec.model)) : null,
+    Number.isFinite(dec.elapsedMs) ? h("span", { class: "step-decider-ms" }, raw(fmtMs(dec.elapsedMs))) : null,
+    dec.outcome === "fallback" ? tag("Fallback", "warn") : null,
+    dec.outcome === "timeout" ? tag("Timeout", "err") : null,
+    dec.outcome === "error" ? tag("Errore", "err") : null) : null;
+  return h("div", { class: "step note" }, h("div", { class: "step-head" }, h("span", { class: "step-ico" }, icon("info")), h("b", {}, "Nota"), decMeta, at), h("div", { class: "body" }, raw(step.text || "")));
 }
 
 async function traceDetail(agent, traceId, isCurrent = () => true) {

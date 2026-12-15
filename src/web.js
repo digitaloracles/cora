@@ -253,7 +253,7 @@ async function readJson(req, limit = 256 * 1024) {
   }
 }
 
-export function createWeb({ storage, config, store, subscriptions, discord, telegram, slack = null, channels, boxes, llm, orchestrator, brain, bots, tgBots, skBots = null, activity, storeSecret, traces, push = null, voice = null, companyBrain = null, librarian = null, slackApps = null, syncMainSlackApp = null, artifacts = null, vault = null, functions = null, credentials = null, customEndpoints = null, github = null, mailDomains = null, email = null, googleConnector = null, keyConnectors = null, knowledge = null, agentTransfer = null, voiceCalls = null, harnessUpdates = null, serverUpdates = null, skills = null, meet = null, appPages = null, payments = null }) {
+export function createWeb({ storage, config, store, subscriptions, discord, telegram, slack = null, channels, boxes, llm, orchestrator, brain, deciderHealth = null, bots, tgBots, skBots = null, activity, storeSecret, traces, push = null, voice = null, companyBrain = null, librarian = null, slackApps = null, syncMainSlackApp = null, artifacts = null, vault = null, functions = null, credentials = null, customEndpoints = null, github = null, mailDomains = null, email = null, googleConnector = null, keyConnectors = null, knowledge = null, agentTransfer = null, voiceCalls = null, harnessUpdates = null, serverUpdates = null, skills = null, meet = null, appPages = null, payments = null }) {
   // Tries of a doc rule across the brains in use: they take a while, so the panel follows them.
   const ruleTests = new Map();
   const encrypted = encryptedSpaceFor(store, { llm, knowledge, artifacts, publicOrigin: config.publicHost ? `https://${config.publicHost}` : "" });
@@ -670,6 +670,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
   const manageableEmbedAgents = (viewer) => byAgentName(knowledge?.agentsFor(viewer) || store.agents()).filter((agent) => canManageEmbed(agent, viewer));
   const ownsEntry = (entry, viewer) => {
     if (entry.type === "embed") return canManageEmbed(store.agent(entry.agentId), viewer);
+    if (entry.type === "decider") return entry.agentId ? ownsEntry({ agentId: entry.agentId, channelId: entry.channelId }, viewer) : (!knowledge?.ownerMemory || viewer?.role === "owner");
     // A thread in app is its person's in every space, shared or not.
     if (appThreadOf(entry)) return orchestrator.appThreads.canUse(orchestrator.appThreads.get(appThreadOf(entry)), viewer, { ownerMemory: Boolean(knowledge?.ownerMemory) });
     const candidateId = entry.agentId || entry.trace?.agentId || (entry.room?.startsWith("web-ag_") ? entry.room.slice(4) : "") || (entry.channelId?.startsWith("web-ag_") ? entry.channelId.slice(4) : "");
@@ -2324,6 +2325,21 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
     }
     if (path === "/api/activity" && method === "GET") {
       return send(res, 200, store.recentActivity(300).filter((entry) => ownsEntry(entry, user)));
+    }
+    if (path === "/api/decider/health" && method === "GET") {
+      const tracker = deciderHealth || brain?.deciderHealth;
+      if (!tracker) throw new HttpError(503, "telemetria decisore non disponibile");
+      const canSeeCall = (call) => (call.agentId ? ownsEntry({ agentId: call.agentId, channelId: call.channelId }, user) : (!knowledge?.ownerMemory || user?.role === "owner"));
+      const canSeePause = (pause) => ownsEntry({ agentId: pause.agentId, channelId: pause.channelId }, user);
+      return send(res, 200, tracker.snapshot({
+        window: url.searchParams.get("window") || "24h",
+        traces,
+        brain,
+        subscriptions,
+        filterCall: canSeeCall,
+        filterTrace: (trace) => ownsEntry(trace, user),
+        filterPause: canSeePause,
+      }));
     }
     if (path === "/api/cron/preview" && method === "GET") {
       try {
