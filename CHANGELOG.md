@@ -2,6 +2,14 @@
 
 Release entries are copied into GitHub Releases. See the [public changelog](https://usecora.space/docs/changelog).
 
+## 0.25.1
+
+All changes since 0.25.0: [v0.25.0...v0.25.1](https://github.com/digitaloracles/cora/compare/v0.25.0...v0.25.1).
+
+### Fixed
+
+- **Prevent false conflicts and owner review requests on direct-publish artifact folders.** `artifact_push` now advances `.cora-artifact.json` after clean publishes from pulled working directories when no unseen remote files were merged in, keeping sequential pushes fast-forward. In folders with direct publication (`direct`), conflicts touching only files edited by the same agent auto-resolve while preserving other authors' edits on separate files; genuine conflicts against other agents, panel restores, or Function writes are refused with a `CONFLICT` receipt without persisting pending owner review commits or triggering review notifications. Subsequent pushes supersede earlier agent conflict commits, and startup runs a one-time cleanup of legacy agent conflict commits in direct-publish folders (leaving `review` folders, `proposed` commits, and panel conflicts untouched). See [Artifacts](https://usecora.space/docs/artifacts).
+
 ## 0.25.0
 
 All changes since 0.24.0: [v0.24.0...v0.25.0](https://github.com/digitaloracles/cora/compare/v0.24.0...v0.25.0).
