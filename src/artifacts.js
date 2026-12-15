@@ -122,7 +122,7 @@ const backupName = (backups, head) => {
 };
 
 export class Artifacts {
-  constructor({ store, home, boxes = null, companyBrain = null, push = null, log = () => {}, notice = null, instanceUrl = "", shareSuffix = "", localShares = null }) {
+  constructor({ store, home, boxes = null, companyBrain = null, knowledge = null, push = null, log = () => {}, notice = null, instanceUrl = "", shareSuffix = "", localShares = null }) {
     // "--<space>.<domain>": where shares answer, when this space is reached through the cloud.
     this.shareSuffix = shareSuffix;
     // Passwords already checked, by a digest of the link, its stored hash and the password: a script sends one on every request.
@@ -132,7 +132,9 @@ export class Artifacts {
     this.localQueue = Promise.resolve();
     this.localTimer = null;
     this.store = store;
+    this.knowledge = knowledge;
     this.migratePublicationPolicies();
+    this.migrateDirectConflicts();
     this.boxes = boxes;
     this.companyBrain = companyBrain;
     this.webPush = push;
@@ -156,6 +158,28 @@ export class Artifacts {
         if (folder.policy === "direct" && !Object.hasOwn(folder, "policyOverride")) this.store.writeArtifactFolder({ ...folder, policyOverride: true });
       }
       this.store.setValue("artifactPublicationPolicyVersion", 1);
+      this.store.db.exec("COMMIT");
+    } catch (error) { this.store.db.exec("ROLLBACK"); throw error; }
+  }
+
+  migrateDirectConflicts() {
+    if (this.store.value("artifactDirectConflictVersion", 0) >= 1) return;
+    this.store.db.exec("BEGIN IMMEDIATE");
+    try {
+      const folders = new Map(this.store.artifactFolders().map((folder) => [folder.id, folder]));
+      for (const commit of this.store.artifactCommitsByStatus("conflict")) {
+        const folder = folders.get(commit.folderId);
+        if (!folder || commit.author?.kind !== "agent" || this.publishingPolicy(folder) !== "direct") continue;
+        const later = this.store.artifactCommits(folder.id, { limit: 500, status: "published" })
+          .filter((item) => item.createdAt > commit.createdAt)
+          .at(-1);
+        this.store.writeArtifactCommit({
+          ...commit,
+          status: "superseded",
+          ...(later ? { supersededBy: later.id } : {}),
+        });
+      }
+      this.store.setValue("artifactDirectConflictVersion", 1);
       this.store.db.exec("COMMIT");
     } catch (error) { this.store.db.exec("ROLLBACK"); throw error; }
   }
@@ -858,14 +882,16 @@ export class Artifacts {
       }
     }
 
-    return this.withLock(folder.id, async () => {
+    const result = await this.withLock(folder.id, async () => {
       this.checkMember(this.store.artifactFolder(folder.id), memberUserId, true);
       folder = this.store.artifactFolder(folder.id);
       const pending = this.store.artifactCommits(folder.id, { limit: 50, status: "proposed" })
         .find((commit) => commit.author?.kind === "agent" && commit.author.id === agent.id && (commit.to || "") === prefix);
       const marked = manifest.marker?.folder === folder.id ? this.store.artifactCommit(manifest.marker.commit) : null;
-      const base = pending ? pending.base || "" : marked && marked.folderId === folder.id && marked.status === "published" ? marked.id : folder.head || "";
-      const start = pending ? this.readTree(pending.tree) : this.treeOf(base);
+      const markedOk = Boolean(marked && marked.folderId === folder.id && marked.status === "published");
+      const freshPull = Boolean(markedOk && pending && marked.id !== (pending.base || ""));
+      const base = pending && !freshPull ? pending.base || "" : markedOk ? marked.id : folder.head || "";
+      const start = pending && !freshPull ? this.readTree(pending.tree) : this.treeOf(base);
       const tree = new Map(start);
       if (mirror) for (const key of [...tree.keys()]) if (!prefix || key === prefix || key.startsWith(`${prefix}/`)) tree.delete(key);
       for (const file of files) tree.set(file.target, { sha: file.sha256, size: file.size, ...(storage ? { storage } : {}) });
@@ -896,14 +922,39 @@ export class Artifacts {
         sent: send.reduce((sum, file) => sum + file.size, 0), skipped: manifest.skipped.length, createdAt: now,
         ...(pending ? { supersedes: pending.id } : {}),
       };
-      this.store.writeArtifactCommit(commit);
-      if (pending) this.store.writeArtifactCommit({ ...pending, status: "superseded", supersededBy: commit.id });
+      const direct = this.publishingPolicy(folder) === "direct";
       let published = null;
-      if (this.publishingPolicy(this.store.artifactFolder(folder.id)) === "direct") published = this.publishLocked(folder, commit, { by: { kind: "agent", id: agent.id, name: agent.name } });
-      const final = this.store.artifactCommit(commit.id);
-      this.announce(folder, final, { agent, channelId: announceToChannel ? channelId : "", published: final.status === "published" });
-      return { folder, commit: final, published, manifest, send, files, created };
+      let persisted = true;
+      let final = commit;
+      if (direct) {
+        published = this.publishLocked(folder, commit, {
+          by: { kind: "agent", id: agent.id, name: agent.name },
+          allowSelfOverride: true,
+          persistConflict: false,
+        });
+        if (published.conflict) {
+          persisted = false;
+          final = { ...commit, status: "conflict", conflicts: published.conflict };
+        } else {
+          if (pending) this.store.writeArtifactCommit({ ...pending, status: "superseded", supersededBy: commit.id });
+          this.supersedeAgentConflicts(folder.id, agent.id, prefix, commit.id);
+          final = this.store.artifactCommit(commit.id);
+        }
+      } else {
+        this.store.writeArtifactCommit(commit);
+        if (pending) this.store.writeArtifactCommit({ ...pending, status: "superseded", supersededBy: commit.id });
+        this.supersedeAgentConflicts(folder.id, agent.id, prefix, commit.id);
+        final = this.store.artifactCommit(commit.id);
+      }
+      this.announce(folder, final, { agent, channelId: announceToChannel ? channelId : "", published: final.status === "published", persisted });
+      return { folder, commit: final, published, manifest, send, files, created, persisted };
     });
+    const markerSynced = result.commit?.status === "published"
+      && (!result.commit.rebasedFrom || result.commit.tree === result.commit.rebasedFrom.tree);
+    if (markerSynced && !prefix && manifest.kind === "dir" && manifest.marker?.folder === result.folder.id && typeof this.boxes.artifactMark === "function") {
+      await this.boxes.artifactMark(agent.id, manifest.root, { folder: result.folder.id, path: result.folder.path, commit: result.commit.id }).catch(() => {});
+    }
+    return result;
   }
 
   /** Room for this many more bytes: the quota, and the disk underneath. */
@@ -1074,21 +1125,23 @@ export class Artifacts {
   /** Turns a push's result into what the agent reads: it must not mistake a proposal for a publication. */
   pushReceipt(result) {
     if (result.nothing) return result.text;
-    const { folder, commit, manifest, send, created } = result;
+    const { folder, commit, manifest, send, created, persisted = true } = result;
     const counts = `${commit.changes.added.count} added, ${commit.changes.modified.count} changed, ${commit.changes.deleted.count} deleted; ${commit.files} files in the folder`;
     const status = commit.status === "published"
       ? `PUBLISHED: ${folder.path} now serves commit ${short(commit.id)}.`
       : commit.status === "conflict"
-        ? `CONFLICT: commit ${short(commit.id)} clashes with what was published meanwhile (${commit.conflicts.slice(0, 5).join(", ")}). Pull the folder with artifact_pull, redo your change on top and push again.`
+        ? persisted
+          ? `CONFLICT: commit ${short(commit.id)} clashes with what was published meanwhile (${commit.conflicts.slice(0, 5).join(", ")}). Pull the folder with artifact_pull, redo your change on top and push again.`
+          : `CONFLICT: nothing was published because ${commit.conflicts.slice(0, 5).join(", ")} changed meanwhile by someone else. Save your changes, pull ${folder.path} with artifact_pull, merge them on top and push again.`
         : `PROPOSED, waiting for review by ${this.reviewerNames(folder)}: it is NOT served yet. Do not say it is published.`;
     const lines = [
       status,
       created ? `new folder ${folder.path}: ${folder.writers.includes("*") ? "every agent may push to it" : `${this.writersText(folder)} may push to it`}; ${this.publishingPolicy(folder) === "direct" ? "pushes are published at once" : "each push waits for a reviewer"}. Who may push changes with artifact_folder_update.` : "",
-      `commit ${short(commit.id)} «${commit.message}» — ${counts}.`,
+      persisted ? `commit ${short(commit.id)} «${commit.message}» — ${counts}.` : "",
       `sent ${send.length} file(s), ${Math.round(commit.sent / 1024)} KB; the rest the server already had.`,
       manifest.skipped.length ? `skipped: ${manifest.skipped.slice(0, 8).map((item) => `${item.path} (${item.why})`).join(", ")}${manifest.skipped.length > 8 ? "…" : ""}` : "",
-      commit.supersedes ? `it replaces your earlier proposal ${short(commit.supersedes)}, which nobody had reviewed yet.` : "",
-      this.instanceUrl ? `panel: ${this.instanceUrl}/#/artefatti/${folder.id}/c/${commit.id}` : "",
+      persisted && commit.supersedes ? `it replaces your earlier proposal ${short(commit.supersedes)}, which nobody had reviewed yet.` : "",
+      persisted && this.instanceUrl ? `panel: ${this.instanceUrl}/#/artefatti/${folder.id}/c/${commit.id}` : "",
     ];
     return lines.filter(Boolean).join("\n");
   }
@@ -1181,18 +1234,61 @@ export class Artifacts {
   }
 
   /**
+   * Whether every conflicting path between `base` and `head` was changed exclusively by
+   * `agentId` along the published ancestry chain: true means no other agent, human,
+   * restore or function touched those files since `base`.
+   */
+  selfOnlyConflicts(folderId, base, head, conflicts, agentId) {
+    if (!head || !agentId || !conflicts.length) return false;
+    const chain = [];
+    const seen = new Set();
+    let cursor = head;
+    while (cursor && cursor !== base) {
+      if (seen.has(cursor) || chain.length >= 500) return false;
+      seen.add(cursor);
+      const item = this.store.artifactCommit(cursor);
+      if (!item || item.folderId !== folderId || item.status !== "published") return false;
+      chain.push(item);
+      cursor = item.parent || "";
+    }
+    if (cursor !== (base || "")) return false;
+    for (const item of chain) {
+      if (item.author?.kind === "agent" && item.author.id === agentId) continue;
+      const after = this.readTree(item.tree);
+      const before = this.treeOf(item.parent);
+      for (const path of conflicts) {
+        if (!same(after.get(path), before.get(path))) return false;
+      }
+    }
+    return true;
+  }
+
+  supersedeAgentConflicts(folderId, agentId, prefix, commitId) {
+    for (const old of this.store.artifactCommits(folderId, { limit: 200, status: "conflict" })) {
+      if (old.id === commitId || old.author?.kind !== "agent" || old.author.id !== agentId) continue;
+      if (prefix && (old.to || "") !== prefix) continue;
+      this.store.writeArtifactCommit({ ...old, status: "superseded", supersededBy: commitId });
+    }
+  }
+
+  /**
    * Moves the head to a commit: at once when it was made on the current head,
    * otherwise its changes are laid over the head, unless both touched the same file.
    */
-  publishLocked(folder, commit, { by, note = "", force = false }) {
+  publishLocked(folder, commit, { by, note = "", force = false, allowSelfOverride = false, persistConflict = true }) {
     this.assertPlaintextAllowed(folder.id);
     const head = folder.head || "";
     const next = { ...commit };
     if ((commit.base || "") !== head) {
-      const merged = mergeTrees(this.treeOf(commit.base), this.treeOf(head), this.readTree(commit.tree), { force });
+      let merged = mergeTrees(this.treeOf(commit.base), this.treeOf(head), this.readTree(commit.tree), { force });
+      if (merged.conflicts.length && !force && allowSelfOverride && by?.kind === "agent" && this.selfOnlyConflicts(folder.id, commit.base || "", head, merged.conflicts, by.id)) {
+        merged = { ...merged, conflicts: [] };
+      }
       if (merged.conflicts.length) {
-        const conflicted = { ...commit, status: "conflict", conflicts: merged.conflicts };
-        this.store.writeArtifactCommit(conflicted);
+        if (persistConflict) {
+          const conflicted = { ...commit, status: "conflict", conflicts: merged.conflicts };
+          this.store.writeArtifactCommit(conflicted);
+        }
         return { conflict: merged.conflicts };
       }
       const tree = this.writeTree(merged.tree);
@@ -1204,9 +1300,11 @@ export class Artifacts {
         files: merged.tree.size, bytes: [...merged.tree.values()].reduce((sum, file) => sum + file.size, 0),
       });
     }
-    if (!this.store.moveArtifactHead(folder.id, head, next.id)) throw new ArtifactError("la cartella è cambiata nel frattempo: riprova", 409);
-    Object.assign(next, { status: "published", publishedAt: Date.now(), conflicts: [], review: { by, at: Date.now(), note: String(note || "").slice(0, 500), decision: force ? "force" : "approve" } });
-    this.store.writeArtifactCommit(next);
+    this.store.tx(() => {
+      if (!this.store.moveArtifactHead(folder.id, head, next.id)) throw new ArtifactError("la cartella è cambiata nel frattempo: riprova", 409);
+      Object.assign(next, { status: "published", publishedAt: Date.now(), conflicts: [], review: { by, at: Date.now(), note: String(note || "").slice(0, 500), decision: force ? "force" : "approve" } });
+      this.store.writeArtifactCommit(next);
+    });
     this.syncLocalShares();
     // A dynamic site's function runs the version on air: the next request starts this one.
     this.onPublished?.(folder.id, next.id);
@@ -1744,11 +1842,15 @@ export class Artifacts {
 
   /* ---------- notices ---------- */
 
-  announce(folder, commit, { agent, channelId, published }) {
+  announce(folder, commit, { agent, channelId, published, persisted = true }) {
     const what = `${commit.changes.added.count + commit.changes.modified.count + commit.changes.deleted.count} file`;
     const link = this.instanceUrl ? `${this.instanceUrl}/#/artefatti/${folder.id}/c/${commit.id}` : "";
     if (published) {
       this.log({ type: "artifact", agentId: agent.id, text: `${agent.name} ha pubblicato ${what} in ${folder.path} (${short(commit.id)})` });
+      return;
+    }
+    if (commit.status === "conflict" && !persisted) {
+      this.log({ type: "artifact", agentId: agent.id, text: `${agent.name}: conflitto in ${folder.path} (${(commit.conflicts || []).slice(0, 5).join(", ")}), push non pubblicato` });
       return;
     }
     this.log({ type: "artifact", agentId: agent.id, text: `${agent.name} propone ${what} in ${folder.path} (${short(commit.id)}): da rivedere` });

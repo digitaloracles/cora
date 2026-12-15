@@ -240,6 +240,34 @@ with os.fdopen(os.open('.cora-artifact.json',os.O_WRONLY|os.O_CREAT|os.O_TRUNC|o
 os.close(fd)
 sys.stdout.write(json.dumps({'path':'/home/agent/work/artifacts/'+head['dest'],'files':len(head['files'])})+'\n')
 `;
+
+/** Updates an existing .cora-artifact.json marker inside a pulled folder after a clean push. */
+const MARK_SCRIPT = String.raw`import json,os,stat,sys
+WORK='/home/agent/work'
+if os.path.islink(WORK): sys.exit('/home/agent/work must not be a symlink')
+work=os.path.realpath(WORK)
+target=os.path.join(work,sys.argv[1]) if sys.argv[1] else work
+if os.path.islink(target): sys.exit('the folder is a symlink')
+real=os.path.realpath(target)
+if real==work or not real.startswith(work+os.sep): sys.exit('the folder left /home/agent/work')
+marker=json.loads(sys.stdin.buffer.read())
+fd=os.open(real,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+try:
+  try: st=os.lstat('.cora-artifact.json',dir_fd=fd)
+  except FileNotFoundError: sys.exit(0)
+  if not stat.S_ISREG(st.st_mode): sys.exit('marker is not a regular file')
+  tmp='.cora-artifact.json.tmp.'+str(os.getpid())
+  try:
+    with os.fdopen(os.open(tmp,os.O_WRONLY|os.O_CREAT|os.O_EXCL|os.O_NOFOLLOW,0o644,dir_fd=fd),'w') as w:
+      json.dump(marker,w)
+    os.replace(tmp,'.cora-artifact.json',src_dir_fd=fd,dst_dir_fd=fd)
+  except Exception:
+    try: os.unlink(tmp,dir_fd=fd)
+    except OSError: pass
+    raise
+finally:
+  os.close(fd)
+`;
 const BROWSER_SECCOMP = fileURLToPath(new URL("../box/seccomp.json", import.meta.url));
 
 /**
@@ -1044,6 +1072,15 @@ print(len(data))`, String(path)]), { input: Buffer.from(bytes), timeoutMs: 60000
     if (result.error) throw result.error;
     if (result.code !== 0) throw new Error(lastLine(result.stderr, "the pull failed"));
     return JSON.parse(output.trim().split("\n").at(-1));
+  }
+
+  /** Advances an existing .cora-artifact.json marker in a pulled folder after a clean push. */
+  async artifactMark(agentId, root, marker) {
+    if (!root) return;
+    const result = await runProcess(this.docker, this.execArgs(agentId, ["python3", "-c", MARK_SCRIPT, String(root)]), {
+      input: Buffer.from(JSON.stringify(marker)), timeoutMs: 20000, maxBytes: 4096,
+    });
+    if (result.code !== 0) throw new Error(lastLine(result.stderr, "cannot update artifact marker"));
   }
 
   /**

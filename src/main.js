@@ -285,11 +285,10 @@ export function startCora(overrides = {}) {
     ? { get port() { return web?.server?.address()?.port || cfg.port; }, dir: cfg.localShareDir, names: new LocalNames({ domain: cfg.localShareDomain, port: cfg.port, log: activity }) }
     : null;
   const artifacts = new Artifacts({
-    store, home: cfg.home, boxes, companyBrain, log: activity, instanceUrl, shareSuffix, localShares,
+    store, home: cfg.home, boxes, companyBrain, knowledge, log: activity, instanceUrl, shareSuffix, localShares,
     push: { notify: (notice) => (push.enabled ? push.notify(notice) : Promise.resolve()) },
     notice: (channelId, text) => orchestrator.notice(channelId, text),
   });
-  artifacts.knowledge = knowledge;
   brain.artifacts = artifacts;
   // The pages beside the panel in the person's Cora app, which an agent may drive on the owner's word.
   // On a space of this computer alone, the app runs here too: an agent's desktop ports open on this loopback.
