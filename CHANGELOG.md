@@ -2,6 +2,14 @@
 
 Release entries are copied into GitHub Releases. See the [public changelog](https://usecora.space/docs/changelog).
 
+## 0.26.1
+
+All changes since 0.26.0: [v0.26.0...v0.26.1](https://github.com/digitaloracles/cora/compare/v0.26.0...v0.26.1).
+
+### Fixed
+
+- **Tasks empty state, New Project editor, and Task composer layout.** Structured `projectEditorPane` and `quickTaskForm` with Cora's standard `.panel-head` / `.panel-body` / `.task-editor-foot` spacing and a `760px` max width so controls no longer render unpadded or stretched across wide screens, keeping the primary **Create project** CTA above the fold. Added name-first project fields with automatic uppercase key suggestion and a live colored key preview chip, moved Kanban states (with inline live colored dot preview strip) and team/agent permissions into collapsible disclosures, lifted the Projects editor outside the list panel (no nested panels), added full-width empty states with direct CTAs, defined `.stack-xs` spacing, and ensured Board and List toolbars appear immediately after creating the first project. See [Tasks](https://usecora.space/docs/tasks).
+
 ## 0.26.0
 
 All changes since 0.25.1: [v0.25.1...v0.26.0](https://github.com/digitaloracles/cora/compare/v0.25.1...v0.26.0).
