@@ -147,6 +147,7 @@ test("live Cora server keeps tools, replies, PASS and routine lifecycle in trace
   mode = "pass";
   discord.say({ content: "@Radix chiacchiere libere" });
   await waitFor(async () => (await call(`/api/agents/${radix.id}/traces?limit=10`)).data.some((tr) => tr.status === "pass"), { what: "pass trace" });
+  await waitFor(() => !app.orchestrator.threadWork.has(CHANNEL, radix.id) && !app.orchestrator.sessions.blocking(radix.id, CHANNEL), { what: "radix idle before routine" });
 
   // 3. Routine run
   mode = "routine";
