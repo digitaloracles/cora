@@ -5002,4 +5002,11 @@ Object.assign(EN, {
   "Nessuna chiamata del Decisore in questa finestra. Appena parte una conversazione o una verifica, qui compaiono stato, latenze e fallback.": "No Decider calls in this window. As soon as a conversation or check runs, status, latencies, and fallbacks appear here.",
   "Chiamate recenti": "Recent calls",
   "Log completo di tutte le 8 funzioni del Decisore, con durata, modello usato, esito e link al turno.": "Complete log of all 8 Decider functions, with duration, model used, outcome, and link to the turn.",
+  "Apri a pagina intera": "Open full page",
+  "Chiudi ragionamento": "Close reasoning",
+  "Ragionamento non trovato.": "Reasoning not found.",
+  "Ridimensiona pannello": "Resize panel",
+  "Trascina per ridimensionare · Doppio clic per ripristinare": "Drag to resize · Double-click to reset",
+  "Caricamento ragionamento…": "Loading reasoning…",
+  "Vai all'agente": "Open agent",
 });
