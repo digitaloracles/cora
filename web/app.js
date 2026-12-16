@@ -1,6 +1,7 @@
 import { encryptedPasskeySettings } from "./encrypted-passkeys.js";
 import { forgetUserPasswords } from "./encrypted-memory.js";
 import { encryptedSetting, encryptedSetup, encryptedFolderPanel } from "./encrypted-space.js";
+import { renderTasksView } from "./tasks.js";
 import { EN } from "./i18n.js";
 import { CHARACTER_DEFAULT, CHARACTER_TRAITS, characterSheet, characterStyle, characterType, shouldWriteCharacter } from "./character.js";
 
@@ -266,6 +267,7 @@ const ICONS = {
   undo: '<path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/>',
   archive: '<rect x="3" y="4" width="18" height="5" rx="1.5"/><path d="M4.5 9v9.5A1.5 1.5 0 0 0 6 20h12a1.5 1.5 0 0 0 1.5-1.5V9"/><path d="M10 13h4"/>',
   folder: '<path d="M3.5 7.5a2 2 0 0 1 2-2h3.8l2 2.5h7.2a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/>',
+  kanban: '<rect x="3.5" y="4" width="4.5" height="16" rx="1.2"/><rect x="9.75" y="4" width="4.5" height="11" rx="1.2"/><rect x="16" y="4" width="4.5" height="14" rx="1.2"/>',
   commit: '<circle cx="12" cy="12" r="3.5"/><path d="M3 12h5.5M15.5 12H21"/>',
   download: '<path d="M12 4v11"/><path d="M7.5 10.5 12 15l4.5-4.5"/><path d="M4.5 19.5h15"/>',
   upload: '<path d="M12 16V5"/><path d="M7.5 9.5 12 5l4.5 4.5"/><path d="M4.5 19.5h15"/>',
@@ -1189,6 +1191,12 @@ function connectEvents() {
     if (entry.type === "subscriptions") return;
     if (entry.type === "plan") {
       if (route()[0] === "thread") S.threadsRefresh?.();
+      if (route()[0] === "tasks") S.tasksRefresh?.();
+      return;
+    }
+    if (entry.type === "task") {
+      if (route()[0] === "tasks") S.tasksRefresh?.();
+      if (route()[0] === "thread") S.threadsRefresh?.();
       return;
     }
     if (entry.type === "harness-versions") {
@@ -1340,6 +1348,7 @@ function shell(content, { title = "Cora", back = "", mode = "" } = {}) {
     // Contesto lives in the Brain: what every agent reads sits next to what the team knows.
     ["brain", "Brain", "bulb", section === "brain" || section === "contesto"],
     ["thread", "Thread", "hash", section === "thread" || section === "chat"],
+    ["tasks", "Tasks", "kanban", section === "tasks"],
     ["conversazioni", "Conversazioni", "chat", section === "conversazioni", extNew, tr("{count} nuove", { count: extNew })],
     ...(S.data?.currentUser?.role === "owner" ? [["pagamenti", "Pagamenti", "card", section === "pagamenti", S.data?.payments?.status === "error" ? "!" : 0, tr("Errore chiave Stripe")]] : []),
     ["artefatti", "Artefatti", "archive", section === "artefatti", artRev, tr("{count} da rivedere", { count: artRev })],
@@ -18090,11 +18099,12 @@ function threadPlansIndex() {
         for (const plan of page.plans) plans.set(plan.id, plan);
         cursor = page.next || "";
         keyedChildren(list, [...plans.values()].map((plan) => ({
-          key: plan.id, sig: JSON.stringify([plan.revision, plan.agentName, plan.threadName, plan.waitingOn]),
+          key: plan.id, sig: JSON.stringify([plan.revision, plan.agentName, plan.threadName, plan.waitingOn, plan.task?.key || ""]),
           build: () => {
             const [label, cls] = threadPlanStatus(plan);
             return h("a", { class: "thread-plan thread-plan-index-row", href: threadPlanLink(plan.channelId, "piani", plan.id) },
-              h("span", { class: "thread-plan-title" }, h("strong", {}, raw(plan.name)),
+              h("span", { class: "thread-plan-title" },
+                h("strong", {}, raw(plan.name), plan.task ? h("span", { class: "task-key-chip mono", title: plan.task.title }, raw(plan.task.key)) : null),
                 h("small", {}, raw(`${plan.threadName || plan.channelId} · ${plan.agentName}`))),
               h("span", { class: "thread-plan-progress" }, h("span", {}, raw(tr("{done} di {total}", { done: plan.done, total: plan.items.length }))), tag(label, cls)),
               icon("next", "thread-turn-chev"));
@@ -18194,6 +18204,10 @@ function threadPlansPanel(threadId, apiRoot, refresh) {
   const agentSlot = h("div", { class: "stack-sm" });
   let planAgentsList = [];
   let agentPick = null;
+  let threadTasksSig = "";
+  const taskSel = h("select", { name: "taskId" }, h("option", { value: "" }, tr("Nessun task collegato")));
+  const taskField = field("Task collegato", taskSel, "Opzionale: avvia automaticamente il task in In Progress se è in Backlog o Todo.");
+  taskField.hidden = true;
   const items = h("textarea", { name: "items", rows: 5, required: true });
   const problem = h("p", { class: "err-text", role: "alert", hidden: true });
   let saving = false;
@@ -18214,7 +18228,7 @@ function threadPlansPanel(threadId, apiRoot, refresh) {
     }
     saving = submit.disabled = true;
     try {
-      await api(`${apiRoot}/plans`, { method: "POST", body: { name: name.value, agentId: agentPick?.value() || "", items: checklist } });
+      await api(`${apiRoot}/plans`, { method: "POST", body: { name: name.value, agentId: agentPick?.value() || "", items: checklist, ...(taskSel.value ? { taskId: taskSel.value } : {}) } });
       form.reset();
       agentPick?.setValue(planAgentsList[0]?.id || "");
       form.hidden = true;
@@ -18228,7 +18242,7 @@ function threadPlansPanel(threadId, apiRoot, refresh) {
       submit.disabled = !planAgentsList.length;
     }
   } },
-  field("Nome del piano", name), field("Agente", agentSlot),
+  field("Nome del piano", name), field("Agente", agentSlot), taskField,
   field("Checklist", items, "Scrivi un passo per riga, nell’ordine in cui va eseguito."), problem,
   h("div", { class: "thread-plan-actions" }, btn("Annulla", { cls: "ghost", onclick: () => {
     form.hidden = true;
@@ -18289,6 +18303,12 @@ function threadPlansPanel(threadId, apiRoot, refresh) {
         h("span", { class: "thread-plan-progress" }, h("span", {}, raw(tr("{done} di {total}", { done: plan.done, total: plan.items.length }))), tag(status, cls)),
         icon("next", "thread-turn-chev")),
       h("div", { class: "thread-plan-body" },
+        plan.task ? h("div", { class: "thread-plan-task-link" },
+          icon("kanban"),
+          h("a", { href: `#/tasks/t/${encodeURIComponent(plan.task.key)}` },
+            h("span", { class: "task-key mono" }, raw(plan.task.key)),
+            h("span", {}, raw(plan.task.title))),
+          tag(plan.task.stateName || "", plan.task.stateCategory === "completed" ? "ok" : "")) : null,
         plan.blockedReason ? h("p", { class: "notice warn" }, raw(plan.blockedReason)) : null,
         h("ol", { class: "thread-plan-checklist", "aria-label": "Checklist" }, plan.items.map(taskRow)),
         removed.length ? h("div", {}, h("h4", { class: "label" }, "Passi rimossi"), h("ul", { class: "thread-plan-checklist" }, removed.map((item) => taskRow(item)))) : null,
@@ -18315,6 +18335,16 @@ function threadPlansPanel(threadId, apiRoot, refresh) {
     renderCards(past, closed, false);
     noPlans.hidden = plans.length > 0 || !form.hidden;
     history.hidden = !closed.length;
+    const threadTasks = detail.tasks || [];
+    const nextTasksSig = JSON.stringify(threadTasks.map((t) => [t.id, t.key, t.title]));
+    if (nextTasksSig !== threadTasksSig) {
+      threadTasksSig = nextTasksSig;
+      const prevTask = taskSel.value;
+      taskSel.replaceChildren(
+        h("option", { value: "" }, tr("Nessun task collegato")),
+        ...threadTasks.map((t) => h("option", { value: t.id, selected: (prevTask ? t.id === prevTask : threadTasks.length === 1) ? "selected" : null }, raw(`${t.key} · ${t.title}`))));
+      taskField.hidden = !threadTasks.length;
+    }
     const agents = detail.planAgents || [];
     planAgentsList = agents;
     const options = JSON.stringify(agents);
@@ -18635,6 +18665,16 @@ async function renderThreadPage(id) {
   S.timers.push(setInterval(() => { if (!document.hidden) void refresh(); }, 15000));
 }
 
+async function renderTasks() {
+  await renderTasksView({
+    h, btn, panel, empty, tag, icon, field, api, toast, shell, sectionWorkspace, markdown,
+    avatar, userMark, agentPicker, threadHref, threadPlanLink, fmtTime, tr, raw, route, S,
+    currentUser: S.data?.currentUser || null,
+    agents: () => S.data?.agents || [],
+    lang: LANG,
+  });
+}
+
 async function render() {
   closeAccountMenu();
   if (!S.data) return;
@@ -18667,6 +18707,7 @@ async function render() {
   else if (page === "archivio") renderRoutineArchive();
   else if (page === "brain") renderBrain();
   else if (page === "thread") await renderThreads();
+  else if (page === "tasks") await renderTasks();
   else if (page === "conversazioni") await renderExternalConversations();
   else if (page === "pagamenti") await renderPayments();
   else if (page === "artefatti") renderArtifacts();
@@ -18685,7 +18726,7 @@ document.documentElement.lang = LANG;
 document.title = "Cora · Computer-Operating Resident Agents";
 
 /** While the state loads, the page being opened in outline: its own name, not always the agents page. */
-const BOOT_TITLES = { thread: "Thread", conversazioni: "Conversazioni", pagamenti: "Pagamenti", agenti: "Agenti", agent: "Agente", new: "Nuovo agente", importa: "Importa agente", salotto: "Salotto", banco: "Banco", contesto: "Contesto", brain: "Brain", artefatti: "Artefatti", domini: "Impostazioni", settings: "Impostazioni", archivio: "Archivio" };
+const BOOT_TITLES = { thread: "Thread", tasks: "Tasks", conversazioni: "Conversazioni", pagamenti: "Pagamenti", agenti: "Agenti", agent: "Agente", new: "Nuovo agente", importa: "Importa agente", salotto: "Salotto", banco: "Banco", contesto: "Contesto", brain: "Brain", artefatti: "Artefatti", domini: "Impostazioni", settings: "Impostazioni", archivio: "Archivio" };
 
 function bootSkeleton() {
   const [section] = route();

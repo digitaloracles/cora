@@ -209,6 +209,8 @@ export function startCora(overrides = {}) {
   // The company brain lives in Postgres (pgvector); without its URL the agents simply have no brain to read.
   const companyBrain = new CompanyBrain({ url: cfg.brainDatabaseUrl, embed: (model, texts) => llm.embed(model, texts, cfg.brainEmbedUrl), embedModel: () => store.settings.brainEmbedModel, log: activity, assertWritable: () => store.assertContentWriteAllowed() });
   const knowledge = new KnowledgeSources({ store, internal: companyBrain, storeSecret, tokenFor, allowLocal: cfg.knowledgeAllowLocal === true, ownerMemory: cfg.ownerMemory === true });
+  store.tasks.setKnowledge(knowledge);
+  store.tasks.setLogger(activity);
   store.plans.canShare = (firstId, secondId) => {
     if (firstId === secondId) return true;
     const first = store.agent(firstId), second = store.agent(secondId);
