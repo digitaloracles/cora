@@ -331,7 +331,7 @@ export const TOOLS = [
   T("settings", "cora_doc_rule_test_status", "doc check test result", "GET", "/api/doc/rules/test/{test_id}", "Progress and per-model result of a doc check test started with cora_doc_rule_test.", { params: { test_id: str("Test id.", { pattern: "^[a-f0-9]{16}$" }) } }),
 
   // Logs
-  T("logs", "cora_activity", "Activity log", "GET", "/api/activity", "The latest 300 activity entries you may see: messages, tools, settings changes, errors, desktops, routines.", {}),
+  T("logs", "cora_activity", "Activity log", "GET", "/api/activity", "The latest 300 space activity entries you may see: messages, owner requests, settings changes, artifacts, secrets, desktops, errors and alerts (turn steps and replies live in cora_traces_recent / cora_trace_get).", {}),
   T("logs", "cora_traces_recent", "Latest turns", "GET", "/api/traces", "The latest agent turns across agents, running first.", { query: { limit: int("Turns, 1-50 (default 12).", { minimum: 1, maximum: 50 }) } }),
   T("logs", "cora_trace_get", "A whole turn", "GET", "/api/traces/{trace_id}", "One turn whole: prompt context, every reasoning step, tool call with arguments and result, model, tokens and outcome.", { params: { trace_id: str("Trace id (tr_…).", { pattern: "^tr_[0-9a-f]+$" }) } }),
   T("logs", "cora_trace_otlp", "A turn as OpenTelemetry", "GET", "/api/traces/{trace_id}/otlp", "One finished turn as an OTLP/JSON trace (GenAI semantic conventions): an invoke_agent span with execute_tool children. content=1 adds prompts, reasoning, tool arguments and results.", { params: { trace_id: str("Trace id (tr_…).", { pattern: "^tr_[0-9a-f]+$" }) }, query: { content: str("1 to include message content.", { enum: ["1"] }) } }),

@@ -2305,6 +2305,7 @@ export const EN = {
   "Ancora nessun agente.": "No agents yet.",
   "Crea il primo": "Create the first",
   "Tutto quello che succede, in diretta.": "Everything that happens, live.",
+  "Eventi dello spazio, messaggi, richieste, configurazioni e avvisi, in diretta.": "Space events, messages, requests, settings and alerts, live.",
   "Ultimi ragionamenti": "Latest reasoning",
   "Cosa hanno pensato e fatto, turno per turno.": "What they thought and did, turn by turn.",
   "Nessun turno ancora.": "No turns yet.",
@@ -2746,6 +2747,7 @@ export const EN = {
   "Da ogni computer che entra già nella macchina host (stesse chiavi, più quelle in Impostazioni):": "From any computer that can already get into the host machine (same keys, plus the ones in Settings):",
   "Aggiorna il desktop per avere SSH.": "Update the desktop to get SSH.",
   "Tutto quello che ha fatto, in diretta.": "Everything it did, live.",
+  "Eventi dell'agente: messaggi, richieste, memoria, desktop, skill e avvisi.": "Agent events: messages, requests, memory, desktop, skills and alerts.",
 
   // chat
   "sta ragionando…": "thinking…",
@@ -5002,6 +5004,13 @@ Object.assign(EN, {
   "Nessuna chiamata del Decisore in questa finestra. Appena parte una conversazione o una verifica, qui compaiono stato, latenze e fallback.": "No Decider calls in this window. As soon as a conversation or check runs, status, latencies, and fallbacks appear here.",
   "Chiamate recenti": "Recent calls",
   "Log completo di tutte le 8 funzioni del Decisore, con durata, modello usato, esito e link al turno.": "Complete log of all 8 Decider functions, with duration, model used, outcome, and link to the turn.",
+  "Apri a pagina intera": "Open full page",
+  "Chiudi ragionamento": "Close reasoning",
+  "Ragionamento non trovato.": "Reasoning not found.",
+  "Ridimensiona pannello": "Resize panel",
+  "Trascina per ridimensionare · Doppio clic per ripristinare": "Drag to resize · Double-click to reset",
+  "Caricamento ragionamento…": "Loading reasoning…",
+  "Vai all'agente": "Open agent",
 });
 
 Object.assign(EN, {

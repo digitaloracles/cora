@@ -368,7 +368,7 @@ function fitViewport() {
   apply();
 }
 fitViewport();
-const S = { data: null, activity: [], events: null, timers: [], refreshTimer: null, live: null };
+const S = { data: null, activity: [], events: null, timers: [], refreshTimer: null, live: null, drawerLive: null, traceDrawer: null, lastSection: null };
 
 /* ---------- dom ---------- */
 function h(tag, attrs, ...kids) {
@@ -1237,13 +1237,17 @@ function connectEvents() {
     if (["web-message", "web-typing", "trace"].includes(entry.type)) {
       pingSideThreads(entry);
       S.live?.(entry);
-      if (entry.type === "trace" && ["start", "end"].includes(entry.event)) S.onDecider?.(entry);
+      if (entry.type === "trace") S.drawerLive?.(entry);
+      if (entry.type === "trace" && ["start", "end"].includes(entry.event)) {
+        S.onDecider?.(entry);
+        if (["routine", "reminder", "sleep"].includes(entry.trace?.kind) || route()[0] === "banco") scheduleRefresh();
+      }
       app.querySelector(".agent-chat-widget")?.onLiveEntry?.(entry);
       return;
     }
     if (entry.type === "request") {
       guard(loadState()).then(drawRequests);
-      return;
+      if (!entry.text) return;
     }
     if (entry.type === "mailbox") {
       const agent = S.data?.agents.find((item) => item.id === entry.agentId);
@@ -1278,6 +1282,7 @@ function connectEvents() {
       updateLamp();
       return;
     }
+    if (TURN_ACTIVITY_TYPES.has(entry.type)) return;
     S.activity.push(entry);
     if (S.activity.length > 500) S.activity.splice(0, S.activity.length - 500);
     for (const list of document.querySelectorAll(".feed")) {
@@ -1285,7 +1290,7 @@ function connectEvents() {
       list.querySelector(".feed-empty")?.remove();
       list.prepend(feedLine(entry));
     }
-    if (["memory", "sleep", "routine-end", "routine-start", "box", "agent", "settings"].includes(entry.type)) scheduleRefresh();
+    if (["memory", "sleep", "box", "agent", "settings"].includes(entry.type)) scheduleRefresh();
     const [page, agentId, tab] = route();
     if (["memory", "sleep"].includes(entry.type) && page === "agent" && tab === "memoria" && agentId === entry.agentId && !document.activeElement?.matches("textarea, input")) renderAgent();
   };
@@ -1370,6 +1375,7 @@ function shell(content, { title = "Cora", back = "", mode = "" } = {}) {
     h("main", { class: "content" }, h("div", { class: "wrap" }, S.data?.preview ? h("div", { class: "banners" }, previewBanner(S.data.preview)) : null, S.data?.encryptionRequired && (["brain", "thread", "salotto", "contesto"].includes(section) || section === "agent" && ["chat", "memoria", "ragionamento"].includes(route()[2])) ? encryptionWarning("Lo storico precedente all’attivazione può contenere dati in chiaro e resta accessibile.") : null, content)),
     h("nav", { class: "tabbar" }, nav.map(([key, label, name, active, count, countLabel]) => h("a", { href: `#/${key}`, class: active ? "active" : "" }, icon(name), h("span", {}, label), count ? h("i", { class: "nav-count", "aria-label": countLabel || String(count) }, raw(String(count))) : null)))));
   updateLamp();
+  syncTraceSelection();
   if (scroll?.top || scroll?.left) restoreScroll(scroll);
 }
 
@@ -1519,30 +1525,39 @@ function drawRequests() {
 }
 
 /* ---------- feed ---------- */
-const FEED_ICON = { tool: "tool", say: "chat", message: "chat", pass: "next", memory: "edit", sleep: "moon", "routine-start": "play", "routine-end": "stop", error: "alert", warning: "alert", box: "monitor", discord: "hash", telegram: "send", settings: "sliders", agent: "user" };
+const TURN_ACTIVITY_TYPES = new Set(["tool", "say", "pass", "routine-start", "routine-end", "progress-review"]);
+const FEED_ICON = {
+  message: "chat", request: "ask", notify: "bell", memory: "edit", sleep: "moon",
+  routine: "clock", "routine-skip": "clock",
+  task: "kanban", artifact: "folder", secret: "key", brain: "book",
+  connector: "link", github: "github", embed: "globe", skill: "skill",
+  error: "alert", warning: "alert", storage: "archive",
+  box: "monitor", "box-port": "monitor",
+  discord: "hash", slack: "slack", telegram: "send", voice: "mic", meet: "mic", email: "mail",
+  settings: "sliders", agent: "user",
+};
 
 function feedLine(entry) {
   const agent = S.data?.agents.find((item) => item.id === entry.agentId);
   const who = entry.agentName || agent?.name || entry.author || "cora";
   let what = entry.text || "";
-  if (entry.type === "tool") what = `${entry.tool} ${entry.args || ""}${entry.ok === false ? " ✗" : ""}`;
-  if (entry.type === "pass") what = tr("passa");
-  if (entry.type === "routine-start") what = tr("routine «{name}»", { name: entry.text });
-  if (entry.type === "routine-end") what = tr(entry.ok ? "routine finita «{name}»" : "routine fallita «{name}»", { name: entry.text });
-  if (entry.type === "say" && entry.file) what = `${entry.text} 📎`;
-  if ((entry.type === "discord" || entry.type === "telegram") && !entry.text) what = entry.state;
+  if ((entry.type === "discord" || entry.type === "telegram" || entry.type === "slack") && !entry.text) what = entry.state;
   const whoEl = h("span", { class: "who" }, raw(who));
-  if (agent?.color && entry.type === "say") whoEl.style.color = shade(agent.color);
   return h("li", { class: entry.type },
     h("span", { class: "feed-ico" }, icon(FEED_ICON[entry.type] || "info")),
     h("div", { class: "feed-text" },
       h("div", { class: "feed-meta" }, h("time", {}, fmtTime(entry.at)), whoEl, entry.channelId ? h("span", { class: "where" }, raw(channelName(entry.channelId))) : null),
       h("span", { class: "what" }, raw(what))),
-    entry.traceId && entry.agentId && entry.type !== "tool" ? h("a", { class: "why", href: `#/agent/${entry.agentId}/ragionamento/${entry.traceId}`, title: "Ragionamento", "aria-label": "Ragionamento" }, icon("bulb")) : null);
+    entry.traceId && entry.agentId ? h("a", { class: "why", href: `#/agent/${entry.agentId}/ragionamento/${entry.traceId}`, title: "Ragionamento", "aria-label": "Ragionamento" }, icon("bulb")) : null);
 }
 
 function feed(agentId) {
-  const entries = S.activity.filter((entry) => !["discord", "telegram"].includes(entry.type) || entry.text).filter((entry) => !agentId || entry.agentId === agentId).slice(-150).reverse();
+  const entries = S.activity
+    .filter((entry) => !TURN_ACTIVITY_TYPES.has(entry.type))
+    .filter((entry) => !["discord", "telegram", "slack"].includes(entry.type) || entry.text)
+    .filter((entry) => !agentId || entry.agentId === agentId)
+    .slice(-150)
+    .reverse();
   return h("ul", { class: "feed", "data-agent": agentId || null },
     entries.length ? entries.map(feedLine) : h("li", { class: "feed-empty" }, "Silenzio in sala."));
 }
@@ -1667,7 +1682,8 @@ function traceRow(trace, { withAgent = false } = {}) {
     ? avatar(agent, "sm")
     : h("span", { class: "goal-total" }, h("b", {}, total ? shortTokens(total) : "—"), h("small", {}, "token"));
   const spent = total ? `${tr("{in} in · {out} out", { in: shortTokens(trace.tokensIn || 0), out: shortTokens(trace.tokensOut || 0) })} · ` : "";
-  return h("a", { class: "row-link", href: `#/agent/${trace.agentId}/ragionamento/${trace.id}`, "data-key": trace.id },
+  const selected = S.traceDrawer?.agentId === trace.agentId && S.traceDrawer?.traceId === trace.id;
+  return h("a", { class: `row-link${selected ? " trace-selected" : ""}`, href: `#/agent/${trace.agentId}/ragionamento/${trace.id}`, "data-key": trace.id, "aria-current": selected ? "true" : null },
     lead,
     h("span", { class: "grow" },
       h("span", { class: "row-meta" }, withAgent && agent ? h("b", {}, raw(agent.name)) : null, tag(TRACE_KIND[trace.kind] || trace.kind), tag(label, cls), raw(`${spent}${traceWhere(trace)} · ${fmtTime(trace.startedAt, true)} · ${duration(trace)}`)),
@@ -2039,6 +2055,7 @@ function deciderHealthPane() {
     }, h("div", { class: "salute-toolbar" }, opChips), callsList);
 
     root.replaceChildren(topBar, statsGrid, chainPanel, convPanel, callsPanel);
+    syncTraceSelection();
   };
 
   const load = async () => {
@@ -2130,7 +2147,7 @@ async function renderDashboard() {
   const panes = new Map([
     ["panoramica", [notices, stats, disk,
       panel({ icon: "users", title: "Agenti", hint: "Ognuno con il suo cervello, la sua memoria e il suo computer.", actions: btn("", { icon: "plus", href: "#/new", title: "Nuovo agente" }) }, agentsBody)]],
-    ["attivita", [panel({ icon: "pulse", title: "Attività", hint: "Tutto quello che succede, in diretta.", cls: "teletype" }, feed())]],
+    ["attivita", [panel({ icon: "pulse", title: "Attività", hint: "Eventi dello spazio, messaggi, richieste, configurazioni e avvisi, in diretta.", cls: "teletype" }, feed())]],
     ["ragionamenti", [panel({ icon: "bulb", title: "Ultimi ragionamenti", hint: "Cosa hanno pensato e fatto, turno per turno." }, traces)]],
     ["salute", [salute.node]],
   ].map(([key, content]) => [key, h("section", { class: "stack banco-pane", role: "tabpanel", id: `banco-${key}`, "aria-labelledby": `banco-tab-${key}` }, content)]));
@@ -2151,6 +2168,7 @@ async function renderDashboard() {
     if (tracesLoaded && rows && body.className === "rows") patchChildren(rows, [...body.children]);
     else traces.replaceChildren(body);
     tracesLoaded = true;
+    syncTraceSelection();
   };
   function show(key) {
     current = key;
@@ -10104,7 +10122,7 @@ async function accessPanel(agent) {
 }
 
 function activityTab(agent) {
-  return panel({ icon: "pulse", title: "Attività", hint: "Tutto quello che ha fatto, in diretta.", cls: "teletype" }, feed(agent.id));
+  return panel({ icon: "pulse", title: "Attività", hint: "Eventi dell'agente: messaggi, richieste, memoria, desktop, skill e avvisi.", cls: "teletype" }, feed(agent.id));
 }
 
 /* ---------- chat ---------- */
@@ -11165,6 +11183,7 @@ async function tracesTab(agent, isCurrent = () => true) {
     if (!next.length || content.childElementCount !== next.length || next.some((node, index) => content.children[index] !== node)) {
       content.replaceChildren(...(next.length ? next : [empty("bulb", "Ancora nessun turno registrato.")]));
     }
+    syncTraceSelection();
     const visible = [...groups, ...ungrouped];
     const spent = visible.reduce((sum, item) => sum + (item.tokensIn || 0) + (item.tokensOut || 0), 0);
     const cost = costLabel(visible);
@@ -11215,31 +11234,41 @@ function stepEl(step, startedAt) {
   return h("div", { class: "step note" }, h("div", { class: "step-head" }, h("span", { class: "step-ico" }, icon("info")), h("b", {}, "Nota"), decMeta, at), h("div", { class: "body" }, raw(step.text || "")));
 }
 
-async function traceDetail(agent, traceId, isCurrent = () => true) {
-  const [trace, otel] = await Promise.all([guard(api(`/api/traces/${traceId}`)), api("/api/otel").catch(() => null)]);
-  if (!isCurrent()) return null;
-  if (!trace) return panel({ icon: "alert", title: "Ragionamento non trovato" }, btn("Tutti i turni", { icon: "back", href: `#/agent/${agent.id}/ragionamento` }));
+const TRACE_HREF_RE = /^#\/agent\/([^/?#]+)\/ragionamento\/([^/?#]+)$/;
+const TRACE_DRAWER_WIDTH_KEY = "cora.traceDrawerWidth";
+const TRACE_DRAWER_MIN_W = 380;
+const TRACE_DRAWER_MAX_W = 820;
+
+function traceStepCountLabel(count) {
+  return count === 1 ? tr("1 passo") : tr("{count} passi", { count });
+}
+
+function buildTraceContent(trace, otel, { onLiveStep = null, onLiveEnd = null } = {}) {
   const startedAt = Date.parse(trace.startedAt);
+  const steps = Array.isArray(trace.steps) ? trace.steps : [];
   const usageSlot = h("div", { class: "trace-usage" }, usageLine(trace), h("small", {}, raw(tr("{in} in · {out} out", { in: shortTokens(trace.tokensIn || 0), out: shortTokens(trace.tokensOut || 0) }))));
   const stepsLog = h("div", { class: "steps-log" });
   let lastHidden = false;
-  const addStep = (step) => {
+  let stepCount = 0;
+  const addStep = (step, { live = false } = {}) => {
     if (step.type === "thinking" && step.hidden && lastHidden) return;
     lastHidden = step.type === "thinking" && Boolean(step.hidden);
     stepsLog.querySelector(".empty")?.remove();
     stepsLog.append(stepEl(step, startedAt));
+    stepCount += 1;
+    if (live) onLiveStep?.(stepCount);
   };
-  trace.steps.forEach(addStep);
-  if (!trace.steps.length) stepsLog.append(empty("info", trace.status === "running" ? "In attesa del primo passo…" : "Nessun passo intermedio: ha risposto direttamente."));
-  if (trace.status === "running") {
-    S.live = (entry) => {
+  steps.forEach((step) => addStep(step));
+  if (!steps.length) stepsLog.append(empty("info", trace.status === "running" ? "In attesa del primo passo…" : "Nessun passo intermedio: ha risposto direttamente."));
+  const liveHandler = trace.status === "running"
+    ? (entry) => {
       if (entry.type !== "trace") return;
-      if (entry.event === "step" && entry.traceId === trace.id) addStep(entry.step);
-      if (entry.event === "usage" && entry.trace.id === trace.id) usageSlot.replaceChildren(
+      if (entry.event === "step" && entry.traceId === trace.id) addStep(entry.step, { live: true });
+      if (entry.event === "usage" && entry.trace?.id === trace.id) usageSlot.replaceChildren(
         usageLine(entry.trace), h("small", {}, raw(tr("{in} in · {out} out", { in: shortTokens(entry.trace.tokensIn || 0), out: shortTokens(entry.trace.tokensOut || 0) }))));
-      if (entry.event === "end" && entry.trace.id === trace.id) renderAgent();
-    };
-  }
+      if (entry.event === "end" && entry.trace?.id === trace.id) onLiveEnd?.(entry.trace);
+    }
+    : null;
   const [label, cls] = TRACE_STATUS[trace.status] || [trace.status, ""];
   const otelHref = otel?.enabled && trace.status !== "running" ? otelTraceHref(otel, trace.otelTraceId) : null;
   const otelActions = h("div", { class: "page-actions trace-otel" },
@@ -11249,23 +11278,257 @@ async function traceDetail(agent, traceId, isCurrent = () => true) {
     ? h("p", { class: "err-text" }, raw(trace.error))
     : h("div", { class: "answer" }, trace.output ? raw(trace.output) : trace.status === "running" ? "…" : "(niente)");
   const embedVisitor = trace.kind === "embed" ? (trace.visitor || (trace.channelId?.startsWith("embed:") ? trace.channelId.slice(6) : "")) : "";
+  const originHint = trace.requestOrigin?.sourceUrl ? tr("Pagina di origine: {url}", { url: trace.requestOrigin.sourceUrl }) : "";
+  const contextDetails = [
+    h("details", { class: "raw" }, h("summary", {}, icon("chat"), h("span", {}, "Contesto del turno")), h("pre", {}, raw(trace.prompt))),
+    h("details", { class: "raw" }, h("summary", {}, icon("shield"), h("span", {}, "Istruzioni di sistema")), h("pre", {}, raw(trace.system))),
+  ];
+  return { usageSlot, stepsLog, liveHandler, label, cls, otelActions, answer, embedVisitor, originHint, contextDetails, stepCount: steps.length };
+}
+
+function savedTraceDrawerWidth() {
+  try {
+    const rawValue = localStorage.getItem(TRACE_DRAWER_WIDTH_KEY);
+    if (!rawValue || !/^\d+$/.test(rawValue)) return null;
+    const width = Number(rawValue);
+    return Number.isFinite(width) && width >= TRACE_DRAWER_MIN_W && width <= TRACE_DRAWER_MAX_W ? width : null;
+  } catch { return null; }
+}
+
+function applyTraceDrawerWidth(width) {
+  const rootEl = document.documentElement;
+  if (width === null) {
+    rootEl.style.removeProperty?.("--trace-drawer-w");
+    try { localStorage.removeItem?.(TRACE_DRAWER_WIDTH_KEY); } catch {}
+    return;
+  }
+  const maxWidth = Math.min(TRACE_DRAWER_MAX_W, Math.max(TRACE_DRAWER_MIN_W, Math.floor((window.innerWidth || 1440) * 0.6)));
+  const clamped = Math.max(TRACE_DRAWER_MIN_W, Math.min(maxWidth, Math.round(width)));
+  rootEl.style.setProperty("--trace-drawer-w", `${clamped}px`);
+  try { localStorage.setItem?.(TRACE_DRAWER_WIDTH_KEY, String(clamped)); } catch {}
+}
+
+function syncTraceSelection() {
+  const active = S.traceDrawer;
+  const target = active ? `#/agent/${active.agentId}/ragionamento/${active.traceId}` : "";
+  for (const link of app.querySelectorAll("a")) {
+    const href = link.getAttribute("href") || "";
+    if (!TRACE_HREF_RE.test(href)) continue;
+    const selected = Boolean(target) && href === target;
+    link.classList.toggle("trace-selected", selected);
+    if (selected) link.setAttribute("aria-current", "true");
+    else link.removeAttribute("aria-current");
+  }
+}
+
+function closeTraceDrawer({ refocus = false } = {}) {
+  const open = S.traceDrawer;
+  if (!open) return;
+  S.traceDrawer = null;
+  S.drawerLive = null;
+  open.cleanup?.();
+  open.root.remove();
+  open.scrim.remove();
+  document.body.classList.remove("trace-drawer-open");
+  document.body.classList.remove("trace-drawer-resizing");
+  syncTraceSelection();
+  if (refocus && open.trigger?.isConnected) open.trigger.focus?.();
+}
+
+function ensureTraceDrawer() {
+  if (S.traceDrawer?.root.isConnected) return S.traceDrawer;
+  const storedWidth = savedTraceDrawerWidth();
+  if (storedWidth) document.documentElement.style.setProperty("--trace-drawer-w", `${storedWidth}px`);
+  const scrim = h("button", {
+    type: "button", class: "trace-drawer-scrim", "aria-label": "Chiudi ragionamento",
+    onclick: () => closeTraceDrawer({ refocus: true }),
+  });
+  const head = h("header", { class: "trace-drawer-head" });
+  const body = h("div", { class: "trace-drawer-body" });
+  const grip = h("div", {
+    class: "trace-drawer-grip", role: "separator", "aria-orientation": "vertical",
+    "aria-label": "Ridimensiona pannello", title: "Trascina per ridimensionare · Doppio clic per ripristinare",
+  });
+  let dragging = false;
+  const onMove = (event) => {
+    if (!dragging) return;
+    applyTraceDrawerWidth((window.innerWidth || 1440) - event.clientX);
+  };
+  const onUp = () => {
+    if (!dragging) return;
+    dragging = false;
+    document.body.classList.remove("trace-drawer-resizing");
+    window.removeEventListener?.("pointermove", onMove);
+    window.removeEventListener?.("pointerup", onUp);
+    window.removeEventListener?.("pointercancel", onUp);
+  };
+  grip.addEventListener("pointerdown", (event) => {
+    if (event.button !== undefined && event.button !== 0) return;
+    dragging = true;
+    document.body.classList.add("trace-drawer-resizing");
+    window.addEventListener?.("pointermove", onMove);
+    window.addEventListener?.("pointerup", onUp);
+    window.addEventListener?.("pointercancel", onUp);
+    event.preventDefault();
+  });
+  grip.addEventListener("dblclick", () => applyTraceDrawerWidth(null));
+  const root = h("aside", { class: "trace-drawer", role: "complementary", "aria-label": "Ragionamento", tabindex: "-1" }, grip, head, body);
+  document.body.append(scrim, root);
+  document.body.classList.add("trace-drawer-open");
+  S.traceDrawer = { agentId: "", traceId: "", seq: 0, root, scrim, head, body, trigger: null, cleanup: onUp };
+  return S.traceDrawer;
+}
+
+function renderTraceDrawerHead(drawer, { agent, agentId, traceId, trace = null, stepCount = 0 }) {
+  const fullHref = `#/agent/${agentId}/ragionamento/${traceId}`;
+  const agentHref = `#/agent/${agentId}/ragionamento`;
+  const [label, cls] = trace ? (TRACE_STATUS[trace.status] || [trace.status, ""]) : ["", ""];
+  const stepText = trace ? h("span", { class: "trace-drawer-steps" }, raw(traceStepCountLabel(stepCount))) : null;
+  const closeBtn = h("button", {
+    type: "button", class: "icon-btn trace-drawer-btn", title: "Chiudi", "aria-label": "Chiudi",
+    onclick: () => closeTraceDrawer({ refocus: true }),
+  }, icon("close"));
+  const fullBtn = h("a", {
+    class: "icon-btn trace-drawer-btn", href: fullHref, "data-trace-full": "1",
+    title: "Apri a pagina intera", "aria-label": "Apri a pagina intera",
+    onclick: () => closeTraceDrawer({ refocus: false }),
+  }, icon("maximize"));
+  const agentLink = h("a", {
+    class: "trace-drawer-agent", href: agentHref, title: "Vai all'agente",
+    onclick: () => closeTraceDrawer({ refocus: false }),
+  }, raw(agent?.name || agentId));
+  const whereText = trace ? `${tr(TRACE_KIND[trace.kind] || trace.kind)} · ${traceWhere(trace)}` : tr("Caricamento ragionamento…");
+  drawer.head.replaceChildren(
+    h("div", { class: "trace-drawer-who" },
+      agent ? avatar(agent, "sm") : h("span", { class: "trace-drawer-ico" }, icon("bulb")),
+      h("div", { class: "trace-drawer-title" },
+        h("div", { class: "trace-drawer-top" },
+          agentLink,
+          h("span", { class: "trace-drawer-sep", "aria-hidden": "true" }, "·"),
+          h("span", { class: "trace-drawer-where" }, raw(whereText))),
+        trace ? h("div", { class: "trace-drawer-meta" },
+          trace.status === "running" ? h("span", { class: "salute-led live", "aria-hidden": "true" }) : null,
+          tag(label, cls),
+          trace.model ? tag(raw(modelLabel(trace.model, { short: true }))) : null,
+          h("span", { class: "trace-drawer-clock" }, raw(`${fmtTime(trace.startedAt, true)} · ${duration(trace)} · `), stepText)) : null)),
+    h("div", { class: "trace-drawer-actions" }, fullBtn, closeBtn));
+  return { stepText, closeBtn };
+}
+
+async function openTraceDrawer(agentId, traceId, { trigger = null, silent = false, focus = false } = {}) {
+  if (!agentId || !traceId) return;
+  const drawer = ensureTraceDrawer();
+  const seq = ++drawer.seq;
+  drawer.agentId = agentId;
+  drawer.traceId = traceId;
+  if (trigger) drawer.trigger = trigger;
+  S.drawerLive = null;
+  syncTraceSelection();
+
+  const knownAgent = S.data?.agents?.find((item) => item.id === agentId) || null;
+  if (!silent) {
+    renderTraceDrawerHead(drawer, { agent: knownAgent, agentId, traceId });
+    drawer.body.replaceChildren(skeleton("rows", 4));
+    drawer.body.scrollTop = 0;
+    if (focus) drawer.root.focus?.({ preventScroll: true });
+  }
+
+  const [trace, otel] = await Promise.all([
+    guard(api(`/api/traces/${encodeURIComponent(traceId)}`)),
+    api("/api/otel").catch(() => null),
+  ]);
+  if (S.traceDrawer !== drawer || drawer.seq !== seq) return;
+  if (!trace) {
+    renderTraceDrawerHead(drawer, { agent: knownAgent, agentId, traceId });
+    drawer.body.replaceChildren(empty("alert", "Ragionamento non trovato."));
+    return;
+  }
+
+  const resolvedAgentId = trace.agentId || agentId;
+  const agent = S.data?.agents?.find((item) => item.id === resolvedAgentId) || knownAgent;
+  if (resolvedAgentId !== drawer.agentId) {
+    drawer.agentId = resolvedAgentId;
+    syncTraceSelection();
+  }
+
+  let stepTextNode = null;
+  const parts = buildTraceContent(trace, otel, {
+    onLiveStep: (count) => { if (stepTextNode) stepTextNode.textContent = traceStepCountLabel(count); },
+    onLiveEnd: () => { void openTraceDrawer(resolvedAgentId, trace.id, { trigger: drawer.trigger, silent: true }); },
+  });
+  const { stepText } = renderTraceDrawerHead(drawer, { agent, agentId: resolvedAgentId, traceId: trace.id, trace, stepCount: parts.stepCount });
+  stepTextNode = stepText;
+  if (parts.liveHandler) S.drawerLive = parts.liveHandler;
+
+  const convLink = parts.embedVisitor
+    ? btn("Apri in Conversazioni", {
+      icon: "chat", href: `#/conversazioni/${resolvedAgentId}/${parts.embedVisitor}`, cls: "sm ghost",
+      onclick: () => closeTraceDrawer({ refocus: false }),
+    })
+    : null;
+
+  const prevScroll = silent ? drawer.body.scrollTop : 0;
+  drawer.body.replaceChildren(
+    h("div", { class: "trace-drawer-summary" },
+      parts.usageSlot,
+      parts.originHint ? h("p", { class: "trace-drawer-origin" }, raw(parts.originHint)) : null),
+    h("section", { class: "trace-drawer-section" },
+      h("h3", { class: "label" }, "Passi"),
+      parts.stepsLog),
+    h("section", { class: "trace-drawer-section" },
+      h("h3", { class: "label" }, trace.status === "pass" ? "Risposta (ha deciso di passare)" : "Risposta"),
+      parts.answer),
+    h("div", { class: "trace-drawer-foot" }, parts.otelActions, convLink),
+    h("section", { class: "trace-drawer-section trace-drawer-context" },
+      h("h3", { class: "label" }, "Cosa ha ricevuto"),
+      ...parts.contextDetails));
+  if (silent) drawer.body.scrollTop = prevScroll;
+}
+
+function findAncestorLink(node) {
+  let current = node;
+  while (current && current !== app) {
+    if (String(current.tagName || "").toLowerCase() === "a") return current;
+    current = current.parentElement || current.parent || null;
+  }
+  return null;
+}
+
+function handleTraceLinkClick(event) {
+  if (event.defaultPrevented) return;
+  if (event.button !== undefined && event.button !== 0) return;
+  if (event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
+  const link = event.target?.closest?.("a") || findAncestorLink(event.target);
+  if (!link) return;
+  if (link.getAttribute?.("target") === "_blank" || link.dataset?.traceFull === "1" || link.hasAttribute?.("data-trace-full")) return;
+  const href = link.getAttribute?.("href") || "";
+  const match = TRACE_HREF_RE.exec(href);
+  if (!match) return;
+  event.preventDefault();
+  void openTraceDrawer(decodeURIComponent(match[1]), decodeURIComponent(match[2]), { trigger: link, focus: !event.detail });
+}
+
+async function traceDetail(agent, traceId, isCurrent = () => true) {
+  const [trace, otel] = await Promise.all([guard(api(`/api/traces/${traceId}`)), api("/api/otel").catch(() => null)]);
+  if (!isCurrent()) return null;
+  if (!trace) return panel({ icon: "alert", title: "Ragionamento non trovato" }, btn("Tutti i turni", { icon: "back", href: `#/agent/${agent.id}/ragionamento` }));
+  const parts = buildTraceContent(trace, otel, { onLiveEnd: () => renderAgent() });
+  if (parts.liveHandler) S.live = parts.liveHandler;
   const nav = h("div", { class: "trace-nav" },
     btn("Tutti i turni", { icon: "back", href: `#/agent/${agent.id}/ragionamento`, cls: "ghost sm back-link" }),
-    embedVisitor ? btn("Apri in Conversazioni", { icon: "chat", href: `#/conversazioni/${agent.id}/${embedVisitor}`, cls: "ghost sm" }) : null);
-  const originHint = trace.requestOrigin?.sourceUrl ? tr("Pagina di origine: {url}", { url: trace.requestOrigin.sourceUrl }) : "";
+    parts.embedVisitor ? btn("Apri in Conversazioni", { icon: "chat", href: `#/conversazioni/${agent.id}/${parts.embedVisitor}`, cls: "ghost sm" }) : null);
   return [
     nav,
     panel({ icon: trace.kind === "sleep" ? "moon" : trace.kind === "routine" ? "clock" : trace.kind === "embed" ? "globe" : "chat", title: raw(`${tr(TRACE_KIND[trace.kind] || trace.kind)} · ${traceWhere(trace)}`), hint: tr("{time} · {duration} · {count} passi", { time: fmtTime(trace.startedAt, true), duration: duration(trace), count: trace.steps.length }),
-      actions: h("span", { class: "badges" }, tag(label, cls), tag(modelLabel(trace.model, { short: true }))) },
-      usageSlot,
+      actions: h("span", { class: "badges" }, tag(parts.label, parts.cls), tag(modelLabel(trace.model, { short: true }))) },
+      parts.usageSlot,
       h("h3", { class: "label" }, "Passi"),
-      stepsLog,
+      parts.stepsLog,
       h("h3", { class: "label" }, trace.status === "pass" ? "Risposta (ha deciso di passare)" : "Risposta"),
-      answer,
-      otelActions),
-    panel({ icon: "eye", title: "Cosa ha ricevuto", hint: originHint ? raw(originHint) : "Il contesto del turno e le istruzioni di sistema." },
-      h("details", { class: "raw" }, h("summary", {}, icon("chat"), h("span", {}, "Contesto del turno")), h("pre", {}, raw(trace.prompt))),
-      h("details", { class: "raw" }, h("summary", {}, icon("shield"), h("span", {}, "Istruzioni di sistema")), h("pre", {}, raw(trace.system)))),
+      parts.answer,
+      parts.otelActions),
+    panel({ icon: "eye", title: "Cosa ha ricevuto", hint: parts.originHint ? raw(parts.originHint) : "Il contesto del turno e le istruzioni di sistema." },
+      ...parts.contextDetails),
   ];
 }
 
@@ -17567,6 +17830,7 @@ function renderCloudLogin() {
 
 function renderLogin() {
   clearTimers();
+  closeTraceDrawer();
   S.data = null;
   S.quotaPanel = null;
   S.quotaAccount = null;
@@ -18698,6 +18962,11 @@ async function render() {
     history.replaceState(null, "", `#/settings/app${query ? `?${query}` : ""}`);
     page = "settings";
   }
+  const prevSection = S.lastSection;
+  S.lastSection = page;
+  if (S.traceDrawer && ((page === "agent" && route()[2] === "ragionamento" && Boolean(route()[3])) || (prevSection && prevSection !== page))) {
+    closeTraceDrawer();
+  }
   S.live = null;
   if (page === "agent") await renderAgent();
   else if (page === "banco") await renderDashboard();
@@ -18810,7 +19079,12 @@ document.addEventListener("gesturestart", (event) => event.preventDefault());
 document.addEventListener("touchmove", (event) => {
   if (event.scale !== undefined && event.scale !== 1) event.preventDefault();
 }, { passive: false });
+app.addEventListener("click", handleTraceLinkClick);
 window.addEventListener("hashchange", () => render());
 window.addEventListener("resize", () => closeAccountMenu());
-document.addEventListener("keydown", (event) => { if (event.key === "Escape" && S.accountMenu) closeAccountMenu(true); });
+document.addEventListener("keydown", (event) => {
+  if (event.key !== "Escape") return;
+  if (S.accountMenu) { closeAccountMenu(true); return; }
+  if (S.traceDrawer) closeTraceDrawer({ refocus: true });
+});
 boot();

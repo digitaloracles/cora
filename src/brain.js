@@ -1261,10 +1261,6 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
     return { ...(result || { restart: false, reason: "Decisore di recupero non disponibile.", usage: null }), ...(decider ? { decider } : {}) };
   }
 
-  progressAttempt(agentId, channelId, attempt) {
-    this.log?.({ type: "progress-review", agentId, channelId, ...attempt, text: `Progress judge ${attempt.model}: ${attempt.status} (${attempt.elapsedMs} ms)` });
-  }
-
   clearProgressPause(agentId, channelId) {
     this.store.setValue(`agentProgressPause:${channelId}:${agentId}`, null);
     this.store.setValue(`agentProgressJudgeMisses:${channelId}:${agentId}`, null);
@@ -1281,7 +1277,7 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
     return misses;
   }
 
-  saveProgressPause(agent, channelId, verdict) {
+  saveProgressPause(agent, channelId, verdict, traceId = "") {
     const english = this.store.settings.language === "en";
     const message = verdict.available
       ? (english ? `Cora: automatic exchanges for ${agent.name} paused because repeated work made no progress. ${verdict.reason}` : `Cora: scambi automatici di ${agent.name} sospesi perché il lavoro si ripete senza progressi. ${verdict.reason}`)
@@ -1289,7 +1285,7 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
     const pause = { at: Date.now(), reason: verdict.available ? "loop" : "judge_unavailable", evidence: verdict.evidence, attempts: verdict.attempts || [], message: message + (english ? " A new human instruction can resume this agent; colleagues continue independently." : " Una nuova indicazione umana può far riprendere questo agente; i colleghi continuano autonomamente.") };
     this.store.setValue(`agentProgressPause:${channelId}:${agent.id}`, pause);
     if (verdict?.decider?.callId) this.deciderHealth?.markPause?.(verdict.decider.callId, pause.reason);
-    this.log?.({ type: "warning", agentId: agent.id, channelId, text: pause.message });
+    this.log?.({ type: "warning", agentId: agent.id, channelId, text: pause.message, ...(traceId ? { traceId } : {}) });
     return { pause: true, fresh: true, message: pause.message };
   }
 
@@ -1300,10 +1296,11 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
     const human = this.store.latestHumanMessage(channelId) || history.findLast((item) => ["owner", "human"].includes(item.kind));
     const turns = this.store.agentThreadTraces(agent.id, channelId, human?.at || 0, 4).reverse();
     if (turns.length < 2) return { pause: false };
+    const latestTraceId = turns.at(-1)?.id || "";
     const verdict = await assessProgress({ llm: this.llm, settings: this.store.settings, agent, channelId,
-      request: `${human?.content || ""}\nCurrent colleague request: ${request?.content || ""}`, windows: progressWindows(turns), onAttempt: (attempt) => this.progressAttempt(agent.id, channelId, attempt), health: this.modelHealth || defaultModelHealth, deciderHealth: this.deciderHealth, traceId: turns.at(-1)?.id || "" });
+      request: `${human?.content || ""}\nCurrent colleague request: ${request?.content || ""}`, windows: progressWindows(turns), health: this.modelHealth || defaultModelHealth, deciderHealth: this.deciderHealth, traceId: latestTraceId });
     const misses = this.judgeMisses(agent.id, channelId, verdict);
-    if (verdict.loop || misses >= JUDGE_MISS_LIMIT) return this.saveProgressPause(agent, channelId, verdict);
+    if (verdict.loop || misses >= JUDGE_MISS_LIMIT) return this.saveProgressPause(agent, channelId, verdict, latestTraceId);
     if (misses) this.log?.({ type: "warning", agentId: agent.id, channelId, text: `Progress judge: no verdict (${misses}/${JUDGE_MISS_LIMIT}), ${agent.name} continues.` });
     return { pause: false };
   }
@@ -1815,10 +1812,6 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
         confirmed = false;
         trace.add({ type: "note", text: `Lavoro ripreso con ${name}: riattivo la verifica di completamento.` });
       }
-      this.log?.({
-        type: "tool", agentId: agent.id, channelId: channel.id, tool: name,
-        args: summarizeArgs(name, args || {}), ok, ms: Date.now() - started, traceId: trace.id,
-      });
       trace.add({ type: "tool", name, args: args || {}, result: output.text, ok, ms: Date.now() - started, image: Boolean(output.image) });
       if (ok && THREAD_PLAN_TOOLS.has(name) && name !== "thread_plan_list") linkPlanTask(currentPlan());
       if (ran && ok && routine && ["set_routine", "set_reminder", "delete_routine"].includes(name) && output.routineChanged?.id === routine.id) {
@@ -1863,13 +1856,13 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
         if (steps.length >= 12) {
           const middle = Math.floor(steps.length / 2);
           const verdict = await assessProgress({ llm: this.llm, settings: this.store.settings, agent, channelId: channel.id,
-            request: goalRequest || user, windows: progressWindows([{ id: "previous", steps: steps.slice(0, middle) }, { id: "current", steps: steps.slice(middle) }]), signal: controller.signal, onAttempt: (attempt) => this.progressAttempt(agent.id, channel.id, attempt), health: this.modelHealth || defaultModelHealth, deciderHealth: this.deciderHealth, traceId: trace.id });
+            request: goalRequest || user, windows: progressWindows([{ id: "previous", steps: steps.slice(0, middle) }, { id: "current", steps: steps.slice(middle) }]), signal: controller.signal, health: this.modelHealth || defaultModelHealth, deciderHealth: this.deciderHealth, traceId: trace.id });
           trace.spent(verdict.usage);
           await settleNews();
           const misses = this.judgeMisses(agent.id, channel.id, verdict);
           if (misses && misses < JUDGE_MISS_LIMIT) trace.add({ type: "note", text: `Giudice dei progressi senza verdetto (${misses}/${JUDGE_MISS_LIMIT}): il lavoro continua.`, ...(verdict.decider ? { decider: verdict.decider } : {}) });
           if (activeToolCalls === 1 && !halted && !steering.length && revision === ownerRevision && (verdict.loop || misses >= JUDGE_MISS_LIMIT)) {
-            const pause = this.saveProgressPause(agent, channel.id, verdict);
+            const pause = this.saveProgressPause(agent, channel.id, verdict, trace.id);
             progressPauseText = pause.message;
             looping = true;
             halted = true;

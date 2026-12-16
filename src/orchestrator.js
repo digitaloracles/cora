@@ -1584,7 +1584,7 @@ export class Orchestrator {
         result = occupied.value;
         if (result.stopped) this.cancelColleagueReturns(state.id, agent.id);
       } catch (error) {
-        this.log({ type: "error", agentId: agent.id, channelId: state.id, text: error.message });
+        this.log({ type: "error", agentId: agent.id, channelId: state.id, text: error.message, ...(error.traceId ? { traceId: error.traceId } : {}) });
         if (error.answeredMessageIds?.length) this.acknowledge(state, agent.id, error.answeredMessageIds);
         const handled = [...new Set([queued?.id, ...(error.handledMessageIds || [])].filter(Boolean))];
         const update = this.harnessUpdateFailure(agent, state, error, queued?.content || "");
@@ -1605,7 +1605,6 @@ export class Orchestrator {
           this.callVoice?.workCompleted?.({ ...queued.callWork, summary: lastCallSaid }).catch(() => {});
         }
         this.acknowledge(state, agent.id, result.handledMessageIds || []);
-        this.log({ type: "pass", agentId: agent.id, channelId: state.id, ms: Date.now() - started, traceId: result.traceId });
         return;
       }
       queue = queue.then(async () => {
@@ -2711,7 +2710,6 @@ export class Orchestrator {
         if (!sent?.length) throw new Error("the platform returned no voice message");
         if (archive && !isWebRoom(state.id)) this.recordReply(agent, state, content, undefined, traceId, sent, { ...metadata, voiceOnly: true });
         messages.push(...sent);
-        this.log({ type: "say", agentId: agent.id, channelId: state.id, traceId, text: `[vocale${note.duration ? ` ${Math.round(note.duration)}s` : ""}] ${part.slice(0, 200)}` });
       }
       return { messages };
     } catch (error) {
@@ -2812,7 +2810,6 @@ export class Orchestrator {
       }
     }
     if (text) this.recordReply(agent, state, text, file, traceId, sent, { request, passive, delegationAuthorized, returnToAgentId });
-    this.log({ type: "say", agentId: agent.id, channelId: state.id, text: (text || `[file ${file?.name}]`).slice(0, 500), file: file?.name, traceId });
     return sent;
   }
 
@@ -3022,7 +3019,6 @@ export class Orchestrator {
       this.queueColleagues(state, item, delegationAuthorized);
     }
     this.emit({ type: "web-message", room: state.id, item });
-    this.log({ type: "say", agentId: agent.id, channelId: state.id, text: (text || `[file ${file?.name}]`).slice(0, 500), file: file?.name, traceId });
     // Nobody has the panel open: the reply reaches the owner's phone.
     if (this.notifier?.enabled && !this.watching() && !item.request && !silent) {
       const url = this.webRoomUrl(state.id, agent);
@@ -3088,7 +3084,7 @@ export class Orchestrator {
       this.emit({ type: "choice", agentId: agent.id, channelId: state.id, id: record.id, status: "open" });
     }
     state.request = { agentId: agent.id, at: Date.now(), ...(asked ? { personId: String(asked) } : {}) };
-    this.log({ type: "request", agentId: agent.id, channelId: state.id, text: text.slice(0, 300) });
+    this.log({ type: "request", agentId: agent.id, channelId: state.id, text: text.slice(0, 300), ...(traceId ? { traceId } : {}) });
     return { id: item?.id, where: this.channels?.label(state.id) || state.id, here: Boolean(here) };
   }
 
@@ -3738,7 +3734,6 @@ export class Orchestrator {
     if (!run) return { status: "busy" };
     this.routineRuns.add(routine.id);
     this.threadWork.set(routine.channelId, agent.id);
-    this.log({ type: "routine-start", agentId: agent.id, channelId: routine.channelId, text: routine.name, manual });
     const state = this.state(routine.channelId);
     state.working ??= new Set();
     state.working.add(agent.id);
@@ -3786,11 +3781,10 @@ export class Orchestrator {
       });
       if (["blocked", "unverified"].includes(status) && !result.asked) await this.postAs(agent, state, this.store.settings.language === "en"
         ? `Reminder kept open: ${verification.reason || "success has not been verified."}` : `Reminder non archiviato: ${verification.reason || "il successo non è stato verificato."}`, undefined, undefined, { passive: true });
-      this.log({ type: "routine-end", agentId: agent.id, channelId: routine.channelId, text: routine.name, kind: snapshot.kind || "routine", ok: !["stopped", "blocked", "unverified"].includes(status), steps: result.steps });
       return { status, verification };
     } catch (error) {
       this.store.recordRoutineRun(routine.id, "error", error.message, { runId: run.id, snapshot });
-      this.log({ type: "routine-end", agentId: agent.id, channelId: routine.channelId, text: `${routine.name}: ${error.message}`, ok: false });
+      this.log({ type: "error", agentId: agent.id, channelId: routine.channelId, text: `routine «${routine.name}»: ${error.message}`, ...(error.traceId ? { traceId: error.traceId } : {}) });
       return { status: "error", error: error.message };
     } finally {
       clearInterval(typing);

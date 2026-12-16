@@ -3620,7 +3620,9 @@ describe("agents in Discord", () => {
     const memories = await call(`/api/agents/${marta.id}/memories`);
     assert.ok(memories.data.shared.some((memory) => memory.text === "Sam ama la pizza margherita" && memory.source === "agent"));
     const activity = await call("/api/activity");
-    assert.ok(activity.data.some((entry) => entry.type === "tool" && entry.tool === "recall"));
+    assert.equal(activity.data.some((entry) => ["tool", "say", "pass", "routine-start", "routine-end", "progress-review"].includes(entry.type)), false);
+    const traces = await call(`/api/agents/${marta.id}/traces?limit=5`);
+    assert.ok(traces.data.some((trace) => Array.isArray(trace.tools) && trace.tools.includes("recall")));
   });
 
   test("a stranger cannot make agents use the computer", async () => {
