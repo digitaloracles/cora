@@ -233,11 +233,41 @@ function commentRow(row) {
   };
 }
 
+function commitRow(row) {
+  if (!row) return null;
+  return {
+    id: row.id,
+    parentCommitId: row.parent_commit_id || "",
+    projectId: row.project_id,
+    projectKey: row.project_key || "",
+    taskId: row.task_id || "",
+    taskKey: row.task_key || "",
+    action: row.action,
+    actor: {
+      kind: row.actor_kind || "system",
+      id: row.actor_id || "",
+      name: row.actor_name || "",
+    },
+    message: row.message || "",
+    changes: JSON.parse(row.changes || "[]"),
+    snapshot: JSON.parse(row.snapshot || "{}"),
+    createdAt: row.created_at,
+  };
+}
+
+function snippet(text, max = 140) {
+  const clean = String(text ?? "").replace(/\s+/g, " ").trim();
+  return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
+}
+
+const sameJson = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
 export class Tasks {
-  constructor(store, { knowledge = null } = {}) {
+  constructor(store, { knowledge = null, log = null } = {}) {
     this.store = store;
     this.db = store.db;
     this.knowledge = knowledge;
+    this.log = typeof log === "function" ? log : null;
     this.onChange = null;
     this.db.exec(`
       CREATE TABLE IF NOT EXISTS task_projects (
@@ -320,11 +350,117 @@ export class Tasks {
       );
       CREATE INDEX IF NOT EXISTS task_relations_task ON task_relations(task_id);
       CREATE INDEX IF NOT EXISTS task_relations_other ON task_relations(other_task_id);
+      CREATE TABLE IF NOT EXISTS task_commits (
+        id TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL,
+        project_key TEXT NOT NULL DEFAULT '',
+        task_id TEXT NOT NULL DEFAULT '',
+        task_key TEXT NOT NULL DEFAULT '',
+        parent_commit_id TEXT NOT NULL DEFAULT '',
+        action TEXT NOT NULL,
+        actor_kind TEXT NOT NULL DEFAULT 'system' CHECK (actor_kind IN ('user', 'agent', 'system')),
+        actor_id TEXT NOT NULL DEFAULT '',
+        actor_name TEXT NOT NULL DEFAULT '',
+        message TEXT NOT NULL DEFAULT '',
+        changes TEXT NOT NULL DEFAULT '[]',
+        snapshot TEXT NOT NULL DEFAULT '{}',
+        created_at TEXT NOT NULL
+      );
+      CREATE INDEX IF NOT EXISTS task_commits_task ON task_commits(task_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS task_commits_project ON task_commits(project_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS task_commits_task_key ON task_commits(project_id, task_key, created_at DESC);
     `);
   }
 
   setKnowledge(knowledge) {
     this.knowledge = knowledge;
+  }
+
+  setLogger(log) {
+    this.log = typeof log === "function" ? log : null;
+  }
+
+  #actorMeta(actor) {
+    if (!actor) return { kind: "system", id: "", name: "Cora" };
+    if (actor.kind === "agent") {
+      const agent = actor.agent || this.store.agent(actor.id);
+      return { kind: "agent", id: agent?.id || actor.id || "", name: agent?.name || actor.name || actor.id || "Agente" };
+    }
+    const person = actor.user || (actor.id ? this.store.panelUser(actor.id) : null) || actor;
+    if (person?.id || person?.name || person?.email) {
+      return { kind: "user", id: person.id || "", name: person.name || person.email || person.id || "Utente" };
+    }
+    return { kind: "system", id: "", name: "Cora" };
+  }
+
+  #taskSnapshot(task, project = null) {
+    if (!task) return {};
+    const states = this.statesOf(task.projectId);
+    const state = states.find((s) => s.id === task.stateId);
+    const assignee = this.assigneeInfo(task.assigneeKind, task.assigneeId);
+    const parent = task.parentId ? this.rawTask(task.parentId) : null;
+    return {
+      id: task.id,
+      key: task.key,
+      projectKey: project?.key || this.rawProject(task.projectId)?.key || "",
+      title: task.title,
+      state: state?.name || task.stateId,
+      stateCategory: state?.category || "",
+      priority: PRIORITIES[task.priority] || "none",
+      position: task.position,
+      assignee: assignee?.name || "",
+      assigneeKind: task.assigneeKind || "",
+      assigneeId: task.assigneeId || "",
+      labels: task.labels || [],
+      dueDate: task.dueDate || "",
+      parentKey: parent?.key || "",
+      threadId: task.threadId || "",
+      artifactFolders: task.artifactFolders || [],
+      description: task.description || "",
+    };
+  }
+
+  #projectSnapshot(project) {
+    if (!project) return {};
+    return {
+      id: project.id,
+      key: project.key,
+      name: project.name,
+      description: project.description || "",
+      color: project.color || "",
+      defaultAccess: project.defaultAccess || "none",
+      agents: project.agents || ["*"],
+      archived: Boolean(project.archived),
+      states: this.statesOf(project.id).map((s) => ({ name: s.name, category: s.category, color: s.color })),
+      members: this.membersOf(project.id).map((m) => ({ userId: m.userId, name: m.name, role: m.role })),
+    };
+  }
+
+  #recordCommit({ project, task = null, taskId = "", taskKey = "", action, actor = null, message = "", changes = [], snapshot = {}, at = new Date().toISOString() }) {
+    const tId = task?.id || taskId || "";
+    const tKey = task?.key || taskKey || "";
+    const parent = tId
+      ? this.db.prepare("SELECT id FROM task_commits WHERE task_id = ? ORDER BY rowid DESC LIMIT 1").get(tId)
+      : this.db.prepare("SELECT id FROM task_commits WHERE project_id = ? AND task_id = '' ORDER BY rowid DESC LIMIT 1").get(project.id);
+    const meta = this.#actorMeta(actor);
+    const id = uid("tcm");
+    const cleanMessage = String(message || action).replace(/\s+/g, " ").trim().slice(0, 300);
+    this.db.prepare(`
+      INSERT INTO task_commits (id, project_id, project_key, task_id, task_key, parent_commit_id, action, actor_kind, actor_id, actor_name, message, changes, snapshot, created_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    `).run(id, project.id, project.key || "", tId, tKey, parent?.id || "", action, meta.kind, meta.id, meta.name, cleanMessage, JSON.stringify(changes || []), JSON.stringify(snapshot || {}), at);
+    return commitRow(this.db.prepare("SELECT * FROM task_commits WHERE id = ?").get(id));
+  }
+
+  #logCommit(commit) {
+    if (!commit || !this.log) return;
+    try {
+      this.log({
+        type: "task",
+        ...(commit.actor.kind === "agent" && commit.actor.id ? { agentId: commit.actor.id } : {}),
+        text: `${commit.actor.name || commit.actor.kind}: ${commit.message} (${commit.id.slice(0, 11)})`,
+      });
+    } catch {}
   }
 
   emit(event) {
@@ -475,7 +611,7 @@ export class Tasks {
     return this.projectView(project, actor);
   }
 
-  createProject(input, user) {
+  createProject(input, user, { commitActor = null } = {}) {
     if (!user || user.blocked) throw new TaskError("Accesso negato.", 403);
     const key = cleanProjectKey(input?.key);
     const name = singleLine(input?.name, 80, "Nome progetto");
@@ -496,7 +632,7 @@ export class Tasks {
     const members = Array.isArray(input?.members) ? input.members : [];
     const now = new Date().toISOString();
     const id = uid("tp");
-    const created = this.tx(() => {
+    const { created, commit } = this.tx(() => {
       if (this.db.prepare("SELECT 1 FROM task_projects WHERE key = ? COLLATE NOCASE").get(key)) {
         throw new TaskError(`Esiste già un progetto con chiave ${key}.`, 409);
       }
@@ -508,10 +644,53 @@ export class Tasks {
         insertState.run(uid("ts"), id, state.name, state.category, state.color, state.position);
       }
       this.#writeMembers(id, members, user.id);
-      return this.rawProject(id);
+      const proj = this.rawProject(id);
+      const c = this.#recordCommit({
+        project: proj,
+        action: "project.created",
+        actor: commitActor || user,
+        message: `Creato progetto ${proj.key} · ${proj.name}`,
+        changes: [
+          { field: "key", from: "", to: proj.key },
+          { field: "name", from: "", to: proj.name },
+          { field: "states", from: [], to: states.map((s) => s.name) },
+        ],
+        snapshot: this.#projectSnapshot(proj),
+        at: now,
+      });
+      return { created: proj, commit: c };
     });
-    this.emit({ action: "project-created", projectId: created.id, key: created.key });
-    return this.projectView(created, user);
+    this.#logCommit(commit);
+    this.emit({ action: "project-created", projectId: created.id, key: created.key, commitId: commit.id });
+    return this.projectView(created, commitActor || user);
+  }
+
+  createProjectAsAgent(input, agent, { requesterUser = null } = {}) {
+    if (!agent || agent.enabled === false) throw new TaskError("Accesso negato.", 403);
+    const ownerId = requesterUser?.id
+      || (this.knowledge?.ownerMemory ? this.knowledge.ownerId(agent) : "")
+      || this.store.panelUsers().find((u) => !u.blocked && u.role === "owner")?.id
+      || "";
+    const owner = (ownerId ? this.store.panelUser(ownerId) : null) || requesterUser || { id: ownerId || "local-owner", name: "Owner", role: "owner", blocked: false };
+    if (owner.blocked) throw new TaskError("Accesso negato.", 403);
+    const sealed = Boolean(this.knowledge?.isSealed(agent));
+    let agents;
+    if (sealed) {
+      agents = [agent.id];
+    } else if (input?.agents === undefined) {
+      agents = ["*"];
+    } else {
+      const resolved = [];
+      for (const item of Array.isArray(input.agents) ? input.agents : [input.agents]) {
+        const ref = String(item || "").trim();
+        if (ref === "*") { resolved.push("*"); continue; }
+        const found = this.store.agent(ref) || this.store.agents().find((a) => a.name.toLowerCase() === ref.toLowerCase());
+        if (found) resolved.push(found.id);
+      }
+      agents = resolved.includes("*") || resolved.includes(agent.id) ? resolved : [...resolved, agent.id];
+    }
+    const actor = { kind: "agent", id: agent.id, name: agent.name, agent, user: requesterUser || null };
+    return this.createProject({ ...input, agents }, owner, { commitActor: actor });
   }
 
   #writeMembers(projectId, members, ownerId) {
@@ -541,7 +720,8 @@ export class Tasks {
     const agents = input?.agents !== undefined ? cleanAgentsList(input.agents, this.store) : project.agents;
     const now = new Date().toISOString();
 
-    const updated = this.tx(() => {
+    const beforeSnap = this.#projectSnapshot(project);
+    const { updated, commit } = this.tx(() => {
       if (input?.states !== undefined) {
         if (!Array.isArray(input.states) || !input.states.length || input.states.length > MAX_STATES) {
           throw new TaskError(`Indica tra 1 e ${MAX_STATES} stati Kanban.`);
@@ -588,9 +768,30 @@ export class Tasks {
       }
       this.db.prepare(`UPDATE task_projects SET name = ?, description = ?, color = ?, default_access = ?, agents = ?, archived = ?, updated_at = ? WHERE id = ?`)
         .run(name, description, color, defaultAccess, JSON.stringify(agents), archived ? 1 : 0, now, project.id);
-      return this.rawProject(project.id);
+      const next = this.rawProject(project.id);
+      const afterSnap = this.#projectSnapshot(next);
+      const changes = [];
+      if (beforeSnap.name !== afterSnap.name) changes.push({ field: "name", from: beforeSnap.name, to: afterSnap.name });
+      if (beforeSnap.description !== afterSnap.description) changes.push({ field: "description", from: snippet(beforeSnap.description), to: snippet(afterSnap.description) });
+      if (beforeSnap.color !== afterSnap.color) changes.push({ field: "color", from: beforeSnap.color, to: afterSnap.color });
+      if (beforeSnap.defaultAccess !== afterSnap.defaultAccess) changes.push({ field: "defaultAccess", from: beforeSnap.defaultAccess, to: afterSnap.defaultAccess });
+      if (!sameJson(beforeSnap.agents, afterSnap.agents)) changes.push({ field: "agents", from: beforeSnap.agents, to: afterSnap.agents });
+      if (beforeSnap.archived !== afterSnap.archived) changes.push({ field: "archived", from: beforeSnap.archived, to: afterSnap.archived });
+      if (!sameJson(beforeSnap.states, afterSnap.states)) changes.push({ field: "states", from: beforeSnap.states.map((s) => s.name), to: afterSnap.states.map((s) => s.name) });
+      if (!sameJson(beforeSnap.members, afterSnap.members)) changes.push({ field: "members", from: beforeSnap.members.map((m) => `${m.name}:${m.role}`), to: afterSnap.members.map((m) => `${m.name}:${m.role}`) });
+      const c = changes.length ? this.#recordCommit({
+        project: next,
+        action: "project.updated",
+        actor: user,
+        message: `Aggiornato progetto ${next.key} (${changes.map((ch) => ch.field).join(", ")})`,
+        changes,
+        snapshot: afterSnap,
+        at: now,
+      }) : null;
+      return { updated: next, commit: c };
     });
-    this.emit({ action: "project-updated", projectId: updated.id, key: updated.key });
+    if (commit) this.#logCommit(commit);
+    this.emit({ action: "project-updated", projectId: updated.id, key: updated.key, commitId: commit?.id || "" });
     return this.projectView(updated, user);
   }
 
@@ -598,12 +799,26 @@ export class Tasks {
     const project = this.rawProject(idOrKey);
     if (!project || !this.canRead(project, user)) throw new TaskError("Progetto non trovato.", 404);
     if (!this.canManage(project, user)) throw new TaskError("Solo il proprietario o un amministratore può eliminare il progetto.", 403);
-    this.tx(() => {
+    const now = new Date().toISOString();
+    const beforeSnap = this.#projectSnapshot(project);
+    const taskCount = this.db.prepare("SELECT COUNT(*) AS n FROM tasks WHERE project_id = ?").get(project.id)?.n || 0;
+    const commit = this.tx(() => {
+      const c = this.#recordCommit({
+        project,
+        action: "project.deleted",
+        actor: user,
+        message: `Eliminato progetto ${project.key} · ${project.name}`,
+        changes: [{ field: "tasksDeleted", from: taskCount, to: 0 }],
+        snapshot: beforeSnap,
+        at: now,
+      });
       this.db.prepare("UPDATE thread_plans SET task_id = '' WHERE task_id IN (SELECT id FROM tasks WHERE project_id = ?)").run(project.id);
       this.db.prepare("DELETE FROM task_projects WHERE id = ?").run(project.id);
+      return c;
     });
-    this.emit({ action: "project-deleted", projectId: project.id, key: project.key });
-    return { deleted: true, id: project.id, key: project.key };
+    this.#logCommit(commit);
+    this.emit({ action: "project-deleted", projectId: project.id, key: project.key, commitId: commit.id });
+    return { deleted: true, id: project.id, key: project.key, commitId: commit.id };
   }
 
   /* ---------- tasks ---------- */
@@ -916,6 +1131,8 @@ export class Tasks {
       const inverseType = row.type === "blocks" ? "blocked_by" : row.type === "duplicate_of" ? "duplicated_by" : "related";
       relations.push({ id: row.id, type: inverseType, task: target, createdAt: row.created_at });
     }
+    const commits = this.db.prepare("SELECT * FROM task_commits WHERE task_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 50").all(task.id).map(commitRow);
+    const commitCount = this.db.prepare("SELECT COUNT(*) AS n FROM task_commits WHERE task_id = ?").get(task.id)?.n || 0;
     return {
       ...enriched,
       project: this.projectView(project, actor),
@@ -923,6 +1140,8 @@ export class Tasks {
       subtasks,
       comments,
       relations,
+      commits,
+      commitCount,
       canWrite: this.canActorWrite(project, actor),
       canManage: actor?.kind !== "agent" && this.canManage(project, actor?.user || actor),
     };
@@ -974,7 +1193,7 @@ export class Tasks {
     const creatorId = actor?.id || actor?.user?.id || "";
     const creatorName = actor?.name || actor?.agent?.name || actor?.user?.name || actor?.user?.email || "";
 
-    const created = this.tx(() => {
+    const { created, commit } = this.tx(() => {
       const row = this.db.prepare("SELECT key, next_number FROM task_projects WHERE id = ?").get(project.id);
       const number = Number(row.next_number) || 1;
       const key = `${row.key}-${number}`;
@@ -989,10 +1208,32 @@ export class Tasks {
       `).run(id, project.id, number, key, title, description, state.id, position, priority,
         assigneeKind, assigneeId, JSON.stringify(labels), dueDate, parentId || null, threadId, JSON.stringify(artifactFolders),
         creatorKind, creatorId, creatorName, now, now, completedAt);
-      return this.rawTask(id);
+      const next = this.rawTask(id);
+      const snap = this.#taskSnapshot(next, project);
+      const changes = [
+        { field: "state", from: "", to: snap.state },
+        ...(snap.priority !== "none" ? [{ field: "priority", from: "", to: snap.priority }] : []),
+        ...(snap.assignee ? [{ field: "assignee", from: "", to: snap.assignee }] : []),
+        ...(snap.labels.length ? [{ field: "labels", from: [], to: snap.labels }] : []),
+        ...(snap.dueDate ? [{ field: "dueDate", from: "", to: snap.dueDate }] : []),
+        ...(snap.parentKey ? [{ field: "parent", from: "", to: snap.parentKey }] : []),
+        ...(snap.threadId ? [{ field: "thread", from: "", to: snap.threadId }] : []),
+      ];
+      const c = this.#recordCommit({
+        project,
+        task: next,
+        action: "task.created",
+        actor,
+        message: `Creato ${next.key} · ${next.title}`,
+        changes,
+        snapshot: snap,
+        at: now,
+      });
+      return { created: next, commit: c };
     });
 
-    this.emit({ action: "task-created", projectId: project.id, taskId: created.id, key: created.key });
+    this.#logCommit(commit);
+    this.emit({ action: "task-created", projectId: project.id, taskId: created.id, key: created.key, commitId: commit.id });
     return this.getTask(created.id, actor);
   }
 
@@ -1066,7 +1307,38 @@ export class Tasks {
       })
       : task.position;
 
-    this.tx(() => {
+    const beforeSnap = this.#taskSnapshot(task, project);
+    const oldState = this.statesOf(project.id).find((s) => s.id === task.stateId);
+    const nextAssignee = this.assigneeInfo(assigneeKind, assigneeId);
+    const nextParent = parentId ? this.rawTask(parentId) : null;
+    const changes = [];
+    if (stateChanged) changes.push({ field: "state", from: oldState?.name || task.stateId, to: targetState.name });
+    else if (positionRequested && nextPosition !== task.position) changes.push({ field: "position", from: task.position, to: nextPosition });
+    if (title !== task.title) changes.push({ field: "title", from: task.title, to: title });
+    if (description !== task.description) changes.push({ field: "description", from: snippet(task.description), to: snippet(description) });
+    if (priority !== task.priority) changes.push({ field: "priority", from: PRIORITIES[task.priority] || "none", to: PRIORITIES[priority] || "none" });
+    if (assigneeKind !== task.assigneeKind || assigneeId !== task.assigneeId) changes.push({ field: "assignee", from: beforeSnap.assignee, to: nextAssignee?.name || "" });
+    if (!sameJson(labels, task.labels)) changes.push({ field: "labels", from: task.labels, to: labels });
+    if (dueDate !== task.dueDate) changes.push({ field: "dueDate", from: task.dueDate, to: dueDate });
+    if (parentId !== task.parentId) changes.push({ field: "parent", from: beforeSnap.parentKey, to: nextParent?.key || "" });
+    if (threadId !== task.threadId) changes.push({ field: "thread", from: task.threadId, to: threadId });
+    if (!sameJson(artifactFolders, task.artifactFolders)) changes.push({ field: "artifactFolders", from: task.artifactFolders, to: artifactFolders });
+
+    if (!changes.length) return this.getTask(task.id, actor);
+
+    const onlyThread = changes.length === 1 && changes[0].field === "thread";
+    const onlyPos = changes.length === 1 && changes[0].field === "position";
+    const commitAction = stateChanged || onlyPos ? "task.moved" : onlyThread ? (threadId ? "thread.linked" : "thread.unlinked") : "task.updated";
+    const otherFields = changes.filter((c) => c.field !== "state" && c.field !== "position").map((c) => c.field);
+    const commitMessage = stateChanged
+      ? `Spostato ${task.key}: ${oldState?.name || task.stateId} → ${targetState.name}${otherFields.length ? ` (+${otherFields.join(", ")})` : ""}`
+      : onlyPos
+        ? `Riordinato ${task.key} in ${targetState.name}`
+        : onlyThread
+          ? (threadId ? `Collegato thread a ${task.key}` : `Scollegato thread da ${task.key}`)
+          : `Aggiornato ${task.key} (${changes.map((c) => c.field).join(", ")})`;
+
+    const commit = this.tx(() => {
       this.db.prepare(`
         UPDATE tasks
         SET title = ?, description = ?, state_id = ?, position = ?, priority = ?,
@@ -1076,9 +1348,21 @@ export class Tasks {
       `).run(title, description, targetState.id, nextPosition, priority,
         assigneeKind, assigneeId, JSON.stringify(labels), dueDate, parentId || null,
         threadId, JSON.stringify(artifactFolders), now, completedAt, task.id);
+      const next = this.rawTask(task.id);
+      return this.#recordCommit({
+        project,
+        task: next,
+        action: commitAction,
+        actor,
+        message: commitMessage,
+        changes,
+        snapshot: this.#taskSnapshot(next, project),
+        at: now,
+      });
     });
 
-    this.emit({ action: "task-updated", projectId: project.id, taskId: task.id, key: task.key });
+    this.#logCommit(commit);
+    this.emit({ action: stateChanged ? "task-moved" : "task-updated", projectId: project.id, taskId: task.id, key: task.key, commitId: commit.id });
     return this.getTask(task.id, actor);
   }
 
@@ -1088,12 +1372,26 @@ export class Tasks {
     const project = this.rawProject(task.projectId);
     if (!project || !this.canActorRead(project, actor)) throw new TaskError("Task non trovato.", 404);
     if (!this.canActorWrite(project, actor)) throw new TaskError("Non hai i permessi di scrittura su questo progetto.", 403);
-    this.tx(() => {
+    const now = new Date().toISOString();
+    const beforeSnap = this.#taskSnapshot(task, project);
+    const commit = this.tx(() => {
+      const c = this.#recordCommit({
+        project,
+        task,
+        action: "task.deleted",
+        actor,
+        message: `Eliminato ${task.key} · ${task.title}`,
+        changes: [{ field: "state", from: beforeSnap.state, to: "deleted" }],
+        snapshot: beforeSnap,
+        at: now,
+      });
       this.db.prepare("UPDATE thread_plans SET task_id = '' WHERE task_id = ?").run(task.id);
       this.db.prepare("DELETE FROM tasks WHERE id = ?").run(task.id);
+      return c;
     });
-    this.emit({ action: "task-deleted", projectId: project.id, taskId: task.id, key: task.key });
-    return { deleted: true, id: task.id, key: task.key };
+    this.#logCommit(commit);
+    this.emit({ action: "task-deleted", projectId: project.id, taskId: task.id, key: task.key, commitId: commit.id });
+    return { deleted: true, id: task.id, key: task.key, commitId: commit.id };
   }
 
   /* ---------- comments ---------- */
@@ -1110,12 +1408,23 @@ export class Tasks {
     const authorKind = actor?.kind === "agent" ? "agent" : "user";
     const authorId = actor?.id || actor?.user?.id || "";
     const authorName = actor?.name || actor?.agent?.name || actor?.user?.name || actor?.user?.email || "";
-    this.tx(() => {
+    const commit = this.tx(() => {
       this.db.prepare("INSERT INTO task_comments (id, task_id, author_kind, author_id, author_name, body, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)")
         .run(id, task.id, authorKind, authorId, authorName, text, now, now);
       this.db.prepare("UPDATE tasks SET updated_at = ? WHERE id = ?").run(now, task.id);
+      return this.#recordCommit({
+        project,
+        task,
+        action: "comment.added",
+        actor,
+        message: `Commento su ${task.key}: ${snippet(text, 90)}`,
+        changes: [{ field: "comment", from: "", to: snippet(text, 180) }],
+        snapshot: this.#taskSnapshot(this.rawTask(task.id), project),
+        at: now,
+      });
     });
-    this.emit({ action: "comment-added", projectId: project.id, taskId: task.id, key: task.key });
+    this.#logCommit(commit);
+    this.emit({ action: "comment-added", projectId: project.id, taskId: task.id, key: task.key, commitId: commit.id });
     const created = commentRow(this.db.prepare("SELECT * FROM task_comments WHERE id = ?").get(id));
     return { ...created, author: this.assigneeInfo(created.authorKind, created.authorId) || { kind: created.authorKind, id: created.authorId, name: created.authorName } };
   }
@@ -1134,11 +1443,23 @@ export class Tasks {
     if (!isAuthor && !isManager) throw new TaskError("Puoi modificare solo i tuoi commenti.", 403);
     const text = multiLine(body, 16000, "Commento", { required: true });
     const now = new Date().toISOString();
-    this.tx(() => {
+    const commit = this.tx(() => {
       this.db.prepare("UPDATE task_comments SET body = ?, updated_at = ? WHERE id = ?").run(text, now, comment.id);
       this.db.prepare("UPDATE tasks SET updated_at = ? WHERE id = ?").run(now, task.id);
+      if (text === comment.body) return null;
+      return this.#recordCommit({
+        project,
+        task,
+        action: "comment.updated",
+        actor,
+        message: `Modificato commento su ${task.key}`,
+        changes: [{ field: "comment", from: snippet(comment.body, 140), to: snippet(text, 140) }],
+        snapshot: this.#taskSnapshot(this.rawTask(task.id), project),
+        at: now,
+      });
     });
-    this.emit({ action: "comment-updated", projectId: project.id, taskId: task.id, key: task.key });
+    if (commit) this.#logCommit(commit);
+    this.emit({ action: "comment-updated", projectId: project.id, taskId: task.id, key: task.key, commitId: commit?.id || "" });
     const updated = commentRow(this.db.prepare("SELECT * FROM task_comments WHERE id = ?").get(comment.id));
     return { ...updated, author: this.assigneeInfo(updated.authorKind, updated.authorId) || { kind: updated.authorKind, id: updated.authorId, name: updated.authorName } };
   }
@@ -1155,11 +1476,23 @@ export class Tasks {
     const isAuthor = comment.authorKind === actorKind && comment.authorId === actorId;
     const isManager = actorKind === "user" && this.canManage(project, actor?.user || actor);
     if (!isAuthor && !isManager) throw new TaskError("Puoi eliminare solo i tuoi commenti.", 403);
-    this.tx(() => {
+    const now = new Date().toISOString();
+    const commit = this.tx(() => {
       this.db.prepare("DELETE FROM task_comments WHERE id = ?").run(comment.id);
-      this.db.prepare("UPDATE tasks SET updated_at = ? WHERE id = ?").run(new Date().toISOString(), task.id);
+      this.db.prepare("UPDATE tasks SET updated_at = ? WHERE id = ?").run(now, task.id);
+      return this.#recordCommit({
+        project,
+        task,
+        action: "comment.deleted",
+        actor,
+        message: `Eliminato commento su ${task.key}`,
+        changes: [{ field: "comment", from: snippet(comment.body, 140), to: "" }],
+        snapshot: this.#taskSnapshot(this.rawTask(task.id), project),
+        at: now,
+      });
     });
-    this.emit({ action: "comment-deleted", projectId: project.id, taskId: task.id, key: task.key });
+    this.#logCommit(commit);
+    this.emit({ action: "comment-deleted", projectId: project.id, taskId: task.id, key: task.key, commitId: commit.id });
     return { deleted: true, id: comment.id };
   }
 
@@ -1188,15 +1521,27 @@ export class Tasks {
 
     const now = new Date().toISOString();
     const id = uid("tr");
-    this.tx(() => {
+    const commit = this.tx(() => {
       const exists = this.db.prepare("SELECT id FROM task_relations WHERE task_id = ? AND other_task_id = ? AND type = ?").get(leftId, rightId, storedType);
       if (!exists) {
         this.db.prepare("INSERT INTO task_relations (id, task_id, other_task_id, type, created_at) VALUES (?, ?, ?, ?, ?)")
           .run(id, leftId, rightId, storedType, now);
         this.db.prepare("UPDATE tasks SET updated_at = ? WHERE id IN (?, ?)").run(now, task.id, other.id);
+        return this.#recordCommit({
+          project,
+          task,
+          action: "relation.added",
+          actor,
+          message: `Relazione su ${task.key}: ${relType} ${other.key}`,
+          changes: [{ field: "relation", from: "", to: `${relType} ${other.key}` }],
+          snapshot: this.#taskSnapshot(this.rawTask(task.id), project),
+          at: now,
+        });
       }
+      return null;
     });
-    this.emit({ action: "relation-added", projectId: project.id, taskId: task.id, key: task.key });
+    if (commit) this.#logCommit(commit);
+    this.emit({ action: "relation-added", projectId: project.id, taskId: task.id, key: task.key, commitId: commit?.id || "" });
     return this.getTask(task.id, actor);
   }
 
@@ -1206,13 +1551,24 @@ export class Tasks {
     const project = this.rawProject(task.projectId);
     if (!project || !this.canActorWrite(project, actor)) throw new TaskError("Accesso negato.", 403);
     let removed = 0;
+    const now = new Date().toISOString();
+    let commit = null;
     this.tx(() => {
+      let relLabel = "";
       if (typeof relationIdOrSpec === "string") {
-        removed = this.db.prepare("DELETE FROM task_relations WHERE id = ? AND (task_id = ? OR other_task_id = ?)").run(relationIdOrSpec, task.id, task.id).changes;
+        const existing = this.db.prepare("SELECT * FROM task_relations WHERE id = ? AND (task_id = ? OR other_task_id = ?)").get(relationIdOrSpec, task.id, task.id);
+        if (existing) {
+          const otherId = existing.task_id === task.id ? existing.other_task_id : existing.task_id;
+          const otherTask = this.rawTask(otherId);
+          const dirType = existing.task_id === task.id ? existing.type : (existing.type === "blocks" ? "blocked_by" : existing.type === "duplicate_of" ? "duplicated_by" : "related");
+          relLabel = `${dirType} ${otherTask?.key || otherId}`;
+          removed = this.db.prepare("DELETE FROM task_relations WHERE id = ?").run(existing.id).changes;
+        }
       } else if (relationIdOrSpec && typeof relationIdOrSpec === "object") {
         const other = this.rawTask(relationIdOrSpec.other);
         if (!other) throw new TaskError("Task collegato non trovato.", 404);
         const relType = String(relationIdOrSpec.relation || relationIdOrSpec.type || "").trim().toLowerCase();
+        relLabel = `${relType} ${other.key}`;
         if (relType === "blocked_by") {
           removed = this.db.prepare("DELETE FROM task_relations WHERE task_id = ? AND other_task_id = ? AND type = 'blocks'").run(other.id, task.id).changes;
         } else if (relType === "related") {
@@ -1222,10 +1578,23 @@ export class Tasks {
           removed = this.db.prepare("DELETE FROM task_relations WHERE task_id = ? AND other_task_id = ? AND type = ?").run(task.id, other.id, relType).changes;
         }
       }
-      if (removed) this.db.prepare("UPDATE tasks SET updated_at = ? WHERE id = ?").run(new Date().toISOString(), task.id);
+      if (removed) {
+        this.db.prepare("UPDATE tasks SET updated_at = ? WHERE id = ?").run(now, task.id);
+        commit = this.#recordCommit({
+          project,
+          task,
+          action: "relation.removed",
+          actor,
+          message: `Rimossa relazione da ${task.key}: ${relLabel}`,
+          changes: [{ field: "relation", from: relLabel, to: "" }],
+          snapshot: this.#taskSnapshot(this.rawTask(task.id), project),
+          at: now,
+        });
+      }
     });
     if (!removed) throw new TaskError("Relazione non trovata.", 404);
-    this.emit({ action: "relation-removed", projectId: project.id, taskId: task.id, key: task.key });
+    if (commit) this.#logCommit(commit);
+    this.emit({ action: "relation-removed", projectId: project.id, taskId: task.id, key: task.key, commitId: commit?.id || "" });
     return this.getTask(task.id, actor);
   }
 
@@ -1264,23 +1633,172 @@ export class Tasks {
    * automatically move the task into the project's first "started" state (In Progress).
    * In Review and Done always stay explicit.
    */
-  onPlanStarted(taskId) {
+  onPlanStarted(taskId, { plan = null, actor = null } = {}) {
     if (!taskId) return null;
     const task = this.rawTask(taskId);
     if (!task) return null;
+    const project = this.rawProject(task.projectId);
     const states = this.statesOf(task.projectId);
     const current = states.find((s) => s.id === task.stateId);
     if (!current || !["backlog", "unstarted"].includes(current.category)) return null;
     const started = states.find((s) => s.category === "started");
     if (!started) return null;
     const now = new Date().toISOString();
-    this.tx(() => {
+    const planLabel = plan?.name ? ` «${plan.name}»` : "";
+    const commit = this.tx(() => {
       const maxPos = this.db.prepare("SELECT COALESCE(MAX(position), 0) AS m FROM tasks WHERE project_id = ? AND state_id = ?").get(task.projectId, started.id)?.m || 0;
       this.db.prepare("UPDATE tasks SET state_id = ?, position = ?, updated_at = ? WHERE id = ?")
         .run(started.id, maxPos + 1000, now, task.id);
+      if (!project) return null;
+      return this.#recordCommit({
+        project,
+        task,
+        action: "plan.started",
+        actor: actor || (plan?.agentId ? { kind: "agent", id: plan.agentId } : null),
+        message: `Avvio piano${planLabel} su ${task.key}: ${current.name} → ${started.name}`,
+        changes: [
+          ...(plan?.name ? [{ field: "plan", from: "", to: plan.name }] : []),
+          { field: "state", from: current.name, to: started.name },
+        ],
+        snapshot: this.#taskSnapshot(this.rawTask(task.id), project),
+        at: now,
+      });
     });
-    this.emit({ action: "task-auto-started", projectId: task.projectId, taskId: task.id, key: task.key });
-    return { taskId: task.id, key: task.key, stateId: started.id, stateName: started.name };
+    if (commit) this.#logCommit(commit);
+    this.emit({ action: "task-auto-started", projectId: task.projectId, taskId: task.id, key: task.key, commitId: commit?.id || "" });
+    return { taskId: task.id, key: task.key, stateId: started.id, stateName: started.name, commitId: commit?.id || "" };
+  }
+
+  recordPlanLink(taskId, plan, actor = null, { autoStart = true } = {}) {
+    if (!taskId || !plan) return null;
+    const task = this.rawTask(taskId);
+    if (!task) return null;
+    const project = this.rawProject(task.projectId);
+    if (!project) return null;
+    if (autoStart && plan.status === "active") {
+      const started = this.onPlanStarted(taskId, { plan, actor });
+      if (started) return started;
+    }
+    const now = new Date().toISOString();
+    const commit = this.tx(() => {
+      this.db.prepare("UPDATE tasks SET updated_at = ? WHERE id = ?").run(now, task.id);
+      return this.#recordCommit({
+        project,
+        task,
+        action: "plan.linked",
+        actor: actor || (plan.agentId ? { kind: "agent", id: plan.agentId } : null),
+        message: `Collegato piano «${plan.name}» a ${task.key}`,
+        changes: [{ field: "plan", from: "", to: plan.name }],
+        snapshot: this.#taskSnapshot(this.rawTask(task.id), project),
+        at: now,
+      });
+    });
+    this.#logCommit(commit);
+    this.emit({ action: "plan-linked", projectId: project.id, taskId: task.id, key: task.key, commitId: commit.id });
+    return { taskId: task.id, key: task.key, commitId: commit.id };
+  }
+
+  recordPlanEvent(taskId, plan, event, actor = null, detail = "") {
+    if (!taskId || !plan) return null;
+    const task = this.rawTask(taskId);
+    if (!task) return null;
+    const project = this.rawProject(task.projectId);
+    if (!project) return null;
+    const labels = {
+      completed: `Completato piano «${plan.name}» su ${task.key}`,
+      blocked: `Bloccato piano «${plan.name}» su ${task.key}${detail ? `: ${snippet(detail, 100)}` : ""}`,
+      resumed: `Ripreso piano «${plan.name}» su ${task.key}`,
+      closed: `Chiuso piano «${plan.name}» su ${task.key}`,
+    };
+    const now = new Date().toISOString();
+    const commit = this.tx(() => {
+      this.db.prepare("UPDATE tasks SET updated_at = ? WHERE id = ?").run(now, task.id);
+      return this.#recordCommit({
+        project,
+        task,
+        action: `plan.${event}`,
+        actor: actor || (plan.agentId ? { kind: "agent", id: plan.agentId } : null),
+        message: labels[event] || `Piano «${plan.name}» (${event}) su ${task.key}`,
+        changes: [{ field: "plan", from: "", to: `${plan.name} (${detail ? `${event}: ${snippet(detail, 100)}` : event})` }],
+        snapshot: this.#taskSnapshot(this.rawTask(task.id), project),
+        at: now,
+      });
+    });
+    this.#logCommit(commit);
+    this.emit({ action: `plan-${event}`, projectId: project.id, taskId: task.id, key: task.key, commitId: commit.id });
+    return { taskId: task.id, key: task.key, commitId: commit.id };
+  }
+
+  recordPlanUnlink(taskId, plan, actor = null) {
+    if (!taskId || !plan) return null;
+    const task = this.rawTask(taskId);
+    if (!task) return null;
+    const project = this.rawProject(task.projectId);
+    if (!project) return null;
+    const now = new Date().toISOString();
+    const commit = this.tx(() => {
+      this.db.prepare("UPDATE tasks SET updated_at = ? WHERE id = ?").run(now, task.id);
+      return this.#recordCommit({
+        project,
+        task,
+        action: "plan.unlinked",
+        actor: actor || (plan.agentId ? { kind: "agent", id: plan.agentId } : null),
+        message: `Scollegato piano «${plan.name}» da ${task.key}`,
+        changes: [{ field: "plan", from: plan.name, to: "" }],
+        snapshot: this.#taskSnapshot(this.rawTask(task.id), project),
+        at: now,
+      });
+    });
+    this.#logCommit(commit);
+    this.emit({ action: "plan-unlinked", projectId: project.id, taskId: task.id, key: task.key, commitId: commit.id });
+    return { taskId: task.id, key: task.key, commitId: commit.id };
+  }
+
+  /* ---------- immutable commits / audit log ---------- */
+
+  listTaskCommits(taskIdOrKey, actor, { limit = 50 } = {}) {
+    const cap = Math.min(200, Math.max(1, Number(limit) || 50));
+    const task = this.rawTask(taskIdOrKey);
+    if (task) {
+      const project = this.rawProject(task.projectId);
+      if (!project || !this.canActorRead(project, actor)) throw new TaskError("Task non trovato.", 404);
+      return this.db.prepare("SELECT * FROM task_commits WHERE task_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?").all(task.id, cap).map(commitRow);
+    }
+    // Allow inspecting the immutable audit history of a deleted task if the project is still readable.
+    const ref = String(taskIdOrKey ?? "").trim();
+    if (!ref) throw new TaskError("Task non trovato.", 404);
+    const sample = this.db.prepare("SELECT project_id, task_id FROM task_commits WHERE task_id = ? OR task_key = ? COLLATE NOCASE ORDER BY rowid DESC LIMIT 1").get(ref, ref);
+    if (!sample) throw new TaskError("Task non trovato.", 404);
+    const project = this.rawProject(sample.project_id);
+    if (!project || !this.canActorRead(project, actor)) throw new TaskError("Task non trovato.", 404);
+    return this.db.prepare("SELECT * FROM task_commits WHERE task_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?").all(sample.task_id, cap).map(commitRow);
+  }
+
+  listProjectCommits(projectIdOrKey, actor, { limit = 80, taskKey = "" } = {}) {
+    const project = this.rawProject(projectIdOrKey);
+    if (!project || !this.canActorRead(project, actor)) throw new TaskError("Progetto non trovato.", 404);
+    const cap = Math.min(200, Math.max(1, Number(limit) || 80));
+    const key = String(taskKey || "").trim();
+    if (key) {
+      return this.db.prepare("SELECT * FROM task_commits WHERE project_id = ? AND task_key = ? COLLATE NOCASE ORDER BY created_at DESC, rowid DESC LIMIT ?").all(project.id, key, cap).map(commitRow);
+    }
+    return this.db.prepare("SELECT * FROM task_commits WHERE project_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?").all(project.id, cap).map(commitRow);
+  }
+
+  tasksForThread(channelId, actor) {
+    const id = String(channelId || "").trim();
+    if (!id) return [];
+    const rows = this.db.prepare(`
+      SELECT t.* FROM tasks t JOIN task_states s ON s.id = t.state_id
+      WHERE t.thread_id = ?
+      ORDER BY s.category IN ('completed', 'canceled') ASC, t.updated_at DESC
+      LIMIT 10
+    `).all(id).map(taskRow);
+    const visible = rows.filter((t) => {
+      const project = this.rawProject(t.projectId);
+      return project && !project.archived && this.canActorRead(project, actor);
+    });
+    return this.enrichTasks(visible);
   }
 
   stateSummary(user) {

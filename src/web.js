@@ -1672,6 +1672,13 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
           const body = await readJson(req, 64000);
           return send(res, 201, store.tasks.createProject(body, user));
         }
+        const projectCommitsMatch = /^\/api\/tasks\/projects\/([\w-]{2,80})\/commits$/.exec(path);
+        if (projectCommitsMatch && method === "GET") {
+          const ref = decodeURIComponent(projectCommitsMatch[1]);
+          const limit = Number(url.searchParams.get("limit")) || 80;
+          const taskKey = url.searchParams.get("taskKey") || "";
+          return send(res, 200, { commits: store.tasks.listProjectCommits(ref, user, { limit, taskKey }) });
+        }
         const projectMatch = /^\/api\/tasks\/projects\/([\w-]{2,80})$/.exec(path);
         if (projectMatch) {
           const ref = decodeURIComponent(projectMatch[1]);
@@ -1744,7 +1751,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
             const agent = threadPlanAgents(existing.threadId).find(({ id }) => id === body.agentId);
             if (!agent || !canStopFlow(agent.id)) throw new HttpError(403, "Agente non autorizzato per questo thread.");
             const plan = store.plans.create(existing.threadId, agent.id, { name: body.name, items: body.items, taskId: existing.id });
-            store.tasks.onPlanStarted(existing.id);
+            store.tasks.recordPlanLink(existing.id, plan, user, { autoStart: true });
             return send(res, 201, { plan, task: store.tasks.getTask(existing.id, user) });
           }
           const planId = String(body?.planId || "").trim();
@@ -1752,8 +1759,14 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
           if (!plan) throw new HttpError(404, "Piano non trovato.");
           const agent = store.agent(plan.agentId);
           if (!canManagePlan(agent, user)) throw new HttpError(403, "Non puoi modificare questo piano.");
+          const previousTaskId = plan.taskId || "";
           const updatedPlan = store.plans.setTask(plan.id, body?.unlink ? "" : existing.id);
-          if (!body?.unlink && updatedPlan.status === "active") store.tasks.onPlanStarted(existing.id);
+          if (body?.unlink) {
+            if (previousTaskId) store.tasks.recordPlanUnlink(previousTaskId, updatedPlan, user);
+          } else {
+            if (previousTaskId && previousTaskId !== existing.id) store.tasks.recordPlanUnlink(previousTaskId, updatedPlan, user);
+            if (previousTaskId !== existing.id) store.tasks.recordPlanLink(existing.id, updatedPlan, user, { autoStart: true });
+          }
           return send(res, 200, { plan: updatedPlan, task: store.tasks.getTask(existing.id, user) });
         }
         const commentItemMatch = /^\/api\/tasks\/([\w-]{2,80})\/comments\/([\w-]{2,80})$/.exec(path);
@@ -1776,6 +1789,12 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
         if (relationAddMatch && method === "POST") {
           const body = await readJson(req, 4000);
           return send(res, 201, store.tasks.addRelation(decodeURIComponent(relationAddMatch[1]), body?.otherTaskId || body?.other, body?.type || body?.relation, user));
+        }
+        const taskCommitsMatch = /^\/api\/tasks\/([\w-]{2,80})\/commits$/.exec(path);
+        if (taskCommitsMatch && method === "GET") {
+          const ref = decodeURIComponent(taskCommitsMatch[1]);
+          const limit = Number(url.searchParams.get("limit")) || 50;
+          return send(res, 200, { commits: store.tasks.listTaskCommits(ref, user, { limit }) });
         }
         const taskItemMatch = /^\/api\/tasks\/([\w-]{2,80})$/.exec(path);
         if (taskItemMatch) {
@@ -1817,7 +1836,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
           const taskRef = body?.taskId !== undefined ? body.taskId : body?.taskKey;
           const resolvedTaskId = store.tasks.resolveTaskForPlan(id, taskRef, user);
           const plan = store.plans.create(id, agent.id, { ...body, taskId: resolvedTaskId });
-          if (resolvedTaskId) store.tasks.onPlanStarted(resolvedTaskId);
+          if (resolvedTaskId) store.tasks.recordPlanLink(resolvedTaskId, plan, user, { autoStart: true });
           return send(res, 201, plan);
         } catch (error) { throw new HttpError(error.status || 400, error.message); }
       }
@@ -1828,6 +1847,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
         const body = await readJson(req, 1024);
         try {
           const closed = store.plans.change(id, plan.agentId, "close", { id: plan.id, revision: body?.revision });
+          if (closed?.taskId) store.tasks.recordPlanEvent(closed.taskId, closed, "closed", user);
           return send(res, 200, closed);
         } catch (error) { throw new HttpError(error.status || 400, error.message); }
       }

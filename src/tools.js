@@ -19,8 +19,8 @@ const planDependencies = { type: "array", maxItems: 48, items: {
 } };
 const PLAN_TOOLS = [
   { name: "thread_plan_list", description: "Read your plans in this conversation (thread or channel), with the open plan first. Shows its revision, ordered checklist, linked task and next step. Set include_peers to see shared plans and their prerequisite IDs.", parameters: { type: "object", properties: { include_peers: { type: "boolean" } } } },
-  { name: "thread_plan_create", description: "Save a named checklist for your authorized multi-step task in this conversation (thread or channel). Save it before doing the work. Items are in execution order. Each agent can have one open plan in this conversation. Other agents can run their own plans in parallel. Pass task_id (key like CORA-1 or id tk_...) to link this plan to a Cora Task (automatically moves Backlog/Todo tasks to In Progress); if omitted and this thread is linked to an open task, Cora attaches it automatically. For dependencies, step is your 1-based dependent step (omit for the entire plan), plan_id is the prerequisite plan, and task_id optionally selects a step of that plan.", parameters: { type: "object", properties: { name: { type: "string" }, items: planItems, dependencies: planDependencies, task_id: { type: "string", description: "Optional Cora Task key (e.g. CORA-1) or id (tk_...) to link this plan to. Pass empty string to opt out of auto-link." } }, required: ["name", "items"] } },
-  { name: "thread_plan_update", description: "Rename your open plan, replace its unfinished checklist in order, record a real blocker, or change its linked Cora Task (task_id). Completed items stay intact. Set blocked_reason to an empty string to resume when the blocker clears. Supply dependencies to replace all prerequisites for unfinished work (an empty array removes them).", parameters: { type: "object", properties: { ...planVersion, name: { type: "string" }, remaining: planItems, blocked_reason: { type: "string" }, dependencies: planDependencies, task_id: { type: "string", description: "Optional Cora Task key or id to link, or empty string to unlink." } }, required: ["id", "revision"] } },
+  { name: "thread_plan_create", description: "Save a named checklist for your authorized multi-step task in this conversation (thread or channel). Save it before doing the work. Items are in execution order. Each agent can have one open plan in this conversation. Other agents can run their own plans in parallel. Pass task_id ONLY for a Cora Task (key like CORA-1 or id tk_...) to link this plan to it (automatically moves Backlog/Todo tasks to In Progress); never pass external Linear or Asana keys in task_id (omit task_id for work tracked on Linear/Asana). If omitted and this thread is linked to one open Cora Task, Cora attaches it automatically. For dependencies, step is your 1-based dependent step (omit for the entire plan), plan_id is the prerequisite plan, and task_id optionally selects a step of that plan.", parameters: { type: "object", properties: { name: { type: "string" }, items: planItems, dependencies: planDependencies, task_id: { type: "string", description: "Optional Cora Task key (e.g. CORA-1) or id (tk_...) only — never an external Linear/Asana key. Pass empty string to opt out of thread auto-link." } }, required: ["name", "items"] } },
+  { name: "thread_plan_update", description: "Rename your open plan, replace its unfinished checklist in order, record a real blocker, or change its linked Cora Task (task_id, Cora Tasks only — never Linear/Asana keys). Completed items stay intact. Set blocked_reason to an empty string to resume when the blocker clears. Supply dependencies to replace all prerequisites for unfinished work (an empty array removes them).", parameters: { type: "object", properties: { ...planVersion, name: { type: "string" }, remaining: planItems, blocked_reason: { type: "string" }, dependencies: planDependencies, task_id: { type: "string", description: "Optional Cora Task key or id (never Linear/Asana), or empty string to unlink." } }, required: ["id", "revision"] } },
   { name: "thread_plan_resume", description: "Attach this turn's reasoning to the next checklist task when you start or resume working on an existing plan. Use it before doing the work in this turn.", parameters: { type: "object", properties: planVersion, required: ["id", "revision"] } },
   { name: "thread_plan_advance", description: "Mark the next 1-based checklist step done after it is verified. Then do the new next step. The final step completes the plan automatically.", parameters: { type: "object", properties: { ...planVersion, step: { type: "integer", minimum: 1 } }, required: ["id", "revision", "step"] } },
   { name: "thread_plan_close", description: "Close your open plan when the person asks to close or abandon it. Keeps the checklist and actual progress visible.", parameters: { type: "object", properties: planVersion, required: ["id", "revision"] } },
@@ -30,14 +30,16 @@ export const THREAD_PLAN_TOOLS = new Set(PLAN_TOOLS.map(({ name }) => name));
 
 const taskPrioritySchema = { type: "string", enum: ["none", "urgent", "high", "medium", "low"], description: "Task priority." };
 const TASK_TOOLS_DEF = [
-  { name: "task_projects", description: "List the Cora Tasks projects you can access, with their keys (e.g. CORA), Kanban states, and task counts.", parameters: { type: "object", properties: { query: { type: "string", description: "Optional filter by project key, name or description." }, include_archived: { type: "boolean", description: "Include archived projects." } } } },
-  { name: "task_list", description: "List and search tasks across accessible Cora Tasks projects, with live linked plan summaries.", parameters: { type: "object", properties: { project: { type: "string", description: "Project key (e.g. CORA) or id." }, state: { type: "string", description: "Filter by state name, category (backlog, unstarted, started, review, completed, canceled) or state id." }, priority: taskPrioritySchema, assignee: { type: "string", description: "Filter by assignee id, agent/user name, or 'unassigned'." }, label: { type: "string", description: "Filter by label." }, query: { type: "string", description: "Search in key, title, description and labels." }, thread_id: { type: "string", description: "Filter by linked conversation/thread id." }, parent_id: { type: "string", description: "Filter subtasks of a parent task key or id." }, include_done: { type: "boolean", description: "Include completed and canceled tasks (default true)." }, limit: { type: "integer", minimum: 1, maximum: 200 } } } },
-  { name: "task_get", description: "Read one Cora Task in full by key (e.g. CORA-1) or id: description, state, priority, assignee, labels, due date, parent, subtasks, relations, comments, artifact folders, linked thread, and live linked Thread Plans.", parameters: { type: "object", properties: { task: { type: "string", description: "Task key (e.g. CORA-1) or id (tk_...)." } }, required: ["task"] } },
-  { name: "task_create", description: "Create a new task in an accessible Cora Tasks project.", parameters: { type: "object", properties: { project: { type: "string", description: "Project key (e.g. CORA) or id." }, title: { type: "string", description: "Short single-line task title." }, description: { type: "string", description: "Markdown description." }, state: { type: "string", description: "Initial state name, category or id (defaults to Todo)." }, priority: taskPrioritySchema, assignee: { type: "string", description: "Assignee: agent name/id, user name/email/id, or 'agent:<id>' / 'user:<id>'." }, labels: { type: "array", items: { type: "string" }, description: "Up to 16 labels." }, due_date: { type: "string", description: "Due date YYYY-MM-DD." }, parent: { type: "string", description: "Optional parent task key or id (creates a subtask)." }, thread_id: { type: "string", description: "Optional linked conversation/thread id." }, artifact_folders: { type: "array", items: { type: "string" }, description: "Linked Artifact folder paths." } }, required: ["project", "title"] } },
-  { name: "task_update", description: "Update fields of a Cora Task: title, description, Kanban state, priority, assignee, labels, due date, parent, linked thread, or artifact folders. Moving to In Review or Done is explicit.", parameters: { type: "object", properties: { task: { type: "string", description: "Task key (e.g. CORA-1) or id." }, title: { type: "string" }, description: { type: "string" }, state: { type: "string", description: "State name, category or id." }, priority: taskPrioritySchema, assignee: { type: "string", description: "Assignee name/id, or empty string / 'unassigned' to clear." }, labels: { type: "array", items: { type: "string" } }, due_date: { type: "string", description: "YYYY-MM-DD or empty string to clear." }, parent: { type: "string", description: "Parent task key/id, or empty string to detach." }, thread_id: { type: "string", description: "Linked thread id, or empty string to detach." }, artifact_folders: { type: "array", items: { type: "string" } } }, required: ["task"] } },
-  { name: "task_comment", description: "Add a Markdown comment to a Cora Task.", parameters: { type: "object", properties: { task: { type: "string", description: "Task key (e.g. CORA-1) or id." }, body: { type: "string", description: "Markdown comment text." } }, required: ["task", "body"] } },
-  { name: "task_relate", description: "Link or unlink two Cora Tasks with a relation: blocks, blocked_by, related, or duplicate_of.", parameters: { type: "object", properties: { task: { type: "string", description: "Source task key or id." }, relation: { type: "string", enum: ["blocks", "blocked_by", "related", "duplicate_of"] }, other: { type: "string", description: "Target task key or id." }, remove: { type: "boolean", description: "Set true to remove the relation instead of adding it." } }, required: ["task", "relation", "other"] } },
-  { name: "task_delete", description: "Permanently delete a Cora Task (and detach any linked Thread Plans).", parameters: { type: "object", properties: { task: { type: "string", description: "Task key (e.g. CORA-1) or id." } }, required: ["task"] } },
+  { name: "task_projects", description: "List the Cora Tasks projects you can access, with their keys (e.g. CORA), Kanban states, write permission, and task counts. Optional tracker: projects that use Linear or Asana continue using linear_* / asana_*.", parameters: { type: "object", properties: { query: { type: "string", description: "Optional filter by project key, name or description." }, include_archived: { type: "boolean", description: "Include archived projects." } } } },
+  { name: "task_project_create", description: "Create a new Cora Tasks project with a unique key prefix (e.g. CORA) and default or custom Kanban states. Only call when asked by an authorized person or after proposing key and name and getting confirmation.", parameters: { type: "object", properties: { key: { type: "string", description: "Unique project key (2-10 uppercase alphanumeric chars, e.g. CORA, OPS)." }, name: { type: "string", description: "Short project name." }, description: { type: "string", description: "Optional project description." }, color: { type: "string", description: "Optional hex color (#rrggbb)." }, agents: { type: "array", items: { type: "string" }, description: "Optional list of agent names/ids, or ['*'] for all agents (default ['*'])." } }, required: ["key", "name"] } },
+  { name: "task_list", description: "List and search tasks across accessible Cora Tasks projects, with live linked plan summaries.", parameters: { type: "object", properties: { project: { type: "string", description: "Project key (e.g. CORA) or id." }, state: { type: "string", description: "Filter by state name, category (backlog, unstarted, started, review, completed, canceled) or state id." }, priority: taskPrioritySchema, assignee: { type: "string", description: "Filter by assignee id, agent/user name, or 'unassigned'." }, label: { type: "string", description: "Filter by label." }, query: { type: "string", description: "Search in key, title, description and labels." }, thread_id: { type: "string", description: "Filter by linked conversation/thread id, or 'current' for this conversation." }, parent_id: { type: "string", description: "Filter subtasks of a parent task key or id." }, include_done: { type: "boolean", description: "Include completed and canceled tasks (default true)." }, limit: { type: "integer", minimum: 1, maximum: 200 } } } },
+  { name: "task_get", description: "Read one Cora Task in full by key (e.g. CORA-1) or id: description, state, priority, assignee, labels, due date, parent, subtasks, relations, comments, artifact folders, linked thread, live linked Thread Plans, and recent immutable commits.", parameters: { type: "object", properties: { task: { type: "string", description: "Task key (e.g. CORA-1) or id (tk_...)." } }, required: ["task"] } },
+  { name: "task_create", description: "Create a new task in an accessible Cora Tasks project (logged as an immutable commit). Check task_projects first if unsure of the project key or state names.", parameters: { type: "object", properties: { project: { type: "string", description: "Project key (e.g. CORA) or id." }, title: { type: "string", description: "Short single-line task title." }, description: { type: "string", description: "Markdown description." }, state: { type: "string", description: "Initial state name, category or id (defaults to Todo)." }, priority: taskPrioritySchema, assignee: { type: "string", description: "Assignee: agent name/id, user name/email/id, or 'agent:<id>' / 'user:<id>'." }, labels: { type: "array", items: { type: "string" }, description: "Up to 16 labels." }, due_date: { type: "string", description: "Due date YYYY-MM-DD." }, parent: { type: "string", description: "Optional parent task key or id (creates a subtask)." }, thread_id: { type: "string", description: "Optional linked conversation/thread id, or 'current' to link this conversation." }, artifact_folders: { type: "array", items: { type: "string" }, description: "Linked Artifact folder paths." } }, required: ["project", "title"] } },
+  { name: "task_update", description: "Update fields of a Cora Task: title, description, Kanban state, priority, assignee, labels, due date, parent, linked thread, or artifact folders (logged as an immutable commit). Moving to In Review or Done is explicit.", parameters: { type: "object", properties: { task: { type: "string", description: "Task key (e.g. CORA-1) or id." }, title: { type: "string" }, description: { type: "string" }, state: { type: "string", description: "State name, category or id." }, priority: taskPrioritySchema, assignee: { type: "string", description: "Assignee name/id, or empty string / 'unassigned' to clear." }, labels: { type: "array", items: { type: "string" } }, due_date: { type: "string", description: "YYYY-MM-DD or empty string to clear." }, parent: { type: "string", description: "Parent task key/id, or empty string to detach." }, thread_id: { type: "string", description: "Linked thread id, 'current' for this conversation, or empty string to detach." }, artifact_folders: { type: "array", items: { type: "string" } } }, required: ["task"] } },
+  { name: "task_comment", description: "Add a Markdown comment to a Cora Task (logged as an immutable commit).", parameters: { type: "object", properties: { task: { type: "string", description: "Task key (e.g. CORA-1) or id." }, body: { type: "string", description: "Markdown comment text." } }, required: ["task", "body"] } },
+  { name: "task_relate", description: "Link or unlink two Cora Tasks with a relation: blocks, blocked_by, related, or duplicate_of (logged as an immutable commit).", parameters: { type: "object", properties: { task: { type: "string", description: "Source task key or id." }, relation: { type: "string", enum: ["blocks", "blocked_by", "related", "duplicate_of"] }, other: { type: "string", description: "Target task key or id." }, remove: { type: "boolean", description: "Set true to remove the relation instead of adding it." } }, required: ["task", "relation", "other"] } },
+  { name: "task_log", description: "Read the immutable commit audit history of a Cora Task (by task key/id, including deleted tasks) or of a whole Cora Tasks project: every creation, Kanban move, edit, comment, relation, thread link, and plan event.", parameters: { type: "object", properties: { task: { type: "string", description: "Task key (e.g. CORA-1) or id to inspect." }, project: { type: "string", description: "Project key (e.g. CORA) or id to inspect all project commits." }, task_key: { type: "string", description: "Optional task key filter when reading project commits." }, limit: { type: "integer", minimum: 1, maximum: 200, description: "Max commits to return (default 50)." } } } },
+  { name: "task_delete", description: "Permanently delete a Cora Task (detaches linked Thread Plans without deleting them; deletion is logged as an immutable project commit). Only when explicitly asked.", parameters: { type: "object", properties: { task: { type: "string", description: "Task key (e.g. CORA-1) or id." } }, required: ["task"] } },
 ];
 
 export const TASK_TOOLS = new Set(TASK_TOOLS_DEF.map(({ name }) => name));
@@ -610,12 +612,14 @@ export function summarizeArgs(name, args) {
   if (name === "delete_routine") return String(args.id || "");
   if (name === "ask_owner") return String(args.question || "").slice(0, 200);
   if (name === "task_projects") return String(args.query || "");
+  if (name === "task_project_create") return [args.key, args.name].filter(Boolean).join(" · ").slice(0, 180);
   if (name === "task_list") return [args.project, args.state, args.priority, args.query].filter(Boolean).join(" · ").slice(0, 180);
   if (name === "task_get" || name === "task_delete") return String(args.task || "");
   if (name === "task_create") return [args.project, args.title].filter(Boolean).join(" · ").slice(0, 180);
   if (name === "task_update") return [args.task, args.state, args.title].filter(Boolean).join(" · ").slice(0, 180);
   if (name === "task_comment") return `${String(args.task || "")}: ${String(args.body || "").slice(0, 140)}`;
   if (name === "task_relate") return `${String(args.task || "")} ${args.remove ? "≠" : ""} ${String(args.relation || "")} ${String(args.other || "")}`.trim();
+  if (name === "task_log") return String(args.task || args.project || "");
   if (toolFor(name)) return summarizeTool(name, args);
   if (name.startsWith("stripe_")) return [args.name, args.amount !== undefined ? `${args.amount} ${String(args.currency || "").toUpperCase()}`.trim() : "", args.interval ? `/${args.interval}` : "", args.customer_email || args.email, args.payment_link_id || args.subscription_id || args.id, args.path].filter(Boolean).join(" · ").slice(0, 180);
   return "";
@@ -695,8 +699,9 @@ export async function executeTool(call, ctx) {
       } else if (operation === "create") {
         const resolvedTaskId = store.tasks ? store.tasks.resolveTaskForPlan(channelId, args.task_id, taskActor) : "";
         plan = store.plans.create(channelId, agent.id, { ...args, taskId: resolvedTaskId }, ctx.planRequestId);
-        if (resolvedTaskId && store.tasks) store.tasks.onPlanStarted(resolvedTaskId);
+        if (resolvedTaskId && store.tasks) store.tasks.recordPlanLink(resolvedTaskId, plan, taskActor, { autoStart: true });
       } else {
+        const previousPlan = store.plans.byId(args.id);
         const nextArgs = { ...args };
         let resolvedTaskId;
         if (operation === "update" && args.task_id !== undefined && store.tasks) {
@@ -704,22 +709,53 @@ export async function executeTool(call, ctx) {
           nextArgs.taskId = resolvedTaskId;
         }
         plan = store.plans.change(channelId, agent.id, operation, nextArgs, ctx.planRequestId);
-        if (resolvedTaskId && plan?.status === "active" && store.tasks) store.tasks.onPlanStarted(resolvedTaskId);
+        if (store.tasks && plan) {
+          const prevTaskId = previousPlan?.taskId || "";
+          if (operation === "update" && resolvedTaskId !== undefined && resolvedTaskId !== prevTaskId) {
+            if (prevTaskId) store.tasks.recordPlanUnlink(prevTaskId, plan, taskActor);
+            if (resolvedTaskId) store.tasks.recordPlanLink(resolvedTaskId, plan, taskActor, { autoStart: plan.status === "active" });
+          }
+          const linkedTaskId = plan.taskId || "";
+          if (linkedTaskId) {
+            if (operation === "advance" && plan.status === "completed") store.tasks.recordPlanEvent(linkedTaskId, plan, "completed", taskActor);
+            else if (operation === "close" && plan.status === "closed") store.tasks.recordPlanEvent(linkedTaskId, plan, "closed", taskActor);
+            else if (operation === "update" && previousPlan?.status !== plan.status) {
+              if (plan.status === "blocked") store.tasks.recordPlanEvent(linkedTaskId, plan, "blocked", taskActor, plan.blockedReason || "");
+              else if (previousPlan?.status === "blocked" && plan.status === "active") store.tasks.recordPlanEvent(linkedTaskId, plan, "resumed", taskActor);
+            }
+          }
+        }
       }
       return { text: JSON.stringify(plan) };
     }
     if (TASK_TOOLS.has(call.name)) {
       if (!store.tasks) return { text: "error: Cora Tasks is not available on this server" };
-      if (!ctx.mailAuthorized && !["owner", "authorized"].includes(ctx.requester?.kind) && !ctx.canManagePlan) {
+      if (ctx.emailInvocation) return { text: "error: tasks cannot be modified directly from an email turn" };
+      if (!ctx.mailAuthorized && !ctx.routine && !["owner", "authorized"].includes(ctx.requester?.kind) && !ctx.canManagePlan) {
         return { text: "error: tasks require an authorized request" };
       }
+      const resolveThreadArg = (value) => {
+        if (value === undefined) return undefined;
+        const clean = String(value ?? "").trim();
+        return clean.toLowerCase() === "current" ? String(channelId || "") : clean;
+      };
       switch (call.name) {
         case "task_projects":
           return { text: JSON.stringify(store.tasks.listProjects(taskActor, { includeArchived: Boolean(args.include_archived), query: args.query || "" })) };
+        case "task_project_create": {
+          if (ctx.routine || !["owner", "authorized"].includes(ctx.requester?.kind)) {
+            return { text: "error: creating a new Cora Tasks project requires an explicit authorized user request in chat" };
+          }
+          const requesterUser = store.panelUser(ctx.requester?.id)
+            || (ctx.knowledge ? store.panelUser(ctx.knowledge.messageOwner({ channelId, authorId: ctx.requester?.id, kind: "owner" }) || "") : null);
+          return { text: JSON.stringify(store.tasks.createProjectAsAgent({
+            key: args.key, name: args.name, description: args.description, color: args.color, agents: args.agents,
+          }, agent, { requesterUser })) };
+        }
         case "task_list":
           return { text: JSON.stringify(store.tasks.listTasks({
             project: args.project, state: args.state, priority: args.priority, assignee: args.assignee,
-            label: args.label, query: args.query, threadId: args.thread_id, parentId: args.parent_id,
+            label: args.label, query: args.query, threadId: resolveThreadArg(args.thread_id), parentId: args.parent_id,
             includeDone: args.include_done !== false, limit: args.limit || 100,
           }, taskActor)) };
         case "task_get":
@@ -728,13 +764,13 @@ export async function executeTool(call, ctx) {
           return { text: JSON.stringify(store.tasks.createTask({
             project: args.project, title: args.title, description: args.description, state: args.state,
             priority: args.priority, assignee: args.assignee, labels: args.labels, dueDate: args.due_date,
-            parent: args.parent, threadId: args.thread_id, artifactFolders: args.artifact_folders,
+            parent: args.parent, threadId: resolveThreadArg(args.thread_id), artifactFolders: args.artifact_folders,
           }, taskActor)) };
         case "task_update":
           return { text: JSON.stringify(store.tasks.updateTask(args.task, {
             title: args.title, description: args.description, state: args.state, priority: args.priority,
             assignee: args.assignee, labels: args.labels, dueDate: args.due_date, parent: args.parent,
-            threadId: args.thread_id, artifactFolders: args.artifact_folders,
+            threadId: resolveThreadArg(args.thread_id), artifactFolders: args.artifact_folders,
           }, taskActor)) };
         case "task_comment":
           return { text: JSON.stringify(store.tasks.addComment(args.task, args.body, taskActor)) };
@@ -742,6 +778,10 @@ export async function executeTool(call, ctx) {
           return { text: JSON.stringify(args.remove
             ? store.tasks.removeRelation(args.task, { relation: args.relation, other: args.other }, taskActor)
             : store.tasks.addRelation(args.task, args.other, args.relation, taskActor)) };
+        case "task_log":
+          if (args.task) return { text: JSON.stringify(store.tasks.listTaskCommits(args.task, taskActor, { limit: args.limit || 50 })) };
+          if (args.project) return { text: JSON.stringify(store.tasks.listProjectCommits(args.project, taskActor, { limit: args.limit || 80, taskKey: args.task_key || "" })) };
+          return { text: "error: specify task (key/id) or project (key/id)" };
         case "task_delete":
           return { text: JSON.stringify(store.tasks.deleteTask(args.task, taskActor)) };
       }

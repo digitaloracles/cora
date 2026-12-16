@@ -237,3 +237,201 @@ test("Multi-owner permissions, sealed agents, REST API, in-app thread creation a
   assert.equal(stateRes.data.tasks.open, 2);
   assert.equal(stateRes.data.tasks.inProgress, 1);
 });
+
+test("Immutable commit audit log (task_commits): full lifecycle, deleted task retention, activity log, REST, agent task_log and Panel /mcp", async (t) => {
+  const f = await knowledgeWorld();
+  t.after(f.close);
+
+  const logged = [];
+  f.app.store.tasks.setLogger((entry) => logged.push(entry));
+
+  const aliceAgent = (await f.request(f.alice, "/api/agents", { method: "POST", body: { name: "AuditBot", model: "ollama/test", tools: true, enabled: true } })).data;
+  const proj = (await f.request(f.alice, "/api/tasks/projects", {
+    method: "POST",
+    body: { key: "AUD", name: "Audit Project", defaultAccess: "none", agents: ["*"] },
+  })).data;
+
+  // Create two tasks + perform move, edit, comment, relation, plan lifecycle, and deletion
+  const t1 = (await f.request(f.alice, "/api/tasks", {
+    method: "POST",
+    body: { project: "AUD", title: "Track every mutation", state: "Backlog", priority: "low" },
+  })).data;
+  const t2 = (await f.request(f.alice, "/api/tasks", {
+    method: "POST",
+    body: { project: "AUD", title: "Deleted later", state: "Todo" },
+  })).data;
+
+  const agentObj = f.app.store.agent(aliceAgent.id);
+  const ctx = { agent: agentObj, store: f.app.store, channelId: "thr-aud-1", canManagePlan: true, requester: { kind: "owner", id: f.alice.user.id }, knowledge: f.app.brain.knowledge };
+
+  // Update with thread_id: "current" + priority
+  await executeTool({ name: "task_update", args: { task: t1.key, priority: "high", thread_id: "current" } }, ctx);
+  // No-op update must not create a duplicate commit
+  const commitsBeforeNoop = f.app.store.tasks.listTaskCommits(t1.key, f.alice.user).length;
+  await executeTool({ name: "task_update", args: { task: t1.key, priority: "high" } }, ctx);
+  assert.equal(f.app.store.tasks.listTaskCommits(t1.key, f.alice.user).length, commitsBeforeNoop);
+
+  // Plan start (auto Backlog -> In Progress) + advance to completion
+  const plan = JSON.parse((await executeTool({ name: "thread_plan_create", args: { name: "Audit Plan", items: ["Only step"] } }, ctx)).text);
+  await executeTool({ name: "thread_plan_advance", args: { id: plan.id, revision: plan.revision, step: 1 } }, ctx);
+
+  // Comment, relation, and explicit move to In Review
+  await executeTool({ name: "task_comment", args: { task: t1.key, body: "Verified commit chain." } }, ctx);
+  await executeTool({ name: "task_relate", args: { task: t1.key, relation: "blocks", other: t2.key } }, ctx);
+  await executeTool({ name: "task_update", args: { task: t1.key, state: "In Review" } }, ctx);
+
+  // Delete t2: immutable history must survive deletion!
+  await executeTool({ name: "task_delete", args: { task: t2.key } }, ctx);
+
+  // Inspect commits via agent task_log (task & project)
+  const t1Log = JSON.parse((await executeTool({ name: "task_log", args: { task: t1.key } }, ctx)).text);
+  const actions = t1Log.map((c) => c.action);
+  assert.ok(actions.includes("task.created"));
+  assert.ok(actions.includes("task.updated"));
+  assert.ok(actions.includes("plan.started"));
+  assert.ok(actions.includes("plan.completed"));
+  assert.ok(actions.includes("comment.added"));
+  assert.ok(actions.includes("relation.added"));
+  assert.ok(actions.includes("task.moved"));
+  assert.match(t1Log[0].id, /^tcm_[a-f0-9]{12}$/);
+  // Verify parent commit chain links sequentially
+  for (let i = 0; i < t1Log.length - 1; i++) {
+    assert.equal(t1Log[i].parentCommitId, t1Log[i + 1].id);
+  }
+
+  // Deleted task history still readable via task_log & REST
+  const t2Log = JSON.parse((await executeTool({ name: "task_log", args: { task: t2.key } }, ctx)).text);
+  assert.equal(t2Log[0].action, "task.deleted");
+  assert.equal(t2Log[0].snapshot.title, "Deleted later");
+
+  const projLog = JSON.parse((await executeTool({ name: "task_log", args: { project: "AUD", task_key: t2.key } }, ctx)).text);
+  assert.equal(projLog.length, 2);
+
+  // REST + multi-owner isolation: Alice reads commits, Bob gets 404
+  const aliceCommits = await f.request(f.alice, `/api/tasks/${t1.key}/commits`);
+  assert.equal(aliceCommits.status, 200);
+  assert.equal(aliceCommits.data.commits.length, t1Log.length);
+  assert.equal((await f.request(f.bob, `/api/tasks/${t1.key}/commits`)).status, 404);
+  assert.equal((await f.request(f.bob, `/api/tasks/projects/${proj.id}/commits`)).status, 404);
+
+  // Panel /mcp commit tools work with read-only token
+  const readToken = (await f.request(f.alice, "/api/mcp/tokens", { method: "POST", body: { name: "Audit RO", readOnly: true } })).data;
+  const mcpCall = async (name, args) => {
+    const resp = await fetch(`${f.base}/mcp`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Accept: "application/json", Authorization: `Bearer ${readToken.token}` },
+      body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name, arguments: args } }),
+    });
+    return resp.json();
+  };
+  const mcpTaskCommits = await mcpCall("cora_task_commits_list", { task_id: t1.key });
+  assert.equal(mcpTaskCommits.result.structuredContent.status, 200);
+  assert.equal(mcpTaskCommits.result.structuredContent.data.commits.length, t1Log.length);
+  const mcpProjCommits = await mcpCall("cora_task_project_commits_list", { project_id: "AUD", taskKey: t2.key });
+  assert.equal(mcpProjCommits.result.structuredContent.status, 200);
+  assert.equal(mcpProjCommits.result.structuredContent.data.commits.length, 2);
+
+  // Global activity logger received commit entries
+  assert.ok(logged.length >= t1Log.length + 2);
+  assert.ok(logged.every((entry) => entry.type === "task"));
+});
+
+test("Agents know how to use Cora Tasks across chat & routines, keep Linear optional, see [Task del thread], and can create projects on authorized request", async (t) => {
+  const f = await knowledgeWorld();
+  t.after(f.close);
+
+  const worker = (await f.request(f.alice, "/api/agents", { method: "POST", body: { name: "Worker", model: "ollama/test", tools: false, enabled: true } })).data;
+  const sealed = (await f.request(f.alice, "/api/agents", { method: "POST", body: { name: "SealedWorker", model: "ollama/test", tools: true, enabled: true, sealed: true } })).data;
+  const workerObj = f.app.store.agent(worker.id);
+  const sealedObj = f.app.store.agent(sealed.id);
+
+  // 1. Agent creates a project on explicit owner request; routine & unauthorized turns cannot
+  const chatCtx = { agent: workerObj, store: f.app.store, channelId: "1582683975019794502", canManagePlan: true, requester: { kind: "owner", id: f.alice.user.id }, knowledge: f.app.brain.knowledge };
+  const createdProj = JSON.parse((await executeTool({ name: "task_project_create", args: { key: "OPS", name: "Operations" } }, chatCtx)).text);
+  assert.equal(createdProj.key, "OPS");
+  assert.equal(createdProj.canWrite, true);
+
+  const routineDenied = (await executeTool({ name: "task_project_create", args: { key: "NOPE", name: "Routine" } }, { ...chatCtx, routine: true, requester: null })).text;
+  assert.match(routineDenied, /error:/);
+
+  const emailDenied = (await executeTool({ name: "task_create", args: { project: "OPS", title: "From email" } }, { ...chatCtx, emailInvocation: { id: "em-1" } })).text;
+  assert.match(emailDenied, /error:/);
+
+  // Sealed agent creating its own project stays isolated to [sealed.id]
+  const sealedProj = JSON.parse((await executeTool({ name: "task_project_create", args: { key: "SLD", name: "Sealed Board", agents: ["*"] } }, {
+    agent: sealedObj, store: f.app.store, channelId: "thr-sld", canManagePlan: true, requester: { kind: "owner", id: f.alice.user.id }, knowledge: f.app.brain.knowledge,
+  })).text);
+  assert.deepEqual(sealedProj.agents, [sealedObj.id]);
+
+  // 2. Agent creates a task bound to current thread and routine can still read/comment on it
+  const opsTask = JSON.parse((await executeTool({ name: "task_create", args: { project: "OPS", title: "Nightly check", thread_id: "current" } }, chatCtx)).text);
+  assert.equal(opsTask.threadId, "1582683975019794502");
+  const routineComment = JSON.parse((await executeTool({ name: "task_comment", args: { task: "OPS-1", body: "Routine check green." } }, {
+    agent: workerObj, store: f.app.store, channelId: "1582683975019794502", routine: true, requester: null, knowledge: f.app.brain.knowledge,
+  })).text);
+  assert.equal(routineComment.body, "Routine check green.");
+
+  // 3. Linear coexistence: creating a thread plan without task_id works freely (no Cora Task required)
+  const linearPlan = JSON.parse((await executeTool({ name: "thread_plan_create", args: { name: "MTRO-1570 rollout", items: ["Verify", "Deploy"] } }, {
+    agent: workerObj, store: f.app.store, channelId: "thr-mtro-linear", canManagePlan: true, requester: { kind: "owner", id: f.alice.user.id }, knowledge: f.app.brain.knowledge,
+  })).text);
+  assert.equal(linearPlan.taskId, undefined);
+
+  // 4. Inspect real system prompt + tool list + [Task del thread] context via Brain.tasksPrompt & live turn
+  const taskActor = { kind: "agent", id: workerObj.id, name: workerObj.name, agent: workerObj, user: f.alice.user };
+  const promptText = f.app.brain.tasksPrompt(workerObj, taskActor);
+  assert.match(promptText, /## Tasks/);
+  assert.match(promptText, /non è obbligatorio/i);
+  assert.match(promptText, /Linear/);
+  assert.match(promptText, /OPS \(Operations\)/);
+  assert.match(promptText, /task_create/);
+  assert.match(promptText, /task_log/);
+  assert.match(promptText, /Non passare mai chiavi Linear o Asana in task_id/);
+
+  // Real LLM turn in linked thread verifies tools exposure (chat + routine) and [Task del thread] injection
+  const seen = [];
+  f.state.answer = (body) => {
+    seen.push(body);
+    return { content: "OK" };
+  };
+  await f.app.brain.chatTurn({
+    agent: workerObj,
+    history: [{ kind: "owner", author: "Alice", authorId: f.alice.user.id, content: "Stato del task?", at: new Date().toISOString() }],
+    channel: { id: "1582683975019794502", name: "OPS thread" },
+    forced: true,
+    computer: false,
+    authorized: true,
+    requestAuthorized: true,
+  });
+  assert.ok(seen.length >= 1);
+  const chatTurnBody = seen.at(-1);
+  const chatSys = chatTurnBody.messages.find((m) => m.role === "system")?.content || "";
+  const chatUser = chatTurnBody.messages.find((m) => m.role === "user")?.content || "";
+  const chatToolNames = (chatTurnBody.tools || []).map((t) => t.function.name);
+  assert.match(chatSys, /## Tasks/);
+  assert.match(chatSys, /OPS \(Operations\)/);
+  assert.match(chatUser, /\[Task del thread\]/);
+  assert.match(chatUser, /OPS-1/);
+  for (const name of ["task_projects", "task_project_create", "task_list", "task_get", "task_create", "task_update", "task_comment", "task_relate", "task_log", "task_delete"]) {
+    assert.ok(chatToolNames.includes(name), `chat turn missing tool ${name}`);
+  }
+
+  // Routine turn receives task_* tools (except task_project_create) + ## Tasks
+  const beforeRoutine = seen.length;
+  const createdRoutine = f.app.store.createRoutine(workerObj.id, { name: "Check OPS", schedule: "0 9 * * *", prompt: "Check OPS-1", channelId: "1582683975019794502", enabled: true });
+  await f.app.brain.routineTurn({
+    agent: workerObj,
+    routine: createdRoutine,
+    history: [],
+    channel: { id: "1582683975019794502", name: "OPS thread" },
+  });
+  assert.equal(seen.length, beforeRoutine + 1, "routine turn must reach the model");
+  const routineBody = seen.at(-1);
+  const routineSys = routineBody.messages.find((m) => m.role === "system")?.content || "";
+  assert.match(routineSys, /## Tasks/);
+  const routineToolNames = (routineBody.tools || []).map((t) => t.function.name);
+  assert.ok(routineToolNames.includes("task_list"));
+  assert.ok(routineToolNames.includes("task_comment"));
+  assert.ok(routineToolNames.includes("task_log"));
+  assert.ok(!routineToolNames.includes("task_project_create"), "routine turn must not expose task_project_create");
+});

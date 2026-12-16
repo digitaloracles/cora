@@ -4864,3 +4864,56 @@ a.salute-mini-row:hover { border-color: var(--line-strong); }
   .tasks-workspace.phone-switch > .email-workspace-nav { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .tasks-workspace.phone-switch .rail-item { gap: 4px; padding-inline: 4px; }
 }
+
+/* Tasks immutable commit timeline */
+.task-commit-log {
+  list-style: none; margin: 0; padding: 2px 0 2px 14px;
+  border-left: 1px solid var(--line); display: flex; flex-direction: column; gap: 12px;
+}
+.task-commit-row { position: relative; padding-left: 10px; min-width: 0; }
+.task-commit-dot {
+  position: absolute; left: -19px; top: 5px; width: 9px; height: 9px; border-radius: 50%;
+  background: var(--faint); border: 2px solid var(--panel); box-sizing: border-box;
+}
+.task-commit-dot.accent { background: var(--amber); }
+.task-commit-dot.ok { background: var(--green); }
+.task-commit-dot.danger { background: var(--red); }
+.task-commit-body { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.task-commit-head {
+  display: flex; align-items: center; flex-wrap: wrap; gap: 6px 8px;
+  font-size: 12.5px; line-height: 1.3;
+}
+.task-commit-sha {
+  appearance: none; border: 1px solid var(--line); background: var(--well); color: var(--muted);
+  font-size: 11px; padding: 1px 6px; border-radius: 4px; cursor: pointer;
+}
+.task-commit-sha:hover { color: var(--amber); border-color: var(--amber-line); }
+.task-commit-key {
+  font-size: 11px; font-weight: 600; color: var(--amber); background: var(--amber-wash);
+  border: 1px solid var(--amber-line); border-radius: 999px; padding: 1px 7px; text-decoration: none;
+}
+.task-commit-key:hover { text-decoration: underline; }
+.task-commit-key.deleted { color: var(--err-text); background: var(--err-soft); border-color: var(--err-line); text-decoration: line-through; }
+.task-commit-actor { color: var(--text); font-weight: 600; }
+.task-commit-kind {
+  font-size: 10.5px; color: var(--muted); background: var(--panel-2);
+  border: 1px solid var(--line); border-radius: 4px; padding: 0 5px;
+}
+.task-commit-time { margin-left: auto; font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.task-commit-msg { font-size: 13.5px; color: var(--text-soft); overflow-wrap: anywhere; }
+.task-commit-diffs { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 2px; }
+.task-commit-diff {
+  display: inline-flex; align-items: center; flex-wrap: wrap; gap: 4px; max-width: 100%;
+  font-size: 11.5px; padding: 2px 7px; border-radius: 5px;
+  background: var(--well); border: 1px solid var(--line); color: var(--text-soft);
+}
+.task-commit-field { color: var(--muted); font-weight: 500; }
+.task-commit-from { color: var(--faint); text-decoration: line-through; overflow-wrap: anywhere; }
+.task-commit-arrow { color: var(--faint); }
+.task-commit-to { color: var(--text); font-weight: 500; overflow-wrap: anywhere; }
+.task-commit-more { display: flex; justify-content: flex-start; padding-top: 2px; }
+.task-commit-toolbar { display: flex; gap: 8px; margin-bottom: 10px; }
+.task-commit-toolbar input { flex: 1 1 auto; min-width: 0; }
+@media (max-width: 600px) {
+  .task-commit-time { margin-left: 0; flex-basis: 100%; }
+}

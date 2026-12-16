@@ -75,6 +75,15 @@ export const TASKS_EXTRA_I18N = {
     "Stati Kanban": "Estados Kanban",
     "Accesso team": "Acceso del equipo",
     "Agenti abilitati": "Agentes habilitados",
+    "Cronologia commit": "Historial de commits",
+    "Commit": "Commits",
+    "Commit del progetto": "Commits del proyecto",
+    "Nessun commit registrato.": "Aún no hay commits registrados.",
+    "Carica tutti": "Cargar todos",
+    "Filtra per chiave task (es. CORA-1)…": "Filtrar por clave de tarea (p. ej. CORA-1)…",
+    "ID commit copiato": "ID de commit copiado",
+    "Chiudi": "Cerrar",
+    "Agente": "Agente",
   },
   de: {
     "Tasks": "Aufgaben",
@@ -118,8 +127,97 @@ export const TASKS_EXTRA_I18N = {
     "Stati Kanban": "Kanban-Status",
     "Accesso team": "Team-Zugriff",
     "Agenti abilitati": "Freigegebene Agenten",
+    "Cronologia commit": "Commit-Verlauf",
+    "Commit": "Commits",
+    "Commit del progetto": "Projekt-Commits",
+    "Nessun commit registrato.": "Noch keine Commits aufgezeichnet.",
+    "Carica tutti": "Alle laden",
+    "Filtra per chiave task (es. CORA-1)…": "Nach Aufgabenschlüssel filtern (z. B. CORA-1)…",
+    "ID commit copiato": "Commit-ID kopiert",
+    "Chiudi": "Schließen",
+    "Agente": "Agent",
   },
 };
+
+const COMMIT_FIELD_LABELS = {
+  state: "Stato",
+  priority: "Priorità",
+  assignee: "Assegnatario",
+  title: "Titolo",
+  description: "Descrizione",
+  labels: "Label",
+  dueDate: "Scadenza",
+  parent: "Padre",
+  thread: "Thread",
+  artifactFolders: "Artefatti",
+  comment: "Commento",
+  relation: "Relazione",
+  plan: "Piano",
+  position: "Ordine",
+  name: "Nome",
+  color: "Colore",
+  defaultAccess: "Accesso",
+  agents: "Agenti",
+  archived: "Archiviato",
+  states: "Stati",
+  members: "Membri",
+  key: "Chiave",
+  tasksDeleted: "Task eliminati",
+};
+
+function commitTone(action) {
+  if (!action) return "";
+  if (action.endsWith(".deleted") || action === "plan.blocked") return "danger";
+  if (action === "task.moved" || action === "plan.started" || action === "plan.completed") return "ok";
+  if (action.endsWith(".created")) return "accent";
+  return "";
+}
+
+function fmtCommitVal(value) {
+  if (value === null || value === undefined || value === "") return "—";
+  if (Array.isArray(value)) return value.length ? value.join(", ") : "—";
+  if (typeof value === "boolean") return value ? "sì" : "no";
+  return String(value);
+}
+
+function commitLogEl(ui, commits, { showTaskKey = false } = {}) {
+  const { h, raw, tr, fmtTime, toast, empty } = ui;
+  if (!commits?.length) return empty("commit", "Nessun commit registrato.");
+  return h("ol", { class: "task-commit-log" },
+    commits.map((c) => {
+      const sha = String(c.id || "").slice(0, 11);
+      const tone = commitTone(c.action);
+      const diffs = (Array.isArray(c.changes) ? c.changes : []).filter((ch) => ch && ch.field);
+      return h("li", { class: "task-commit-row" },
+        h("span", { class: `task-commit-dot ${tone}`, "aria-hidden": "true" }),
+        h("div", { class: "task-commit-body" },
+          h("div", { class: "task-commit-head" },
+            h("button", {
+              type: "button",
+              class: "task-commit-sha mono",
+              title: c.id,
+              onclick: () => navigator.clipboard?.writeText(c.id).then(() => toast(tr("ID commit copiato"))).catch(() => {}),
+            }, raw(sha)),
+            showTaskKey && c.taskKey ? (c.action === "task.deleted"
+              ? h("span", { class: "task-commit-key deleted mono" }, raw(c.taskKey))
+              : h("a", { class: "task-commit-key mono", href: `#/tasks/t/${encodeURIComponent(c.taskKey)}` }, raw(c.taskKey))) : null,
+            h("strong", { class: "task-commit-actor" }, raw(c.actor?.name || c.actor?.kind || "Cora")),
+            c.actor?.kind === "agent" ? h("span", { class: "task-commit-kind" }, tr("Agente")) : null,
+            h("span", { class: "task-commit-time mono muted" }, raw(fmtTime(c.createdAt, true)))),
+          h("div", { class: "task-commit-msg" }, raw(c.message || c.action)),
+          diffs.length ? h("div", { class: "task-commit-diffs" },
+            diffs.slice(0, 6).map((ch) => {
+              const label = tr(COMMIT_FIELD_LABELS[ch.field] || ch.field);
+              const fromText = fmtCommitVal(ch.from);
+              const toText = fmtCommitVal(ch.to);
+              return h("span", { class: "task-commit-diff" },
+                h("span", { class: "task-commit-field" }, raw(`${label}:`)),
+                fromText !== "—" ? h("span", { class: "task-commit-from" }, raw(fromText)) : null,
+                fromText !== "—" && toText !== "—" ? h("span", { class: "task-commit-arrow", "aria-hidden": "true" }, raw("→")) : null,
+                h("span", { class: "task-commit-to" }, raw(toText)));
+            })) : null));
+    }));
+}
 
 function priorityInfo(value) {
   return TASK_PRIORITY_META[Number(value) || 0] || TASK_PRIORITY_META[0];
@@ -1041,10 +1139,37 @@ async function renderTaskDetailView(ui, keyOrId) {
         },
       })));
 
+  const commitsWrap = h("div", { class: "stack-sm" });
+  const initialCommits = Array.isArray(detail.commits) ? detail.commits : [];
+  const totalCommits = Number(detail.commitCount ?? initialCommits.length);
+  const drawTaskCommits = (list, full = false) => {
+    const nodes = [commitLogEl(ui, list, { showTaskKey: false })];
+    if (!full && totalCommits > list.length) {
+      nodes.push(h("div", { class: "task-commit-more" },
+        btn(tr("Carica tutti"), {
+          icon: "commit",
+          cls: "sm ghost",
+          onclick: async () => {
+            try {
+              const out = await api(`/api/tasks/${encodeURIComponent(detail.id)}/commits?limit=200`);
+              drawTaskCommits(out.commits || list, true);
+            } catch (e) { toast(e.message, true); }
+          },
+        })));
+    }
+    commitsWrap.replaceChildren(...nodes);
+  };
+  drawTaskCommits(initialCommits, false);
+  const commitsPanel = panel({
+    icon: "commit",
+    title: "Cronologia commit",
+    hint: tr("{count} commit", { count: totalCommits }),
+  }, commitsWrap);
+
   shell([
     header,
     h("div", { class: "task-detail-grid" },
-      h("div", { class: "task-detail-main stack" }, descPanel, plansPanel, subPanel, relPanel, commentsPanel),
+      h("div", { class: "task-detail-main stack" }, descPanel, plansPanel, subPanel, relPanel, commentsPanel, commitsPanel),
       metaRail),
   ], { title: `${detail.key} · Tasks`, back: backHref, mode: "tasks" });
 }
@@ -1342,6 +1467,33 @@ export async function renderTasksView(rawUi) {
             h("span", {}, raw(tr("{done} completati", { done: proj.counts?.done || 0 })))),
           h("div", { class: "task-project-actions" },
             btn("Apri bacheca", { icon: "kanban", cls: "sm ghost", onclick: () => { S.tasksState.projectId = proj.id; boardProjSel.value = proj.id; workspace.selectSection("bacheca"); drawBoard(); } }),
+            btn("Commit", {
+              icon: "commit",
+              cls: "sm ghost",
+              onclick: () => {
+                const keyInp = h("input", { type: "search", placeholder: tr("Filtra per chiave task (es. CORA-1)…") });
+                const listBox = h("div", { class: "stack-sm" }, h("span", { class: "muted" }, tr("Caricamento…")));
+                const loadProjectCommits = async () => {
+                  try {
+                    const q = keyInp.value.trim();
+                    const qs = new URLSearchParams({ limit: "100", ...(q ? { taskKey: q } : {}) });
+                    const out = await api(`/api/tasks/projects/${encodeURIComponent(proj.id)}/commits?${qs}`);
+                    listBox.replaceChildren(commitLogEl(ui, out.commits || [], { showTaskKey: true }));
+                  } catch (e) {
+                    listBox.replaceChildren(h("span", { class: "muted" }, raw(e.message)));
+                  }
+                };
+                let timer = null;
+                keyInp.oninput = () => { clearTimeout(timer); timer = setTimeout(() => void loadProjectCommits(), 180); };
+                projEditorSlot.replaceChildren(panel({
+                  icon: "commit",
+                  title: raw(`${tr("Commit del progetto")} · ${proj.key}`),
+                  hint: raw(proj.name),
+                  actions: btn("Chiudi", { icon: "close", cls: "sm ghost", onclick: () => projEditorSlot.replaceChildren() }),
+                }, h("div", { class: "task-commit-toolbar" }, keyInp), listBox));
+                void loadProjectCommits();
+              },
+            }),
             proj.canManage ? btn("Impostazioni", {
               icon: "sliders",
               cls: "sm ghost",
