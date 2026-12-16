@@ -84,6 +84,25 @@ export const TASKS_EXTRA_I18N = {
     "ID commit copiato": "ID de commit copiado",
     "Chiudi": "Cerrar",
     "Agente": "Agente",
+    "Crea il tuo primo progetto": "Crea tu primer proyecto",
+    "Bacheca Kanban, issue, Piani collegati e cronologia commit partono da qui.": "Tablero Kanban, tareas, Planes vinculados e historial de commits empiezan aquí.",
+    "Imposta nome, chiave e colore; stati Kanban e permessi hanno già valori pronti.": "Define nombre, clave y color; los estados Kanban y permisos ya vienen listos.",
+    "Modifica dettagli, stati Kanban, accesso team e agenti.": "Edita detalles, estados Kanban, acceso del equipo y agentes.",
+    "Prefisso issue (es. CORA-1).": "Prefijo de tareas (p. ej. CORA-1).",
+    "Obiettivo e ambito del progetto (opzionale)": "Objetivo y alcance del proyecto (opcional)",
+    "Personalizza": "Personalizar",
+    "Configura": "Configurar",
+    "Accesso team e agenti": "Acceso de equipo y agentes",
+    "Solo io": "Solo yo",
+    "Team in sola lettura": "Equipo solo lectura",
+    "Team in lettura e scrittura": "Equipo lectura y escritura",
+    "Tutti gli agenti": "Todos los agentes",
+    "Nessun agente": "Ningún agente",
+    "{count} agenti": "{count} agentes",
+    "1 agente": "1 agente",
+    "Aggiungi un task alla bacheca con stato, priorità e assegnatario.": "Añade una tarea al tablero con estado, prioridad y asignado.",
+    "Nessun progetto ancora creato. Creane uno per iniziare con bacheca Kanban, issue e Piani collegati.": "Aún no hay proyectos. Crea uno para empezar con tablero Kanban, tareas y Planes vinculados.",
+    "Crea il primo progetto per vedere e filtrare qui tutti i tuoi task.": "Crea tu primer proyecto para ver y filtrar aquí todas tus tareas.",
   },
   de: {
     "Tasks": "Aufgaben",
@@ -136,6 +155,25 @@ export const TASKS_EXTRA_I18N = {
     "ID commit copiato": "Commit-ID kopiert",
     "Chiudi": "Schließen",
     "Agente": "Agent",
+    "Crea il tuo primo progetto": "Erstes Projekt erstellen",
+    "Bacheca Kanban, issue, Piani collegati e cronologia commit partono da qui.": "Kanban-Board, Aufgaben, verknüpfte Pläne und Commit-Verlauf starten hier.",
+    "Imposta nome, chiave e colore; stati Kanban e permessi hanno già valori pronti.": "Name, Schlüssel und Farbe festlegen; Kanban-Status und Rechte sind bereits vorkonfiguriert.",
+    "Modifica dettagli, stati Kanban, accesso team e agenti.": "Details, Kanban-Status, Team-Zugriff und Agenten bearbeiten.",
+    "Prefisso issue (es. CORA-1).": "Aufgaben-Präfix (z. B. CORA-1).",
+    "Obiettivo e ambito del progetto (opzionale)": "Projektziel und Umfang (optional)",
+    "Personalizza": "Anpassen",
+    "Configura": "Konfigurieren",
+    "Accesso team e agenti": "Team- & Agentenzugriff",
+    "Solo io": "Nur ich",
+    "Team in sola lettura": "Team nur Lesen",
+    "Team in lettura e scrittura": "Team Lesen & Schreiben",
+    "Tutti gli agenti": "Alle Agenten",
+    "Nessun agente": "Keine Agenten",
+    "{count} agenti": "{count} Agenten",
+    "1 agente": "1 Agent",
+    "Aggiungi un task alla bacheca con stato, priorità e assegnatario.": "Aufgabe mit Status, Priorität und Zuständigem zum Board hinzufügen.",
+    "Nessun progetto ancora creato. Creane uno per iniziare con bacheca Kanban, issue e Piani collegati.": "Noch keine Projekte. Erstelle eines für Kanban-Board, Aufgaben und verknüpfte Pläne.",
+    "Crea il primo progetto per vedere e filtrare qui tutti i tuoi task.": "Erstelle dein erstes Projekt, um hier alle Aufgaben zu sehen und zu filtern.",
   },
 };
 
@@ -354,8 +392,21 @@ function taskCardEl(ui, task, { canWrite, onMove }) {
   return card;
 }
 
+function suggestProjectKey(name) {
+  const clean = String(name || "")
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .trim();
+  const words = clean.split(/[^A-Za-z0-9]+/).filter(Boolean);
+  if (!words.length) return "";
+  if (words.length === 1) return words[0].slice(0, words[0].length <= 5 ? words[0].length : 4).toUpperCase();
+  if (words[0].length >= 2 && words[0].length <= 4) return words[0].toUpperCase();
+  const initials = words.map((w) => w[0]).join("").slice(0, 6).toUpperCase();
+  return initials.length >= 2 ? initials : words[0].slice(0, 4).toUpperCase();
+}
+
 function quickTaskForm(ui, { projects, people, agents, defaultProjectId = "", defaultStateId = "", onCreated, onCancel }) {
-  const { h, btn, field, api, toast, tr, raw } = ui;
+  const { h, btn, icon, field, api, toast, tr, raw } = ui;
   const writable = projects.filter((p) => p.canWrite && !p.archived);
   const projectSel = h("select", { name: "projectId", required: true });
   for (const p of writable) {
@@ -385,7 +436,7 @@ function quickTaskForm(ui, { projects, people, agents, defaultProjectId = "", de
       agents.map((ag) => h("option", { value: `agent:${ag.id}` }, raw(ag.name)))) : null);
 
   const titleInput = h("input", { type: "text", name: "title", required: true, maxlength: 200, placeholder: tr("Es. Gestione drag & drop Kanban") });
-  const descInput = h("textarea", { name: "description", rows: 3, placeholder: tr("Descrizione in Markdown (opzionale)") });
+  const descInput = h("textarea", { name: "description", rows: 2, class: "task-compact-textarea", placeholder: tr("Descrizione in Markdown (opzionale)") });
   const labelsInput = h("input", { type: "text", name: "labels", placeholder: tr("bug, ui, backend") });
   const dueInput = h("input", { name: "dueDate", type: "date" });
   const errBox = h("p", { class: "err-text", role: "alert", hidden: true });
@@ -393,7 +444,7 @@ function quickTaskForm(ui, { projects, people, agents, defaultProjectId = "", de
   let saving = false;
 
   const form = h("form", {
-    class: "task-composer panel stack-sm",
+    class: "panel task-composer",
     onsubmit: async (event) => {
       event.preventDefault();
       if (saving) return;
@@ -426,20 +477,25 @@ function quickTaskForm(ui, { projects, people, agents, defaultProjectId = "", de
       }
     },
   },
-    h("div", { class: "task-composer-head" },
-      h("h3", {}, "Nuovo task"),
-      btn("", { icon: "close", cls: "sm ghost only-icon", title: "Chiudi", onclick: onCancel })),
-    field("Titolo", titleInput),
-    field("Descrizione", descInput),
-    h("div", { class: "task-composer-grid" },
-      field("Progetto", projectSel),
-      field("Stato", stateSel),
-      field("Priorità", prioSel),
-      field("Assegnatario", assigneeSel),
-      field("Label", labelsInput),
-      field("Scadenza", dueInput)),
-    errBox,
-    h("div", { class: "task-composer-actions" },
+    h("header", { class: "panel-head" },
+      h("span", { class: "panel-ico" }, icon("plus")),
+      h("div", { class: "panel-title" },
+        h("h2", {}, "Nuovo task"),
+        h("p", {}, "Aggiungi un task alla bacheca con stato, priorità e assegnatario.")),
+      h("div", { class: "panel-actions" },
+        btn("", { icon: "close", cls: "sm ghost only-icon", title: "Chiudi", onclick: onCancel }))),
+    h("div", { class: "panel-body task-editor-body" },
+      field("Titolo", titleInput),
+      field("Descrizione", descInput),
+      h("div", { class: "task-composer-grid" },
+        field("Progetto", projectSel),
+        field("Stato", stateSel),
+        field("Priorità", prioSel),
+        field("Assegnatario", assigneeSel),
+        field("Label", labelsInput),
+        field("Scadenza", dueInput)),
+      errBox),
+    h("footer", { class: "task-editor-foot" },
       btn("Annulla", { cls: "ghost", onclick: onCancel }),
       submitBtn));
 
@@ -455,13 +511,64 @@ function quickTaskForm(ui, { projects, people, agents, defaultProjectId = "", de
   return form;
 }
 
-function projectEditorPane(ui, { project = null, people, agents, onSaved, onDeleted, onCancel }) {
-  const { h, btn, field, api, toast, agentPicker, userMark, tr, raw } = ui;
+function projectEditorPane(ui, { project = null, onboarding = false, people, agents, onSaved, onDeleted, onCancel }) {
+  const { h, btn, icon, field, api, toast, agentPicker, userMark, tr, raw } = ui;
   const isNew = !project;
-  const keyInput = h("input", { type: "text", name: "key", required: true, maxlength: 10, value: project?.key || "", disabled: !isNew, placeholder: "CORA", class: "mono" });
-  const nameInput = h("input", { type: "text", name: "name", required: true, maxlength: 80, value: project?.name || "", placeholder: tr("Es. Cora Server") });
-  const descInput = h("textarea", { name: "description", rows: 2, placeholder: tr("Obiettivo e ambito del progetto") }, raw(project?.description || ""));
+  let keyTouched = !isNew;
   let selectedColor = project?.color || PROJECT_COLORS[0];
+
+  const nameInput = h("input", {
+    type: "text",
+    name: "name",
+    required: true,
+    maxlength: 80,
+    value: project?.name || "",
+    placeholder: tr("Es. Cora Server"),
+  });
+  const keyInput = h("input", {
+    type: "text",
+    name: "key",
+    required: true,
+    maxlength: 10,
+    value: project?.key || "",
+    disabled: !isNew,
+    placeholder: "CORA",
+    class: "mono",
+    autocomplete: "off",
+    spellcheck: "false",
+  });
+  const descInput = h("textarea", {
+    name: "description",
+    rows: 2,
+    class: "task-compact-textarea",
+    placeholder: tr("Obiettivo e ambito del progetto (opzionale)"),
+  }, raw(project?.description || ""));
+
+  const previewDot = h("span", { class: "task-state-dot", vars: { "--dot": selectedColor } });
+  const previewKey = h("span", { class: "mono" }, raw((project?.key || "CORA").toUpperCase()));
+  const previewChip = h("span", { class: "task-project-preview", title: tr("Prefisso issue (es. CORA-1).") }, previewDot, previewKey);
+
+  const syncPreview = () => {
+    const cleanKey = (keyInput.value || "").trim().toUpperCase().replace(/[^A-Z0-9]/g, "") || "CORA";
+    previewKey.textContent = cleanKey;
+    previewDot.style.setProperty("--dot", selectedColor);
+  };
+
+  if (isNew) {
+    nameInput.addEventListener("input", () => {
+      if (!keyTouched) {
+        keyInput.value = suggestProjectKey(nameInput.value);
+      }
+      syncPreview();
+    });
+    keyInput.addEventListener("input", () => {
+      const cleaned = keyInput.value.toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 10);
+      if (keyInput.value !== cleaned) keyInput.value = cleaned;
+      keyTouched = cleaned.length > 0;
+      syncPreview();
+    });
+  }
+
   const colorSwatches = h("div", { class: "task-color-swatches", role: "radiogroup", "aria-label": tr("Colore progetto") });
   const drawSwatches = () => {
     colorSwatches.replaceChildren(...PROJECT_COLORS.map((hex) => h("button", {
@@ -471,7 +578,7 @@ function projectEditorPane(ui, { project = null, people, agents, onSaved, onDele
       title: hex,
       "aria-checked": String(hex.toLowerCase() === selectedColor.toLowerCase()),
       role: "radio",
-      onclick: () => { selectedColor = hex; drawSwatches(); },
+      onclick: () => { selectedColor = hex; drawSwatches(); syncPreview(); },
     })));
   };
   drawSwatches();
@@ -481,6 +588,24 @@ function projectEditorPane(ui, { project = null, people, agents, onSaved, onDele
     h("option", { value: "read", selected: project?.defaultAccess === "read" ? "selected" : null }, tr("Tutto il team in sola lettura")),
     h("option", { value: "write", selected: project?.defaultAccess === "write" ? "selected" : null }, tr("Tutto il team in lettura e scrittura")));
 
+  const accessSummaryEl = h("span", { class: "task-disclosure-meta" });
+  const updateAccessSummary = () => {
+    const teamLabel = defaultAccessSel.value === "write"
+      ? tr("Team in lettura e scrittura")
+      : defaultAccessSel.value === "read"
+        ? tr("Team in sola lettura")
+        : tr("Solo io");
+    const picked = picker ? picker.value() : (project ? (project.agents || []) : ["*"]);
+    const agentLabel = picked.includes("*")
+      ? tr("Tutti gli agenti")
+      : picked.length === 0
+        ? tr("Nessun agente")
+        : picked.length === 1
+          ? tr("1 agente")
+          : tr("{count} agenti", { count: picked.length });
+    accessSummaryEl.textContent = `${teamLabel} · ${agentLabel}`;
+  };
+
   const picker = agentPicker({
     agents,
     selected: project ? (project.agents || []) : ["*"],
@@ -489,14 +614,17 @@ function projectEditorPane(ui, { project = null, people, agents, onSaved, onDele
     label: "Agenti abilitati",
     scopeLabel: "Accesso agenti",
     scopeHint: "Gli agenti selezionati possono leggere, creare, aggiornare e collegare Piani a questo progetto.",
+    onChange: () => updateAccessSummary(),
   });
+  defaultAccessSel.addEventListener("change", updateAccessSummary);
+  updateAccessSummary();
 
   // Member overrides
   const memberRoles = new Map((project?.members || []).map((m) => [m.userId, m.role]));
   const otherPeople = people.filter((p) => p.id !== (project?.ownerId || ui.currentUser?.id));
-  const membersList = h("div", { class: "artifact-team-access" },
-    otherPeople.length
-      ? otherPeople.map((person) => {
+  const membersList = otherPeople.length
+    ? h("div", { class: "artifact-team-access" },
+      otherPeople.map((person) => {
         const currentRole = memberRoles.get(person.id) || "inherit";
         const sel = h("select", {
           "aria-label": `${person.name || person.email}`,
@@ -514,8 +642,8 @@ function projectEditorPane(ui, { project = null, people, agents, onSaved, onDele
           userMark(person, "sm"),
           h("span", { class: "grow" }, h("b", {}, raw(person.name || person.email)), person.email ? h("small", {}, raw(person.email)) : null),
           sel);
-      })
-      : h("p", { class: "muted" }, "Nessun altro membro del pannello da aggiungere."));
+      }))
+    : h("p", { class: "muted task-editor-note" }, "Nessun altro membro del pannello da aggiungere.");
 
   // Configurable Kanban states
   let statesDraft = (project?.states || [
@@ -527,14 +655,35 @@ function projectEditorPane(ui, { project = null, people, agents, onSaved, onDele
     { name: "Canceled", category: "canceled", color: "#c8402c" },
   ]).map((s) => ({ ...s }));
 
+  const statesCountEl = h("span", { class: "task-disclosure-count mono" });
+  const statesPreviewStrip = h("div", { class: "task-state-preview-strip" });
+  const renderStatesPreview = () => {
+    statesCountEl.textContent = String(statesDraft.length);
+    statesPreviewStrip.replaceChildren(...statesDraft.map((st) => h("span", { class: "task-state-preview-item" },
+      h("span", { class: "task-state-dot", vars: { "--dot": st.color || "#4a5270" } }),
+      raw(st.name || "—"))));
+  };
+
   const statesWrap = h("div", { class: "task-states-editor stack-xs" });
   const renderStates = () => {
+    renderStatesPreview();
     statesWrap.replaceChildren(
       ...statesDraft.map((st, idx) => {
-        const nameEl = h("input", { type: "text", value: st.name, maxlength: 40, "aria-label": tr("Nome stato"), oninput: () => { st.name = nameEl.value; } });
+        const nameEl = h("input", {
+          type: "text",
+          value: st.name,
+          maxlength: 40,
+          "aria-label": tr("Nome stato"),
+          oninput: () => { st.name = nameEl.value; renderStatesPreview(); },
+        });
         const catEl = h("select", { "aria-label": tr("Categoria"), onchange: () => { st.category = catEl.value; } },
           Object.entries(STATE_CATEGORY_LABELS).map(([cat, lbl]) => h("option", { value: cat, selected: st.category === cat ? "selected" : null }, tr(lbl))));
-        const colorEl = h("input", { type: "color", value: st.color || "#4a5270", "aria-label": tr("Colore"), oninput: () => { st.color = colorEl.value; } });
+        const colorEl = h("input", {
+          type: "color",
+          value: st.color || "#4a5270",
+          "aria-label": tr("Colore"),
+          oninput: () => { st.color = colorEl.value; renderStatesPreview(); },
+        });
         return h("div", { class: "task-state-edit-row" },
           colorEl,
           nameEl,
@@ -544,9 +693,37 @@ function projectEditorPane(ui, { project = null, people, agents, onSaved, onDele
             btn("", { icon: "arrow-down", cls: "sm ghost only-icon", title: "Sposta giù", disabled: idx === statesDraft.length - 1, onclick: () => { [statesDraft[idx + 1], statesDraft[idx]] = [statesDraft[idx], statesDraft[idx + 1]]; renderStates(); } }),
             btn("", { icon: "trash", cls: "sm ghost only-icon", title: "Rimuovi stato", disabled: statesDraft.length <= 1 || (st.count || 0) > 0, onclick: () => { statesDraft.splice(idx, 1); renderStates(); } })));
       }),
-      btn("Aggiungi stato", { icon: "plus", cls: "sm ghost", onclick: () => { statesDraft.push({ name: "Nuovo stato", category: "unstarted", color: "#4a5270" }); renderStates(); } }));
+      h("div", { class: "task-states-add" },
+        btn("Aggiungi stato", { icon: "plus", cls: "sm ghost", onclick: () => { statesDraft.push({ name: "Nuovo stato", category: "unstarted", color: "#4a5270" }); renderStates(); } })));
   };
   renderStates();
+
+  const statesDisclosure = h("details", { class: "task-form-disclosure" },
+    h("summary", { class: "task-disclosure-summary" },
+      h("div", { class: "task-disclosure-head" },
+        h("div", { class: "task-disclosure-title-row" },
+          h("strong", {}, "Stati Kanban"),
+          statesCountEl),
+        statesPreviewStrip),
+      h("span", { class: "task-disclosure-toggle" },
+        h("span", {}, "Personalizza"),
+        icon("next"))),
+    h("div", { class: "task-disclosure-body" }, statesWrap));
+
+  const accessDisclosure = h("details", { class: "task-form-disclosure", open: !isNew ? "open" : null },
+    h("summary", { class: "task-disclosure-summary" },
+      h("div", { class: "task-disclosure-head" },
+        h("div", { class: "task-disclosure-title-row" },
+          h("strong", {}, "Accesso team e agenti")),
+        accessSummaryEl),
+      h("span", { class: "task-disclosure-toggle" },
+        h("span", {}, "Configura"),
+        icon("next"))),
+    h("div", { class: "task-disclosure-body stack-sm" },
+      field("Accesso predefinito", defaultAccessSel),
+      membersList,
+      h("div", { class: "task-section-divider" }),
+      picker.node));
 
   const errBox = h("p", { class: "err-text", role: "alert", hidden: true });
   const saveBtn = btn(isNew ? "Crea progetto" : "Salva progetto", { icon: "check", cls: "primary", type: "submit" });
@@ -575,8 +752,19 @@ function projectEditorPane(ui, { project = null, people, agents, onSaved, onDele
     },
   }) : null;
 
+  const headingTitle = onboarding
+    ? "Crea il tuo primo progetto"
+    : isNew
+      ? "Nuovo progetto"
+      : raw(project.name);
+  const headingHint = onboarding
+    ? "Bacheca Kanban, issue, Piani collegati e cronologia commit partono da qui."
+    : isNew
+      ? "Imposta nome, chiave e colore; stati Kanban e permessi hanno già valori pronti."
+      : "Modifica dettagli, stati Kanban, accesso team e agenti.";
+
   const form = h("form", {
-    class: "panel stack",
+    class: "panel task-project-editor",
     onsubmit: async (event) => {
       event.preventDefault();
       if (saving) return;
@@ -603,35 +791,41 @@ function projectEditorPane(ui, { project = null, people, agents, onSaved, onDele
         errBox.textContent = tr(error.message);
         errBox.hidden = false;
       } finally {
-        saving = saveBtn.disabled = false;
+        saving = submitBtnSafe(saveBtn, false);
       }
     },
   },
-    h("div", { class: "task-composer-head" },
-      h("h3", {}, isNew ? "Nuovo progetto" : raw(`${project.key} · ${project.name}`)),
-      onCancel ? btn("", { icon: "close", cls: "sm ghost only-icon", title: "Chiudi", onclick: onCancel }) : null),
-    h("div", { class: "task-project-fields" },
-      field("Chiave", keyInput, isNew ? "2–10 caratteri maiuscoli (es. CORA, NOT)." : "La chiave progetto non cambia dopo la creazione."),
-      field("Nome progetto", nameInput)),
-    field("Descrizione", descInput),
-    field("Colore", colorSwatches),
-    h("div", { class: "task-section-divider" }),
-    h("h4", { class: "label" }, "Stati Kanban"),
-    statesWrap,
-    h("div", { class: "task-section-divider" }),
-    h("h4", { class: "label" }, "Accesso team"),
-    field("Accesso predefinito", defaultAccessSel),
-    membersList,
-    h("div", { class: "task-section-divider" }),
-    h("h4", { class: "label" }, "Agenti abilitati"),
-    picker.node,
-    errBox,
-    h("div", { class: "task-composer-actions" },
+    h("header", { class: "panel-head" },
+      h("span", { class: "panel-ico" }, icon(isNew ? "kanban" : "sliders")),
+      h("div", { class: "panel-title" },
+        h("h2", {}, headingTitle),
+        h("p", {}, headingHint)),
+      h("div", { class: "panel-actions" },
+        previewChip,
+        onCancel ? btn("", { icon: "close", cls: "sm ghost only-icon", title: "Chiudi", onclick: onCancel }) : null)),
+    h("div", { class: "panel-body task-editor-body" },
+      h("div", { class: "task-project-fields" },
+        field("Nome progetto", nameInput),
+        field("Chiave", keyInput, isNew ? "Prefisso issue (es. CORA-1)." : "La chiave progetto non cambia dopo la creazione.")),
+      field("Descrizione", descInput),
+      field("Colore", colorSwatches),
+      h("div", { class: "task-editor-disclosures stack-xs" },
+        statesDisclosure,
+        accessDisclosure),
+      errBox),
+    h("footer", { class: "task-editor-foot" },
       deleteBtn,
       h("span", { class: "grow" }),
       onCancel ? btn("Annulla", { cls: "ghost", onclick: onCancel }) : null,
       saveBtn));
+
+  form.focusName = () => nameInput.focus();
   return form;
+}
+
+function submitBtnSafe(button, val) {
+  button.disabled = val;
+  return val;
 }
 
 async function renderTaskDetailView(ui, keyOrId) {
@@ -1219,12 +1413,15 @@ export async function renderTasksView(rawUi) {
   }
 
   let composerEl = null;
-  const composerSlot = h("div", { class: "task-composer-slot" });
+  const composerSlot = h("div", { class: "task-editor-slot task-composer-slot" });
   const closeComposer = () => { composerSlot.replaceChildren(); composerEl = null; };
+  let onboardingFormEl = null;
   const openComposer = (projId = S.tasksState.projectId, stateId = "") => {
     if (!projects.some((p) => p.canWrite && !p.archived)) {
-      toast(tr("Crea prima un progetto."), true);
-      workspace.selectSection("progetti");
+      workspace.selectSection("bacheca");
+      drawBoard();
+      onboardingFormEl?.focusName?.();
+      toast(tr("Crea prima un progetto."));
       return;
     }
     if (composerEl) {
@@ -1303,18 +1500,18 @@ export async function renderTasksView(rawUi) {
   };
 
   const drawBoard = () => {
+    boardToolbar.hidden = !projects.length;
     if (!projects.length) {
-      const onboarding = projectEditorPane(ui, {
+      onboardingFormEl = projectEditorPane(ui, {
+        onboarding: true,
         people,
         agents,
         onSaved: async (created) => { S.tasksState.projectId = created.id; await reloadData(); },
       });
-      boardContainer.replaceChildren(
-        h("div", { class: "task-empty-onboard stack" },
-          empty("kanban", "Crea il tuo primo progetto per iniziare con bacheca Kanban, issue e Piani collegati."),
-          onboarding));
+      boardContainer.replaceChildren(h("div", { class: "task-empty-onboard" }, onboardingFormEl));
       return;
     }
+    onboardingFormEl = null;
     const project = projects.find((p) => p.id === S.tasksState.projectId) || activeProjects[0] || projects[0];
     if (!project) return;
     S.tasksState.projectId = project.id;
@@ -1377,7 +1574,8 @@ export async function renderTasksView(rawUi) {
     boardAssigneeSel,
     closedToggle);
 
-  const boardPane = h("div", { class: "stack" }, projects.length ? boardToolbar : null, boardContainer);
+  boardToolbar.hidden = !projects.length;
+  const boardPane = h("div", { class: "stack" }, boardToolbar, boardContainer);
 
   /* ---------- List pane ---------- */
   const listProjSel = h("select", { "aria-label": tr("Progetto") });
@@ -1398,12 +1596,26 @@ export async function renderTasksView(rawUi) {
   const listContainer = h("div", { class: "task-ledger-wrap" });
 
   const drawList = () => {
+    listToolbar.hidden = !projects.length;
+    if (!projects.length) {
+      listContainer.replaceChildren(h("div", { class: "panel task-empty-card" },
+        h("div", { class: "panel-body" },
+          empty("list", "Crea il primo progetto per vedere e filtrare qui tutti i tuoi task.",
+            btn("Crea progetto", {
+              icon: "plus",
+              cls: "primary",
+              onclick: () => { workspace.selectSection("bacheca"); drawBoard(); onboardingFormEl?.focusName?.(); },
+            })))));
+      return;
+    }
     const projectFilter = listProjSel.value || "";
     const stateFilter = listStateSel.value || "";
     const filtered = filterTasks(allTasks, { projectId: projectFilter })
       .filter((t) => !stateFilter || t.state?.category === stateFilter);
     if (!filtered.length) {
-      listContainer.replaceChildren(empty("list", projects.length ? "Nessun task corrisponde ai filtri." : "Nessun task ancora creato."));
+      listContainer.replaceChildren(h("div", { class: "panel task-empty-card" },
+        h("div", { class: "panel-body" },
+          empty("list", "Nessun task corrisponde ai filtri."))));
       return;
     }
     const ledger = h("div", { class: "task-ledger" },
@@ -1439,17 +1651,17 @@ export async function renderTasksView(rawUi) {
   listAssigneeSel.onchange = () => { S.tasksState.assignee = listAssigneeSel.value; boardAssigneeSel.value = listAssigneeSel.value; drawBoard(); drawList(); };
   listSearch.oninput = () => { S.tasksState.q = listSearch.value; boardSearch.value = listSearch.value; drawBoard(); drawList(); };
 
-  const listPane = h("div", { class: "stack" },
-    h("div", { class: "task-toolbar" },
-      listProjSel,
-      listStateSel,
-      listPrioSel,
-      listAssigneeSel,
-      h("div", { class: "task-search" }, icon("search"), listSearch)),
-    listContainer);
+  const listToolbar = h("div", { class: "task-toolbar" },
+    listProjSel,
+    listStateSel,
+    listPrioSel,
+    listAssigneeSel,
+    h("div", { class: "task-search" }, icon("search"), listSearch));
+  listToolbar.hidden = !projects.length;
+  const listPane = h("div", { class: "stack" }, listToolbar, listContainer);
 
   /* ---------- Projects pane ---------- */
-  const projEditorSlot = h("div", {});
+  const projEditorSlot = h("div", { class: "task-editor-slot" });
   const projListWrap = h("div", { class: "task-projects-grid" });
   const drawProjects = () => {
     projListWrap.replaceChildren(
@@ -1508,23 +1720,31 @@ export async function renderTasksView(rawUi) {
                 }));
               },
             }) : null)))
-        : [empty("folder", "Nessun progetto ancora creato.")]));
+        : [h("div", { class: "task-projects-empty" },
+          empty("folder", "Nessun progetto ancora creato. Creane uno per iniziare con bacheca Kanban, issue e Piani collegati.",
+            btn("Nuovo progetto", { icon: "plus", cls: "primary", onclick: () => openProjectCreator() })))]));
+    const hintEl = projectsPanelEl.querySelector(".panel-title > p");
+    if (hintEl) hintEl.textContent = tr("{count} progetti", { count: projects.length });
+  };
+
+  const openProjectCreator = () => {
+    const editor = projectEditorPane(ui, {
+      people,
+      agents,
+      onSaved: async (created) => { S.tasksState.projectId = created.id; projEditorSlot.replaceChildren(); await reloadData(); },
+      onCancel: () => projEditorSlot.replaceChildren(),
+    });
+    projEditorSlot.replaceChildren(editor);
+    editor.focusName?.();
   };
 
   const newProjBtn = btn("Nuovo progetto", {
     icon: "plus",
     cls: "sm primary",
-    onclick: () => {
-      projEditorSlot.replaceChildren(projectEditorPane(ui, {
-        people,
-        agents,
-        onSaved: async (created) => { S.tasksState.projectId = created.id; projEditorSlot.replaceChildren(); await reloadData(); },
-        onCancel: () => projEditorSlot.replaceChildren(),
-      }));
-    },
+    onclick: () => openProjectCreator(),
   });
-  const projectsPane = h("div", { class: "stack" },
-    panel({ icon: "folder", title: "Progetti Tasks", hint: tr("{count} progetti", { count: projects.length }), actions: newProjBtn }, projEditorSlot, projListWrap));
+  const projectsPanelEl = panel({ icon: "folder", title: "Progetti Tasks", hint: tr("{count} progetti", { count: projects.length }), actions: newProjBtn }, projListWrap);
+  const projectsPane = h("div", { class: "stack" }, projEditorSlot, projectsPanelEl);
 
   const syncProjectSelects = () => {
     boardProjSel.replaceChildren(...projects.map((p) => h("option", { value: p.id, selected: p.id === S.tasksState.projectId ? "selected" : null }, raw(`${p.key} · ${p.name}${p.archived ? " (archiviato)" : ""}`))));
