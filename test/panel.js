@@ -5,6 +5,7 @@ import * as character from "../src/character.js";
 import * as encryptedMemory from "../web/encrypted-memory.js";
 import * as encryptedPasskeys from "../web/encrypted-passkeys.js";
 import * as encryptedSpace from "../web/encrypted-space.js";
+import * as tasksUi from "../web/tasks.js";
 
 /** Inline custom properties land in the `style` attribute, as in a browser, so node comparisons see them. */
 class Style {
@@ -206,7 +207,7 @@ export function panelHarness({ source, fetch, hash = "", language = "it", userAg
   document.getElementById = () => app;
   const location = { hash };
   const context = createContext({
-    EN, ...character, ...encryptedSpace, ...encryptedMemory, ...encryptedPasskeys, Node: Element, document, fetch, FormData,
+    EN, ...character, ...encryptedSpace, ...encryptedMemory, ...encryptedPasskeys, ...tasksUi, Node: Element, document, fetch, FormData,
     navigator: { language, userAgent, maxTouchPoints }, location,
     history: { replaceState(_state, _title, url) { location.hash = String(url); } },
     localStorage: { getItem: () => language },

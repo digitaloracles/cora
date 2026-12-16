@@ -4190,7 +4190,7 @@ describe("agents in Discord", () => {
     const signedIn = await call("/api/login", { method: "POST", body: { password: PASSWORD }, auth: false });
     const state = await call("/api/state", { headers: { Cookie: signedIn.headers.get("set-cookie").split(";")[0] } });
     assert.equal(state.data.build, build, "the state reports the build the server serves");
-    for (const name of ["app.js", "styles.css", "encrypted-space.js", "encrypted-crypto.js", "i18n.js", "character.js"]) {
+    for (const name of ["app.js", "styles.css", "encrypted-space.js", "encrypted-crypto.js", "i18n.js", "character.js", "tasks.js"]) {
       const current = await fetch(`${base}/assets/v/${build}/${name}`);
       assert.equal(current.status, 200, name);
       assert.equal(current.headers.get("cache-control"), "public, max-age=31536000, immutable", `${name} is kept for good under its build`);

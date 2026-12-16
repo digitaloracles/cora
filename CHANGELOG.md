@@ -2,6 +2,24 @@
 
 Release entries are copied into GitHub Releases. See the [public changelog](https://usecora.space/docs/changelog).
 
+## 0.26.1
+
+All changes since 0.26.0: [v0.26.0...v0.26.1](https://github.com/digitaloracles/cora/compare/v0.26.0...v0.26.1).
+
+### Fixed
+
+- **Tasks empty state, New Project editor, and Task composer layout.** Structured `projectEditorPane` and `quickTaskForm` with Cora's standard `.panel-head` / `.panel-body` / `.task-editor-foot` spacing and a `760px` max width so controls no longer render unpadded or stretched across wide screens, keeping the primary **Create project** CTA above the fold. Added name-first project fields with automatic uppercase key suggestion and a live colored key preview chip, moved Kanban states (with inline live colored dot preview strip) and team/agent permissions into collapsible disclosures, lifted the Projects editor outside the list panel (no nested panels), added full-width empty states with direct CTAs, defined `.stack-xs` spacing, and ensured Board and List toolbars appear immediately after creating the first project. See [Tasks](https://usecora.space/docs/tasks).
+
+## 0.26.0
+
+All changes since 0.25.1: [v0.25.1...v0.26.0](https://github.com/digitaloracles/cora/compare/v0.25.1...v0.26.0).
+
+### New
+
+- **Built-in Cora Tasks issue tracker with Kanban board and native Thread Plans integration.** Added a complete built-in Tasks workspace in `cora.db` (`task_projects`, `task_project_members`, `task_states`, `tasks`, `task_comments`, `task_relations`, plus `task_id` on `thread_plans`) with progressive project keys (`CORA-1`), customizable Kanban workflow states, priorities, human or agent assignees, labels, due dates, cycle-checked sub-tasks, issue relations (`blocks`, `blocked_by`, `related`, `duplicate_of`), Markdown comments, Artifact folder links, one-click Cora thread creation, multi-owner member roles (`read`/`write`/`admin`), and per-project agent access via `agentPicker` (respecting sealed agents). Starting a Thread Plan automatically advances its linked task from `Backlog`/`Todo` to `In Progress` while keeping `In Review` and `Done` explicit. Exposed REST `/api/tasks*`, live SSE events, 10 native agent tools (`task_projects`, `task_project_create`, `task_list`, `task_get`, `task_create`, `task_update`, `task_comment`, `task_relate`, `task_log`, `task_delete`), 17 Panel `/mcp` tools, and the `#/tasks` panel workspace (Kanban drag-and-drop board with live Plan progress bars, filterable List view, Projects settings, Task detail page with Plan step reasoning links, and bidirectional Task chips in `Thread → Plans`). See [Tasks](https://usecora.space/docs/tasks).
+- **Immutable commit audit trail for every Task and Project change.** Every mutation on a project or task—creation, field updates, Kanban moves/reorders, comment edits, relations, thread links, linked Plan lifecycle transitions, and deletions—atomically writes an immutable `task_commits` record (`tcm_*` IDs, `parent_commit_id` chain, actor, before/after diffs, full snapshot) and forwards a summary to Cora's global activity log. Commit history is preserved even after task deletion and is inspectable via `GET /api/tasks/:id/commits`, `GET /api/tasks/projects/:id/commits`, the agent `task_log` tool, Panel `/mcp` tools, and the Commit History timelines in the Task detail and Projects panel. See [Tasks](https://usecora.space/docs/tasks).
+- **Four-language agent guidance and optional coexistence with Linear/Asana.** Added a dedicated `## Tasks` system prompt section in IT/EN/ES/DE listing each agent's accessible projects, automatic `[Task del thread]` turn context, `thread_id="current"` shorthand, and routine/reminder task tool support. Agent guidance and tool descriptions explicitly clarify that Cora Tasks is optional alongside Linear and Asana, so existing teams and projects on external trackers continue working without duplication. See [Agent tools](https://usecora.space/docs/agent-tools).
+
 ## 0.25.1
 
 All changes since 0.25.0: [v0.25.0...v0.25.1](https://github.com/digitaloracles/cora/compare/v0.25.0...v0.25.1).

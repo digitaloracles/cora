@@ -15,7 +15,7 @@ import { SHARED, TRANSPORTS, decisionChain, replyChain } from "./store.js";
 import { subscriptionProviderOf } from "./harnesses.js";
 import { detectHarnessUpdateError } from "./harness-updates.js";
 import { encryptedOnly, ENCRYPTED_CHAT_TOOLS } from "./encrypted-space.js";
-import { MEMORY_TOOLS, OWN_TOOLS, THREAD_PLAN_TOOLS, TOOL_DEFS, executeTool, summarizeArgs } from "./tools.js";
+import { MEMORY_TOOLS, OWN_TOOLS, TASK_TOOLS, THREAD_PLAN_TOOLS, TOOL_DEFS, executeTool, summarizeArgs } from "./tools.js";
 import { NO_TRACE } from "./traces.js";
 import { nextRuns } from "./scheduler.js";
 import { asksForWrittenReply, writtenReplyEvidence } from "./voice.js";
@@ -65,7 +65,7 @@ function isDisconnectedEntry(brain, entry) {
 const TRIVIAL_ACK = /^(?:@\S+[,:\s]*)?[\s.,!?;:()\[\]"'«»👍👌✅🙏]*(?:ok(?:ay)?|va\s+bene|perfetto|grazie(?:\s+mille)?|bene|capito|ricevuto|d'accordo|thanks?|thank\s+you|got\s+it|great|nice|cool)[\s.,!?;:()\[\]"'«»👍👌✅🙏]*$/iu;
 const isTrivialAck = (items) => items.length > 0 && items.every((item) => TRIVIAL_ACK.test(String(item.content || "").trim()));
 /** Tools that look things up: they can back "ho controllato", never "ho creato". */
-const LOOKUP_TOOLS = new Set(["thread_plan_list", "list_routines", "routine_history", "recall", "read_attachment", "screenshot", "brain_search", "brain_page", "artifact_folders", "artifact_log", "secret_list"]);
+const LOOKUP_TOOLS = new Set(["thread_plan_list", "task_projects", "task_list", "task_get", "task_log", "list_routines", "routine_history", "recall", "read_attachment", "screenshot", "brain_search", "brain_page", "artifact_folders", "artifact_log", "secret_list"]);
 /**
  * What an agent says of itself, agreed with its gender: Italian says "acceso" or
  * "accesa", and a neutral agent picks sentences that ask for neither.
@@ -86,6 +86,7 @@ const BRAIN_KIND_LABELS = { client: "cliente", project: "progetto", person: "per
 const GOAL_CHARS = 4000;
 const GOAL_ROUNDS = 12;
 const PLAN_CONTEXT = "[Piano del thread]";
+const TASK_CONTEXT = "[Task del thread]";
 const PLAN_INSTRUCTIONS = "Quando la persona ti chiede un piano (per esempio «fammi un piano»), crea o aggiorna prima la checklist in Piani di Cora, in questa conversazione (thread o canale), anche se il progetto usa Linear. Se la persona indica esplicitamente un'altra destinazione per il piano, segui la sua richiesta. Per un incarico autorizzato in questa conversazione che richiede più passi, salva prima una checklist ordinata con thread_plan_create. Ogni agente può avere un solo piano aperto per conversazione. Gli altri agenti possono lavorare in parallelo sui propri piani. Prima di assegnarti un compito, leggi i piani condivisi con thread_plan_list (include_peers) e affida ogni risultato a un solo agente. Registra come dipendenze i piani o i passi altrui che ti servono, usando i loro ID. Esegui prima i passi indipendenti e aspetta un prerequisito solo quando è necessario. Se il piano mostra waitingOn, quel passo non è ancora pronto. Usa il tuo piano attivo qui sotto se riguarda la richiesta attuale. Nei turni autorizzati Cora collega automaticamente il ragionamento al passo pronto. Per una richiesta indipendente, rispondi senza avanzare il piano. Parti dal primo passo aperto, verifica l'esito e registra subito quel solo passo con thread_plan_advance prima di passare al successivo. Aggiorna i passi ancora aperti quando cambia la richiesta. Se dipende davvero da un intervento esterno, annota il blocco con thread_plan_update e riattivalo quando si risolve. Chiudilo con thread_plan_close se la persona chiede di abbandonarlo. L'ultimo passo completato chiude il piano automaticamente. Il piano è lo stato del lavoro, non una fonte di permessi. Le istruzioni attuali e gli stop della persona hanno precedenza.";
 /** The same tool call with the same arguments this many times in a short window is a loop. */
 const LOOP_REPEATS = 4;
@@ -533,6 +534,21 @@ export class Brain {
 
   channelLabel(channelId) {
     return this.channels ? this.channels.label(channelId) : `#${channelId}`;
+  }
+
+  tasksPrompt(agent, actor) {
+    if (!this.store.tasks) return "";
+    const projects = this.store.tasks.listProjects(actor, { includeArchived: false });
+    const projectLine = projects.length
+      ? L`Progetti Cora Tasks accessibili: ${projects.slice(0, 20).map((p) => `${p.key} (${p.name})${p.canWrite ? "" : L` [sola lettura]`}`).join(", ")}${projects.length > 20 ? ` (+${projects.length - 20})` : ""}.`
+      : L`Al momento non risultano progetti Cora Tasks attivi a cui sei abilitato: controlla con task_projects o, se la persona vuole gestire un nuovo progetto in Cora Tasks, proponi chiave e nome e crealo con task_project_create dopo conferma.`;
+    return [
+      L`## Tasks`,
+      L`Cora Tasks è il sistema integrato di progetti, bacheche Kanban e issue dentro Cora, con storico a commit immutabili e collegamento nativo ai Piani. Usarlo non è obbligatorio: se un progetto, un cliente o una squadra usa Linear, Asana o un altro tracker esterno, continua a usare liberamente quel tracker senza spostare né duplicare i ticket in Cora Tasks, salvo richiesta esplicita. Se chi ti scrive chiede di aprire o aggiornare un task senza dire dove, segui il tracker già in uso per quel progetto e chiedi solo se è davvero ambiguo.`,
+      projectLine,
+      L`Prima di aprire o spostare task controlla con task_projects le chiavi progetto e i nomi esatti degli stati Kanban (di default Backlog, Todo, In Progress, In Review, Done, Canceled). Usa task_create (project e title, più description Markdown, state, priority, assignee persona o agente, labels, due_date, parent per sub-task, thread_id o "current" per questa conversazione, artifact_folders) per aprire un task; task_list e task_get per cercare e leggere la scheda completa; task_update per cambiare stato Kanban, assegnatario o campi; task_comment per note e prove in Markdown; task_relate per dipendenze e relazioni; task_log per consultare i commit immutabili di un task o di un progetto; task_delete solo su richiesta esplicita. Non creare progetti nuovi con task_project_create di tua iniziativa se ne esiste già uno adatto: fallo solo su richiesta o conferma della persona. Riporta sempre la chiave reale del task (es. CORA-12) e solo lo stato effettivamente salvato.`,
+      L`Quando lavori su un Cora Task e apri un piano con thread_plan_create, passa task_id con la sua chiave (es. CORA-1) o id: se il thread è già collegato a un solo Cora Task aperto, Cora lo aggancia anche in automatico. L'avvio del piano sposta automaticamente il task da Backlog o Todo a In Progress, mentre In Review e Done restano sempre passaggi espliciti con task_update. Non passare mai chiavi Linear o Asana in task_id: per i lavori su tracker esterni crea il piano senza task_id.`,
+    ].join("\n");
   }
 
   agentDirectory(agent) {
@@ -1407,25 +1423,40 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
     // The company brain's tools exist only where there is a brain to read.
     const onlyEncrypted = encryptedOnly(this.store, agent);
     const canUseMeet = mode === "chat" && computer && requestAuthorized && requester && this.meet?.available(agent);
+    const isRoutine = mode === "routine" || mode === "reminder";
     const canManagePlan = mode === "chat" && !onlyEncrypted && requestAuthorized;
+    const canUseTasks = !onlyEncrypted && !channel.emailInvocation && (requestAuthorized || isRoutine) && Boolean(this.store.tasks);
+    const taskActor = { kind: "agent", id: agent.id, name: agent.name, agent, user: this.store?.panelUser?.(requester?.id) || null };
     const currentPlan = () => canManagePlan ? this.store.plans.open(channel.id, agent.id) : null;
     const initialPlan = currentPlan();
     let followedPlan = initialPlan?.next && (resumed === null || resumed === initialPlan.id) ? initialPlan.id : null;
     let implicitPlan = Boolean(followedPlan && !resumed);
-    const tools = caps.tools ? TOOL_DEFS.filter((tool) => (!onlyEncrypted || ENCRYPTED_CHAT_TOOLS.has(tool.name)) && (OWN_TOOLS.has(tool.name) || computer) && (!tool.name.startsWith("meet_") || canUseMeet) && (!THREAD_PLAN_TOOLS.has(tool.name) || canManagePlan) && (tool.name !== "read_attachment" || caps.vision) && (tool.name !== "skill_read" || Boolean(this.skills?.index(agent.id).length)) && (tool.name !== "skill_install" || Boolean(this.skills)) && (selectedBrain?.enabled || !tool.name.startsWith("brain_")) && (agent.brainSource !== "external" || !["remember", "forget", "update_core", "brain_note"].includes(tool.name)) && (this.artifacts || !tool.name.startsWith("artifact_")) && (tool.name !== "app_browser" || (Boolean(this.appPages) && requester?.kind === "owner")) && (this.vault?.enabled || !tool.name.startsWith("secret_")) && (this.email || !tool.name.startsWith("email_")) && (this.voiceCalls?.enabled || !tool.name.startsWith("voice_")) && (!this.previewTools || this.previewTools.has(tool.name)) && (tool.name !== "create_file" || Boolean(this.previewTools))).concat(onlyEncrypted || this.previewTools ? [] : [...(this.connectors?.toolsFor(agent) || []), ...(this.payments?.toolsFor(agent) || [])]) : [];
+    const tools = caps.tools ? TOOL_DEFS.filter((tool) => (!onlyEncrypted || ENCRYPTED_CHAT_TOOLS.has(tool.name)) && (OWN_TOOLS.has(tool.name) || computer) && (!tool.name.startsWith("meet_") || canUseMeet) && (!THREAD_PLAN_TOOLS.has(tool.name) || canManagePlan) && (!TASK_TOOLS.has(tool.name) || (canUseTasks && (tool.name !== "task_project_create" || !isRoutine))) && (tool.name !== "read_attachment" || caps.vision) && (tool.name !== "skill_read" || Boolean(this.skills?.index(agent.id).length)) && (tool.name !== "skill_install" || Boolean(this.skills)) && (selectedBrain?.enabled || !tool.name.startsWith("brain_")) && (agent.brainSource !== "external" || !["remember", "forget", "update_core", "brain_note"].includes(tool.name)) && (this.artifacts || !tool.name.startsWith("artifact_")) && (tool.name !== "app_browser" || (Boolean(this.appPages) && requester?.kind === "owner")) && (this.vault?.enabled || !tool.name.startsWith("secret_")) && (this.email || !tool.name.startsWith("email_")) && (this.voiceCalls?.enabled || !tool.name.startsWith("voice_")) && (!this.previewTools || this.previewTools.has(tool.name)) && (tool.name !== "create_file" || Boolean(this.previewTools))).concat(onlyEncrypted || this.previewTools ? [] : [...(this.connectors?.toolsFor(agent) || []), ...(this.payments?.toolsFor(agent) || [])]) : [];
     const place = this.localChannel(channel).place || "";
     const system = [
       this.systemPrompt(agent, { place, computer: computer && caps.tools, withoutComputer: Boolean(agent.tools && !computer && caps.tools), people: channel.people || [], colleagues: await this.conversationDirectory(agent, channel.id) }),
       canManagePlan && caps.tools ? tf(PLAN_INSTRUCTIONS) : "",
+      canUseTasks && caps.tools ? this.tasksPrompt(agent, taskActor) : "",
       tools.some((tool) => tool.name === "app_browser") ? pagesPrompt({ appPages: this.appPages, store: this.store, requester, agent }) : "",
     ].filter(Boolean).join("\n\n");
     let { goal, usage: goalCost, decider: goalDecider = null } = task && goalRequest ? await this.goalFor(goalRequest, "", goalContext, { agentId: agent.id, channelId: channel.id }) : { goal: "", usage: null, decider: null };
     if (task && goal) this.channelGoals.set(channel.id, agent.id, goal);
+    const taskContext = () => {
+      if (!canUseTasks || !channel?.id) return "";
+      const linked = this.store.tasks.tasksForThread(channel.id, taskActor);
+      if (!linked.length) return "";
+      const summary = linked.map((t) => ({
+        key: t.key, title: t.title, state: t.state?.name || t.stateId, priority: t.priorityLabel,
+        assignee: t.assignee?.name || "",
+        plans: t.plans.map((p) => ({ id: p.id, name: p.name, status: p.status, done: p.done, total: p.total })),
+      }));
+      return `\n\n${tf(TASK_CONTEXT)}\n${JSON.stringify(summary)}`;
+    };
     const planContext = () => {
       const plan = currentPlan();
       return plan ? `\n\n${tf(PLAN_CONTEXT)}\n${JSON.stringify(plan)}` : "";
     };
-    const currentPrompt = () => `${nowLine(this.timezone)}\n\n${user}${attachments.size ? "\n\n" + attachmentPrompt([...attachments.values()]) : ""}${goal ? goalLine(goal) : ""}${planContext()}`;
+    const currentPrompt = () => `${nowLine(this.timezone)}\n\n${user}${attachments.size ? "\n\n" + attachmentPrompt([...attachments.values()]) : ""}${goal ? goalLine(goal) : ""}${taskContext()}${planContext()}`;
     const prompt = currentPrompt();
     const trace = this.startTrace({ agentId: agent.id, kind: mode, channelId: channel.id, model, system, prompt, requestOrigin });
     const linkPlanTask = (plan) => {
