@@ -107,6 +107,7 @@ const STATIC = {
   "/assets/encrypted-conversion.js": ["encrypted-conversion.js", "text/javascript; charset=utf-8"],
   "/assets/encrypted-passkeys.js": ["encrypted-passkeys.js", "text/javascript; charset=utf-8"],
   "/assets/encrypted-space.js": ["encrypted-space.js", "text/javascript; charset=utf-8"],
+  "/assets/tasks.js": ["tasks.js", "text/javascript; charset=utf-8"],
   "/assets/encrypted-memory.js": ["encrypted-memory.js", "text/javascript; charset=utf-8"],
   "/assets/encrypted-crypto.js": ["encrypted-crypto.js", "text/javascript; charset=utf-8"],
   "/assets/encrypted-files.js": ["encrypted-files.js", "text/javascript; charset=utf-8"],
@@ -754,7 +755,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       const routineId = /^\/api\/routines\/(rt_[\w-]+)(?:\/|$)/.exec(url.pathname)?.[1];
       const routine = routineId && store.routine(routineId);
       if (routine && !knowledge?.canManage(store.agent(routine.agentId), user)) throw new HttpError(404, "Routine non trovata.");
-      if (user.role !== "owner" && method !== "GET" && (url.pathname === "/api/subscriptions/resident/check" || !/^\/api\/(?:agents|agent-imports|routines|brain|subscriptions|connectors|artifacts|secrets|rooms|app-threads|side-threads|push)(?:\/|$)/.test(url.pathname))) throw new HttpError(403, "Solo il proprietario gestisce le impostazioni dello spazio.");
+      if (user.role !== "owner" && method !== "GET" && (url.pathname === "/api/subscriptions/resident/check" || !/^\/api\/(?:agents|agent-imports|routines|brain|subscriptions|connectors|artifacts|secrets|rooms|app-threads|side-threads|push|tasks)(?:\/|$)/.test(url.pathname))) throw new HttpError(403, "Solo il proprietario gestisce le impostazioni dello spazio.");
     },
   });
 
@@ -783,10 +784,13 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
     if (more) plans.pop();
     const threads = new Map(((board || await orchestrator.threadBoard(scope)).threads || []).map((thread) => [thread.id, thread]));
     const tasks = Map.groupBy(store.plans.tasks(plans.map((plan) => plan.id)), (task) => task.planId);
+    const linkedTasks = store.tasks.taskSummariesByIds(plans.map((plan) => plan.taskId).filter(Boolean));
     const items = plans.map((plan) => {
       const agent = store.agent(plan.agentId), thread = threads.get(plan.channelId);
+      const rawLinked = plan.taskId ? linkedTasks.get(plan.taskId) : null;
+      const linkedTask = rawLinked && store.tasks.canRead(store.tasks.rawProject(rawLinked.projectId), user) ? rawLinked : null;
       return { ...plan, canClose: ["active", "blocked"].includes(plan.status) && canManagePlan(agent, user), agentName: agent?.name || plan.agentId, color: agent?.color || "#f2a93b",
-        threadName: thread?.name || "", threadKind: thread?.kind || "", link: thread?.link || "", tasksWithReasoning: tasks.get(plan.id) || [] };
+        threadName: thread?.name || "", threadKind: thread?.kind || "", link: thread?.link || "", tasksWithReasoning: tasks.get(plan.id) || [], task: linkedTask };
     });
     return { plans: items, next: more && items.length ? `${items.at(-1).updatedAt}|${items.at(-1).id}` : null };
   };
@@ -1632,6 +1636,171 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       return send(res, 200, { status, ...(await plansView(threadScope, user, { open: status === "open", limit, before })) });
     }
     const threadPlanAgents = (id) => orchestrator.agentsFor(id).filter((agent) => canStopFlow(agent.id) && !encryptedOnly(store, agent));
+    if (path === "/api/tasks" || path.startsWith("/api/tasks/")) {
+      const taskPeople = () => {
+        const self = { id: user.id, name: user.name || user.email || user.id, email: user.email || "", role: user.role, avatar: user.avatar || "" };
+        return [self, ...store.sharingPeople(user)];
+      };
+      const taskAgents = () => byAgentName(knowledge?.agentsFor(user) || store.agents()).map((agent) => ({
+        id: agent.id, name: agent.name, color: agent.color || "#e8a33d", enabled: agent.enabled !== false, sealed: Boolean(agent.sealed),
+      }));
+      const taskFolders = () => artifacts ? store.artifactFolders().filter((folder) => artifacts.canReadMember(folder, user)).map((folder) => ({ id: folder.id, path: folder.path, title: folder.title || folder.path })) : [];
+      const resolveThreadMeta = async (threadId) => {
+        if (!threadId) return null;
+        if (isAppThread(threadId)) {
+          const rec = appThreads.get(threadId);
+          return rec && appThreadUsable(threadId) ? { id: rec.id, name: rec.name, kind: "web", link: `#/chat/${rec.id}` } : { id: threadId, name: threadId, kind: "web", link: `#/thread/t/${encodeURIComponent(threadId)}` };
+        }
+        const board = await orchestrator.threadBoard(threadScope);
+        const found = (board.threads || []).find((item) => item.id === threadId);
+        if (found) return { id: found.id, name: found.name || found.id, kind: found.kind || "", link: found.link || "", panelLink: `#/thread/t/${encodeURIComponent(found.id)}` };
+        const chan = channels.list().find((item) => item.id === threadId);
+        return { id: threadId, name: chan?.name || threadId, kind: chan?.kind || "", link: "", panelLink: `#/thread/t/${encodeURIComponent(threadId)}` };
+      };
+      try {
+        if (path === "/api/tasks/projects" && method === "GET") {
+          const includeArchived = url.searchParams.get("includeArchived") === "1" || url.searchParams.get("includeArchived") === "true";
+          const query = url.searchParams.get("q") || "";
+          return send(res, 200, {
+            projects: store.tasks.listProjects(user, { includeArchived, query }),
+            people: taskPeople(),
+            agents: taskAgents(),
+            artifactFolders: taskFolders(),
+          });
+        }
+        if (path === "/api/tasks/projects" && method === "POST") {
+          const body = await readJson(req, 64000);
+          return send(res, 201, store.tasks.createProject(body, user));
+        }
+        const projectMatch = /^\/api\/tasks\/projects\/([\w-]{2,80})$/.exec(path);
+        if (projectMatch) {
+          const ref = decodeURIComponent(projectMatch[1]);
+          if (method === "GET") return send(res, 200, { project: store.tasks.getProject(ref, user), people: taskPeople(), agents: taskAgents() });
+          if (method === "PUT") return send(res, 200, store.tasks.updateProject(ref, await readJson(req, 64000), user));
+          if (method === "DELETE") return send(res, 200, store.tasks.deleteProject(ref, user));
+          throw new HttpError(405, "Metodo non consentito.");
+        }
+        if (path === "/api/tasks" && method === "GET") {
+          const filters = {
+            project: url.searchParams.get("project") || url.searchParams.get("projectId") || "",
+            stateId: url.searchParams.get("stateId") || "",
+            state: url.searchParams.get("state") || "",
+            category: url.searchParams.get("category") || "",
+            priority: url.searchParams.get("priority") || "",
+            assigneeKind: url.searchParams.get("assigneeKind") || "",
+            assigneeId: url.searchParams.get("assigneeId") || "",
+            assignee: url.searchParams.get("assignee") || "",
+            label: url.searchParams.get("label") || "",
+            q: url.searchParams.get("q") || "",
+            parentId: url.searchParams.get("parentId") || "",
+            threadId: url.searchParams.get("threadId") || "",
+            includeDone: url.searchParams.get("includeDone") === "0" || url.searchParams.get("includeDone") === "false" ? false : true,
+            includeArchived: url.searchParams.get("includeArchived") === "1" || url.searchParams.get("includeArchived") === "true",
+            limit: Number(url.searchParams.get("limit")) || 250,
+          };
+          return send(res, 200, {
+            tasks: store.tasks.listTasks(filters, user),
+            projects: store.tasks.listProjects(user, { includeArchived: filters.includeArchived }),
+          });
+        }
+        if (path === "/api/tasks" && method === "POST") {
+          const body = await readJson(req, 100000);
+          return send(res, 201, store.tasks.createTask(body, user));
+        }
+        const taskThreadMatch = /^\/api\/tasks\/([\w-]{2,80})\/thread$/.exec(path);
+        if (taskThreadMatch && method === "POST") {
+          const ref = decodeURIComponent(taskThreadMatch[1]);
+          const body = await readJson(req, 8000);
+          const existing = store.tasks.getTask(ref, user);
+          if (!existing.canWrite) throw new HttpError(403, "Non hai i permessi di scrittura su questo progetto.");
+          let nextThreadId = "";
+          if (body?.create) {
+            const allowedAgents = new Set(appThreadAgents().map((agent) => agent.id));
+            let agentIds = Array.isArray(body.agentIds) ? body.agentIds.map(String).filter((id) => allowedAgents.has(id)) : [];
+            if (!agentIds.length && existing.assigneeKind === "agent" && allowedAgents.has(existing.assigneeId)) agentIds = [existing.assigneeId];
+            if (!agentIds.length) {
+              const projAgents = existing.project?.agents || ["*"];
+              const candidates = appThreadAgents().filter((a) => projAgents.includes(a.id) || (projAgents.includes("*") && !knowledge?.isSealed(a)));
+              agentIds = candidates.slice(0, 1).map((a) => a.id);
+            }
+            if (!agentIds.length) throw new HttpError(400, "Scegli almeno un agente per aprire il thread.");
+            const record = appThreads.create({ name: body.name || `${existing.key} · ${existing.title}`, agentIds, ownerId: user.id });
+            store.setValue("threadCreators", { ...store.value("threadCreators", {}), [record.id]: user.id });
+            nextThreadId = record.id;
+          } else {
+            nextThreadId = String(body?.threadId || "").trim();
+          }
+          const updated = store.tasks.updateTask(existing.id, { threadId: nextThreadId }, user);
+          return send(res, 200, { ...updated, thread: await resolveThreadMeta(updated.threadId) });
+        }
+        const taskPlanMatch = /^\/api\/tasks\/([\w-]{2,80})\/plans$/.exec(path);
+        if (taskPlanMatch && method === "POST") {
+          const ref = decodeURIComponent(taskPlanMatch[1]);
+          const body = await readJson(req, 40000);
+          const existing = store.tasks.getTask(ref, user);
+          if (!existing.canWrite) throw new HttpError(403, "Non hai i permessi di scrittura su questo progetto.");
+          if (body?.create) {
+            if (!existing.threadId) throw new HttpError(400, "Collega prima un thread al task per creare un piano.");
+            const agent = threadPlanAgents(existing.threadId).find(({ id }) => id === body.agentId);
+            if (!agent || !canStopFlow(agent.id)) throw new HttpError(403, "Agente non autorizzato per questo thread.");
+            const plan = store.plans.create(existing.threadId, agent.id, { name: body.name, items: body.items, taskId: existing.id });
+            store.tasks.onPlanStarted(existing.id);
+            return send(res, 201, { plan, task: store.tasks.getTask(existing.id, user) });
+          }
+          const planId = String(body?.planId || "").trim();
+          const plan = store.plans.byId(planId);
+          if (!plan) throw new HttpError(404, "Piano non trovato.");
+          const agent = store.agent(plan.agentId);
+          if (!canManagePlan(agent, user)) throw new HttpError(403, "Non puoi modificare questo piano.");
+          const updatedPlan = store.plans.setTask(plan.id, body?.unlink ? "" : existing.id);
+          if (!body?.unlink && updatedPlan.status === "active") store.tasks.onPlanStarted(existing.id);
+          return send(res, 200, { plan: updatedPlan, task: store.tasks.getTask(existing.id, user) });
+        }
+        const commentItemMatch = /^\/api\/tasks\/([\w-]{2,80})\/comments\/([\w-]{2,80})$/.exec(path);
+        if (commentItemMatch) {
+          const [, ref, commentId] = commentItemMatch;
+          if (method === "PUT") return send(res, 200, store.tasks.updateComment(decodeURIComponent(ref), commentId, (await readJson(req, 32000))?.body, user));
+          if (method === "DELETE") return send(res, 200, store.tasks.deleteComment(decodeURIComponent(ref), commentId, user));
+          throw new HttpError(405, "Metodo non consentito.");
+        }
+        const commentAddMatch = /^\/api\/tasks\/([\w-]{2,80})\/comments$/.exec(path);
+        if (commentAddMatch && method === "POST") {
+          const body = await readJson(req, 32000);
+          return send(res, 201, store.tasks.addComment(decodeURIComponent(commentAddMatch[1]), body?.body, user));
+        }
+        const relationDelMatch = /^\/api\/tasks\/([\w-]{2,80})\/relations\/([\w-]{2,80})$/.exec(path);
+        if (relationDelMatch && method === "DELETE") {
+          return send(res, 200, store.tasks.removeRelation(decodeURIComponent(relationDelMatch[1]), relationDelMatch[2], user));
+        }
+        const relationAddMatch = /^\/api\/tasks\/([\w-]{2,80})\/relations$/.exec(path);
+        if (relationAddMatch && method === "POST") {
+          const body = await readJson(req, 4000);
+          return send(res, 201, store.tasks.addRelation(decodeURIComponent(relationAddMatch[1]), body?.otherTaskId || body?.other, body?.type || body?.relation, user));
+        }
+        const taskItemMatch = /^\/api\/tasks\/([\w-]{2,80})$/.exec(path);
+        if (taskItemMatch) {
+          const ref = decodeURIComponent(taskItemMatch[1]);
+          if (method === "GET") {
+            const detail = store.tasks.getTask(ref, user);
+            const thread = await resolveThreadMeta(detail.threadId);
+            const openPlans = (await plansView(threadScope, user, { open: true, limit: 50 })).plans;
+            const board = await orchestrator.threadBoard(threadScope);
+            const threads = (board.threads || []).slice(0, 60).map((t) => ({ id: t.id, name: t.name || t.id, kind: t.kind || "" }));
+            const planAgents = detail.threadId
+              ? threadPlanAgents(detail.threadId).filter(({ id }) => !store.plans.open(detail.threadId, id)).map(({ id, name }) => ({ id, name }))
+              : [];
+            return send(res, 200, { ...detail, thread, people: taskPeople(), agents: taskAgents(), availableArtifactFolders: taskFolders(), openPlans, threads, planAgents });
+          }
+          if (method === "PUT") return send(res, 200, store.tasks.updateTask(ref, await readJson(req, 100000), user));
+          if (method === "DELETE") return send(res, 200, store.tasks.deleteTask(ref, user));
+          throw new HttpError(405, "Metodo non consentito.");
+        }
+        throw new HttpError(404, "Risorsa Tasks non trovata.");
+      } catch (error) {
+        if (error instanceof HttpError) throw error;
+        throw new HttpError(error.status || 400, error.message);
+      }
+    }
     const planAction = /^\/api\/threads\/([\w:.%-]{3,160})\/plans(?:\/([a-f0-9-]{36})\/(close|tasks)(?:\/([a-f0-9-]{36}))?)?$/.exec(path);
     if (planAction) {
       const [, encodedThreadId, planId, action, taskId] = planAction;
@@ -1645,7 +1814,10 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
           throw new HttpError(403, "Agente non autorizzato per questo thread.");
         }
         try {
-          const plan = store.plans.create(id, agent.id, body);
+          const taskRef = body?.taskId !== undefined ? body.taskId : body?.taskKey;
+          const resolvedTaskId = store.tasks.resolveTaskForPlan(id, taskRef, user);
+          const plan = store.plans.create(id, agent.id, { ...body, taskId: resolvedTaskId });
+          if (resolvedTaskId) store.tasks.onPlanStarted(resolvedTaskId);
           return send(res, 201, plan);
         } catch (error) { throw new HttpError(error.status || 400, error.message); }
       }
@@ -1683,7 +1855,14 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       if (!detail) throw new HttpError(404, "thread non trovato");
       if (knowledge) detail.traces = detail.traces.filter((trace) => ownsEntry(trace, user));
       detail.thread.flows = detail.thread.flows.map((flow) => ({ ...flow, canStop: canStopFlow(flow.agentId) }));
-      detail.plans = detail.plans.map((plan) => ({ ...plan, canClose: canStopFlow(plan.agentId) }));
+      const detailTaskMap = store.tasks.taskSummariesByIds(detail.plans.map((plan) => plan.taskId).filter(Boolean));
+      detail.plans = detail.plans.map((plan) => {
+        const rawLinked = plan.taskId ? detailTaskMap.get(plan.taskId) : null;
+        const linkedTask = rawLinked && store.tasks.canRead(store.tasks.rawProject(rawLinked.projectId), user) ? rawLinked : null;
+        return { ...plan, canClose: canStopFlow(plan.agentId), task: linkedTask };
+      });
+      detail.tasks = store.tasks.listTasks({ threadId: detail.thread.id, includeDone: true, limit: 50 }, user)
+        .map(({ id: taskId, key, title, state, projectKey, projectColor }) => ({ id: taskId, key, title, state, projectKey, projectColor }));
       detail.planAgents = threadPlanAgents(detail.thread.id)
         .filter(({ id }) => !store.plans.open(detail.thread.id, id))
         .map(({ id, name }) => ({ id, name }));
@@ -1788,6 +1967,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
         artifacts: artifacts ? { reviews: artifacts.reviewsFor(user).length, ...(user.role === "owner" ? { space: artifacts.space() } : {}) } : null,
         externalConversations: embeds.summaryForAgents(manageableEmbedAgents(user).map((agent) => agent.id)),
         payments: payments && user.role === "owner" ? payments.stateSummary(embeds) : null,
+        tasks: store.tasks.stateSummary(user),
       });
     }
     if (path === "/api/server-updates") {
@@ -3792,8 +3972,11 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
   };
 
   const blockedPlans = new Set(store.plans.recent({ open: true, limit: 500 }).filter((plan) => plan.status === "blocked").map((plan) => plan.id));
+  store.tasks.onChange = (event) => {
+    broadcast({ type: "task", ...event });
+  };
   store.plans.onChange = (plan) => {
-    broadcast({ type: "plan", agentId: plan.agentId, channelId: plan.channelId, planId: plan.id, status: plan.status, done: plan.done, total: plan.items.length, at: plan.updatedAt });
+    broadcast({ type: "plan", agentId: plan.agentId, channelId: plan.channelId, planId: plan.id, taskId: plan.taskId || "", status: plan.status, done: plan.done, total: plan.items.length, at: plan.updatedAt });
     if (plan.status !== "blocked") { blockedPlans.delete(plan.id); return; }
     if (blockedPlans.has(plan.id)) return;
     blockedPlans.add(plan.id);

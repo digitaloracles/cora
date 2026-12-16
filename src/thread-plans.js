@@ -72,6 +72,7 @@ function planRow(row) {
   const dependencies = JSON.parse(row.dependencies);
   return {
     ...(dependencies.length ? { dependencies } : {}),
+    ...(row.task_id ? { taskId: row.task_id } : {}),
     id: row.id, agentId: row.agent_id, channelId: row.channel_id, name: row.name, status: row.status, items,
     done: row.done, next: row.status === "active" ? row.done + 1 : null,
     blockedReason: row.blocked_reason, revision: row.revision, updatedAt: row.updated_at,
@@ -121,6 +122,10 @@ export class ThreadPlans {
     if (!columns.includes("wake_request_id")) {
       db.exec("ALTER TABLE thread_plans ADD COLUMN wake_request_id TEXT");
     }
+    if (!columns.includes("task_id")) {
+      db.exec("ALTER TABLE thread_plans ADD COLUMN task_id TEXT NOT NULL DEFAULT ''");
+    }
+    db.exec("CREATE INDEX IF NOT EXISTS thread_plans_task ON thread_plans(task_id) WHERE task_id != ''");
     // Where the step sits in its turn: rows written before it (NULL) carry the whole step,
     // -1 marks a whole step the turn no longer holds. Only old rows are NULL: the partial index
     // lets the cleanup find them without reading the table, and is empty once they are done.
@@ -132,6 +137,22 @@ export class ThreadPlans {
 
   raw(channelId, id) {
     return planRow(this.db.prepare("SELECT * FROM thread_plans WHERE channel_id = ? AND id = ?").get(channelId, id));
+  }
+
+  byId(id) {
+    const row = this.db.prepare("SELECT * FROM thread_plans WHERE id = ?").get(String(id || ""));
+    return row ? this.withDependencies(planRow(row)) : null;
+  }
+
+  setTask(id, taskId) {
+    const clean = String(taskId || "").trim();
+    const row = this.write(() => {
+      const updated = this.db.prepare("UPDATE thread_plans SET task_id = ?, revision = revision + 1, updated_at = ? WHERE id = ? RETURNING *")
+        .get(clean, new Date().toISOString(), String(id || ""));
+      if (!updated) throw Object.assign(new Error("plan not found"), { status: 404 });
+      return this.withDependencies(planRow(updated));
+    });
+    return row;
   }
 
   withDependencies(plan) {
@@ -224,17 +245,19 @@ export class ThreadPlans {
     return this.write(() => this.#create(channelId, agentId, input, requestId));
   }
 
-  #create(channelId, agentId, { name, items, dependencies }, requestId) {
+  #create(channelId, agentId, { name, items, dependencies, taskId, task_id }, requestId) {
     const duplicate = () => Object.assign(new Error("this agent already has an open plan in this thread"), { status: 409 });
     if (this.open(channelId, agentId)) throw duplicate();
+    const linkedTaskId = String(taskId ?? task_id ?? "").trim();
     const plan = {
       id: randomUUID(), channelId, agentId, name: planText(name, MAX_NAME, "Plan name"), done: 0, status: "active",
       items: checklist(items).map((text) => ({ id: randomUUID(), text })),
+      ...(linkedTaskId ? { taskId: linkedTaskId } : {}),
     };
     this.validate(plan, { dependencies, itemsChanged: true });
-    const row = this.db.prepare(`INSERT INTO thread_plans (id, channel_id, agent_id, name, items, dependencies, status, updated_at, wake_request_id)
-      VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?) ON CONFLICT DO NOTHING RETURNING *`)
-      .get(plan.id, channelId, agentId, plan.name, JSON.stringify(plan.items), JSON.stringify(plan.dependencies || []), new Date().toISOString(), requestId);
+    const row = this.db.prepare(`INSERT INTO thread_plans (id, channel_id, agent_id, name, items, dependencies, status, updated_at, wake_request_id, task_id)
+      VALUES (?, ?, ?, ?, ?, ?, 'active', ?, ?, ?) ON CONFLICT DO NOTHING RETURNING *`)
+      .get(plan.id, channelId, agentId, plan.name, JSON.stringify(plan.items), JSON.stringify(plan.dependencies || []), new Date().toISOString(), requestId, linkedTaskId);
     if (!row) throw duplicate();
     return this.withDependencies(planRow(row));
   }
@@ -290,7 +313,9 @@ export class ThreadPlans {
       plan.status = "closed";
     } else {
       const { name, remaining, blocked_reason: blocker, dependencies } = args;
-      if (name === undefined && remaining === undefined && blocker === undefined && dependencies === undefined) throw new Error("no plan changes supplied");
+      const taskInput = args.taskId !== undefined ? args.taskId : args.task_id;
+      if (name === undefined && remaining === undefined && blocker === undefined && dependencies === undefined && taskInput === undefined) throw new Error("no plan changes supplied");
+      if (taskInput !== undefined) plan.taskId = String(taskInput || "").trim();
       if (name !== undefined) plan.name = planText(name, MAX_NAME, "Plan name");
       if (remaining !== undefined) {
         const open = new Map();
@@ -311,9 +336,9 @@ export class ThreadPlans {
         this.validate(plan, { dependencies, itemsChanged: remaining !== undefined });
       }
     }
-    const row = this.db.prepare(`UPDATE thread_plans SET name = ?, status = ?, items = ?, dependencies = ?, done = ?, blocked_reason = ?,
+    const row = this.db.prepare(`UPDATE thread_plans SET name = ?, status = ?, items = ?, dependencies = ?, done = ?, blocked_reason = ?, task_id = ?,
       revision = revision + 1, updated_at = ? WHERE id = ? AND channel_id = ? AND agent_id = ? AND revision = ? RETURNING *`)
-      .get(plan.name, plan.status, JSON.stringify(plan.items), JSON.stringify(plan.dependencies || []), plan.done, plan.blockedReason,
+      .get(plan.name, plan.status, JSON.stringify(plan.items), JSON.stringify(plan.dependencies || []), plan.done, plan.blockedReason, plan.taskId || "",
         new Date().toISOString(), plan.id, channelId, agentId, args.revision);
     if (!row) throw Object.assign(new Error("plan changed; read the latest revision before updating"), { status: 409 });
     return this.withDependencies(planRow(row));

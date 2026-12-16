@@ -12,6 +12,7 @@ import { modelKeyBackend } from "./hermes-keys.js";
 import { VOICE_LANGUAGES } from "./voice.js";
 import { aggregateMeters } from "./usage.js";
 import { ThreadPlans } from "./thread-plans.js";
+import { Tasks } from "./tasks.js";
 import { EFFORTS } from "./reasoning.js";
 
 export const SHARED = "_shared";
@@ -696,6 +697,7 @@ export class Store {
     try { chmodSync(this.path, 0o600); } catch {}
     this.db.exec(SCHEMA);
     this.plans = new ThreadPlans(this.db);
+    this.tasks = new Tasks(this);
     this.db.exec(`CREATE TABLE IF NOT EXISTS thread_sessions (
   id TEXT PRIMARY KEY,
   agent_id TEXT NOT NULL,
@@ -1389,6 +1391,7 @@ CREATE INDEX IF NOT EXISTS thread_sessions_channel ON thread_sessions(channel_id
       this.stmt("DELETE FROM memories WHERE owner = ?").run(id);
       this.stmt("DELETE FROM diary WHERE agent_id = ?").run(id);
       this.stmt("DELETE FROM core_history WHERE agent_id = ?").run(id);
+      this.stmt("UPDATE tasks SET assignee_kind = '', assignee_id = '' WHERE assignee_kind = 'agent' AND assignee_id = ?").run(id);
       this.plans.forgetTraces(this.stmt("SELECT id FROM traces WHERE agent_id = ?").all(id).map((row) => row.id));
       this.stmt("DELETE FROM traces WHERE agent_id = ?").run(id);
       this.stmt("DELETE FROM trace_systems WHERE hash NOT IN (SELECT system_hash FROM traces WHERE system_hash IS NOT NULL)").run();
