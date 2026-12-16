@@ -2305,6 +2305,7 @@ export const EN = {
   "Ancora nessun agente.": "No agents yet.",
   "Crea il primo": "Create the first",
   "Tutto quello che succede, in diretta.": "Everything that happens, live.",
+  "Eventi dello spazio, messaggi, richieste, configurazioni e avvisi, in diretta.": "Space events, messages, requests, settings and alerts, live.",
   "Ultimi ragionamenti": "Latest reasoning",
   "Cosa hanno pensato e fatto, turno per turno.": "What they thought and did, turn by turn.",
   "Nessun turno ancora.": "No turns yet.",
@@ -2746,6 +2747,7 @@ export const EN = {
   "Da ogni computer che entra già nella macchina host (stesse chiavi, più quelle in Impostazioni):": "From any computer that can already get into the host machine (same keys, plus the ones in Settings):",
   "Aggiorna il desktop per avere SSH.": "Update the desktop to get SSH.",
   "Tutto quello che ha fatto, in diretta.": "Everything it did, live.",
+  "Eventi dell'agente: messaggi, richieste, memoria, desktop, skill e avvisi.": "Agent events: messages, requests, memory, desktop, skills and alerts.",
 
   // chat
   "sta ragionando…": "thinking…",

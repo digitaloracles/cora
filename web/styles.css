@@ -1314,9 +1314,7 @@ details.raw summary::-webkit-details-marker, details.step summary::-webkit-detai
 .feed-meta { display: flex; flex-wrap: wrap; gap: 8px; font-size: 10px; letter-spacing: 0.04em; }
 .feed-meta time, .feed-meta .where { opacity: 0.6; }
 .feed-meta .who { font-weight: 600; }
-.feed li.tool .feed-ico, .feed li.tool .what { color: #2f5f8d; }
 .feed li.error .feed-ico, .feed li.error .what, .feed li.warning .feed-ico, .feed li.warning .what { color: #b13a26; }
-.feed li.pass { opacity: 0.5; }
 .feed .why { flex: none; color: #8a6a2c; padding: 3px; }
 .feed .why .ico { width: 15px; height: 15px; }
 .feed-empty { justify-content: center; padding: 24px 0 !important; opacity: 0.6; }

@@ -15,6 +15,8 @@ import { ThreadPlans } from "./thread-plans.js";
 import { EFFORTS } from "./reasoning.js";
 
 export const SHARED = "_shared";
+export const TURN_ACTIVITY_TYPES = new Set(["tool", "say", "pass", "routine-start", "routine-end", "progress-review"]);
+const TURN_ACTIVITY_LIST = [...TURN_ACTIVITY_TYPES];
 export const CONTEXT_LIMITS = { fileChars: 30000, totalChars: 60000, files: 20 };
 /** The providers a model id can name (provider/model). */
 export const MODEL_PROVIDERS = [...new Set([...SUBSCRIPTION_PROVIDERS, "ollama", "orcarouter", "custom", "hermes", "deepseek", "pi"])];
@@ -2297,6 +2299,7 @@ CREATE INDEX IF NOT EXISTS thread_sessions_channel ON thread_sessions(channel_id
 
   /* ---------- activity log ---------- */
   appendActivity(entry) {
+    if (!entry || TURN_ACTIVITY_TYPES.has(entry.type)) return;
     try {
       this.stmt("INSERT INTO activity(at, data) VALUES (?, ?)").run(entry.at || new Date().toISOString(), JSON.stringify(entry));
       if (Math.random() < 0.01) this.stmt("DELETE FROM activity WHERE id < (SELECT MAX(id) - 5000 FROM activity)").run();
@@ -2304,7 +2307,11 @@ CREATE INDEX IF NOT EXISTS thread_sessions_channel ON thread_sessions(channel_id
   }
 
   recentActivity(limit = 200) {
-    return this.stmt("SELECT data FROM activity ORDER BY id DESC LIMIT ?").all(limit).map((row) => JSON.parse(row.data)).reverse();
+    const placeholders = TURN_ACTIVITY_LIST.map(() => "?").join(", ");
+    return this.stmt(`SELECT data FROM activity WHERE COALESCE(json_extract(data, '$.type'), '') NOT IN (${placeholders}) ORDER BY id DESC LIMIT ?`)
+      .all(...TURN_ACTIVITY_LIST, limit)
+      .map((row) => JSON.parse(row.data))
+      .reverse();
   }
 
   /* ---------- decider health log ---------- */

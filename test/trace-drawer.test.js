@@ -155,7 +155,8 @@ function makeHarness({ tracesById = { tr_alpha: TRACE_A, tr_beta: TRACE_B }, lan
       currentUser: { id: "u_owner", role: "owner", name: "Seb" },
     };
     S.activity = [
-      { at: "2026-12-16T10:15:04.200Z", type: "say", agentId: "ag_radix", agentName: "Radix", channelId: "ch_cora", text: "Verifica completata su notseb.", traceId: "tr_alpha" },
+      { at: "2026-12-16T10:15:00.000Z", type: "message", author: "Seb", channelId: "ch_cora", text: "Controlla lo stato del decisore." },
+      { at: "2026-12-16T10:15:04.200Z", type: "request", agentId: "ag_radix", agentName: "Radix", channelId: "ch_cora", text: "Confermi il riavvio del servizio?", traceId: "tr_alpha" },
     ];
   `);
   return panel;

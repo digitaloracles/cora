@@ -44,7 +44,7 @@ import { Orchestrator } from "./orchestrator.js";
 import { StorageMaintenance } from "./storage-maintenance.js";
 import { Scheduler } from "./scheduler.js";
 import { SlackApps } from "./slack-apps.js";
-import { DEFAULT_DECISION_MODEL, DEFAULT_MODEL, Store } from "./store.js";
+import { DEFAULT_DECISION_MODEL, DEFAULT_MODEL, Store, TURN_ACTIVITY_TYPES } from "./store.js";
 import { Subscriptions } from "./subscriptions.js";
 import { SubscriptionUsage } from "./subscription-usage.js";
 import { providerUsageData, providerUsageRecords } from "./provider-usage.js";
@@ -72,6 +72,7 @@ export function startCora(overrides = {}) {
   let quotaAlerts = null;
   const activity = (entry) => {
     const record = { at: new Date().toISOString(), ...entry };
+    if (TURN_ACTIVITY_TYPES.has(record.type)) return;
     if (record.agentId && !record.agentName) record.agentName = store.agent(record.agentId)?.name;
     store.appendActivity(record);
     web?.broadcast(record);

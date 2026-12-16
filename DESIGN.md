@@ -527,6 +527,14 @@ The Banco carries a fourth tab, **Salute** (*Health*, `shield` icon), fed by `GE
 - **Reasoning notes (`.step-decider`):** decider-generated `note` steps in `#/agent/:id/ragionamento/:traceId` display the model tag, duration in mono, and fallback/error/timeout tag inline in `.step-head`.
 
 
+## Activity vs Latest reasoning (`#/banco/attivita` and `#/banco/ragionamenti`)
+
+The two live streams have non-overlapping responsibilities:
+
+- **Attività** (`/api/activity`, `#/banco/attivita`, `#/agent/:id/attivita`) records space, channel, human, configuration, and operational events (`message`, `request`, `notify`, `artifact`, `secret`, `settings`, `agent`, `box`, `connector`, `github`, `embed`, `skill`, `routine`, `routine-skip`, `memory`, `sleep`, `brain`, `discord`, `slack`, `telegram`, `voice`, `meet`, `email`, `storage`, `warning`, `error`, `info`). It never logs per-step `tool` calls, turn lifecycle duplicates (`say`, `pass`, `routine-start`, `routine-end`), or per-call Decider telemetry (`progress-review`, owned by *Salute*), and legacy entries of those types are filtered out on read. Operational rows tied to a turn (such as turn `error`, loop-pause `warning`, or owner `request`) still carry a `.why` bulb link to open that turn in the reasoning sidebar.
+- **Ultimi ragionamenti** (`/api/traces`, `#/banco/ragionamenti`, `#/agent/:id/ragionamento`) owns every agent turn (conversations, routines, reminders, verifications, sleep, embeds) including live status, thinking, tool calls, Decider notes, output, tokens, and duration.
+
+
 ## Reasoning sidebar (`.trace-drawer`)
 
 Clicking any reasoning trace link (`#/agent/:id/ragionamento/:traceId`) from the Banco (*Ultimi ragionamenti*, *Attività*, *Salute*), Chat/Salotto, Routine archive, Threads, External conversations, or an agent's reasoning list opens the trace inside a persistent right-side sidebar (`.trace-drawer`) mounted outside `#app` so background refreshes never destroy it and the user stays on the current page without entering the agent:

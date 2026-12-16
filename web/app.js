@@ -1230,13 +1230,16 @@ function connectEvents() {
       pingSideThreads(entry);
       S.live?.(entry);
       if (entry.type === "trace") S.drawerLive?.(entry);
-      if (entry.type === "trace" && ["start", "end"].includes(entry.event)) S.onDecider?.(entry);
+      if (entry.type === "trace" && ["start", "end"].includes(entry.event)) {
+        S.onDecider?.(entry);
+        if (["routine", "reminder", "sleep"].includes(entry.trace?.kind) || route()[0] === "banco") scheduleRefresh();
+      }
       app.querySelector(".agent-chat-widget")?.onLiveEntry?.(entry);
       return;
     }
     if (entry.type === "request") {
       guard(loadState()).then(drawRequests);
-      return;
+      if (!entry.text) return;
     }
     if (entry.type === "mailbox") {
       const agent = S.data?.agents.find((item) => item.id === entry.agentId);
@@ -1271,6 +1274,7 @@ function connectEvents() {
       updateLamp();
       return;
     }
+    if (TURN_ACTIVITY_TYPES.has(entry.type)) return;
     S.activity.push(entry);
     if (S.activity.length > 500) S.activity.splice(0, S.activity.length - 500);
     for (const list of document.querySelectorAll(".feed")) {
@@ -1278,7 +1282,7 @@ function connectEvents() {
       list.querySelector(".feed-empty")?.remove();
       list.prepend(feedLine(entry));
     }
-    if (["memory", "sleep", "routine-end", "routine-start", "box", "agent", "settings"].includes(entry.type)) scheduleRefresh();
+    if (["memory", "sleep", "box", "agent", "settings"].includes(entry.type)) scheduleRefresh();
     const [page, agentId, tab] = route();
     if (["memory", "sleep"].includes(entry.type) && page === "agent" && tab === "memoria" && agentId === entry.agentId && !document.activeElement?.matches("textarea, input")) renderAgent();
   };
@@ -1512,30 +1516,39 @@ function drawRequests() {
 }
 
 /* ---------- feed ---------- */
-const FEED_ICON = { tool: "tool", say: "chat", message: "chat", pass: "next", memory: "edit", sleep: "moon", "routine-start": "play", "routine-end": "stop", error: "alert", warning: "alert", box: "monitor", discord: "hash", telegram: "send", settings: "sliders", agent: "user" };
+const TURN_ACTIVITY_TYPES = new Set(["tool", "say", "pass", "routine-start", "routine-end", "progress-review"]);
+const FEED_ICON = {
+  message: "chat", request: "ask", notify: "bell", memory: "edit", sleep: "moon",
+  routine: "clock", "routine-skip": "clock",
+  artifact: "folder", secret: "key", brain: "book",
+  connector: "link", github: "github", embed: "globe", skill: "skill",
+  error: "alert", warning: "alert", storage: "archive",
+  box: "monitor", "box-port": "monitor",
+  discord: "hash", slack: "slack", telegram: "send", voice: "mic", meet: "mic", email: "mail",
+  settings: "sliders", agent: "user",
+};
 
 function feedLine(entry) {
   const agent = S.data?.agents.find((item) => item.id === entry.agentId);
   const who = entry.agentName || agent?.name || entry.author || "cora";
   let what = entry.text || "";
-  if (entry.type === "tool") what = `${entry.tool} ${entry.args || ""}${entry.ok === false ? " ✗" : ""}`;
-  if (entry.type === "pass") what = tr("passa");
-  if (entry.type === "routine-start") what = tr("routine «{name}»", { name: entry.text });
-  if (entry.type === "routine-end") what = tr(entry.ok ? "routine finita «{name}»" : "routine fallita «{name}»", { name: entry.text });
-  if (entry.type === "say" && entry.file) what = `${entry.text} 📎`;
-  if ((entry.type === "discord" || entry.type === "telegram") && !entry.text) what = entry.state;
+  if ((entry.type === "discord" || entry.type === "telegram" || entry.type === "slack") && !entry.text) what = entry.state;
   const whoEl = h("span", { class: "who" }, raw(who));
-  if (agent?.color && entry.type === "say") whoEl.style.color = shade(agent.color);
   return h("li", { class: entry.type },
     h("span", { class: "feed-ico" }, icon(FEED_ICON[entry.type] || "info")),
     h("div", { class: "feed-text" },
       h("div", { class: "feed-meta" }, h("time", {}, fmtTime(entry.at)), whoEl, entry.channelId ? h("span", { class: "where" }, raw(channelName(entry.channelId))) : null),
       h("span", { class: "what" }, raw(what))),
-    entry.traceId && entry.agentId && entry.type !== "tool" ? h("a", { class: "why", href: `#/agent/${entry.agentId}/ragionamento/${entry.traceId}`, title: "Ragionamento", "aria-label": "Ragionamento" }, icon("bulb")) : null);
+    entry.traceId && entry.agentId ? h("a", { class: "why", href: `#/agent/${entry.agentId}/ragionamento/${entry.traceId}`, title: "Ragionamento", "aria-label": "Ragionamento" }, icon("bulb")) : null);
 }
 
 function feed(agentId) {
-  const entries = S.activity.filter((entry) => !["discord", "telegram"].includes(entry.type) || entry.text).filter((entry) => !agentId || entry.agentId === agentId).slice(-150).reverse();
+  const entries = S.activity
+    .filter((entry) => !TURN_ACTIVITY_TYPES.has(entry.type))
+    .filter((entry) => !["discord", "telegram", "slack"].includes(entry.type) || entry.text)
+    .filter((entry) => !agentId || entry.agentId === agentId)
+    .slice(-150)
+    .reverse();
   return h("ul", { class: "feed", "data-agent": agentId || null },
     entries.length ? entries.map(feedLine) : h("li", { class: "feed-empty" }, "Silenzio in sala."));
 }
@@ -2125,7 +2138,7 @@ async function renderDashboard() {
   const panes = new Map([
     ["panoramica", [notices, stats, disk,
       panel({ icon: "users", title: "Agenti", hint: "Ognuno con il suo cervello, la sua memoria e il suo computer.", actions: btn("", { icon: "plus", href: "#/new", title: "Nuovo agente" }) }, agentsBody)]],
-    ["attivita", [panel({ icon: "pulse", title: "Attività", hint: "Tutto quello che succede, in diretta.", cls: "teletype" }, feed())]],
+    ["attivita", [panel({ icon: "pulse", title: "Attività", hint: "Eventi dello spazio, messaggi, richieste, configurazioni e avvisi, in diretta.", cls: "teletype" }, feed())]],
     ["ragionamenti", [panel({ icon: "bulb", title: "Ultimi ragionamenti", hint: "Cosa hanno pensato e fatto, turno per turno." }, traces)]],
     ["salute", [salute.node]],
   ].map(([key, content]) => [key, h("section", { class: "stack banco-pane", role: "tabpanel", id: `banco-${key}`, "aria-labelledby": `banco-tab-${key}` }, content)]));
@@ -10100,7 +10113,7 @@ async function accessPanel(agent) {
 }
 
 function activityTab(agent) {
-  return panel({ icon: "pulse", title: "Attività", hint: "Tutto quello che ha fatto, in diretta.", cls: "teletype" }, feed(agent.id));
+  return panel({ icon: "pulse", title: "Attività", hint: "Eventi dell'agente: messaggi, richieste, memoria, desktop, skill e avvisi.", cls: "teletype" }, feed(agent.id));
 }
 
 /* ---------- chat ---------- */
