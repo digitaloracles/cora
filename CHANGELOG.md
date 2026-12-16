@@ -2,6 +2,18 @@
 
 Release entries are copied into GitHub Releases. See the [public changelog](https://usecora.space/docs/changelog).
 
+## 0.27.0
+
+All changes since 0.26.1: [v0.26.1...v0.27.0](https://github.com/digitaloracles/cora/compare/v0.26.1...v0.27.0).
+
+### New
+
+- **Right-side reasoning sidebar in the panel.** Clicking any reasoning link (`#/agent/:id/ragionamento/:traceId`) from **Desk** (**Latest reasoning**, **Activity**, **Health**), **Lounge**, **Threads**, **Conversations**, the archive, or an agent's reasoning list now opens the trace in a persistent right-side sidebar without navigating away or entering the agent page. On wide desktops (`>= 1180px`) the sidebar docks beside the main view with a draggable resize handle so adjacent lists stay interactive; on medium viewports (`900-1179px`) it slides over a scrim, and on mobile (`<= 899px`) it opens as a full-viewport sheet. Supports live SSE step/token streaming for running turns, active row highlighting, `Escape`/close controls, and full-page fallback (`Cmd`/`Ctrl`-click or **Open full page**). See [The panel](https://usecora.space/docs/panel).
+
+### Changed
+
+- **Clear separation between Activity, Latest reasoning, and Health.** **Activity** (`/api/activity`, `#/banco/attivita`, and `#/agent/:id/attivita`) now focuses exclusively on space, channel, human, configuration, and operational events (`message`, `request`, `notify`, `artifact`, `secret`, `settings`, `agent`, `box`, `connector`, `github`, `embed`, `skill`, `routine`, `routine-skip`, `memory`, `sleep`, `brain`, `discord`, `slack`, `telegram`, `voice`, `meet`, `email`, `storage`, `task`, `warning`, `error`, `info`). Per-step `tool` calls, turn-lifecycle duplicates (`say`, `pass`, `routine-start`, `routine-end`), and per-call Decider telemetry (`progress-review`, owned by **Health**) are excluded on write, filtered out of legacy SQLite history before `LIMIT` on read, and excluded from the live SSE feed, while **Latest reasoning** owns every complete agent turn. Operational Activity rows tied to a turn (turn/routine errors, loop-pause warnings, and owner requests) carry `traceId` so clicking their bulb link opens the turn directly in the right-side reasoning sidebar. Updated Activity subtitles (IT/EN), feed icons (`task`, `github`, `embed`, `notify`), and the `cora_activity` panel MCP tool description. See [The panel](https://usecora.space/docs/panel).
+
 ## 0.26.1
 
 All changes since 0.26.0: [v0.26.0...v0.26.1](https://github.com/digitaloracles/cora/compare/v0.26.0...v0.26.1).
