@@ -778,9 +778,15 @@ export async function startCustomEndpointProxy({
       return;
     }
     const controller = new AbortController();
+    let clientClosed = false;
     const abort = () => controller.abort();
     signal?.addEventListener("abort", abort, { once: true });
-    res.on("close", () => { if (!res.writableEnded) controller.abort(); });
+    res.on("close", () => {
+      if (!res.writableEnded) {
+        clientClosed = true;
+        controller.abort();
+      }
+    });
     try {
       const chunks = [];
       for await (const chunk of req) chunks.push(chunk);
@@ -880,13 +886,23 @@ export async function startCustomEndpointProxy({
           return;
         }
         for await (const chunk of upstreamRes.body) {
-          res.write(chunk);
           meter?.push(chunk);
+          res.write(chunk);
         }
         res.end();
         emitMetric();
       } catch (err) {
-        emitMetric({ httpStatus: upstreamStatus || 502, error: err?.message || "custom endpoint proxy error", aborted: controller.signal.aborted });
+        const completedBeforeClientClose = Boolean(
+          clientClosed
+          && !signal?.aborted
+          && upstreamStatus >= 200 && upstreamStatus < 300
+          && meter?.isComplete?.(),
+        );
+        if (completedBeforeClientClose) {
+          emitMetric({ httpStatus: upstreamStatus });
+        } else {
+          emitMetric({ httpStatus: upstreamStatus || 502, error: err?.message || "custom endpoint proxy error", aborted: controller.signal.aborted });
+        }
         throw err;
       }
     } catch (error) {

@@ -556,7 +556,7 @@ Clicking any reasoning trace link (`#/agent/:id/ragionamento/:traceId`) from the
 
 ## Agent › Analytics (`#/agent/:id/analisi`, `.anal-view`)
 
-Per-agent LLM performance and routing telemetry tab positioned after *Ragionamento* in the agent tab strip. Works across all harnesses (local custom OpenAI/Anthropic endpoints via metered proxy, Ollama, Hermes, DeepSeek, Pi, and subscription CLIs) and all panel themes via standard surface/accent/status tokens.
+Per-agent LLM performance and routing telemetry tab positioned directly after *Chat* in the agent tab strip. Works across all harnesses (local custom OpenAI/Anthropic endpoints via metered proxy, Ollama, Hermes, DeepSeek, Pi, and subscription CLIs) and all panel themes via standard surface/accent/status tokens.
 
 - **Top instrument bar (`.anal-bar`):** status LED (`.salute-led` — green when primary is healthy, amber on fallbacks/warnings, red on majority errors), configured primary model and reserve count, `.segmented` range selector (`24h`, `7g`, `30g`, `Tutto`), optional `Includi controllo` toggle chip (off by default so internal decider/goal calls never skew agent metrics), and refresh button.
 - **Hero split bench (`.anal-bench`):** left card shows logical-turn primary percentage (grouping multi-attempt fallback chains via shared `turn_id`) with a proportional 3-segment horizontal split bar (`--green` primary, `--amber` fallback, `--red` error); right card shows weighted generation `tok/s` headline with an honest precision badge (`Timing motore`, `Stream HTTP`, `Richiesta HTTP`, `Tempo API`, `Stima turno`) and a 4-cell compact readout (Prefill `tok/s`, avg/p95 TTFT, LLM calls/error rate, tokens in/out + cache hit % + USD cost).

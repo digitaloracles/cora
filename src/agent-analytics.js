@@ -517,7 +517,7 @@ export function buildAgentAnalytics({
     if (call.status === "ok") continue;
     if (call.traceId && seenEventTrace.has(call.traceId)) continue;
     events.push({
-      kind: call.status === "timeout" ? "timeout" : "error",
+      kind: call.status === "timeout" ? "timeout" : (call.status === "aborted" ? "interrupted" : "error"),
       at: new Date(call.startedAt).toISOString(),
       atMs: call.startedAt,
       turnId: call.turnId || "",
