@@ -136,7 +136,8 @@ export class ToolBridge {
       ? createHttpStreamMeter({ protocol: "openai", startedAt: Date.now(), requestModel: extractRequestModel(reqBody) })
       : null;
     const controller = new AbortController();
-    res.on("close", () => { if (!res.writableEnded) controller.abort(); });
+    let clientClosed = false;
+    res.on("close", () => { if (!res.writableEnded) { clientClosed = true; controller.abort(); } });
     let upstream;
     try {
       upstream = await fetch(`${String(run.relay.base).replace(/\/$/, "")}${path}`, {
@@ -158,13 +159,24 @@ export class ToolBridge {
     let streamErr = "";
     try {
       for await (const chunk of upstream.body) {
-        res.write(chunk);
         meter?.push(chunk);
+        res.write(chunk);
       }
     } catch (err) {
       streamErr = String(err?.message || "");
     }
     res.end();
-    if (meter) { try { run.relay.onCall(meter.finish({ httpStatus: upstream.status, error: streamErr, aborted: controller.signal.aborted })); } catch {} }
+    if (meter) {
+      const completedBeforeClientClose = Boolean(
+        clientClosed
+        && upstream.status >= 200 && upstream.status < 300
+        && meter.isComplete(),
+      );
+      try {
+        run.relay.onCall(meter.finish(completedBeforeClientClose
+          ? { httpStatus: upstream.status }
+          : { httpStatus: upstream.status, error: streamErr, aborted: controller.signal.aborted }));
+      } catch {}
+    }
   }
 }

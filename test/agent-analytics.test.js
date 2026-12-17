@@ -9,6 +9,7 @@ import { Store } from "../src/store.js";
 import { Traces } from "../src/traces.js";
 import { LLM } from "../src/llm.js";
 import { CustomEndpoints, startCustomEndpointProxy } from "../src/custom-endpoints.js";
+import { ToolBridge } from "../src/bridge.js";
 import { Brain } from "../src/brain.js";
 import { createWeb } from "../src/web.js";
 import {
@@ -706,4 +707,174 @@ test("Panel UI renders Agent › Analisi tab, switches ranges, toggles control c
   assert.match(enText, /Engine timings/, "precision badge translates to English");
   assert.match(enText, /Fallbacks & errors/, "events panel translates to English");
   assert.match(enText, /Control calls/, "control calls panel translates to English");
+});
+
+test("SSE proxy treats client disconnect after stream completion as ok while keeping true mid-stream aborts as aborted", async () => {
+  const upstreamSockets = [];
+  let mode = "complete-then-hold";
+  const upstream = http.createServer((req, res) => {
+    upstreamSockets.push(res);
+    res.writeHead(200, { "Content-Type": "text/event-stream; charset=utf-8" });
+    res.write('data: {"id":"cmpl-1","model":"unsloth/Qwen4-35B-A3B-GGUF","choices":[{"index":0,"delta":{"content":"hello"},"finish_reason":null}]}\n\n');
+    if (mode === "midstream-hold") {
+      // Hold open before finish_reason / [DONE] so client disconnect is a real mid-stream abort.
+      return;
+    }
+    res.write('data: {"id":"cmpl-1","model":"unsloth/Qwen4-35B-A3B-GGUF","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":32898,"completion_tokens":306},"timings":{"prompt_n":32898,"prompt_ms":33182,"prompt_per_second":991.45,"predicted_n":306,"predicted_ms":3363,"predicted_per_second":90.69}}\n\n');
+    res.write("data: [DONE]\n\n");
+    // Intentionally leave upstream response open (keep-alive / trailing delay) while client closes immediately after [DONE].
+  });
+  await new Promise((resolve) => upstream.listen(0, "127.0.0.1", resolve));
+  const { port } = upstream.address();
+
+  const proxyCalls = [];
+  const proxy = await startCustomEndpointProxy({
+    protocol: "openai",
+    baseUrl: `http://127.0.0.1:${port}/v1`,
+    authHeader: "bearer",
+    apiKey: "secret",
+    onCall: (m) => proxyCalls.push(m),
+  });
+
+  const bridge = new ToolBridge();
+  await bridge.start();
+  const bridgeCalls = [];
+  const bridgeRun = bridge.register({
+    agent: { id: "ag_locki", name: "Locki" },
+    relay: {
+      base: `http://127.0.0.1:${port}`,
+      token: async () => "secret",
+      onCall: (m) => bridgeCalls.push(m),
+    },
+  });
+
+  const streamUntil = (urlStr, headers, needle) => new Promise((resolve, reject) => {
+    const u = new URL(urlStr);
+    const req = http.request({
+      hostname: u.hostname,
+      port: u.port,
+      path: u.pathname + u.search,
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...headers },
+    }, (res) => {
+      let buf = "";
+      res.on("data", (chunk) => {
+        buf += chunk.toString("utf8");
+        if (buf.includes(needle)) {
+          req.destroy();
+          resolve(buf);
+        }
+      });
+    });
+    req.on("error", (err) => {
+      if (err?.code === "ECONNRESET") return;
+      reject(err);
+    });
+    req.end(JSON.stringify({ model: "unsloth/Qwen4-35B-A3B-GGUF", stream: true, messages: [{ role: "user", content: "hi" }] }));
+  });
+
+  try {
+    // 1. Custom endpoint proxy: client closes right after [DONE] before upstream EOF -> must be "ok"
+    mode = "complete-then-hold";
+    await streamUntil(`${proxy.url}/v1/chat/completions`, { Authorization: `Bearer ${proxy.token}` }, "data: [DONE]");
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(proxyCalls.length, 1);
+    assert.equal(proxyCalls[0].status, "ok");
+    assert.equal(proxyCalls[0].error, "");
+    assert.equal(proxyCalls[0].tokSGen, 90.69);
+    assert.equal(proxyCalls[0].tokSSource, "exact_timings");
+
+    // 2. Custom endpoint proxy: client closes mid-stream before finish_reason -> must stay "aborted"
+    mode = "midstream-hold";
+    await streamUntil(`${proxy.url}/v1/chat/completions`, { Authorization: `Bearer ${proxy.token}` }, '"content":"hello"');
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(proxyCalls.length, 2);
+    assert.equal(proxyCalls[1].status, "aborted");
+
+    // 3. ToolBridge relay: client closes right after [DONE] -> must be "ok"
+    mode = "complete-then-hold";
+    await streamUntil(`${bridge.url}/relay/v1/chat/completions`, { Authorization: `Bearer ${bridgeRun.token}` }, "data: [DONE]");
+    await new Promise((r) => setTimeout(r, 40));
+    assert.equal(bridgeCalls.length, 1);
+    assert.equal(bridgeCalls[0].status, "ok");
+    assert.equal(bridgeCalls[0].error, "");
+    assert.equal(bridgeCalls[0].tokSGen, 90.69);
+  } finally {
+    for (const r of upstreamSockets) { try { r.end(); } catch {} }
+    bridgeRun.dispose();
+    await bridge.stop();
+    await proxy.close();
+    await new Promise((resolve) => upstream.close(resolve));
+  }
+});
+
+test("Agent Analytics UI places Analisi right after Chat and omits literal null when recentCalls is empty", async () => {
+  const { panelHarness } = await import("./panel.js");
+  const payload = {
+    agentId: "ag_nico",
+    range: "7d",
+    includeControl: false,
+    configuredModel: "codex/gpt-6.3-astra",
+    configuredFallbacks: [{ model: "grok/grok-4.7" }],
+    turns: {
+      total: 12, completed: 11, completedPrimary: 11, completedFallback: 0, failed: 1, running: 0,
+      attemptsTotal: 12, primaryPct: 91.7, fallbackPct: 0, errorPct: 8.3,
+    },
+    summary: {
+      callsTotal: 0, callsOk: 0, callsError: 0, callsTimeout: 0, callsFallback: 0, errorRatePct: 0,
+      tokensIn: 0, tokensOut: 0, tokensCached: 0, tokensReasoning: 0, cacheHitPct: null, costUsd: null,
+      tokSGenAvg: null, tokSGenP50: null, tokSGenMin: null, tokSGenMax: null, tokSPrefillAvg: null,
+      ttftAvgMs: null, ttftP95Ms: null, durationAvgMs: null, durationP95Ms: null,
+      measuredCalls: 0, precisionBreakdown: {}, dominantSource: "none",
+    },
+    control: { callsTotal: 0, callsOk: 0, callsError: 0, tokensIn: 0, tokensOut: 0, durationAvgMs: null, byOp: [], models: [] },
+    legacy: { tracesWithoutCalls: 12, tokensIn: 120000, tokensOut: 4000 },
+    models: [
+      {
+        model: "codex/gpt-6.3-astra", harness: "codex", provider: "openai", endpointName: "",
+        isPrimary: true, isFallbackUsed: false, turns: 12, calls: 0, errors: 1, fallbacks: 0,
+        tokensIn: 120000, tokensOut: 4000, tokensCached: 0, tokSGenAvg: null, tokSPrefillAvg: null,
+        ttftAvgMs: null, durationAvgMs: null, costUsd: null, dominantSource: "none",
+      },
+    ],
+    series: [{ label: "17 dic", startMs: Date.now() - 86400000, endMs: Date.now(), turnsPrimary: 11, turnsFallback: 0, turnsError: 1, calls: 0, tokSGenAvg: null, tokensIn: 120000, tokensOut: 4000 }],
+    events: [{ kind: "interrupted", at: new Date().toISOString(), traceId: "tr_1", fromModel: "codex/gpt-6.3-astra", toModel: "", model: "codex/gpt-6.3-astra", reason: "interrupted", status: "interrupted", durationMs: 79000, tokensIn: 12000, tokensOut: 701, tokSGen: null }],
+    recentCalls: [],
+  };
+
+  const fetchImpl = async (url) => {
+    const str = String(url);
+    if (str.startsWith("/api/agents/ag_nico/analytics")) return { ok: true, json: async () => payload };
+    if (str === "/api/otel") return { ok: true, json: async () => ({ enabled: false }) };
+    return { ok: true, json: async () => ({}) };
+  };
+
+  const panel = panelHarness({ fetch: fetchImpl, hash: "#/agent/ag_nico/analisi", language: "it" });
+  panel.run(`
+    S.data = {
+      agents: [{ id: "ag_nico", name: "Nico", color: "#264cd6", enabled: true, tools: true, model: "codex/gpt-6.3-astra", box: { running: true } }],
+      models: [{ id: "codex/gpt-6.3-astra", label: "ChatGPT · GPT-6.3-Astra" }],
+      threads: [], subscriptions: [], providerUsage: [],
+      boxImage: { ready: true, name: "cora-box" }, transport: "discord",
+      channels: [{ id: "ch_1", name: "#cora" }], routines: [], requests: [],
+      discord: { state: "ready" }, telegram: { state: "off" }, slack: { state: "off" },
+      settings: { language: "it", defaultModel: "codex/gpt-6.3-astra", slackChannelIds: [], telegramChatIds: [] },
+      currentUser: { id: "local-owner", role: "owner", name: "Seb" },
+    };
+  `);
+
+  await panel.navigate("#/agent/ag_nico/analisi");
+  await new Promise((r) => setTimeout(r, 25));
+
+  const tabNav = panel.app.querySelector(".tabs");
+  assert.ok(tabNav, "agent tab strip exists");
+  const tabHrefs = tabNav.querySelectorAll("a").map((a) => a.getAttribute("href"));
+  const chatIdx = tabHrefs.indexOf("#/agent/ag_nico/chat");
+  const analIdx = tabHrefs.indexOf("#/agent/ag_nico/analisi");
+  assert.ok(chatIdx >= 0, "Chat tab exists");
+  assert.equal(analIdx, chatIdx + 1, "Analisi tab is positioned directly after Chat");
+
+  const view = panel.app.querySelector(".anal-view");
+  assert.ok(view, "analytics root rendered");
+  assert.doesNotMatch(view.textContent, /\bnull\b/, "does not render literal null text node when recentCalls is empty");
 });

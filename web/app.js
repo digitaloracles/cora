@@ -237,13 +237,13 @@ const TABS = [
   ["impostazioni", "Impostazioni", "sliders"],
   ["cervello", "Cervello", "chip"],
   ["chat", "Chat", "chat"],
+  ["analisi", "Analisi", "chart"],
   ["email", "Email", "mail"],
   ["memoria", "Memoria", "book"],
   ["routine", "Routine e reminder", "clock"],
   ["skill", "Skill", "skill"],
   ["desktop", "Desktop", "monitor"],
   ["ragionamento", "Ragionamento", "bulb"],
-  ["analisi", "Analisi", "chart"],
   ["attivita", "Attività", "pulse"],
   ["embed", "Embed", "code"],
 ];
@@ -11549,7 +11549,7 @@ async function analyticsTab(agent, isCurrent = () => true) {
               call.endpointName ? h("span", { class: "anal-call-ep" }, raw(call.endpointName)) : null,
               call.isFallback ? tag("Fallback", "warn") : null,
               call.role === "control" ? tag(call.callKind || "Controllo", "") : null,
-              call.status !== "ok" ? tag(call.status === "timeout" ? "Timeout" : "Errore", "err") : null),
+              call.status !== "ok" ? tag(call.status === "timeout" ? "Timeout" : (call.status === "aborted" ? "Interrotto" : "Errore"), "err") : null),
             h("div", { class: "anal-call-nums" },
               h("span", { class: "anal-call-speed", title: tr(cSrc.tip) }, raw(call.tokSGen != null ? `${fmtTokS(call.tokSGen)} tok/s` : "—")),
               call.ttftMs != null ? h("span", { class: "anal-call-subnum" }, raw(`TTFT ${fmtMs(call.ttftMs)}`)) : null,
@@ -11563,7 +11563,7 @@ async function analyticsTab(agent, isCurrent = () => true) {
         })))
       : null;
 
-    root.replaceChildren(topBar, bench, chartPanel, modelsPanel, bottomGrid, callsSection);
+    root.replaceChildren(...[topBar, bench, chartPanel, modelsPanel, bottomGrid, callsSection].filter(Boolean));
   };
 
   let refreshTimer = null;

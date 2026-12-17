@@ -169,6 +169,7 @@ export function createHttpStreamMeter({ protocol = "openai", startedAt = Date.no
   let reportedModel = requestModel || "";
   let stopReason = "";
   let streamError = "";
+  let streamDone = false;
 
   let tokensIn = 0;
   let tokensOut = 0;
@@ -213,6 +214,7 @@ export function createHttpStreamMeter({ protocol = "openai", startedAt = Date.no
       ollamaPromptNs = obj.prompt_eval_duration;
       ollamaPromptCount = posInt(obj.prompt_eval_count);
     }
+    if (obj.done === true) streamDone = true;
 
     // OpenAI Chat Completions stream or non-stream
     if (Array.isArray(obj.choices)) {
@@ -247,6 +249,8 @@ export function createHttpStreamMeter({ protocol = "openai", startedAt = Date.no
         const inp = posInt(u.input_tokens) ? posInt(u.input_tokens) + cacheRead + cacheWrite : 0;
         applyUsage({ tokensIn: inp, tokensOut: posInt(u.output_tokens), tokensCached: cacheRead, tokensReasoning: 0 });
       }
+    } else if (obj.type === "message_stop") {
+      streamDone = true;
     } else if (obj.type === "message" && obj.usage) {
       // Anthropic non-streaming JSON response
       const u = obj.usage;
@@ -265,6 +269,7 @@ export function createHttpStreamMeter({ protocol = "openai", startedAt = Date.no
     if (obj.type === "response.output_text.delta" || obj.type === "response.reasoning_summary_text.delta" || obj.type === "response.function_call_arguments.delta") {
       if (obj.delta) markToken(now);
     } else if (obj.type === "response.completed" && obj.response) {
+      streamDone = true;
       if (typeof obj.response.model === "string" && obj.response.model) reportedModel = obj.response.model.slice(0, 160);
       if (obj.response.usage) applyUsage(parseOpenAiUsage(obj.response.usage));
       if (obj.response.status) stopReason = String(obj.response.status);
@@ -278,7 +283,8 @@ export function createHttpStreamMeter({ protocol = "openai", startedAt = Date.no
     const line = rawLine.trim();
     if (!line || !line.startsWith("data:")) return;
     const payload = line.slice(5).trim();
-    if (!payload || payload === "[DONE]") return;
+    if (!payload) return;
+    if (payload === "[DONE]") { streamDone = true; return; }
     try {
       inspectEventObject(JSON.parse(payload), now);
     } catch {}
@@ -320,6 +326,13 @@ export function createHttpStreamMeter({ protocol = "openai", startedAt = Date.no
     ingestJson(obj) {
       mode = "json";
       inspectEventObject(obj, Date.now());
+    },
+    isComplete() {
+      if (mode === "sse" && sseBuffer.trim()) {
+        const trailing = sseBuffer.trim();
+        if (trailing === "data: [DONE]" || trailing === "data:[DONE]") streamDone = true;
+      }
+      return !streamError && (streamDone || Boolean(stopReason));
     },
     finish({ httpStatus = 0, endedAt = Date.now(), error = "", aborted = false, timedOut = false } = {}) {
       if (mode === "sse" && sseBuffer.trim()) {
