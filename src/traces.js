@@ -31,8 +31,8 @@ export class Traces {
     this.live = new Map();
   }
 
-  start({ agentId, kind, channelId = null, model = "", system = "", prompt = "", requestOrigin = null }) {
-    const trace = new Trace(this, { agentId, kind, channelId, model, system: clip(system, 120000), prompt: clip(prompt, 120000), requestOrigin });
+  start({ agentId, kind, channelId = null, model = "", system = "", prompt = "", requestOrigin = null, turnId = "", attemptIndex = 0, parentTraceId = "", primaryModel = "", isFallback = false, fallbackReason = "" }) {
+    const trace = new Trace(this, { agentId, kind, channelId, model, system: clip(system, 120000), prompt: clip(prompt, 120000), requestOrigin, turnId: String(turnId || ""), attemptIndex: Math.max(0, Number(attemptIndex) || 0), parentTraceId: String(parentTraceId || ""), primaryModel: String(primaryModel || model || ""), isFallback: Boolean(isFallback), fallbackReason: clip(fallbackReason, 400) });
     this.live.set(trace.id, trace);
     this.store.saveTrace(trace);
     this.emit({ type: "trace", event: "start", trace: trace.summary() });
@@ -63,9 +63,17 @@ class Trace {
     this.meter = emptyMeter();
     // The goal this turn worked toward, when it had one.
     this.goal = "";
+    this.turnId = "";
+    this.attemptIndex = 0;
+    this.parentTraceId = "";
+    this.primaryModel = "";
+    this.isFallback = false;
+    this.fallbackReason = "";
     this.savedAt = Date.now();
     this.toolNames = new Set();
     Object.assign(this, fields);
+    if (!this.turnId) this.turnId = this.id;
+    if (!this.primaryModel) this.primaryModel = this.model || "";
   }
 
   /** Count what a model call used. Harnesses that report nothing leave this at zero. */
@@ -130,6 +138,8 @@ class Trace {
       startedAt: this.startedAt, endedAt: this.endedAt, status: this.status, stepCount: this.steps.length + this.dropped,
       tokensIn: this.tokensIn, tokensOut: this.tokensOut, meter: structuredClone(this.meter), goal: this.goal,
       tools: [...new Set(this.steps.filter((step) => step.type === "tool").map((step) => step.name))],
+      turnId: this.turnId || this.id, attemptIndex: this.attemptIndex || 0, parentTraceId: this.parentTraceId || "",
+      primaryModel: this.primaryModel || this.model || "", isFallback: Boolean(this.isFallback), fallbackReason: this.fallbackReason || "",
       output: this.output.slice(0, 240), error: this.error,
     };
   }

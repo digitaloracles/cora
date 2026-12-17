@@ -48,6 +48,7 @@ const AREAS = [
   { name: "appearance", paths: [/^src\/appearance\.js$/, /^test\/appearance\.test\.js$/], files: ["appearance"], cora: [] },
   { name: "panel assets", paths: [/^src\/panel-assets\.js$/], files: [], cora: ["panel auth", "agents in Discord"] },
   { name: "agent progress", paths: [/^src\/agent-progress\.js$/], files: ["agent-progress", "model-health"], cora: ["talking with the agents"] },
+  { name: "agent analytics", paths: [/^src\/(llm-telemetry|agent-analytics)\.js$/, /^test\/agent-analytics\.test\.js$/], files: ["agent-analytics", "custom-endpoints", "usage", "model-health"], cora: [] },
   { name: "model health", paths: [/^src\/model-health\.js$/, /^test\/model-health\.test\.js$/], files: ["model-health", "agent-progress", "librarian-backups"], cora: [] },
   { name: "thread topics", paths: [/^src\/thread-topics\.js$/], files: ["thread-topics"], cora: ["talking with the agents"] },
   { name: "encrypted conversion", paths: [/^src\/encrypted-conversion\.js$/, /^web\/encrypted-conversion\.js$/, /^web\/encrypted-passkeys\.js$/, /^test\/encrypted-methods\.test\.js$/], files: ["encrypted-methods"], cora: ["encrypted access tools", "personal passkey metadata"] },

@@ -5,7 +5,7 @@ import { DeciderHealth } from "./decider-health.js";
 import { ACCESS_ERROR, blockQuery, declaresBlock, findProcedures, procedureLines, toolFailure } from "./brain-procedures.js";
 import { noteChildPid, noteSessionTrace, recoverHarness } from "./thread-sessions.js";
 import { readFileSync, statSync } from "node:fs";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { ThreadState } from "./thread-state.js";
 import { Memory, parseJsonObject } from "./memory.js";
 import { discordLinks, slackChannel, slackLinks, telegramBotAgent, transportOf } from "./channels.js";
@@ -406,9 +406,18 @@ async function callDecisionChain(brain, { op = "unknown", label, messages, parse
     let stepSignal;
     try {
       stepSignal = AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(timeoutMs)]);
+      const deciderTelemetry = {
+        agentId: agentId || "",
+        traceId: traceId || "",
+        channelId: channelId || "",
+        role: "control",
+        callKind: op || "decider",
+        isFallback: asFallback,
+        fallbackReason: asFallback ? attempts.map((item) => `${item.model}: ${item.error}`).filter(Boolean).join(" · ").slice(0, 240) : "",
+      };
       const out = await recoverHarness.run(null, () => noteChildPid.run(null, () => brain.llm.isAgentic(model)
-        ? brain.llm.runAgent({ model, subscriptionId: subscriptionId || undefined, credentialId: credentialId || "", system: messages[0].content, prompt: messages[1].content, tools: [], execute: null, timeoutMs, effort: "low", signal: stepSignal, ...(host ? { host } : {}) })
-        : brain.llm.chat({ model, subscriptionId: subscriptionId || undefined, credentialId: credentialId || "", messages, tools: [], effort: "low", signal: stepSignal, ...(host ? { host } : {}) })));
+        ? brain.llm.runAgent({ model, subscriptionId: subscriptionId || undefined, credentialId: credentialId || "", system: messages[0].content, prompt: messages[1].content, tools: [], execute: null, timeoutMs, effort: "low", signal: stepSignal, ...(host ? { host } : {}), telemetry: deciderTelemetry })
+        : brain.llm.chat({ model, subscriptionId: subscriptionId || undefined, credentialId: credentialId || "", messages, tools: [], effort: "low", signal: stepSignal, ...(host ? { host } : {}), telemetry: deciderTelemetry })));
       const value = parse(out, entry);
       health.noteSuccess(entry);
       attempts.push({ model, subscriptionId: subscriptionId || "", credentialId: credentialId || "", status: "ok", elapsedMs: Date.now() - attemptStarted, error: "", asFallback });
@@ -1346,6 +1355,10 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
         .filter((item) => disconnected.has(item))
         .map((item) => `${item.model}: subscription da collegare`);
     };
+    const turnId = `turn_${randomBytes(8).toString("hex")}`;
+    const primaryEntry = full[0] || null;
+    const primaryModel = primaryEntry?.model || args.agent?.model || this.store.settings.defaultModel || "";
+    let lastTraceId = "";
     let handover = null;
     let recorded = "";
     const questions = [];
@@ -1354,8 +1367,14 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
     for (let index = 0; index < chain.length; index++) {
       const entry = chain[index];
       const agent = entry.own ? args.agent : { ...args.agent, model: entry.model, subscriptionId: entry.subscriptionId || undefined, credentialId: entry.credentialId || "", ollamaHost: "" };
+      const isFallback = !entry.own;
+      const priorFailures = [...skippedNotes(entry), ...failures];
+      const fallbackReason = isFallback
+        ? (priorFailures.join(" · ") || (primaryEntry && spent.get(chainKey(primaryEntry)) > now ? `${primaryModel}: in pausa dopo errore o limite` : "modello di riserva"))
+        : "";
+      const turnMeta = { turnId, attemptIndex: index, parentTraceId: lastTraceId, primaryModel, isFallback, fallbackReason };
       try {
-        const result = await this.loopOn(handover ? { ...args, agent, user: `${args.user}\n\n${handover}` } : { ...args, agent });
+        const result = await this.loopOn(handover ? { ...args, agent, user: `${args.user}\n\n${handover}`, turnMeta } : { ...args, agent, turnMeta });
         const allFailures = [...skippedNotes(entry), ...failures];
         if (allFailures.length) this.log?.({ type: "warning", agentId: args.agent.id, channelId: args.channel?.id, text: `${args.agent.name} ha ${handover ? "continuato" : "risposto"} con il modello di riserva ${entry.model}: ${allFailures.join(" · ")}` });
         spent.delete(chainKey(entry));
@@ -1364,6 +1383,7 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
         }
         return result;
       } catch (error) {
+        if (error.traceId) lastTraceId = error.traceId;
         for (const id of error.answeredMessageIds || []) chainAnswered.add(id);
         for (const id of error.handledMessageIds || []) chainHandled.add(id);
         const last = index === chain.length - 1;
@@ -1390,7 +1410,7 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
     }
   }
 
-  async loopOn({ agent, mode, channel, user, computer, postFile, say = null, inbox = null, maxSteps, deadline, images, imageMessages = [], task = false, goalRequest = "", goalContext = "", routine = null, onTrace = null, onMessageHandled = null, requester = null, replyTo = null, requestAuthorized = false, requestOrigin = null, resumed = null, topics = null }) {
+  async loopOn({ agent, mode, channel, user, computer, postFile, say = null, inbox = null, maxSteps, deadline, images, imageMessages = [], task = false, goalRequest = "", goalContext = "", routine = null, onTrace = null, onMessageHandled = null, requester = null, replyTo = null, requestAuthorized = false, requestOrigin = null, resumed = null, topics = null, turnMeta = null }) {
     if (encryptedOnly(this.store, agent)) throw Object.assign(new Error("Encrypted-only mode: use the separate encrypted session."), { status: 409 });
     const selectedBrain = this.knowledge ? this.knowledge.forAgent(agent) : agent.brainSource === "external" ? null : this.companyBrain;
     const model = agent.model || this.store.settings.defaultModel;
@@ -1458,7 +1478,21 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
     };
     const currentPrompt = () => `${nowLine(this.timezone)}\n\n${user}${attachments.size ? "\n\n" + attachmentPrompt([...attachments.values()]) : ""}${goal ? goalLine(goal) : ""}${taskContext()}${planContext()}`;
     const prompt = currentPrompt();
-    const trace = this.startTrace({ agentId: agent.id, kind: mode, channelId: channel.id, model, system, prompt, requestOrigin });
+    const trace = this.startTrace({
+      agentId: agent.id,
+      kind: mode,
+      channelId: channel.id,
+      model,
+      system,
+      prompt,
+      requestOrigin,
+      turnId: turnMeta?.turnId || "",
+      attemptIndex: turnMeta?.attemptIndex || 0,
+      parentTraceId: turnMeta?.parentTraceId || "",
+      primaryModel: turnMeta?.primaryModel || model,
+      isFallback: Boolean(turnMeta?.isFallback),
+      fallbackReason: turnMeta?.fallbackReason || "",
+    });
     const linkPlanTask = (plan) => {
       if (!trace.id) return;
       const task = plan?.next ? plan.items[plan.next - 1] : null;
@@ -2329,10 +2363,20 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
         const usesDefaultModel = !agent.model;
         const effectiveSubId = agent.subscriptionId || (usesDefaultModel ? this.store.settings.defaultSubscriptionId || "" : "");
         const effectiveCredId = agent.credentialId || (usesDefaultModel ? this.store.settings.defaultCredentialId || "" : "");
+        const agentTelemetry = {
+          agentId: agent.id,
+          traceId: trace.id || "",
+          turnId: trace.turnId || trace.id || "",
+          channelId: channel.id,
+          role: "agent",
+          callKind: mode || "turn",
+          isFallback: Boolean(trace.isFallback),
+          fallbackReason: trace.fallbackReason || "",
+        };
         const invoke = (input) => this.llm.runAgent({
           vision: Boolean(caps.vision),
           model, subscriptionId: effectiveSubId, credentialId: effectiveCredId, system, prompt: input, tools, execute: trackedTool, timeoutMs: Math.max(30000, deadline - Date.now()), onStep: (step) => trace.add(step), effort: effortOf(agent),
-          signal: controller.signal, host: agent.ollamaHost || "", onUsage: (usage) => trace.spent(usage),
+          signal: controller.signal, host: agent.ollamaHost || "", onUsage: (usage) => trace.spent(usage), telemetry: agentTelemetry,
         });
         const replace = recoverHarness.getStore();
         let recovered = false;
@@ -2403,6 +2447,7 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
           // Hours of work outgrow any context: the agent writes down where it is and carries on from that.
           const summary = await this.llm.chat({
             model, effort: "low", tools: [], signal: controller.signal,
+            telemetry: { agentId: agent.id, traceId: trace.id || "", turnId: trace.turnId || trace.id || "", channelId: channel.id, role: "control", callKind: "compact", isFallback: Boolean(trace.isFallback) },
             messages: [...messages, { role: "user", content: L`[Cora] Il lavoro è lungo e la conversazione sta diventando troppo grande. Scrivi un riassunto per te stesso: l'obiettivo, cosa hai già fatto (comandi, file, link e risultati importanti), cosa manca e i prossimi passi. Solo il riassunto.` }],
           });
           trace.spent(summary.usage);
@@ -2413,7 +2458,7 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
             { role: "user", content: currentPrompt() },
             { role: "user", content: L`[Cora] Stai lavorando a questo compito da un po'. Il tuo riassunto di dove sei arrivato:\n${notes}\n\nContinua da qui.` });
         }
-        const result = await this.llm.chat({ model, messages, tools, effort: effortOf(agent), host: agent.ollamaHost || "", signal: controller.signal });
+        const result = await this.llm.chat({ model, messages, tools, effort: effortOf(agent), host: agent.ollamaHost || "", signal: controller.signal, telemetry: { agentId: agent.id, traceId: trace.id || "", turnId: trace.turnId || trace.id || "", channelId: channel.id, role: "agent", callKind: "chat", isFallback: Boolean(trace.isFallback), fallbackReason: trace.fallbackReason || "" } });
         trace.spent(result.usage);
         think(result);
         if (!result.toolCalls.length) {
@@ -2453,7 +2498,7 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
       if (lastAnswer) return done(lastAnswer, steps);
       trace.add({ type: "note", text: "Lavora da troppo: chiedo il messaggio finale." });
       messages.push({ role: "user", content: L`[Cora] Ci stai lavorando da molto: fermati qui e scrivi cosa hai fatto, cosa manca e cosa ti blocca.` });
-      const final = await this.llm.chat({ model, messages, tools: [], effort: "low", signal: controller.signal });
+      const final = await this.llm.chat({ model, messages, tools: [], effort: "low", signal: controller.signal, telemetry: { agentId: agent.id, traceId: trace.id || "", turnId: trace.turnId || trace.id || "", channelId: channel.id, role: "agent", callKind: "chat", isFallback: Boolean(trace.isFallback), fallbackReason: trace.fallbackReason || "" } });
       trace.spent(final.usage);
       think(final);
       return done(final.text, steps);
@@ -2535,25 +2580,43 @@ Gestisci i tuoi compiti ricorrenti con set_routine, quelli da fare una sola volt
       const chain = availableSleep.length ? availableSleep : rawChain;
       const health = this.modelHealth || defaultModelHealth;
       let summary;
+      const sleepTurnId = `turn_${randomBytes(8).toString("hex")}`;
+      let sleepAttempt = 0;
+      let sleepParentTraceId = "";
       const ask = (entry, activePrompt, trace) => {
         const { model, subscriptionId, credentialId = "", host = "", effort = "" } = entry;
+        const sleepTelemetry = {
+          agentId: agent.id,
+          traceId: trace.id || "",
+          turnId: trace.turnId || sleepTurnId,
+          channelId: "",
+          role: "agent",
+          callKind: "sleep",
+          isFallback: Boolean(trace.isFallback),
+          fallbackReason: trace.fallbackReason || "",
+        };
         return this.llm.isAgentic(model)
-          ? this.llm.runAgent({ model, subscriptionId: subscriptionId || undefined, credentialId, system, prompt: activePrompt, tools: [], execute: null, timeoutMs: 5 * 60 * 1000, onStep: (step) => trace.add(step), effort, host })
-          : this.llm.chat({ model, subscriptionId: subscriptionId || undefined, credentialId, messages: [{ role: "system", content: system }, { role: "user", content: activePrompt }], tools: [], effort });
+          ? this.llm.runAgent({ model, subscriptionId: subscriptionId || undefined, credentialId, system, prompt: activePrompt, tools: [], execute: null, timeoutMs: 5 * 60 * 1000, onStep: (step) => trace.add(step), onUsage: (usage) => trace.spent(usage), effort, host, telemetry: sleepTelemetry })
+          : this.llm.chat({ model, subscriptionId: subscriptionId || undefined, credentialId, messages: [{ role: "system", content: system }, { role: "user", content: activePrompt }], tools: [], effort, telemetry: sleepTelemetry });
       };
       const failures = [];
       for (const entry of health.order(chain)) {
         const { model } = entry;
-        const trace = this.startTrace({ agentId: agent.id, kind: "sleep", model, system, prompt });
+        const isFallback = entry !== own;
+        const fallbackReason = isFallback ? (failures.join(" · ") || `${own.model}: in pausa per quota o errore precedente`) : "";
+        const trace = this.startTrace({ agentId: agent.id, kind: "sleep", model, system, prompt, turnId: sleepTurnId, attemptIndex: sleepAttempt, parentTraceId: sleepParentTraceId, primaryModel: own.model, isFallback, fallbackReason });
+        sleepAttempt += 1;
         let result;
         try {
           result = await ask(entry, prompt, trace);
         } catch (error) {
           trace.finish({ status: "error", error: error.message });
+          if (trace.id) sleepParentTraceId = trace.id;
           health.noteFailure(entry, error);
           failures.push(`${model}: ${String(error.message).replace(/\s+/g, " ").slice(0, 160)}`);
           continue;
         }
+        if (!result.usageStreamed) trace.spent(result.usage);
         health.noteSuccess(entry);
         if (result.thinking) trace.add({ type: "thinking", text: result.thinking });
         let plan;

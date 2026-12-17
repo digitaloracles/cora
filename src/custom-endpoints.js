@@ -2,6 +2,7 @@ import { createCipheriv, createDecipheriv, hkdfSync, randomBytes } from "node:cr
 import http from "node:http";
 import { keyHint } from "./key-hint.js";
 import { ValidationError, newId } from "./store.js";
+import { createHttpStreamMeter, extractRequestModel, isCompletionRequest } from "./llm-telemetry.js";
 
 export const CUSTOM_PROTOCOLS = ["openai", "anthropic"];
 export const CUSTOM_AUTH_HEADERS = ["bearer", "x-api-key"];
@@ -737,6 +738,7 @@ export async function startCustomEndpointProxy({
   stripReasoningDetails = false,
   translateResponses = false,
   signal = null,
+  onCall = null,
 } = {}) {
   const token = `cora-${randomBytes(18).toString("hex")}`;
   const cleanBase = normalizeBaseUrl(baseUrl);
@@ -798,14 +800,26 @@ export async function startCustomEndpointProxy({
       if (translateResponses && protocol === "openai" && req.method === "POST" && /^\/(?:v1\/)?responses\/?$/.test(parsed.pathname)) {
         const reqJson = JSON.parse(body ? body.toString("utf8") : "{}");
         const { chat: chatBody, namespacedTools } = responsesRequestToChatBody(reqJson);
-        const upstreamRes = await fetch(openaiUrl(cleanBase, "/chat/completions"), {
-          method: "POST",
-          headers: { ...forwardHeaders, "content-type": "application/json" },
-          body: JSON.stringify(chatBody),
-          signal: controller.signal,
-        });
+        const meter = typeof onCall === "function" ? createHttpStreamMeter({ protocol: "openai", startedAt: Date.now(), requestModel: chatBody.model || "" }) : null;
+        let upstreamRes;
+        try {
+          upstreamRes = await fetch(openaiUrl(cleanBase, "/chat/completions"), {
+            method: "POST",
+            headers: { ...forwardHeaders, "content-type": "application/json" },
+            body: JSON.stringify(chatBody),
+            signal: controller.signal,
+          });
+        } catch (err) {
+          if (meter) { try { onCall(meter.finish({ httpStatus: 502, error: err?.message || "upstream error", aborted: controller.signal.aborted })); } catch {} }
+          throw err;
+        }
         const upstreamText = await upstreamRes.text();
         if (!upstreamRes.ok) {
+          if (meter) {
+            meter.onResponse(upstreamRes.status, upstreamRes.headers.get("content-type") || "application/json");
+            meter.push(upstreamText);
+            try { onCall(meter.finish({ httpStatus: upstreamRes.status })); } catch {}
+          }
           res.writeHead(upstreamRes.status, { "Content-Type": upstreamRes.headers.get("content-type") || "application/json" });
           res.end(upstreamText);
           return;
@@ -813,9 +827,14 @@ export async function startCustomEndpointProxy({
         let chatData;
         try { chatData = JSON.parse(upstreamText); }
         catch {
+          if (meter) { try { onCall(meter.finish({ httpStatus: 502, error: "upstream returned non-JSON chat completion" })); } catch {} }
           res.writeHead(502, { "Content-Type": "application/json" });
           res.end(JSON.stringify({ error: { message: "upstream returned non-JSON chat completion" } }));
           return;
+        }
+        if (meter) {
+          meter.ingestJson(chatData);
+          try { onCall(meter.finish({ httpStatus: upstreamRes.status })); } catch {}
         }
         writeResponsesSseFromChat(res, chatData, chatBody.model, namespacedTools);
         return;
@@ -831,23 +850,45 @@ export async function startCustomEndpointProxy({
       }
 
       const targetUrl = resolveUpstreamUrl(req.url);
-      const upstreamRes = await fetch(targetUrl, {
-        method: req.method,
-        headers: forwardHeaders,
-        body: req.method === "GET" || req.method === "HEAD" ? undefined : body,
-        signal: controller.signal,
-      });
-      const resHeaders = {};
-      upstreamRes.headers.forEach((value, key) => {
-        if (!PROXY_SKIP_RES_HEADERS.has(key.toLowerCase())) resHeaders[key] = value;
-      });
-      res.writeHead(upstreamRes.status, resHeaders);
-      if (!upstreamRes.body) {
+      const meter = typeof onCall === "function" && isCompletionRequest(req.method, parsed.pathname)
+        ? createHttpStreamMeter({ protocol, startedAt: Date.now(), requestModel: extractRequestModel(body) })
+        : null;
+      let upstreamStatus = 0;
+      let recorded = false;
+      const emitMetric = (extra = {}) => {
+        if (!meter || recorded) return;
+        recorded = true;
+        try { onCall(meter.finish({ httpStatus: upstreamStatus, ...extra })); } catch {}
+      };
+      try {
+        const upstreamRes = await fetch(targetUrl, {
+          method: req.method,
+          headers: forwardHeaders,
+          body: req.method === "GET" || req.method === "HEAD" ? undefined : body,
+          signal: controller.signal,
+        });
+        upstreamStatus = upstreamRes.status;
+        meter?.onResponse(upstreamRes.status, upstreamRes.headers.get("content-type") || "");
+        const resHeaders = {};
+        upstreamRes.headers.forEach((value, key) => {
+          if (!PROXY_SKIP_RES_HEADERS.has(key.toLowerCase())) resHeaders[key] = value;
+        });
+        res.writeHead(upstreamRes.status, resHeaders);
+        if (!upstreamRes.body) {
+          res.end();
+          emitMetric();
+          return;
+        }
+        for await (const chunk of upstreamRes.body) {
+          res.write(chunk);
+          meter?.push(chunk);
+        }
         res.end();
-        return;
+        emitMetric();
+      } catch (err) {
+        emitMetric({ httpStatus: upstreamStatus || 502, error: err?.message || "custom endpoint proxy error", aborted: controller.signal.aborted });
+        throw err;
       }
-      for await (const chunk of upstreamRes.body) res.write(chunk);
-      res.end();
     } catch (error) {
       if (!res.headersSent) {
         res.writeHead(502, { "Content-Type": "application/json" });

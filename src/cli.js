@@ -15,6 +15,7 @@ import { mistralCheckKey, mistralKey } from "./mistral-auth.js";
 import { removeTree } from "./remove-tree.js";
 import { codexCredentialStore } from "./harnesses.js";
 import { deepSeekUsage, emptyMeter, mergeMeter } from "./usage.js";
+import { extractCostUsd } from "./llm-telemetry.js";
 
 export const MCP_SCRIPT = fileURLToPath(new URL("./mcp-server.js", import.meta.url));
 const SECRET_ENV = ["DISCORD_BOT_TOKEN", "TELEGRAM_BOT_TOKEN", "SLACK_BOT_TOKEN", "SLACK_APP_TOKEN", "OLLAMA_API_KEY", "ORCAROUTER_API_KEY", "TYPESAFE_API_KEY", "SONIOX_API_KEY", "FISH_AUDIO_API_KEY", "DEEPSEEK_API_KEY", "MARTLLM_API_KEY", "MISTRAL_API_KEY", "GEMINI_API_KEY", "GOOGLE_API_KEY", "CORA_ADMIN_PASSWORD", "CORA_SESSION_KEY", "CORA_VAULT_KEY", "CORA_MAIL_REGISTRATION_TOKEN", "VAPID_KEY", "BRAIN_DATABASE_URL", "CORA_BRAIN_DATABASE_URL", "CORO_BRAIN_DATABASE_URL"];
@@ -267,6 +268,9 @@ export async function runGemini({ bin, model, system, prompt, mcp, toolNames, wo
     return { text: answer, usage: {
       in: (Number(usage.inputTokens) || 0) + (Number(usage.cachedReadTokens) || 0),
       out: Number(usage.outputTokens) || 0,
+    }, telemetry: {
+      cacheRead: Number(usage.cachedReadTokens) || 0,
+      reasoningTokens: Number(usage.thoughtTokens || usage.reasoningTokens) || 0,
     } };
   } finally {
     try { syncGeminiAuthOut(authEnv.HOME, geminiDir, authSnapshot); } finally { rmSync(directory, { recursive: true, force: true }); }
@@ -486,6 +490,8 @@ export async function runQwen({ bin, model, system, prompt, mcp, toolNames, work
     return { text: answer, usage: {
       in: (Number(usage.inputTokens) || 0) + (Number(usage.cachedReadTokens) || 0),
       out: Number(usage.outputTokens) || 0,
+    }, telemetry: {
+      cacheRead: Number(usage.cachedReadTokens) || 0,
     } };
   } finally { rmSync(directory, { recursive: true, force: true }); }
 }
@@ -668,7 +674,11 @@ export async function runMistral({ bin, model, system, prompt, mcp, toolNames, w
     if (answer === null) throw cliFailure("mistral: returned no content", out);
     texts.finish(answer);
     const usage = report?.usage || {};
-    return { text: answer.trim(), usage: { in: Number(usage.input_tokens) || 0, out: Number(usage.output_tokens) || 0 } };
+    return {
+      text: answer.trim(),
+      usage: { in: Number(usage.input_tokens) || 0, out: Number(usage.output_tokens) || 0 },
+      telemetry: { cacheRead: Number(usage.cache_read_tokens || usage.cached_tokens) || 0 },
+    };
   } finally {
     // The account's key is a link: removing the run's home leaves the account's file in place.
     removeTree(directory);
@@ -810,6 +820,8 @@ function messageStream(onStep, { expectMcp = false, onMcpFailure = null } = {}) 
   let initSeen = false;
   let mcpOk = !expectMcp;
   let mcpFailure = "";
+  let assistantSteps = 0;
+  let upstreamModel = "";
   const texts = textSteps(onStep);
   const failMcp = (reason) => {
     if (mcpFailure) return;
@@ -835,6 +847,8 @@ function messageStream(onStep, { expectMcp = false, onMcpFailure = null } = {}) 
       }
       if (event.type === "result") data = event;
       if (event.type !== "assistant") return;
+      assistantSteps += 1;
+      if (typeof event.message?.model === "string" && event.message.model) upstreamModel = event.message.model;
       for (const block of event.message?.content || []) {
         if (block.type === "thinking" || block.type === "redacted_thinking") {
           texts.flush();
@@ -862,12 +876,21 @@ function messageStream(onStep, { expectMcp = false, onMcpFailure = null } = {}) 
       if (!data) throw cliFailure(`${name}: ${(out.stderr || out.stdout).trim().slice(-240) || `exit ${out.code}`}`, out);
       texts.finish(data.result);
       const used = data.usage || {};
+      const modelKeys = data.modelUsage && typeof data.modelUsage === "object" ? Object.keys(data.modelUsage) : [];
       return {
         text: String(data.result || ""),
         // Cached input was still read for this turn: it counts as what the turn cost.
         usage: {
           in: (Number(used.input_tokens) || 0) + (Number(used.cache_read_input_tokens) || 0) + (Number(used.cache_creation_input_tokens) || 0),
           out: Number(used.output_tokens) || 0,
+        },
+        telemetry: {
+          durationApiMs: Number(data.duration_api_ms) > 0 ? Number(data.duration_api_ms) : null,
+          durationMs: Number(data.duration_ms) > 0 ? Number(data.duration_ms) : null,
+          costUsd: typeof data.total_cost_usd === "number" && Number.isFinite(data.total_cost_usd) ? data.total_cost_usd : null,
+          cacheRead: Number(used.cache_read_input_tokens) || 0,
+          llmSteps: assistantSteps || Number(data.num_turns) || 1,
+          upstreamModel: upstreamModel || modelKeys[0] || "",
         },
       };
     },
@@ -1061,7 +1084,11 @@ export async function runHermes({ bin, model, system, prompt, mcp, toolNames, wo
     // failed turn, never something to say in the agent's name.
     if (!text || NO_REPLY.test(text)) throw new Error(`hermes: ${model} returned no content`);
     steps.finish(report.session_id || sessionId, text);
-    return { text };
+    const ru = report.usage && typeof report.usage === "object" ? report.usage : report;
+    const hIn = Number(ru.prompt_tokens ?? ru.input_tokens) || 0;
+    const hOut = Number(ru.completion_tokens ?? ru.output_tokens) || 0;
+    const hermesUsage = (hIn || hOut) ? { in: hIn, out: hOut } : undefined;
+    return hermesUsage ? { text, usage: hermesUsage } : { text };
   } finally {
     clearInterval(poll);
     if (beforeTool) beforeTool.run = null;
@@ -1314,7 +1341,7 @@ function dshScript(bin) {
  * dsh's own are off. `home` is Cora's own DSH_HOME, never the owner's, and nothing is
  * sent to DeepSeek's telemetry. The key reaches only this child, through its environment.
  */
-export async function runDeepSeek({ bin, model, system, prompt, mcp, toolNames, workDir, timeoutMs, onStep, onUsage, effort = "", home, apiKey, route = null, signal }) {
+export async function runDeepSeek({ bin, model, system, prompt, mcp, toolNames, workDir, timeoutMs, onStep, onUsage, onCall = null, effort = "", home, apiKey, route = null, signal }) {
   if (!apiKey) throw new Error(`deepseek: la chiave ${route?.label || "DeepSeek"} non è collegata`);
   signal?.throwIfAborted();
   const script = dshScript(bin);
@@ -1356,11 +1383,34 @@ export async function runDeepSeek({ bin, model, system, prompt, mcp, toolNames, 
       const key = `${event.turn}:${event.step}`;
       if (completed.has(key)) return;
       completed.add(key);
-      const usage = deepSeekUsage(model, event.usage, { startedAt: started.get(key) ?? Date.now(), endedAt: Date.now() });
+      const stepEndedAt = Date.now();
+      const stepStartedAt = started.get(key) ?? stepEndedAt;
+      const usage = deepSeekUsage(model, event.usage, { startedAt: stepStartedAt, endedAt: stepEndedAt });
       used.in += usage.in;
       used.out += usage.out;
       mergeMeter(used.meter, usage.meter);
       onUsage?.(usage);
+      if (typeof onCall === "function") {
+        const stepDurationMs = Math.max(0, stepEndedAt - stepStartedAt);
+        const stepTokS = usage.out > 0 && stepDurationMs >= 50 ? Math.round((usage.out / (stepDurationMs / 1000)) * 100) / 100 : null;
+        try {
+          onCall({
+            callKind: "step",
+            startedAt: stepStartedAt,
+            endedAt: stepEndedAt,
+            durationMs: stepDurationMs,
+            genMs: stepDurationMs,
+            tokensIn: usage.in,
+            tokensOut: usage.out,
+            tokensCached: Number(event.usage?.cacheReadTokens) || 0,
+            tokensReasoning: Number(event.usage?.reasoningTokens) || 0,
+            tokSGen: stepTokS,
+            tokSSource: stepTokS ? "http_measured" : "none",
+            costUsd: extractCostUsd(usage),
+            status: "ok",
+          });
+        } catch {}
+      }
     } else if (event.type === "status" && event.phase === "turn_end" && event.reason?.kind === "error") failure = String(event.reason.error?.message || "error");
     else if (event.type === "error") failure = String(event.message || "error");
     else if (event.type === "final") final = event;
@@ -1423,11 +1473,15 @@ export async function runCodex({ bin, model, system, prompt, mcp, toolNames, wor
   // The last thing the agent actually said: if the CLI dies after saying it, that answer is not lost.
   let said = "";
   const used = { in: 0, out: 0 };
+  const codexTel = { cacheRead: 0, reasoningTokens: 0, llmSteps: 0 };
   const onLine = (line) => {
     const event = JSON.parse(line);
     if (event.type === "turn.completed" && event.usage) {
+      codexTel.llmSteps += 1;
       used.in += Number(event.usage.input_tokens) || 0;
       used.out += (Number(event.usage.output_tokens) || 0) + (Number(event.usage.reasoning_output_tokens) || 0);
+      codexTel.cacheRead += Number(event.usage.cached_input_tokens) || 0;
+      codexTel.reasoningTokens += Number(event.usage.reasoning_output_tokens) || 0;
     }
     if (event.type === "error" || event.type === "turn.failed") failure = String(event.message || event.error?.message || failure);
     if (event.type !== "item.completed") return;
@@ -1454,7 +1508,7 @@ export async function runCodex({ bin, model, system, prompt, mcp, toolNames, wor
     // stdout is the event stream: dumping its last lines reports JSON, not a reason.
     if (out.code !== 0 && !text.trim()) throw cliFailure(`codex: ${(failure || out.stderr).trim().split("\n").slice(-3).join(" ").slice(0, 240) || `exited with ${out.code} and said nothing`}`, out);
     texts.finish(text);
-    return { text, usage: used };
+    return { text, usage: used, telemetry: codexTel };
   } finally {
     rmSync(outFile, { force: true });
     if (customDir) rmSync(customDir, { recursive: true, force: true });
@@ -1593,6 +1647,7 @@ export async function runMuse({ bin, model, system, prompt, mcp, toolNames, work
   let answer = null;
   let failure = "";
   const used = { in: 0, out: 0 };
+  const museTel = { cacheRead: 0, reasoningTokens: 0 };
   const onLine = (line) => {
     const event = JSON.parse(line);
     const payload = event.payload || {};
@@ -1608,6 +1663,8 @@ export async function runMuse({ bin, model, system, prompt, mcp, toolNames, work
       for (const item of payload.models || []) {
         used.in += Number(item.input_tokens) || 0;
         used.out += (Number(item.output_tokens) || 0) + (Number(item.reasoning_tokens) || 0);
+        museTel.reasoningTokens += Number(item.reasoning_tokens) || 0;
+        museTel.cacheRead += Number(item.cache_read_tokens || item.cached_tokens) || 0;
       }
     } else if (type.startsWith("run.terminal.")) {
       if (payload.terminal === "completed") answer = String(payload.text ?? said);
@@ -1621,7 +1678,7 @@ export async function runMuse({ bin, model, system, prompt, mcp, toolNames, work
     // stdout is the event stream; the reason a run stopped is its last line on stderr.
     if (answer === null) throw cliFailure(`muse: ${(failure || out.stderr.trim().split("\n").pop() || "").slice(0, 240) || `exit ${out.code}`}`, out);
     texts.finish(answer);
-    return { text: answer, usage: used };
+    return { text: answer, usage: used, telemetry: museTel };
   } finally {
     rmSync(promptFile, { force: true });
   }
@@ -1878,7 +1935,7 @@ const PI_ACCOUNT_SERVICES = ["anthropic", "openai-codex"];
  * run (never the owner's ~/.pi), no session, extensions, skills, templates or context files,
  * and only Cora's tools. The key reaches only this child.
  */
-export async function runPi({ bin, model, system, prompt, mcp, toolNames, workDir, timeoutMs, onStep, onUsage, effort = "", apiKey = "", relay = null, agentDir: accountDir = "", vision = false, ollamaUrl, contextWindow = 0, customEndpoint = null, signal }) {
+export async function runPi({ bin, model, system, prompt, mcp, toolNames, workDir, timeoutMs, onStep, onUsage, onCall = null, effort = "", apiKey = "", relay = null, agentDir: accountDir = "", vision = false, ollamaUrl, contextWindow = 0, customEndpoint = null, signal }) {
   const slash = String(model).indexOf("/");
   const backend = slash > 0 ? model.slice(0, slash) : "";
   const name = slash > 0 ? model.slice(slash + 1) : "";
@@ -1920,12 +1977,21 @@ export async function runPi({ bin, model, system, prompt, mcp, toolNames, workDi
   let failure = "";
   let settled = false;
   let accepted = false;
+  let stepStartedAt = Date.now();
   const onLine = (line, io) => {
     const event = JSON.parse(line);
     if (event.type === "response" && event.command === "prompt") {
       if (!event.success) { failure = String(event.error || "prompt refused"); io.close(); }
       else if (event.data?.disposition === "handled") { failure = "prompt handled without a run"; io.close(); }
       else accepted = true;
+      return;
+    }
+    if (event.type === "message_start" && event.message?.role === "assistant") {
+      stepStartedAt = Date.now();
+      return;
+    }
+    if (event.type === "tool_execution_end") {
+      stepStartedAt = Date.now();
       return;
     }
     if (event.type === "message_end" && event.message?.role === "assistant") {
@@ -1944,6 +2010,29 @@ export async function runPi({ bin, model, system, prompt, mcp, toolNames, workDi
       const step = { in: (Number(usage.input) || 0) + (Number(usage.cacheRead) || 0) + (Number(usage.cacheWrite) || 0), out: Number(usage.output) || 0 };
       used.in += step.in;
       used.out += step.out;
+      const stepEndedAt = Date.now();
+      if (typeof onCall === "function") {
+        const stepDurationMs = Math.max(0, stepEndedAt - stepStartedAt);
+        const stepTokS = step.out > 0 && stepDurationMs >= 50 ? Math.round((step.out / (stepDurationMs / 1000)) * 100) / 100 : null;
+        const failedStep = message.stopReason === "error" || message.stopReason === "aborted";
+        try {
+          onCall({
+            callKind: "step",
+            startedAt: stepStartedAt,
+            endedAt: stepEndedAt,
+            durationMs: stepDurationMs,
+            genMs: stepDurationMs,
+            tokensIn: step.in,
+            tokensOut: step.out,
+            tokensCached: Number(usage.cacheRead) || 0,
+            tokSGen: stepTokS,
+            tokSSource: stepTokS ? "http_measured" : "none",
+            status: failedStep ? (message.stopReason === "aborted" ? "aborted" : "error") : "ok",
+            error: failedStep ? String(message.errorMessage || message.stopReason || "") : "",
+          });
+        } catch {}
+      }
+      stepStartedAt = stepEndedAt;
     }
     if (event.type === "agent_settled") { settled = true; io.close(); }
   };

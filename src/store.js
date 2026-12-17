@@ -266,6 +266,45 @@ CREATE TABLE IF NOT EXISTS decider_calls (
 );
 CREATE INDEX IF NOT EXISTS decider_calls_at ON decider_calls (at DESC);
 CREATE INDEX IF NOT EXISTS decider_calls_trace ON decider_calls (trace_id);
+CREATE TABLE IF NOT EXISTS llm_calls (
+  id TEXT PRIMARY KEY,
+  agent_id TEXT NOT NULL DEFAULT '',
+  trace_id TEXT NOT NULL DEFAULT '',
+  turn_id TEXT NOT NULL DEFAULT '',
+  channel_id TEXT NOT NULL DEFAULT '',
+  role TEXT NOT NULL DEFAULT 'agent',
+  call_kind TEXT NOT NULL DEFAULT 'turn',
+  harness TEXT NOT NULL DEFAULT '',
+  provider TEXT NOT NULL DEFAULT '',
+  endpoint_id TEXT NOT NULL DEFAULT '',
+  endpoint_name TEXT NOT NULL DEFAULT '',
+  model TEXT NOT NULL DEFAULT '',
+  upstream_model TEXT NOT NULL DEFAULT '',
+  is_fallback INTEGER NOT NULL DEFAULT 0,
+  fallback_reason TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT 'ok',
+  http_status INTEGER NOT NULL DEFAULT 0,
+  error TEXT NOT NULL DEFAULT '',
+  started_at INTEGER NOT NULL,
+  ended_at INTEGER NOT NULL,
+  duration_ms INTEGER NOT NULL DEFAULT 0,
+  ttft_ms INTEGER,
+  prefill_ms INTEGER,
+  gen_ms INTEGER,
+  tokens_in INTEGER NOT NULL DEFAULT 0,
+  tokens_out INTEGER NOT NULL DEFAULT 0,
+  tokens_cached INTEGER NOT NULL DEFAULT 0,
+  tokens_reasoning INTEGER NOT NULL DEFAULT 0,
+  tok_s_gen REAL,
+  tok_s_prefill REAL,
+  tok_s_source TEXT NOT NULL DEFAULT 'none',
+  cost_usd REAL,
+  meta TEXT
+);
+CREATE INDEX IF NOT EXISTS llm_calls_agent_at ON llm_calls (agent_id, started_at DESC);
+CREATE INDEX IF NOT EXISTS llm_calls_agent_role_at ON llm_calls (agent_id, role, started_at DESC);
+CREATE INDEX IF NOT EXISTS llm_calls_trace ON llm_calls (trace_id);
+CREATE INDEX IF NOT EXISTS llm_calls_turn ON llm_calls (turn_id);
 `;
 export const TRACES_KEPT_PER_AGENT = 300;
 
@@ -665,6 +704,44 @@ function messageRow(row) {
   };
 }
 
+function llmCallRow(row) {
+  return {
+    id: row.id,
+    agentId: row.agent_id,
+    traceId: row.trace_id,
+    turnId: row.turn_id,
+    channelId: row.channel_id,
+    role: row.role,
+    callKind: row.call_kind,
+    harness: row.harness,
+    provider: row.provider,
+    endpointId: row.endpoint_id,
+    endpointName: row.endpoint_name,
+    model: row.model,
+    upstreamModel: row.upstream_model,
+    isFallback: Boolean(row.is_fallback),
+    fallbackReason: row.fallback_reason || "",
+    status: row.status,
+    httpStatus: row.http_status || 0,
+    error: row.error || "",
+    startedAt: row.started_at,
+    endedAt: row.ended_at,
+    durationMs: row.duration_ms || 0,
+    ttftMs: row.ttft_ms == null ? null : row.ttft_ms,
+    prefillMs: row.prefill_ms == null ? null : row.prefill_ms,
+    genMs: row.gen_ms == null ? null : row.gen_ms,
+    tokensIn: row.tokens_in || 0,
+    tokensOut: row.tokens_out || 0,
+    tokensCached: row.tokens_cached || 0,
+    tokensReasoning: row.tokens_reasoning || 0,
+    tokSGen: row.tok_s_gen == null ? null : row.tok_s_gen,
+    tokSPrefill: row.tok_s_prefill == null ? null : row.tok_s_prefill,
+    tokSSource: row.tok_s_source || "none",
+    costUsd: row.cost_usd == null ? null : row.cost_usd,
+    meta: row.meta ? JSON.parse(row.meta) : null,
+  };
+}
+
 function traceRow(row, full) {
   const trace = {
     id: row.id,
@@ -681,6 +758,12 @@ function traceRow(row, full) {
     tokensOut: row.tokens_out || 0,
     meter: row.meter ? JSON.parse(row.meter) : null,
     goal: row.goal || "",
+    turnId: row.turn_id || row.id,
+    attemptIndex: Number(row.attempt_index) || 0,
+    parentTraceId: row.parent_trace_id || "",
+    primaryModel: row.primary_model || row.model || "",
+    isFallback: Boolean(row.is_fallback),
+    fallbackReason: row.fallback_reason || "",
     output: full ? row.output : row.output.slice(0, 240),
     error: row.error,
   };
@@ -734,6 +817,17 @@ CREATE INDEX IF NOT EXISTS thread_sessions_channel ON thread_sessions(channel_id
       this.db.exec("ALTER TABLE traces ADD COLUMN goal TEXT NOT NULL DEFAULT ''");
       this.backfillGoals();
     } catch {}
+    for (const ddl of [
+      "ALTER TABLE traces ADD COLUMN turn_id TEXT NOT NULL DEFAULT ''",
+      "ALTER TABLE traces ADD COLUMN attempt_index INTEGER NOT NULL DEFAULT 0",
+      "ALTER TABLE traces ADD COLUMN parent_trace_id TEXT NOT NULL DEFAULT ''",
+      "ALTER TABLE traces ADD COLUMN primary_model TEXT NOT NULL DEFAULT ''",
+      "ALTER TABLE traces ADD COLUMN is_fallback INTEGER NOT NULL DEFAULT 0",
+      "ALTER TABLE traces ADD COLUMN fallback_reason TEXT NOT NULL DEFAULT ''",
+    ]) {
+      try { this.db.exec(ddl); } catch {}
+    }
+    this.db.exec("CREATE INDEX IF NOT EXISTS traces_agent_turn ON traces(agent_id, turn_id); CREATE INDEX IF NOT EXISTS traces_agent_fallback ON traces(agent_id, is_fallback, started_at);");
     // Turns cut short by the restart: the long tasks among them are picked up again (Orchestrator.resumeInterrupted).
     this.interruptedAtStart = this.db.prepare("SELECT id FROM traces WHERE status = 'running'").all().map((row) => row.id);
     this.db.prepare("UPDATE traces SET status = 'interrupted', ended_at = COALESCE(ended_at, ?) WHERE status = 'running'").run(new Date().toISOString());
@@ -1396,6 +1490,7 @@ CREATE INDEX IF NOT EXISTS thread_sessions_channel ON thread_sessions(channel_id
       this.stmt("UPDATE tasks SET assignee_kind = '', assignee_id = '' WHERE assignee_kind = 'agent' AND assignee_id = ?").run(id);
       this.plans.forgetTraces(this.stmt("SELECT id FROM traces WHERE agent_id = ?").all(id).map((row) => row.id));
       this.stmt("DELETE FROM traces WHERE agent_id = ?").run(id);
+      this.stmt("DELETE FROM llm_calls WHERE agent_id = ?").run(id);
       this.stmt("DELETE FROM trace_systems WHERE hash NOT IN (SELECT system_hash FROM traces WHERE system_hash IS NOT NULL)").run();
     });
     return this.cachedAgents.length !== before;
@@ -1857,12 +1952,14 @@ CREATE INDEX IF NOT EXISTS thread_sessions_channel ON thread_sessions(channel_id
       systemHash = createHash("sha256").update(trace.system).digest("hex");
       this.stmt("INSERT OR IGNORE INTO trace_systems(hash, text) VALUES (?, ?)").run(systemHash, trace.system);
     }
-    this.stmt(`INSERT OR REPLACE INTO traces(id, agent_id, kind, channel_id, model, started_at, ended_at, status, step_count, tools, system_hash, prompt, steps, output, error, tokens_in, tokens_out, goal, meter, request_origin)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+    this.stmt(`INSERT OR REPLACE INTO traces(id, agent_id, kind, channel_id, model, started_at, ended_at, status, step_count, tools, system_hash, prompt, steps, output, error, tokens_in, tokens_out, goal, meter, request_origin, turn_id, attempt_index, parent_trace_id, primary_model, is_fallback, fallback_reason)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
       trace.id, trace.agentId, trace.kind, trace.channelId || null, trace.model || "", trace.startedAt, trace.endedAt || null, trace.status,
       trace.steps.length + (trace.dropped || 0), tools, systemHash, trace.prompt || "", JSON.stringify(trace.steps), trace.output || "", trace.error || "",
       Number(trace.tokensIn) || 0, Number(trace.tokensOut) || 0, String(trace.goal || "").slice(0, 600),
       trace.meter ? JSON.stringify(trace.meter) : null, trace.requestOrigin ? JSON.stringify(trace.requestOrigin) : null,
+      String(trace.turnId || trace.id || ""), Math.max(0, Number(trace.attemptIndex) || 0), String(trace.parentTraceId || ""),
+      String(trace.primaryModel || trace.model || ""), trace.isFallback ? 1 : 0, String(trace.fallbackReason || "").slice(0, 400),
     );
     if (trace.status !== "running" && Math.random() < 0.05) this.pruneTraces(trace.agentId);
   }
@@ -1888,10 +1985,10 @@ CREATE INDEX IF NOT EXISTS thread_sessions_channel ON thread_sessions(channel_id
 
   traces(agentId, limit = 50, { goal = null } = {}) {
     if (goal !== null) {
-      return this.stmt("SELECT id, agent_id, kind, channel_id, model, started_at, ended_at, status, step_count, tools, output, error, tokens_in, tokens_out, goal, meter FROM traces WHERE agent_id = ? AND goal = ? ORDER BY started_at DESC LIMIT ?")
+      return this.stmt("SELECT id, agent_id, kind, channel_id, model, started_at, ended_at, status, step_count, tools, output, error, tokens_in, tokens_out, goal, meter, turn_id, attempt_index, parent_trace_id, primary_model, is_fallback, fallback_reason FROM traces WHERE agent_id = ? AND goal = ? ORDER BY started_at DESC LIMIT ?")
         .all(agentId, goal, limit).map((row) => traceRow(row, false));
     }
-    return this.stmt("SELECT id, agent_id, kind, channel_id, model, started_at, ended_at, status, step_count, tools, output, error, tokens_in, tokens_out, goal, meter FROM traces WHERE agent_id = ? ORDER BY started_at DESC LIMIT ?")
+    return this.stmt("SELECT id, agent_id, kind, channel_id, model, started_at, ended_at, status, step_count, tools, output, error, tokens_in, tokens_out, goal, meter, turn_id, attempt_index, parent_trace_id, primary_model, is_fallback, fallback_reason FROM traces WHERE agent_id = ? ORDER BY started_at DESC LIMIT ?")
       .all(agentId, limit).map((row) => traceRow(row, false));
   }
 
@@ -1911,16 +2008,16 @@ CREATE INDEX IF NOT EXISTS thread_sessions_channel ON thread_sessions(channel_id
   }
 
   recentTraces(limit = 12) {
-    return this.stmt("SELECT id, agent_id, kind, channel_id, model, started_at, ended_at, status, step_count, tools, output, error, tokens_in, tokens_out, goal, meter FROM traces ORDER BY started_at DESC LIMIT ?")
+    return this.stmt("SELECT id, agent_id, kind, channel_id, model, started_at, ended_at, status, step_count, tools, output, error, tokens_in, tokens_out, goal, meter, turn_id, attempt_index, parent_trace_id, primary_model, is_fallback, fallback_reason FROM traces ORDER BY started_at DESC LIMIT ?")
       .all(limit).map((row) => traceRow(row, false));
   }
 
   recentTracesSince(sinceIso = "", limit = 250) {
     if (sinceIso) {
-      return this.stmt("SELECT id, agent_id, kind, channel_id, model, started_at, ended_at, status, step_count, tools, output, error, tokens_in, tokens_out, goal, meter FROM traces WHERE started_at >= ? ORDER BY started_at DESC LIMIT ?")
+      return this.stmt("SELECT id, agent_id, kind, channel_id, model, started_at, ended_at, status, step_count, tools, output, error, tokens_in, tokens_out, goal, meter, turn_id, attempt_index, parent_trace_id, primary_model, is_fallback, fallback_reason FROM traces WHERE started_at >= ? ORDER BY started_at DESC LIMIT ?")
         .all(sinceIso, limit).map((row) => traceRow(row, false));
     }
-    return this.stmt("SELECT id, agent_id, kind, channel_id, model, started_at, ended_at, status, step_count, tools, output, error, tokens_in, tokens_out, goal, meter FROM traces ORDER BY started_at DESC LIMIT ?")
+    return this.stmt("SELECT id, agent_id, kind, channel_id, model, started_at, ended_at, status, step_count, tools, output, error, tokens_in, tokens_out, goal, meter, turn_id, attempt_index, parent_trace_id, primary_model, is_fallback, fallback_reason FROM traces ORDER BY started_at DESC LIMIT ?")
       .all(limit).map((row) => traceRow(row, false));
   }
 
@@ -2359,5 +2456,90 @@ CREATE INDEX IF NOT EXISTS thread_sessions_channel ON thread_sessions(channel_id
       ? this.stmt("SELECT data FROM decider_calls WHERE at >= ? ORDER BY at DESC LIMIT ?").all(Math.round(since), cap)
       : this.stmt("SELECT data FROM decider_calls ORDER BY at DESC LIMIT ?").all(cap);
     return rows.map((row) => JSON.parse(row.data));
+  }
+
+  /* ---------- llm performance telemetry ---------- */
+  recordLlmCall(record) {
+    if (!record || !record.id) return null;
+    try {
+      this.stmt(`INSERT OR REPLACE INTO llm_calls(
+          id, agent_id, trace_id, turn_id, channel_id, role, call_kind, harness, provider,
+          endpoint_id, endpoint_name, model, upstream_model, is_fallback, fallback_reason,
+          status, http_status, error, started_at, ended_at, duration_ms,
+          ttft_ms, prefill_ms, gen_ms, tokens_in, tokens_out, tokens_cached, tokens_reasoning,
+          tok_s_gen, tok_s_prefill, tok_s_source, cost_usd, meta
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(
+        String(record.id),
+        String(record.agentId || ""),
+        String(record.traceId || ""),
+        String(record.turnId || ""),
+        String(record.channelId || ""),
+        record.role === "control" ? "control" : "agent",
+        String(record.callKind || "turn").slice(0, 40),
+        String(record.harness || "").slice(0, 40),
+        String(record.provider || "").slice(0, 40),
+        String(record.endpointId || "").slice(0, 40),
+        String(record.endpointName || "").slice(0, 120),
+        String(record.model || "").slice(0, 200),
+        String(record.upstreamModel || "").slice(0, 160),
+        record.isFallback ? 1 : 0,
+        String(record.fallbackReason || "").slice(0, 240),
+        String(record.status || "ok"),
+        Number(record.httpStatus) || 0,
+        String(record.error || "").slice(0, 240),
+        Math.round(Number(record.startedAt) || Date.now()),
+        Math.round(Number(record.endedAt) || Date.now()),
+        Math.max(0, Math.round(Number(record.durationMs) || 0)),
+        record.ttftMs == null ? null : Math.max(0, Math.round(Number(record.ttftMs))),
+        record.prefillMs == null ? null : Math.max(0, Math.round(Number(record.prefillMs))),
+        record.genMs == null ? null : Math.max(0, Math.round(Number(record.genMs))),
+        Math.max(0, Math.round(Number(record.tokensIn) || 0)),
+        Math.max(0, Math.round(Number(record.tokensOut) || 0)),
+        Math.max(0, Math.round(Number(record.tokensCached) || 0)),
+        Math.max(0, Math.round(Number(record.tokensReasoning) || 0)),
+        record.tokSGen == null || !Number.isFinite(Number(record.tokSGen)) ? null : Number(record.tokSGen),
+        record.tokSPrefill == null || !Number.isFinite(Number(record.tokSPrefill)) ? null : Number(record.tokSPrefill),
+        String(record.tokSSource || "none"),
+        record.costUsd == null || !Number.isFinite(Number(record.costUsd)) ? null : Number(record.costUsd),
+        record.meta ? JSON.stringify(record.meta) : null,
+      );
+      if (record.agentId && Math.random() < 0.01) this.pruneLlmCalls(record.agentId);
+      return record;
+    } catch {
+      return null;
+    }
+  }
+
+  pruneLlmCalls(agentId, { maxRows = 20000, maxAgeDays = 90 } = {}) {
+    try {
+      const cutoff = Date.now() - maxAgeDays * 86400000;
+      this.stmt("DELETE FROM llm_calls WHERE agent_id = ? AND started_at < ?").run(String(agentId), cutoff);
+      this.stmt("DELETE FROM llm_calls WHERE agent_id = ? AND id NOT IN (SELECT id FROM llm_calls WHERE agent_id = ? ORDER BY started_at DESC LIMIT ?)").run(String(agentId), String(agentId), maxRows);
+    } catch {}
+  }
+
+  llmCallsForAgent(agentId, { sinceMs = 0, role = null, limit = 5000 } = {}) {
+    const cap = Math.min(20000, Math.max(1, Number(limit) || 5000));
+    const where = ["agent_id = ?"];
+    const params = [String(agentId)];
+    if (sinceMs > 0) { where.push("started_at >= ?"); params.push(Math.round(sinceMs)); }
+    if (role === "agent" || role === "control") { where.push("role = ?"); params.push(role); }
+    params.push(cap);
+    const rows = this.stmt(`SELECT * FROM llm_calls WHERE ${where.join(" AND ")} ORDER BY started_at DESC LIMIT ?`).all(...params);
+    return rows.map(llmCallRow);
+  }
+
+  llmCallsForTrace(traceId) {
+    return this.stmt("SELECT * FROM llm_calls WHERE trace_id = ? ORDER BY started_at ASC").all(String(traceId)).map(llmCallRow);
+  }
+
+  tracesForAnalytics(agentId, { sinceIso = "", limit = 2000 } = {}) {
+    const cap = Math.min(5000, Math.max(1, Number(limit) || 2000));
+    if (sinceIso) {
+      return this.stmt("SELECT id, agent_id, kind, channel_id, model, started_at, ended_at, status, step_count, tools, '' AS output, error, tokens_in, tokens_out, goal, meter, turn_id, attempt_index, parent_trace_id, primary_model, is_fallback, fallback_reason FROM traces WHERE agent_id = ? AND started_at >= ? ORDER BY started_at DESC LIMIT ?")
+        .all(String(agentId), sinceIso, cap).map((row) => traceRow(row, false));
+    }
+    return this.stmt("SELECT id, agent_id, kind, channel_id, model, started_at, ended_at, status, step_count, tools, '' AS output, error, tokens_in, tokens_out, goal, meter, turn_id, attempt_index, parent_trace_id, primary_model, is_fallback, fallback_reason FROM traces WHERE agent_id = ? ORDER BY started_at DESC LIMIT ?")
+      .all(String(agentId), cap).map((row) => traceRow(row, false));
   }
 }

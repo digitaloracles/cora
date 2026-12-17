@@ -1,4 +1,5 @@
 import { keyHint } from "./key-hint.js";
+import { buildAgentAnalytics } from "./agent-analytics.js";
 import { EmbedChats, EMBED_CHROME_TEXT, EMBED_LIMITS, canUseSealedEmbedMemories, embedConversationsCsv, embedFontHref, embedLocale, embedShowHeader, embedThemeCss, embedThemeHash, frameAncestors } from "./embed.js";
 import { panelAssets } from "./panel-assets.js";
 import { minAppVersion, VERSION } from "./version.js";
@@ -933,7 +934,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       return;
     }
     // The rest reads through the panel's own routes, as this person.
-    const forwarded = /^\/app\/v1\/(usage|plans|traces\/tr_[0-9a-f]+|threads\/[\w:.%-]{3,160}|threads\/[\w:.%-]{3,160}\/plans\/[a-f0-9-]{36}\/tasks\/[a-f0-9-]{36}|agents\/[\w-]+\/traces)$/.exec(path);
+    const forwarded = /^\/app\/v1\/(usage|plans|traces\/tr_[0-9a-f]+|threads\/[\w:.%-]{3,160}|threads\/[\w:.%-]{3,160}\/plans\/[a-f0-9-]{36}\/tasks\/[a-f0-9-]{36}|agents\/[\w-]+\/(?:traces|analytics))$/.exec(path);
     if (forwarded) return api(req, res, new URL(`/api/${forwarded[1]}${url.search}`, "http://cora.internal"), user);
     throw new HttpError(404, "not found");
   }
@@ -3244,6 +3245,24 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       return send(res, 200, decorateTraces([...live, ...store.traces(match[1], limit, { goal }).filter((trace) => !live.some((item) => item.id === trace.id))]));
     }
 
+    match = /^\/api\/agents\/([\w-]+)\/analytics$/.exec(path);
+    if (match && method === "GET") {
+      const agent = store.agent(match[1]);
+      if (!agent) throw new HttpError(404, "agente non trovato");
+      checkAgentMemory(match[1], user);
+      const range = url.searchParams.get("range") || "7d";
+      const includeControl = url.searchParams.get("includeControl") === "1" || url.searchParams.get("includeControl") === "true";
+      return send(res, 200, buildAgentAnalytics({
+        store,
+        agent,
+        traces,
+        customEndpoints,
+        range,
+        includeControl,
+        timezone: config.timezone,
+      }));
+    }
+
     match = /^\/api\/agents\/([\w-]+)\/goals$/.exec(path);
     if (match && method === "GET") {
       if (!store.agent(match[1])) throw new HttpError(404, "agente non trovato");
@@ -3277,7 +3296,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       const trace = traces ? traces.get(match[1]) : store.trace(match[1]);
       if (!trace) throw new HttpError(404, "ragionamento non trovato");
       if (!ownsEntry(trace, user)) throw new HttpError(403, "Questo ragionamento appartiene a un altro proprietario.");
-      return send(res, 200, decorateTraces([{ ...trace, otelTraceId: otelIds(trace.id).traceId }])[0]);
+      return send(res, 200, decorateTraces([{ ...trace, otelTraceId: otelIds(trace.id).traceId, llmCalls: store.llmCallsForTrace(trace.id) }])[0]);
     }
 
     if (path.startsWith("/api/artifacts") && artifacts) return artifactsApi(req, res, url, user);

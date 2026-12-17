@@ -141,6 +141,7 @@ export function startCora(overrides = {}) {
     bridge,
     subscriptions,
     library: ollamaLibrary,
+    onLlmCall: (call) => store.recordLlmCall(call),
   });
   // A harness that is behind its provider lists fewer models: Cora keeps them current itself.
   const harnessUpdates = overrides.harnessUpdates || new HarnessUpdates({

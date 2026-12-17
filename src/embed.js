@@ -1373,6 +1373,7 @@ export class EmbedChats {
         timeoutMs: EMBED_LIMITS.replyMs,
         signal,
         host: agent.ollamaHost || "",
+        telemetry: { agentId: agent.id, traceId: trace.id || "", turnId: trace.turnId || trace.id || "", channelId: trace.channelId || "", role: "agent", callKind: "embed", isFallback: false },
       });
       if (!out.usageStreamed) trace.spent(out.usage);
       if (!sawThinking) {
@@ -1381,7 +1382,7 @@ export class EmbedChats {
       return cleanAnswer(out.text);
     }
     const messages = [{ role: "system", content: system }, ...turns.map((item) => ({ role: item.role === "visitor" ? "user" : "assistant", content: item.content }))];
-    const out = await this.llm.chat({ model, messages, tools: [], effort, signal, host: agent.ollamaHost || "" });
+    const out = await this.llm.chat({ model, messages, tools: [], effort, signal, host: agent.ollamaHost || "", telemetry: { agentId: agent.id, traceId: trace.id || "", turnId: trace.turnId || trace.id || "", channelId: trace.channelId || "", role: "agent", callKind: "embed", isFallback: false } });
     trace.spent(out.usage);
     for (const text of [out.thinking, ...inlineThoughts(out.text)]) {
       if (String(text || "").trim()) trace.add({ type: "thinking", text });

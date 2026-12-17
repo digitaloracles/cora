@@ -85,9 +85,11 @@ export async function assessProgress({ llm, settings, agent, channelId, request,
     let reviewSignal;
     try {
       reviewSignal = AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(timeoutMs)]);
+      const apFallback = Boolean(primarySkipped || detailedAttempts.length > 0 || (primaryKey && modelEntryKey(entry) !== primaryKey));
+      const apTelemetry = { agentId: agent?.id || "", traceId: traceId || "", channelId: channelId || "", role: "control", callKind: "assessProgress", isFallback: apFallback };
       const out = await recoverHarness.run(null, () => noteChildPid.run(null, () => llm.isAgentic(model)
-        ? llm.runAgent({ model, subscriptionId: subscriptionId || undefined, credentialId: credentialId || "", system: SYSTEM, prompt: messages[1].content, tools: [], execute: null, timeoutMs, effort: "low", signal: reviewSignal })
-        : llm.chat({ model, subscriptionId: subscriptionId || undefined, credentialId: credentialId || "", messages, tools: [], effort: "low", signal: reviewSignal })));
+        ? llm.runAgent({ model, subscriptionId: subscriptionId || undefined, credentialId: credentialId || "", system: SYSTEM, prompt: messages[1].content, tools: [], execute: null, timeoutMs, effort: "low", signal: reviewSignal, telemetry: apTelemetry })
+        : llm.chat({ model, subscriptionId: subscriptionId || undefined, credentialId: credentialId || "", messages, tools: [], effort: "low", signal: reviewSignal, telemetry: apTelemetry })));
       let data;
       try { data = parseJsonObject(out.text); }
       catch { record(entry, "invalid_verdict", started); continue; }
