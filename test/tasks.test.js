@@ -485,3 +485,70 @@ test("board scrollbar metrics and background pan target detection", async () => 
   assert.ok(TASKS_EXTRA_I18N.es["Scorri la bacheca orizzontalmente"]);
   assert.ok(TASKS_EXTRA_I18N.de["Scorri la bacheca orizzontalmente"]);
 });
+
+
+test("column scrollbar pan guard, vertical drag auto-scroll, and task detail sections", async () => {
+  const {
+    isPointerOnVerticalScrollbar,
+    computeColumnDragScrollDelta,
+    TASK_DETAIL_SECTIONS,
+    resolveTaskDetailSection,
+    TASKS_EXTRA_I18N,
+  } = await import("../web/tasks.js");
+
+  // Non-scrollable column body never blocks panning
+  const shortCol = {
+    scrollHeight: 200,
+    clientHeight: 400,
+    offsetWidth: 266,
+    clientWidth: 266,
+    getBoundingClientRect: () => ({ left: 100, right: 366 }),
+  };
+  assert.equal(isPointerOnVerticalScrollbar(shortCol, 362), false);
+
+  // Vertically scrollable column with classic scrollbar blocks pan on right edge, allows interior
+  const classicCol = {
+    scrollHeight: 1200,
+    clientHeight: 500,
+    offsetWidth: 266,
+    clientWidth: 258,
+    getBoundingClientRect: () => ({ left: 100, right: 366 }),
+  };
+  assert.equal(isPointerOnVerticalScrollbar(classicCol, 362), true);
+  assert.equal(isPointerOnVerticalScrollbar(classicCol, 353), true);
+  assert.equal(isPointerOnVerticalScrollbar(classicCol, 220), false);
+  assert.equal(isPointerOnVerticalScrollbar(classicCol, 370), false);
+
+  // Overlay scrollbar (offsetWidth === clientWidth) still guards the rightmost 14px hit zone
+  const overlayCol = {
+    scrollHeight: 1200,
+    clientHeight: 500,
+    offsetWidth: 266,
+    clientWidth: 266,
+    getBoundingClientRect: () => ({ left: 100, right: 366 }),
+  };
+  assert.equal(isPointerOnVerticalScrollbar(overlayCol, 358), true);
+  assert.equal(isPointerOnVerticalScrollbar(overlayCol, 340), false);
+  assert.equal(isPointerOnVerticalScrollbar(null, 358), false);
+
+  // Vertical drag-over auto-scroll inside a tall column
+  assert.equal(computeColumnDragScrollDelta({ clientY: 110, rectTop: 100, rectBottom: 600, scrollHeight: 1200, clientHeight: 500 }), -12);
+  assert.equal(computeColumnDragScrollDelta({ clientY: 580, rectTop: 100, rectBottom: 600, scrollHeight: 1200, clientHeight: 500 }), 12);
+  assert.equal(computeColumnDragScrollDelta({ clientY: 350, rectTop: 100, rectBottom: 600, scrollHeight: 1200, clientHeight: 500 }), 0);
+  assert.equal(computeColumnDragScrollDelta({ clientY: 110, rectTop: 100, rectBottom: 600, scrollHeight: 400, clientHeight: 500 }), 0);
+  assert.equal(computeColumnDragScrollDelta({ clientY: 50, rectTop: 100, rectBottom: 600, scrollHeight: 1200, clientHeight: 500 }), 0);
+
+  // Task detail section sidebar resolution & multilingual labels
+  assert.deepEqual(TASK_DETAIL_SECTIONS, ["descrizione", "piani", "subtask", "relazioni", "commenti", "commit"]);
+  assert.equal(resolveTaskDetailSection(""), "descrizione");
+  assert.equal(resolveTaskDetailSection("unknown"), "descrizione");
+  assert.equal(resolveTaskDetailSection("piani"), "piani");
+  assert.equal(resolveTaskDetailSection("COMMIT"), "commit");
+  assert.equal(resolveTaskDetailSection("commenti"), "commenti");
+  for (const lang of ["es", "de"]) {
+    assert.ok(TASKS_EXTRA_I18N[lang]["Descrizione"]);
+    assert.ok(TASKS_EXTRA_I18N[lang]["Testo e specifiche"]);
+    assert.ok(TASKS_EXTRA_I18N[lang]["1 piano"]);
+    assert.ok(TASKS_EXTRA_I18N[lang]["1 commento"]);
+  }
+});
