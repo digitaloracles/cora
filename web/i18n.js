@@ -5200,7 +5200,18 @@ Object.assign(EN, {
   "Opzionale: avvia automaticamente il task in In Progress se è in Backlog o Todo.": "Optional: automatically moves the task to In Progress if it is in Backlog or Todo."
 });
 
-Object.assign(EN, { "Descrizione": "Description" });
+Object.assign(EN, {
+  "Descrizione": "Description",
+  "Testo e specifiche": "Details and context",
+  "Nessuna descrizione": "No description",
+  "Nessuno": "None",
+  "1 piano": "1 plan",
+  "{count} piani": "{count} plans",
+  "1 relazione": "1 relation",
+  "{count} relazioni": "{count} relations",
+  "1 commento": "1 comment",
+  "{count} commenti": "{count} comments",
+});
 
 Object.assign(EN, {
   "Analisi": "Analytics",

@@ -31,6 +31,13 @@ const RELATION_LABELS = {
 
 const PROJECT_COLORS = ["#264cd6", "#2e9d5a", "#c97a16", "#c8402c", "#7c3aed", "#0d9488", "#db2777", "#4a5270"];
 
+export const TASK_DETAIL_SECTIONS = ["descrizione", "piani", "subtask", "relazioni", "commenti", "commit"];
+
+export function resolveTaskDetailSection(rawSection) {
+  const clean = String(rawSection || "").trim().toLowerCase();
+  return TASK_DETAIL_SECTIONS.includes(clean) ? clean : TASK_DETAIL_SECTIONS[0];
+}
+
 /** Multilingual dictionary for Tasks strings in ES and DE (IT is source, EN lives in web/i18n.js). */
 export const TASKS_EXTRA_I18N = {
   es: {
@@ -62,10 +69,21 @@ export const TASKS_EXTRA_I18N = {
     "Alta": "Alta",
     "Media": "Media",
     "Bassa": "Baja",
+    "Descrizione": "Descripción",
+    "Testo e specifiche": "Texto y detalles",
+    "Nessuna descrizione": "Sin descripción",
+    "Nessuno": "Ninguno",
     "Piani collegati": "Planes vinculados",
+    "1 piano": "1 plan",
+    "{count} piani": "{count} planes",
     "Sub-task": "Subtareas",
     "Relazioni": "Relaciones",
+    "1 relazione": "1 relación",
+    "{count} relazioni": "{count} relaciones",
     "Commenti": "Comentarios",
+    "1 commento": "1 comentario",
+    "{count} commenti": "{count} comentarios",
+    "{count} commit": "{count} commits",
     "Thread collegato": "Hilo vinculado",
     "Cartelle Artefatti": "Carpetas de Artefactos",
     "Apri thread Cora": "Abrir hilo Cora",
@@ -134,10 +152,21 @@ export const TASKS_EXTRA_I18N = {
     "Alta": "Hoch",
     "Media": "Mittel",
     "Bassa": "Niedrig",
+    "Descrizione": "Beschreibung",
+    "Testo e specifiche": "Text und Details",
+    "Nessuna descrizione": "Keine Beschreibung",
+    "Nessuno": "Keine",
     "Piani collegati": "Verknüpfte Pläne",
+    "1 piano": "1 Plan",
+    "{count} piani": "{count} Pläne",
     "Sub-task": "Unteraufgaben",
     "Relazioni": "Beziehungen",
+    "1 relazione": "1 Beziehung",
+    "{count} relazioni": "{count} Beziehungen",
     "Commenti": "Kommentare",
+    "1 commento": "1 Kommentar",
+    "{count} commenti": "{count} Kommentare",
+    "{count} commit": "{count} Commits",
     "Thread collegato": "Verknüpfter Thread",
     "Cartelle Artefatti": "Artefakt-Ordner",
     "Apri thread Cora": "Cora-Thread öffnen",
@@ -830,8 +859,8 @@ function submitBtnSafe(button, val) {
   return val;
 }
 
-async function renderTaskDetailView(ui, keyOrId) {
-  const { h, btn, panel, empty, tag, icon, field, api, toast, shell, markdown, avatar, userMark, agentPicker, threadHref, threadPlanLink, fmtTime, tr, raw, S } = ui;
+async function renderTaskDetailView(ui, keyOrId, initialSection = "") {
+  const { h, btn, panel, empty, tag, icon, field, api, toast, shell, sectionWorkspace, markdown, avatar, userMark, agentPicker, threadHref, threadPlanLink, fmtTime, tr, raw, S } = ui;
   let detail;
   try {
     detail = await api(`/api/tasks/${encodeURIComponent(keyOrId)}`);
@@ -845,8 +874,9 @@ async function renderTaskDetailView(ui, keyOrId) {
 
   const backHref = S.tasksBack || "#/tasks";
   const canWrite = Boolean(detail.canWrite);
+  let activeSection = resolveTaskDetailSection(initialSection);
 
-  const reload = () => renderTaskDetailView(ui, detail.key);
+  const reload = () => renderTaskDetailView(ui, detail.key, activeSection);
   S.tasksRefresh = () => {
     const active = document.activeElement;
     if (active && ["INPUT", "TEXTAREA", "SELECT"].includes(active.tagName)) return;
@@ -1008,7 +1038,7 @@ async function renderTaskDetailView(ui, keyOrId) {
         newPlanForm);
     }
   }
-  const plansPanel = panel({ icon: "list", title: "Piani collegati", hint: tr("{count} collegati", { count: detail.plans?.length || 0 }) }, plansContent, planActionsWrap);
+  const plansPanel = panel({ icon: "list", title: "Piani collegati", hint: detail.plans?.length === 1 ? tr("1 piano") : detail.plans?.length ? tr("{count} piani", { count: detail.plans.length }) : "" }, plansContent, planActionsWrap);
 
   // Subtasks panel
   const subList = h("div", { class: "task-subtasks" },
@@ -1362,10 +1392,60 @@ async function renderTaskDetailView(ui, keyOrId) {
     hint: tr("{count} commit", { count: totalCommits }),
   }, commitsWrap);
 
+  const planCount = detail.plans?.length || 0;
+  const livePlan = (detail.plans || []).find((p) => p.status === "active" || p.status === "blocked");
+  const plansHint = livePlan
+    ? `${livePlan.done}/${livePlan.total} · ${tr(planStatusMeta(livePlan)[0])}`
+    : planCount === 1
+      ? tr("1 piano")
+      : planCount > 1
+        ? tr("{count} piani", { count: planCount })
+        : tr("Nessuno");
+  const subtaskHint = detail.subtasks?.length
+    ? `${detail.subtaskDoneCount}/${detail.subtaskCount}`
+    : tr("Nessuno");
+  const relCount = detail.relations?.length || 0;
+  const relHint = relCount === 1
+    ? tr("1 relazione")
+    : relCount > 1
+      ? tr("{count} relazioni", { count: relCount })
+      : tr("Nessuna");
+  const commentCount = detail.comments?.length || 0;
+  const commentHint = commentCount === 1
+    ? tr("1 commento")
+    : commentCount > 1
+      ? tr("{count} commenti", { count: commentCount })
+      : tr("Nessuno");
+  const commitHint = totalCommits
+    ? tr("{count} commit", { count: totalCommits })
+    : tr("Nessuno");
+
+  const detailEntries = [
+    ["descrizione", raw(tr("Descrizione")), "file", raw(detail.description ? tr("Testo e specifiche") : tr("Nessuna descrizione")), [descPanel]],
+    ["piani", raw(tr("Piani collegati")), "list", raw(plansHint), [plansPanel]],
+    ["subtask", raw(tr("Sub-task")), "layers", raw(subtaskHint), [subPanel]],
+    ["relazioni", raw(tr("Relazioni")), "link", raw(relHint), [relPanel]],
+    ["commenti", raw(tr("Commenti")), "chat", raw(commentHint), [commentsPanel]],
+    ["commit", raw(tr("Cronologia commit")), "commit", raw(commitHint), [commitsPanel]],
+  ];
+
+  const detailWorkspace = sectionWorkspace({
+    title: detail.key,
+    base: `#/tasks/t/${encodeURIComponent(detail.key)}`,
+    current: activeSection,
+    entries: detailEntries,
+    phoneSwitch: true,
+    onSelect: (id) => {
+      activeSection = resolveTaskDetailSection(id);
+      document.querySelector(".appbar a.icon-btn")?.setAttribute("href", backHref);
+    },
+  });
+  detailWorkspace.classList.add("task-detail-workspace");
+
   shell([
     header,
     h("div", { class: "task-detail-grid" },
-      h("div", { class: "task-detail-main stack" }, descPanel, plansPanel, subPanel, relPanel, commentsPanel, commitsPanel),
+      detailWorkspace,
       metaRail),
   ], { title: `${detail.key} · Tasks`, back: backHref, mode: "tasks" });
 }
@@ -1395,14 +1475,54 @@ export function isBoardPanTarget(target) {
   return !target.closest(".task-card, .task-col-head, button, a, input, select, textarea, label, [draggable='true']");
 }
 
-function setupBoardNavigation(boardContainer, board, scrollbarEl, { initialScrollLeft = 0, onScrollChange = () => {} } = {}) {
+/** True when a pointer X coordinate lands on the vertical scrollbar edge of a vertically scrollable column body. */
+export function isPointerOnVerticalScrollbar(el, clientX) {
+  if (!el || typeof el.getBoundingClientRect !== "function" || typeof clientX !== "number") return false;
+  if ((el.scrollHeight || 0) <= (el.clientHeight || 0) + 1) return false;
+  const rect = el.getBoundingClientRect();
+  const nativeBarW = Math.max(0, (el.offsetWidth || 0) - (el.clientWidth || 0));
+  const hitW = Math.max(nativeBarW, 14);
+  return clientX >= rect.right - hitW && clientX <= rect.right;
+}
+
+/** Vertical auto-scroll delta when dragging a card near the top or bottom edge of a scrollable column body. */
+export function computeColumnDragScrollDelta({ clientY, rectTop, rectBottom, scrollHeight, clientHeight, edge = 44, step = 12 }) {
+  if ((scrollHeight || 0) <= (clientHeight || 0) + 1) return 0;
+  if (clientY < rectTop || clientY > rectBottom) return 0;
+  if (clientY - rectTop < edge) return -step;
+  if (rectBottom - clientY < edge) return step;
+  return 0;
+}
+
+function setupBoardNavigation(boardContainer, board, scrollbarEl, {
+  initialScrollLeft = 0,
+  onScrollChange = () => {},
+  initialColScrolls = {},
+  onColScrollChange = () => {},
+} = {}) {
   const trackEl = scrollbarEl.querySelector(".task-board-scrollbar-track");
   const thumbEl = scrollbarEl.querySelector(".task-board-scrollbar-thumb");
   let pendingInitialScroll = Math.max(0, Number(initialScrollLeft) || 0);
+  const pendingColScrolls = new Map();
+  for (const [stateId, top] of Object.entries(initialColScrolls || {})) {
+    const val = Math.max(0, Number(top) || 0);
+    if (val > 0) pendingColScrolls.set(stateId, val);
+  }
+  const colEntries = [...board.querySelectorAll(".task-col")].map((col) => ({
+    col,
+    stateId: col.dataset.stateId || "",
+    body: col.querySelector(".task-col-body"),
+  })).filter((item) => item.body);
   let pan = null;
   let scrub = null;
   let rafId = 0;
   let cleaned = false;
+
+  const syncColumnState = ({ col, body }) => {
+    const scrollable = body.scrollHeight > body.clientHeight + 1;
+    col.classList.toggle("is-col-scrollable", scrollable);
+    col.classList.toggle("is-col-scrolled", scrollable && body.scrollTop > 1);
+  };
 
   const stopPan = () => {
     if (!pan) return;
@@ -1432,6 +1552,17 @@ function setupBoardNavigation(boardContainer, board, scrollbarEl, { initialScrol
       cleanup();
       return;
     }
+    for (const entry of colEntries) {
+      const { body, stateId } = entry;
+      const maxTop = Math.max(0, Math.round(body.scrollHeight - body.clientHeight));
+      if (maxTop > 1 && stateId && pendingColScrolls.has(stateId)) {
+        const targetTop = Math.min(maxTop, pendingColScrolls.get(stateId));
+        pendingColScrolls.delete(stateId);
+        if (body.scrollTop !== targetTop) body.scrollTop = targetTop;
+      }
+      syncColumnState(entry);
+    }
+
     const scrollWidth = board.scrollWidth;
     const clientWidth = board.clientWidth;
     const maxScroll = Math.max(0, Math.round(scrollWidth - clientWidth));
@@ -1483,6 +1614,8 @@ function setupBoardNavigation(boardContainer, board, scrollbarEl, { initialScrol
     if (event.button !== 0 || event.pointerType === "touch") return;
     if (Math.round(board.scrollWidth - board.clientWidth) <= 1) return;
     if (!isBoardPanTarget(event.target)) return;
+    const colBody = event.target?.closest?.(".task-col-body");
+    if (colBody && isPointerOnVerticalScrollbar(colBody, event.clientX)) return;
     event.preventDefault();
     pendingInitialScroll = 0;
     pan = {
@@ -1508,11 +1641,24 @@ function setupBoardNavigation(boardContainer, board, scrollbarEl, { initialScrol
 
   const onBoardDragOver = (event) => {
     if (!event.dataTransfer?.types?.includes("text/cora-task")) return;
-    if (Math.round(board.scrollWidth - board.clientWidth) <= 1) return;
-    const rect = board.getBoundingClientRect();
-    const edge = 56;
-    if (event.clientX - rect.left < edge) board.scrollLeft -= 14;
-    else if (rect.right - event.clientX < edge) board.scrollLeft += 14;
+    if (Math.round(board.scrollWidth - board.clientWidth) > 1) {
+      const rect = board.getBoundingClientRect();
+      const edge = 56;
+      if (event.clientX - rect.left < edge) board.scrollLeft -= 14;
+      else if (rect.right - event.clientX < edge) board.scrollLeft += 14;
+    }
+    const colBody = event.target?.closest?.(".task-col")?.querySelector?.(".task-col-body");
+    if (colBody) {
+      const colRect = colBody.getBoundingClientRect();
+      const dy = computeColumnDragScrollDelta({
+        clientY: event.clientY,
+        rectTop: colRect.top,
+        rectBottom: colRect.bottom,
+        scrollHeight: colBody.scrollHeight,
+        clientHeight: colBody.clientHeight,
+      });
+      if (dy !== 0) colBody.scrollTop += dy;
+    }
   };
 
   const onTrackPointerDown = (event) => {
@@ -1580,13 +1726,25 @@ function setupBoardNavigation(boardContainer, board, scrollbarEl, { initialScrol
     stopScrub();
   };
 
+  const colScrollListeners = colEntries.map((entry) => {
+    const onColScroll = () => {
+      if (entry.stateId) {
+        pendingColScrolls.delete(entry.stateId);
+        onColScrollChange(entry.stateId, entry.body.scrollTop);
+      }
+      syncColumnState(entry);
+    };
+    entry.body.addEventListener("scroll", onColScroll, { passive: true });
+    return [entry.body, onColScroll];
+  });
+
   board.addEventListener("scroll", onBoardScroll, { passive: true });
   board.addEventListener("pointerdown", onBoardPointerDown);
   board.addEventListener("pointermove", onBoardPointerMove);
   board.addEventListener("pointerup", onBoardPointerUp);
   board.addEventListener("pointercancel", onBoardPointerUp);
   board.addEventListener("lostpointercapture", stopPan);
-  board.addEventListener("dragover", onBoardDragOver);
+  board.addEventListener("dragover", onBoardDragOver, { capture: true });
 
   trackEl?.addEventListener("pointerdown", onTrackPointerDown);
   trackEl?.addEventListener("pointermove", onTrackPointerMove);
@@ -1622,7 +1780,8 @@ function setupBoardNavigation(boardContainer, board, scrollbarEl, { initialScrol
     board.removeEventListener("pointerup", onBoardPointerUp);
     board.removeEventListener("pointercancel", onBoardPointerUp);
     board.removeEventListener("lostpointercapture", stopPan);
-    board.removeEventListener("dragover", onBoardDragOver);
+    board.removeEventListener("dragover", onBoardDragOver, { capture: true });
+    for (const [bodyEl, fn] of colScrollListeners) bodyEl.removeEventListener("scroll", fn);
     trackEl?.removeEventListener("pointerdown", onTrackPointerDown);
     trackEl?.removeEventListener("pointermove", onTrackPointerMove);
     trackEl?.removeEventListener("pointerup", onTrackPointerUp);
@@ -1649,10 +1808,10 @@ export async function renderTasksView(rawUi) {
   };
   const ui = { ...rawUi, tr };
   const { h, btn, panel, empty, tag, icon, field, api, toast, shell, sectionWorkspace, raw, route, S } = ui;
-  const [, sub = "", detailKey = ""] = route();
+  const [, sub = "", detailKey = "", detailSection = ""] = route();
 
   if (sub === "t" && detailKey) {
-    await renderTaskDetailView(ui, decodeURIComponent(detailKey));
+    await renderTaskDetailView(ui, decodeURIComponent(detailKey), detailSection);
     return;
   }
 
@@ -1678,13 +1837,20 @@ export async function renderTasksView(rawUi) {
   // Persist user's active filter state across re-renders
   S.tasksState = S.tasksState || { projectId: "", q: "", priority: "all", assignee: "", state: "", label: "", showClosed: true };
   S.tasksState.boardScrollByProject = S.tasksState.boardScrollByProject || {};
+  S.tasksState.colScrollByProject = S.tasksState.colScrollByProject || {};
   if (!S.tasksState.projectId || !projects.some((p) => p.id === S.tasksState.projectId)) {
     S.tasksState.projectId = activeProjects[0]?.id || projects[0]?.id || "";
   }
 
+  let activeSection = section;
   let composerEl = null;
+  let syncBoardViewportLock = () => {};
   const composerSlot = h("div", { class: "task-editor-slot task-composer-slot" });
-  const closeComposer = () => { composerSlot.replaceChildren(); composerEl = null; };
+  const closeComposer = () => {
+    composerSlot.replaceChildren();
+    composerEl = null;
+    syncBoardViewportLock();
+  };
   let onboardingFormEl = null;
   const openComposer = (projId = S.tasksState.projectId, stateId = "") => {
     if (!projects.some((p) => p.canWrite && !p.archived)) {
@@ -1696,6 +1862,7 @@ export async function renderTasksView(rawUi) {
     }
     if (composerEl) {
       composerEl.setPreset(projId, stateId);
+      syncBoardViewportLock();
       return;
     }
     composerEl = quickTaskForm(ui, {
@@ -1709,6 +1876,7 @@ export async function renderTasksView(rawUi) {
     });
     composerSlot.replaceChildren(composerEl);
     composerEl.setPreset(projId || S.tasksState.projectId, stateId);
+    syncBoardViewportLock();
   };
 
   /* ---------- Board (Kanban) pane ---------- */
@@ -1783,6 +1951,7 @@ export async function renderTasksView(rawUi) {
         onSaved: async (created) => { S.tasksState.projectId = created.id; await reloadData(); },
       });
       boardContainer.replaceChildren(h("div", { class: "task-empty-onboard" }, onboardingFormEl));
+      syncBoardViewportLock();
       return;
     }
     onboardingFormEl = null;
@@ -1850,10 +2019,17 @@ export async function renderTasksView(rawUi) {
         h("div", { class: "task-board-scrollbar-thumb" })));
 
     boardContainer.replaceChildren(board, scrollbar);
+    S.tasksState.colScrollByProject[project.id] = S.tasksState.colScrollByProject[project.id] || {};
     boardCleanup = setupBoardNavigation(boardContainer, board, scrollbar, {
       initialScrollLeft: S.tasksState.boardScrollByProject[project.id] || 0,
       onScrollChange: (left) => { S.tasksState.boardScrollByProject[project.id] = left; },
+      initialColScrolls: S.tasksState.colScrollByProject[project.id],
+      onColScrollChange: (stateId, top) => {
+        S.tasksState.colScrollByProject[project.id] = S.tasksState.colScrollByProject[project.id] || {};
+        S.tasksState.colScrollByProject[project.id][stateId] = top;
+      },
     });
+    syncBoardViewportLock();
   };
 
   boardProjSel.onchange = () => { S.tasksState.projectId = boardProjSel.value; drawBoard(); };
@@ -1869,7 +2045,7 @@ export async function renderTasksView(rawUi) {
     closedToggle);
 
   boardToolbar.hidden = !projects.length;
-  const boardPane = h("div", { class: "stack" }, boardToolbar, boardContainer);
+  const boardPane = h("div", { class: "stack task-board-pane" }, boardToolbar, boardContainer);
 
   /* ---------- List pane ---------- */
   const listProjSel = h("select", { "aria-label": tr("Progetto") });
@@ -2081,13 +2257,26 @@ export async function renderTasksView(rawUi) {
     entries,
     phoneSwitch: true,
     onSelect: (id) => {
+      activeSection = id;
       S.tasksBack = `#/tasks/${id}`;
+      syncBoardViewportLock();
       if (id === "bacheca") drawBoard();
       else if (id === "lista") drawList();
       else if (id === "progetti") drawProjects();
     },
   });
   workspace.classList.add("tasks-workspace");
+
+  syncBoardViewportLock = () => {
+    const locked = activeSection === "bacheca" && projects.length > 0 && !composerEl;
+    workspace.classList.toggle("is-board-locked", locked);
+    const appEl = workspace.closest(".app");
+    if (appEl) appEl.classList.toggle("mode-tasks-board", locked);
+    if (locked) {
+      const contentEl = appEl?.querySelector(".content");
+      if (contentEl && contentEl.scrollTop !== 0) contentEl.scrollTop = 0;
+    }
+  };
 
   const plusBtn = btn("Nuovo task", {
     icon: "plus",
@@ -2112,4 +2301,5 @@ export async function renderTasksView(rawUi) {
   };
 
   shell([workspace], { title: "Tasks", mode: "tasks" });
+  syncBoardViewportLock();
 }
