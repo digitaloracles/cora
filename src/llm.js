@@ -11,6 +11,7 @@ import { imageMime } from "./images.js";
 import { LOCAL_CATALOG, machineInfo, ollamaBinary, runOllamaSetup, setupState } from "./ollama-setup.js";
 import { CUSTOM_CLI_HARNESSES, CUSTOM_HARNESS_LABELS, anthropicUrl, defaultAuthHeader, harnessSupportsCustomProtocol, openaiUrl, parseCustomModelId, startCustomEndpointProxy } from "./custom-endpoints.js";
 import { emptyMeter, routerUsage } from "./usage.js";
+import { buildLlmCallRecord, computeCliTurnCall, createHttpStreamMeter, extractCostUsd, parseModelRoute } from "./llm-telemetry.js";
 import { GENERIC_EFFORTS, PI_EFFORTS, clampEffort, codexEfforts, geminiVariant, grokEfforts, mistralEfforts } from "./reasoning.js";
 
 const RESTART_NOTE = "[Cora] Your previous attempt at this turn was stopped halfway to update the harness you run on. Check what you already did (messages, files, tool results) before repeating any action, then continue from where you were.";
@@ -394,7 +395,7 @@ export function onPath(bin) {
 }
 
 export class LLM {
-  constructor({ ollamaUrl, ollamaKey, orcaUrl = "https://api.orcarouter.ai/v1", orcaKey = "", claudeBin = "claude", codexBin = "codex", grokBin = "grok", museBin = "muse", geminiBin = "agy", kimiBin = "kimi", qwenBin = "qwen", mistralBin = "vibe", piBin = "pi", grokHome = "", hermesBin = "hermes", hermesHome = "", hermesBaseUrl = "http://127.0.0.1:11434/v1", hermesEnds = null, deepseekBin = "dsh", deepseekKey = "", deepseekHome = "", martllmKey = "", mistralKey = "", cliWorkDir, bridge, codexModelsFile, subscriptions, library = null, customEndpoints = null }) {
+  constructor({ ollamaUrl, ollamaKey, orcaUrl = "https://api.orcarouter.ai/v1", orcaKey = "", claudeBin = "claude", codexBin = "codex", grokBin = "grok", museBin = "muse", geminiBin = "agy", kimiBin = "kimi", qwenBin = "qwen", mistralBin = "vibe", piBin = "pi", grokHome = "", hermesBin = "hermes", hermesHome = "", hermesBaseUrl = "http://127.0.0.1:11434/v1", hermesEnds = null, deepseekBin = "dsh", deepseekKey = "", deepseekHome = "", martllmKey = "", mistralKey = "", cliWorkDir, bridge, codexModelsFile, subscriptions, library = null, customEndpoints = null, onLlmCall = null }) {
     this.hermes = { bin: hermesBin, home: hermesHome || join(homedir(), ".cora", "hermes-home"), baseUrl: String(hermesBaseUrl).replace(/\/$/, "") };
     const ollamaEnd = { ...HERMES_ENDS.ollama, ...(hermesEnds?.ollama || {}) };
     // A test (or a private endpoint) that only moves the catalog must check the key there too.
@@ -437,7 +438,23 @@ export class LLM {
     // The Ollama library, for the list of models to download on this machine.
     this.library = library;
     this.codexModelsFile = codexModelsFile || join(homedir(), ".codex", "models_cache.json");
+    this.onLlmCall = typeof onLlmCall === "function" ? onLlmCall : null;
     this.cache = { at: 0, models: [] };
+  }
+
+  emitLlmCall(telemetry, model, metric, extra = {}) {
+    if (!this.onLlmCall || !telemetry) return;
+    try {
+      const route = parseModelRoute(model, { customEndpoints: this.customEndpoints, endpointName: extra.endpointName || telemetry.endpointName || "" });
+      const record = buildLlmCallRecord({
+        ...route,
+        ...telemetry,
+        model,
+        ...(extra.endpointName ? { endpointName: extra.endpointName } : {}),
+        ...(extra.callKind ? { callKind: extra.callKind } : {}),
+      }, metric);
+      this.onLlmCall(record);
+    } catch {}
   }
 
   /** An Ollama on this machine or this network answers without a key: on-premise has its own GPU. */
@@ -1230,7 +1247,7 @@ export class LLM {
     return caps?.variantEffort || caps?.defaultEffort || "";
   }
 
-  async runAgent({ model, subscriptionId, credentialId = "", system, prompt, tools, execute, timeoutMs, onStep, onUsage, effort = "", goal = "", signal, host = "", vision = false }) {
+  async runAgent({ model, subscriptionId, credentialId = "", system, prompt, tools, execute, timeoutMs, onStep, onUsage, effort = "", goal = "", signal, host = "", vision = false, telemetry = null }) {
     const { provider, name } = splitModel(model);
     // The account the model runs on: its own CLI's, or a Kimi Code account for Hermes and Pi on Kimi.
     const account = subscriptionProviderOf(model);
@@ -1243,22 +1260,47 @@ export class LLM {
     // turn that already used a tool would do its side effects twice.
     let used = 0;
     const once = async (turnSignal) => {
+      const runStartedAt = Date.now();
+      let toolTimeMs = 0;
+      let stepCalls = 0;
+      let hermesUsageStreamed = false;
+      const meterEnabled = Boolean(this.onLlmCall && telemetry);
+      const recordStepCall = (metric, extra = {}) => {
+        stepCalls += 1;
+        this.emitLlmCall(telemetry, model, metric, extra);
+        if (provider === "hermes" && onUsage && (metric.tokensIn || metric.tokensOut)) {
+          hermesUsageStreamed = true;
+          try {
+            onUsage({
+              in: Number(metric.tokensIn) || 0,
+              out: Number(metric.tokensOut) || 0,
+              ...(metric.tokensCached ? { cacheRead: Number(metric.tokensCached) } : {}),
+            });
+          } catch {}
+        }
+      };
       // A runner that reads the CLI's steps from its own records syncs them before each tool runs.
       const beforeTool = { run: null };
       const watched = async (toolName, args) => {
         beforeTool.run?.();
         used += 1;
-        return execute(toolName, args);
+        const t0 = Date.now();
+        try { return await execute(toolName, args); }
+        finally { toolTimeMs += Date.now() - t0; }
       };
       // Hermes and Pi on Kimi reach it through the bridge's relay, which adds the account's fresh token.
       const relay = account === "kimi" && provider !== "kimi"
-        ? { base: (this.subscriptions.kimiBase?.(subscriptionId) || "https://api.kimi.ai/coding/v1").replace(/\/v1$/, ""), token: () => this.subscriptions.kimiToken(subscriptionId) }
+        ? {
+            base: (this.subscriptions.kimiBase?.(subscriptionId) || "https://api.kimi.ai/coding/v1").replace(/\/v1$/, ""),
+            token: () => this.subscriptions.kimiToken(subscriptionId),
+            ...(meterEnabled ? { onCall: (metric) => recordStepCall(metric, { callKind: "http" }) } : {}),
+          }
         : null;
       const run = tools.length || relay ? this.bridge.register({ tools, execute: watched, ttlMs: timeoutMs + 60000, relay }) : null;
       const options = {
         model: name, system, prompt: restarted ? `${RESTART_NOTE}\n\n${prompt}` : prompt, mcp: run, toolNames: tools.map((tool) => tool.name), workDir: this.cliWorkDir, timeoutMs, onStep, onUsage, effort, goal, signal: turnSignal, beforeTool,
       };
-      try {
+      const execRun = async () => {
         const customTarget = this.customRunTarget(model);
         if (customTarget) {
           if (provider === "hermes" && customTarget.context && customTarget.context < HERMES_MIN_CONTEXT) {
@@ -1272,6 +1314,7 @@ export class LLM {
             stripReasoningDetails: provider === "deepseek" || provider === "pi",
             translateResponses: provider === "codex",
             signal: turnSignal,
+            onCall: meterEnabled ? (metric) => recordStepCall(metric, { callKind: "http", endpointName: customTarget.endpointName }) : null,
           });
           const customEndpoint = {
             protocol: customTarget.protocol,
@@ -1287,7 +1330,9 @@ export class LLM {
               const baseUrl = customTarget.protocol === "anthropic" ? proxy.url : `${proxy.url}/v1`;
               const home = join(this.cliWorkDir, `hermes-custom-${randomBytes(6).toString("hex")}`);
               try {
-                return await runHermes({ bin: this.hermes.bin, ...options, home, baseUrl, model: customTarget.model, apiKey: proxy.token, vision: customEndpoint.vision, apiMode, custom: true });
+                const out = await runHermes({ bin: this.hermes.bin, ...options, home, baseUrl, model: customTarget.model, apiKey: proxy.token, vision: customEndpoint.vision, apiMode, custom: true });
+                if (hermesUsageStreamed && out && typeof out === "object") out.usageStreamed = true;
+                return out;
               } finally {
                 rmSync(home, { recursive: true, force: true });
               }
@@ -1345,11 +1390,13 @@ export class LLM {
         if (provider === "hermes" && relay) {
           // Hermes on Kimi's subscription: the relay's address is its endpoint and the run's token its key.
           const remote = name.split("/").slice(1).join("/");
-          return await this.subscriptions.run(subscriptionId, "kimi", turnSignal, () => runHermes({ bin: this.hermes.bin, ...options, home: `${this.hermes.home}-kimi-${createHash("sha256").update(`${remote}:${Boolean(vision)}`).digest("hex").slice(0, 12)}`, baseUrl: `${kimiRelay.url}/v1`, model: remote, apiKey: kimiRelay.token, vision }));
+          const out = await this.subscriptions.run(subscriptionId, "kimi", turnSignal, () => runHermes({ bin: this.hermes.bin, ...options, home: `${this.hermes.home}-kimi-${createHash("sha256").update(`${remote}:${Boolean(vision)}`).digest("hex").slice(0, 12)}`, baseUrl: `${kimiRelay.url}/v1`, model: remote, apiKey: kimiRelay.token, vision }));
+          if (hermesUsageStreamed && out && typeof out === "object") out.usageStreamed = true;
+          return out;
         }
         if (provider === "pi") {
           const backend = name.split("/")[0];
-          const piOptions = { bin: this.piBin, ...options, vision, ollamaUrl: this.hermesEnds.ollama.baseUrl };
+          const piOptions = { bin: this.piBin, ...options, ...(meterEnabled && !relay ? { onCall: (metric) => recordStepCall(metric, { callKind: "step" }) } : {}), vision, ollamaUrl: this.hermesEnds.ollama.baseUrl };
           if (backend === "local") {
             // This machine's Ollama, on the agent's card when it has one: no key, and the window the model really has.
             const url = String(host || this.ollamaHostList().find((item) => item.local)?.url || this.ollamaUrl).replace(/\/$/, "");
@@ -1373,18 +1420,60 @@ export class LLM {
             const window = await this.contextLength(`ollama/${endpoint.model}`, endpoint.baseUrl.replace(/\/v1$/, ""));
             if (window && window < HERMES_MIN_CONTEXT) throw new Error(`hermes/${endpoint.model}: ${HERMES_TOO_SHORT} (ne ha ${Math.round(window / 1024)}K)`);
           }
-          return await runHermes({ bin: this.hermes.bin, ...options, home: `${endpoint.home}-${createHash("sha256").update(`${endpoint.model}:${Boolean(vision)}`).digest("hex").slice(0, 12)}`, baseUrl: endpoint.baseUrl, model: endpoint.model, apiKey: endpoint.key, vision });
+          const hermesHome = `${endpoint.home}-${createHash("sha256").update(`${endpoint.model}:${Boolean(vision)}`).digest("hex").slice(0, 12)}`;
+          if (meterEnabled) {
+            const proxy = await startCustomEndpointProxy({
+              protocol: "openai",
+              baseUrl: endpoint.baseUrl,
+              authHeader: endpoint.key ? "bearer" : "",
+              apiKey: endpoint.key || "",
+              signal: turnSignal,
+              onCall: (metric) => recordStepCall(metric, { callKind: "http", endpointName: endpoint.endpointName || "" }),
+            });
+            try {
+              const out = await runHermes({ bin: this.hermes.bin, ...options, home: hermesHome, baseUrl: `${proxy.url}/v1`, model: endpoint.model, apiKey: proxy.token, vision });
+              if (hermesUsageStreamed && out && typeof out === "object") out.usageStreamed = true;
+              return out;
+            } finally {
+              await proxy.close();
+            }
+          }
+          return await runHermes({ bin: this.hermes.bin, ...options, home: hermesHome, baseUrl: endpoint.baseUrl, model: endpoint.model, apiKey: endpoint.key, vision });
         }
         if (provider === "deepseek") {
           if (dshPlace(model) !== "deepseek") {
             const route = await this.dshRoute(model, credentialId);
-            return await runDeepSeek({ bin: this.deepseek.bin, ...options, home: this.deepseek.home, apiKey: route.key, route });
+            return await runDeepSeek({ bin: this.deepseek.bin, ...options, ...(meterEnabled ? { onCall: (metric) => recordStepCall(metric, { callKind: "step", endpointName: route.label || "" }) } : {}), home: this.deepseek.home, apiKey: route.key, route });
           }
           const apiKey = credentialId ? (this.credentials?.secret(credentialId) || "") : this.deepseek.key;
           if (!apiKey) throw new Error(credentialId ? "chiave API non trovata" : "manca la chiave DeepSeek dello space");
-          return await runDeepSeek({ bin: this.deepseek.bin, ...options, home: this.deepseek.home, apiKey });
+          return await runDeepSeek({ bin: this.deepseek.bin, ...options, ...(meterEnabled ? { onCall: (metric) => recordStepCall(metric, { callKind: "step" }) } : {}), home: this.deepseek.home, apiKey });
         }
         throw new Error(`${provider} is not a CLI provider`);
+      };
+      try {
+        const out = await execRun();
+        if (meterEnabled && stepCalls === 0) {
+          const route = parseModelRoute(model, { customEndpoints: this.customEndpoints, endpointName: telemetry.endpointName || "" });
+          try {
+            this.onLlmCall(computeCliTurnCall(
+              { ...route, ...telemetry, model },
+              { startedAt: runStartedAt, endedAt: Date.now(), toolTimeMs, toolCalls: used, usage: out?.usage, telemetry: out?.telemetry },
+            ));
+          } catch {}
+        }
+        return out;
+      } catch (err) {
+        if (meterEnabled && stepCalls === 0) {
+          const route = parseModelRoute(model, { customEndpoints: this.customEndpoints, endpointName: telemetry.endpointName || "" });
+          try {
+            this.onLlmCall(computeCliTurnCall(
+              { ...route, ...telemetry, model },
+              { startedAt: runStartedAt, endedAt: Date.now(), toolTimeMs, toolCalls: used, error: err, aborted: Boolean(turnSignal?.aborted && !err?.timedOut), timedOut: Boolean(err?.timedOut) },
+            ));
+          } catch {}
+        }
+        throw err;
       } finally {
         run?.dispose();
       }
@@ -1478,10 +1567,10 @@ export class LLM {
     }
   }
 
-  async chatOnce({ model, messages, tools = [], effort = "", signal, host = "" }) {
+  async chatOnce({ model, messages, tools = [], effort = "", signal, host = "", telemetry = null }) {
     const { provider, name } = splitModel(model);
-    if (this.routers[provider]) return this.routerChat(provider, name, model, { messages, tools, effort, signal });
-    if (provider === "custom") return this.customChat(model, { messages, tools, effort, signal });
+    if (this.routers[provider]) return this.routerChat(provider, name, model, { messages, tools, effort, signal, telemetry });
+    if (provider === "custom") return this.customChat(model, { messages, tools, effort, signal, telemetry });
     if (provider !== "ollama") throw new Error(`unknown model provider: ${provider}`);
     // An agent put on a card talks to that card's Ollama; everyone else to the instance's own.
     const url = host || this.ollamaUrl;
@@ -1514,14 +1603,30 @@ export class LLM {
     // (false does not stop one that always thinks, so no level here turns thinking off).
     const think = caps.thinking ? clampEffort(caps.efforts || GENERIC_EFFORTS, effort) : "";
     if (think) body.think = think;
-    const response = await fetch(`${url}/api/chat`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", ...this.ollamaHeaders() },
-      body: JSON.stringify(body),
-      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]) : AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-    });
+    const startedAt = Date.now();
+    const meter = this.onLlmCall && telemetry ? createHttpStreamMeter({ protocol: "ollama", startedAt, requestModel: name }) : null;
+    let response;
+    try {
+      response = await fetch(`${url}/api/chat`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...this.ollamaHeaders() },
+        body: JSON.stringify(body),
+        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]) : AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      });
+    } catch (err) {
+      if (meter) this.emitLlmCall(telemetry, model, meter.finish({ httpStatus: 0, error: err?.message || "fetch failed", aborted: Boolean(signal?.aborted), timedOut: err?.name === "TimeoutError" }), { callKind: telemetry.callKind || "chat" });
+      throw err;
+    }
     const data = await response.json().catch(() => ({}));
-    if (!response.ok || data.error) throw modelHttpError(response, `ollama ${name}: ${String(data.error || response.status).slice(0, 200)}`);
+    if (!response.ok || data.error) {
+      const errMsg = `ollama ${name}: ${String(data.error || response.status).slice(0, 200)}`;
+      if (meter) this.emitLlmCall(telemetry, model, meter.finish({ httpStatus: response.status, error: errMsg }), { callKind: telemetry.callKind || "chat" });
+      throw modelHttpError(response, errMsg);
+    }
+    if (meter) {
+      meter.ingestJson(data);
+      this.emitLlmCall(telemetry, model, meter.finish({ httpStatus: response.status }), { callKind: telemetry.callKind || "chat" });
+    }
     const message = data.message || {};
     return {
       usage: { in: Number(data.prompt_eval_count) || 0, out: Number(data.eval_count) || 0 },
@@ -1535,7 +1640,7 @@ export class LLM {
    * One model call through a router that speaks the OpenAI chat format
    * (OrcaRouter): same messages and tools as Ollama, same {text, thinking, toolCalls}.
    */
-  async routerChat(provider, name, model, { messages, tools, effort = "", signal }) {
+  async routerChat(provider, name, model, { messages, tools, effort = "", signal, telemetry = null }) {
     const router = this.routers[provider];
     if (!router.key) throw new Error(`${ROUTERS[provider].label}: no API key (CORA_${provider.toUpperCase()}_API_KEY in hush)`);
     const caps = await this.capabilities(model);
@@ -1565,17 +1670,28 @@ export class LLM {
     if (tools.length && caps.tools) {
       body.tools = tools.map((tool) => ({ type: "function", function: { name: tool.name, description: tool.description, parameters: tool.parameters } }));
     }
-    const response = await fetch(`${router.url}/chat/completions`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", Authorization: `Bearer ${router.key}` },
-      body: JSON.stringify(body),
-      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]) : AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-    });
+    const startedAt = Date.now();
+    const meter = this.onLlmCall && telemetry ? createHttpStreamMeter({ protocol: "openai", startedAt, requestModel: name }) : null;
+    let response;
+    try {
+      response = await fetch(`${router.url}/chat/completions`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${router.key}` },
+        body: JSON.stringify(body),
+        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]) : AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      });
+    } catch (err) {
+      if (meter) this.emitLlmCall(telemetry, model, meter.finish({ httpStatus: 0, error: err?.message || "fetch failed", aborted: Boolean(signal?.aborted), timedOut: err?.name === "TimeoutError" }), { callKind: telemetry.callKind || "chat" });
+      throw err;
+    }
     const data = await response.json().catch(() => ({}));
     if (!response.ok || data.error) {
       const reason = data.error?.message || data.error || data.message || response.status;
-      throw modelHttpError(response, `${ROUTERS[provider].label} ${name}: ${String(reason).slice(0, 200)}`);
+      const errMsg = `${ROUTERS[provider].label} ${name}: ${String(reason).slice(0, 200)}`;
+      if (meter) this.emitLlmCall(telemetry, model, meter.finish({ httpStatus: response.status, error: errMsg }), { callKind: telemetry.callKind || "chat" });
+      throw modelHttpError(response, errMsg);
     }
+    const routerEndedAt = Date.now();
     const message = data.choices?.[0]?.message || {};
     const text = Array.isArray(message.content) ? message.content.map((part) => part.text || "").join("") : message.content || "";
     const usage = { ...data.usage };
@@ -1593,27 +1709,34 @@ export class LLM {
         break;
       }
     }
+    const parsedUsage = routerUsage(usage, "OrcaRouter");
+    if (meter) {
+      meter.ingestJson(data);
+      const metric = meter.finish({ httpStatus: response.status, endedAt: routerEndedAt });
+      metric.costUsd = extractCostUsd(parsedUsage);
+      this.emitLlmCall(telemetry, model, metric, { callKind: telemetry.callKind || "chat" });
+    }
     return {
-      usage: routerUsage(usage, "OrcaRouter"),
+      usage: parsedUsage,
       text,
       thinking: message.reasoning_content || message.reasoning || "",
       toolCalls: (message.tool_calls || []).map((call) => ({ id: call.id || callId(), name: call.function?.name, args: parseArgs(call.function?.arguments) })),
     };
   }
 
-  async customChat(model, { messages, tools = [], effort = "", signal }) {
+  async customChat(model, { messages, tools = [], effort = "", signal, telemetry = null }) {
     const parsed = parseCustomModelId(model);
     if (!parsed || parsed.harness !== "custom") throw new Error(`modello custom non valido: ${model}`);
     const ep = this.customEndpoints?.record(parsed.endpointId);
     if (!ep) throw new Error(`endpoint custom non trovato (${parsed.endpointId})`);
     const headers = this.customEndpoints.headers(ep.id);
     if (ep.protocol === "anthropic") {
-      return this.anthropicCustomChat(ep, parsed.modelName, model, { messages, tools, effort, signal, headers });
+      return this.anthropicCustomChat(ep, parsed.modelName, model, { messages, tools, effort, signal, headers, telemetry });
     }
-    return this.openaiCustomChat(ep, parsed.modelName, model, { messages, tools, effort, signal, headers });
+    return this.openaiCustomChat(ep, parsed.modelName, model, { messages, tools, effort, signal, headers, telemetry });
   }
 
-  async openaiCustomChat(ep, name, model, { messages, tools = [], effort = "", signal, headers }) {
+  async openaiCustomChat(ep, name, model, { messages, tools = [], effort = "", signal, headers, telemetry = null }) {
     const caps = await this.capabilities(model);
     const picture = (image) => ({ type: "image_url", image_url: { url: String(image).startsWith("data:") ? image : `data:${imageMime(image) || "image/png"};base64,${image}` } });
     const out = [];
@@ -1638,16 +1761,30 @@ export class LLM {
     if (tools.length && caps.tools) {
       body.tools = tools.map((tool) => ({ type: "function", function: { name: tool.name, description: tool.description, parameters: tool.parameters } }));
     }
-    const response = await fetch(openaiUrl(ep.baseUrl, "/chat/completions"), {
-      method: "POST",
-      headers: { "Content-Type": "application/json", ...headers },
-      body: JSON.stringify(body),
-      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]) : AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-    });
+    const startedAt = Date.now();
+    const meter = this.onLlmCall && telemetry ? createHttpStreamMeter({ protocol: "openai", startedAt, requestModel: name }) : null;
+    let response;
+    try {
+      response = await fetch(openaiUrl(ep.baseUrl, "/chat/completions"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...headers },
+        body: JSON.stringify(body),
+        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]) : AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      });
+    } catch (err) {
+      if (meter) this.emitLlmCall(telemetry, model, meter.finish({ httpStatus: 0, error: err?.message || "fetch failed", aborted: Boolean(signal?.aborted), timedOut: err?.name === "TimeoutError" }), { callKind: telemetry.callKind || "chat", endpointName: ep.name });
+      throw err;
+    }
     const data = await response.json().catch(() => ({}));
     if (!response.ok || data.error) {
       const reason = data.error?.message || data.error || data.message || response.status;
-      throw modelHttpError(response, `${ep.name} (${name}): ${String(reason).slice(0, 200)}`);
+      const errMsg = `${ep.name} (${name}): ${String(reason).slice(0, 200)}`;
+      if (meter) this.emitLlmCall(telemetry, model, meter.finish({ httpStatus: response.status, error: errMsg }), { callKind: telemetry.callKind || "chat", endpointName: ep.name });
+      throw modelHttpError(response, errMsg);
+    }
+    if (meter) {
+      meter.ingestJson(data);
+      this.emitLlmCall(telemetry, model, meter.finish({ httpStatus: response.status }), { callKind: telemetry.callKind || "chat", endpointName: ep.name });
     }
     const message = data.choices?.[0]?.message || {};
     const text = Array.isArray(message.content) ? message.content.map((part) => part.text || "").join("") : message.content || "";
@@ -1666,7 +1803,7 @@ export class LLM {
     };
   }
 
-  async anthropicCustomChat(ep, name, model, { messages, tools = [], signal, headers }) {
+  async anthropicCustomChat(ep, name, model, { messages, tools = [], signal, headers, telemetry = null }) {
     const caps = await this.capabilities(model);
     const encodeImage = (image) => {
       const raw = String(image || "");
@@ -1731,16 +1868,30 @@ export class LLM {
         input_schema: tool.parameters || { type: "object", properties: {} },
       }));
     }
-    const response = await fetch(anthropicUrl(ep.baseUrl, "/messages"), {
-      method: "POST",
-      headers: { "Content-Type": "application/json", ...headers },
-      body: JSON.stringify(body),
-      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]) : AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-    });
+    const startedAt = Date.now();
+    const meter = this.onLlmCall && telemetry ? createHttpStreamMeter({ protocol: "anthropic", startedAt, requestModel: name }) : null;
+    let response;
+    try {
+      response = await fetch(anthropicUrl(ep.baseUrl, "/messages"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json", ...headers },
+        body: JSON.stringify(body),
+        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]) : AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      });
+    } catch (err) {
+      if (meter) this.emitLlmCall(telemetry, model, meter.finish({ httpStatus: 0, error: err?.message || "fetch failed", aborted: Boolean(signal?.aborted), timedOut: err?.name === "TimeoutError" }), { callKind: telemetry.callKind || "chat", endpointName: ep.name });
+      throw err;
+    }
     const data = await response.json().catch(() => ({}));
     if (!response.ok || data.type === "error" || data.error) {
       const reason = data.error?.message || data.error || data.message || response.status;
-      throw modelHttpError(response, `${ep.name} (${name}): ${String(reason).slice(0, 200)}`);
+      const errMsg = `${ep.name} (${name}): ${String(reason).slice(0, 200)}`;
+      if (meter) this.emitLlmCall(telemetry, model, meter.finish({ httpStatus: response.status, error: errMsg }), { callKind: telemetry.callKind || "chat", endpointName: ep.name });
+      throw modelHttpError(response, errMsg);
+    }
+    if (meter) {
+      meter.ingestJson(data);
+      this.emitLlmCall(telemetry, model, meter.finish({ httpStatus: response.status }), { callKind: telemetry.callKind || "chat", endpointName: ep.name });
     }
     const content = Array.isArray(data.content) ? data.content : [];
     const textParts = [];

@@ -1132,11 +1132,12 @@ Hai risposto PASS, ma la persona ha parlato a te: rispondi a voce con parole ver
     const model = this.voiceModel(agent);
     const timeout = AbortSignal.timeout(REPLY_TIMEOUT_MS);
     const both = AbortSignal.any([signal, timeout]);
+    const voiceTelemetry = { agentId: agent.id, traceId: "", turnId: "", channelId: "", role: "agent", callKind: "voice", isFallback: false };
     if (this.llm.isAgentic(model)) {
-      const result = await this.llm.runAgent({ model, subscriptionId: agent.subscriptionId || undefined, credentialId: agent.credentialId || "", system, prompt, tools: [], execute: null, timeoutMs: REPLY_TIMEOUT_MS, effort: "low", signal: both, host: agent.ollamaHost || "" });
+      const result = await this.llm.runAgent({ model, subscriptionId: agent.subscriptionId || undefined, credentialId: agent.credentialId || "", system, prompt, tools: [], execute: null, timeoutMs: REPLY_TIMEOUT_MS, effort: "low", signal: both, host: agent.ollamaHost || "", telemetry: voiceTelemetry });
       return result.text;
     }
-    const result = await this.llm.chat({ model, messages: [{ role: "system", content: system }, { role: "user", content: prompt }], tools: [], effort: "low", signal: both, host: agent.ollamaHost || "" });
+    const result = await this.llm.chat({ model, messages: [{ role: "system", content: system }, { role: "user", content: prompt }], tools: [], effort: "low", signal: both, host: agent.ollamaHost || "", telemetry: voiceTelemetry });
     return result.text;
   }
 

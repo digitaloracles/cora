@@ -2,6 +2,7 @@ import { randomBytes, timingSafeEqual } from "node:crypto";
 import http from "node:http";
 import { imageMime } from "./images.js";
 import { VERSION } from "./version.js";
+import { createHttpStreamMeter, extractRequestModel, isCompletionRequest } from "./llm-telemetry.js";
 
 /**
  * Loopback HTTP endpoint that the MCP server (spawned by the Claude Code or
@@ -130,22 +131,40 @@ export class ToolBridge {
     for await (const chunk of req) chunks.push(chunk);
     const headers = { ...(run.relay.headers || {}), Authorization: `Bearer ${token}` };
     for (const name of ["content-type", "accept", "user-agent", "anthropic-version", "openai-beta"]) if (req.headers[name]) headers[name] = req.headers[name];
+    const reqBody = req.method === "POST" ? Buffer.concat(chunks) : undefined;
+    const meter = typeof run.relay.onCall === "function" && isCompletionRequest(req.method, path)
+      ? createHttpStreamMeter({ protocol: "openai", startedAt: Date.now(), requestModel: extractRequestModel(reqBody) })
+      : null;
     const controller = new AbortController();
     res.on("close", () => { if (!res.writableEnded) controller.abort(); });
     let upstream;
     try {
       upstream = await fetch(`${String(run.relay.base).replace(/\/$/, "")}${path}`, {
-        method: req.method, headers, body: req.method === "POST" ? Buffer.concat(chunks) : undefined, signal: controller.signal,
+        method: req.method, headers, body: reqBody, signal: controller.signal,
       });
     } catch (error) {
+      if (meter) { try { run.relay.onCall(meter.finish({ httpStatus: 502, error: error.message, aborted: controller.signal.aborted })); } catch {} }
       if (res.headersSent) return res.end();
       return reply(502, { error: { message: `upstream unreachable: ${error.message}` } });
     }
+    meter?.onResponse(upstream.status, upstream.headers.get("content-type") || "");
     const out = {};
     for (const name of ["content-type", "retry-after", "x-request-id"]) { const value = upstream.headers.get(name); if (value) out[name] = value; }
     res.writeHead(upstream.status, out);
-    if (!upstream.body) return res.end();
-    try { for await (const chunk of upstream.body) res.write(chunk); } catch {}
+    if (!upstream.body) {
+      if (meter) { try { run.relay.onCall(meter.finish({ httpStatus: upstream.status })); } catch {} }
+      return res.end();
+    }
+    let streamErr = "";
+    try {
+      for await (const chunk of upstream.body) {
+        res.write(chunk);
+        meter?.push(chunk);
+      }
+    } catch (err) {
+      streamErr = String(err?.message || "");
+    }
     res.end();
+    if (meter) { try { run.relay.onCall(meter.finish({ httpStatus: upstream.status, error: streamErr, aborted: controller.signal.aborted })); } catch {} }
   }
 }

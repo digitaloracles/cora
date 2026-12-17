@@ -243,6 +243,7 @@ const TABS = [
   ["skill", "Skill", "skill"],
   ["desktop", "Desktop", "monitor"],
   ["ragionamento", "Ragionamento", "bulb"],
+  ["analisi", "Analisi", "chart"],
   ["attivita", "Attività", "pulse"],
   ["embed", "Embed", "code"],
 ];
@@ -282,6 +283,7 @@ const ICONS = {
   phone: '<rect x="6.5" y="2.5" width="11" height="19" rx="2.5"/><path d="M10.5 18.5h3"/>',
   monitor: '<rect x="2.5" y="3.5" width="19" height="13" rx="2"/><path d="M8 21h8M12 16.5V21"/>',
   pulse: '<path d="M3 12h4l3-8 4 16 3-8h4"/>',
+  chart: '<path d="M3.5 19.5h17"/><rect x="5" y="11" width="3.2" height="6.5" rx="0.8"/><rect x="10.4" y="6" width="3.2" height="11.5" rx="0.8"/><rect x="15.8" y="9" width="3.2" height="8.5" rx="0.8"/>',
   sliders: '<path d="M4 6h9M17 6h3M4 12h3M11 12h9M4 18h11M19 18h1"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="17" cy="18" r="2"/>',
   logout: '<path d="M15 3.5h3.5a2 2 0 0 1 2 2v13a2 2 0 0 1-2 2H15M10 16.5l4.5-4.5L10 7.5M14.5 12H3.5"/>',
   send: '<path d="M21.5 2.5 10.5 13.5M21.5 2.5l-7 19-4-8-8-4z"/>',
@@ -8035,6 +8037,7 @@ async function renderAgent() {
   else if (tab === "attivita") body = activityTab(agent);
   else if (tab === "chat") body = await chatPanel(`web-${agent.id}`, { placeholder: tr("Scrivi a {name}…", { name: agent.name }), hint: agent.enabled ? null : "È muto: accendilo per parlarci.", isCurrent });
   else if (tab === "ragionamento") body = sub ? await traceDetail(agent, sub, isCurrent) : await tracesTab(agent, isCurrent);
+  else if (tab === "analisi") body = await analyticsTab(agent, isCurrent);
   else if (tab === "cervello") body = brainTab(agent);
   else if (tab === "email") body = await agentEmailTab(agent, isCurrent);
   else if (tab === "embed") body = await embedTab(agent, isCurrent);
@@ -11121,6 +11124,461 @@ function otelPanel(status) {
       download));
 }
 
+
+const ANALYTICS_RANGE_OPTIONS = [
+  ["24h", "24h"],
+  ["7d", "7g"],
+  ["30d", "30g"],
+  ["all", "Tutto"],
+];
+
+function fmtTokS(value) {
+  if (value == null || !Number.isFinite(Number(value)) || Number(value) <= 0) return "—";
+  const num = Number(value);
+  return num >= 100 ? String(Math.round(num)) : num.toFixed(1);
+}
+
+function fmtUsdCompact(value) {
+  if (value == null || !Number.isFinite(Number(value))) return "";
+  const num = Number(value);
+  if (num === 0) return "$0";
+  if (num < 0.01) return "$" + num.toFixed(4);
+  if (num < 1) return "$" + num.toFixed(3);
+  return "$" + num.toFixed(2);
+}
+
+function tokSSourceMeta(source) {
+  switch (source) {
+    case "exact_timings":
+      return { label: "Timing motore", cls: "on", tip: "Misurato dai contatori esatti del motore di inferenza (llama.cpp / Unsloth / Ollama)." };
+    case "stream_measured":
+      return { label: "Stream HTTP", cls: "on", tip: "Misurato dal primo token fino alla fine dello stream SSE." };
+    case "http_measured":
+      return { label: "Richiesta HTTP", cls: "", tip: "Misurato sulla singola chiamata HTTP del modello (esclusi gli strumenti)." };
+    case "api_measured":
+      return { label: "Tempo API", cls: "", tip: "Misurato sul tempo API puro riportato dal CLI (esclusi gli strumenti)." };
+    case "turn_estimated":
+      return { label: "Stima turno", cls: "warn", tip: "Stimato dalla durata del turno al netto del tempo speso negli strumenti Cora." };
+    default:
+      return { label: "Non misurato", cls: "", tip: "Il provider non espone ancora token o tempi per calcolare i tok/s." };
+  }
+}
+
+function analyticsEventLabel(kind) {
+  if (kind === "fallback") return ["Fallback", "warn"];
+  if (kind === "timeout") return ["Timeout", "err"];
+  if (kind === "interrupted") return ["Interrotto", "err"];
+  return ["Errore", "err"];
+}
+
+async function analyticsTab(agent, isCurrent = () => true) {
+  const root = h("div", { class: "anal-view" });
+  let range = "7d";
+  let includeControl = false;
+  let showAllCalls = false;
+  let activeSeq = 0;
+
+  const load = async ({ silent = false } = {}) => {
+    const seq = ++activeSeq;
+    if (!silent && !root.childElementCount) {
+      root.replaceChildren(panel({}, skeleton("rows", 4)));
+    }
+    const qs = new URLSearchParams({ range, ...(includeControl ? { includeControl: "1" } : {}) });
+    const data = await guard(api(`/api/agents/${agent.id}/analytics?${qs}`));
+    if (!isCurrent() || seq !== activeSeq || !data) return;
+    paint(data);
+  };
+
+  const paint = (data) => {
+    const turns = data.turns || {};
+    const sum = data.summary || {};
+    const ctrl = data.control || {};
+    const models = Array.isArray(data.models) ? data.models : [];
+    const series = Array.isArray(data.series) ? data.series : [];
+    const events = Array.isArray(data.events) ? data.events : [];
+    const recentCalls = Array.isArray(data.recentCalls) ? data.recentCalls : [];
+    const legacy = data.legacy || {};
+
+    // Overall status assessment for top LED bar
+    let ledCls = "";
+    let statusTitle = "Nessun turno nella finestra";
+    if (turns.total > 0) {
+      if ((turns.errorPct || 0) >= 50 || (turns.completedPrimary === 0 && turns.completedFallback === 0 && turns.failed > 0)) {
+        ledCls = "err";
+        statusTitle = "Errori prevalenti sui turni";
+      } else if (turns.completedFallback > 0 || turns.failed > 0 || sum.callsError > 0) {
+        ledCls = "warn";
+        statusTitle = turns.completedFallback > 0 ? "Fallback rilevati nella finestra" : "Alcuni errori LLM rilevati";
+      } else {
+        ledCls = "on";
+        statusTitle = "Modello primario regolare";
+      }
+    }
+
+    const fbCount = Array.isArray(data.configuredFallbacks) ? data.configuredFallbacks.length : 0;
+    const primaryLabel = data.configuredModel ? modelLabel(data.configuredModel, { short: true }) : "—";
+    const statusSub = fbCount
+      ? tr("Primario: {model} · +{count} riserve configurate", { model: primaryLabel, count: fbCount })
+      : tr("Primario: {model} · nessuna riserva configurata", { model: primaryLabel });
+
+    const rangeBar = h("div", { class: "segmented", role: "group", "aria-label": tr("Intervallo temporale") },
+      ANALYTICS_RANGE_OPTIONS.map(([id, label]) => h("button", {
+        type: "button",
+        class: range === id ? "on" : "",
+        "aria-pressed": String(range === id),
+        onclick: () => { if (range !== id) { range = id; showAllCalls = false; void load(); } },
+      }, label)));
+
+    const ctrlChip = ctrl.callsTotal > 0
+      ? h("button", {
+          type: "button",
+          class: `anal-ctrl-toggle${includeControl ? " on" : ""}`,
+          "aria-pressed": String(includeControl),
+          title: tr("Include nelle statistiche anche le chiamate di controllo del decisore (es. goalFor, goalCheck)"),
+          onclick: () => { includeControl = !includeControl; showAllCalls = false; void load(); },
+        }, h("span", {}, "Includi controllo"), h("i", { class: "count" }, raw(String(ctrl.callsTotal))))
+      : null;
+
+    const topBar = h("div", { class: "anal-bar" },
+      h("div", { class: "anal-status" },
+        h("span", { class: `salute-led${ledCls ? " " + ledCls : ""}`, "aria-hidden": "true" }),
+        h("div", { class: "anal-status-text" },
+          h("b", {}, statusTitle),
+          h("small", {}, raw(statusSub)))),
+      h("div", { class: "anal-controls" },
+        rangeBar,
+        ctrlChip,
+        btn("", { icon: "refresh", cls: "sm ghost", title: "Aggiorna", "aria-label": tr("Aggiorna"), onclick: () => void load() })));
+
+    // Empty state when neither turns nor calls exist in range
+    if (turns.total === 0 && sum.callsTotal === 0 && ctrl.callsTotal === 0) {
+      const widenBtn = range !== "all"
+        ? btn("Mostra tutto lo storico", { cls: "sm", onclick: () => { range = "all"; void load(); } })
+        : null;
+      root.replaceChildren(
+        topBar,
+        panel({ icon: "chart", title: "Telemetria LLM" },
+          empty("chart", "Nessuna chiamata LLM registrata in questa finestra. Le metriche (tok/s, TTFT, modelli e fallback) compaiono automaticamente dal prossimo turno.", widenBtn)));
+      return;
+    }
+
+    // 1. Hero Split Bench: Routing Split (Left) + Throughput & Latency (Right)
+    const pPct = turns.primaryPct ?? 0;
+    const fPct = turns.fallbackPct ?? 0;
+    const ePct = turns.errorPct ?? 0;
+    const routingCard = h("div", { class: "anal-bench-card anal-routing" },
+      h("div", { class: "anal-bench-head" },
+        h("span", { class: "anal-bench-label" }, "Distribuzione turni"),
+        h("span", { class: "anal-bench-meta" }, raw(
+          turns.attemptsTotal > turns.total
+            ? tr("{turns} turni · {attempts} tentativi", { turns: turns.total, attempts: turns.attemptsTotal })
+            : tr(turns.total === 1 ? "1 turno" : "{turns} turni", { turns: turns.total })
+        ))),
+      h("div", { class: "anal-headline" },
+        h("strong", { class: turns.primaryPct == null ? "" : (fPct === 0 && ePct === 0 ? "ok" : (ePct >= 50 ? "err" : "warn")) },
+          raw(turns.primaryPct == null ? "—" : `${pPct}%`)),
+        h("span", {}, "sul modello primario")),
+      h("div", {
+        class: "anal-split-bar",
+        role: "img",
+        "aria-label": tr("Primario {p}%, fallback {f}%, errori {e}%", { p: pPct, f: fPct, e: ePct }),
+      },
+        pPct > 0 ? h("span", { class: "seg-primary", vars: { "--pct": `${pPct}%` }, title: tr("Primario: {count} ({pct}%)", { count: turns.completedPrimary, pct: pPct }) }) : null,
+        fPct > 0 ? h("span", { class: "seg-fallback", vars: { "--pct": `${fPct}%` }, title: tr("Fallback: {count} ({pct}%)", { count: turns.completedFallback, pct: fPct }) }) : null,
+        ePct > 0 ? h("span", { class: "seg-error", vars: { "--pct": `${ePct}%` }, title: tr("Errori: {count} ({pct}%)", { count: turns.failed, pct: ePct }) }) : null),
+      h("div", { class: "anal-legend" },
+        h("span", { class: "anal-legend-item" }, h("i", { class: "dot primary" }), h("span", {}, "Primario"), h("b", {}, raw(String(turns.completedPrimary || 0)))),
+        h("span", { class: "anal-legend-item" }, h("i", { class: "dot fallback" }), h("span", {}, "Fallback"), h("b", { class: turns.completedFallback > 0 ? "warn" : "" }, raw(String(turns.completedFallback || 0)))),
+        h("span", { class: "anal-legend-item" }, h("i", { class: "dot error" }), h("span", {}, "Errori"), h("b", { class: turns.failed > 0 ? "err" : "" }, raw(String(turns.failed || 0)))),
+        turns.running > 0 ? h("span", { class: "anal-legend-item" }, h("i", { class: "dot live" }), h("span", {}, "In corso"), h("b", {}, raw(String(turns.running)))) : null));
+
+    const srcMeta = tokSSourceMeta(sum.dominantSource);
+    const hasSpeed = sum.tokSGenAvg != null;
+    const totalTokensIn = sum.callsTotal > 0 ? sum.tokensIn : (legacy.tokensIn || 0);
+    const totalTokensOut = sum.callsTotal > 0 ? sum.tokensOut : (legacy.tokensOut || 0);
+    const tokSubParts = [];
+    if (sum.cacheHitPct != null) tokSubParts.push(tr("cache {pct}%", { pct: sum.cacheHitPct }));
+    if (sum.tokensReasoning > 0) tokSubParts.push(tr("{count} ragion.", { count: shortTokens(sum.tokensReasoning) }));
+    if (sum.costUsd != null) tokSubParts.push(fmtUsdCompact(sum.costUsd));
+
+    const speedCard = h("div", { class: "anal-bench-card anal-speed" },
+      h("div", { class: "anal-bench-head" },
+        h("span", { class: "anal-bench-label" }, "Velocità di generazione"),
+        hasSpeed ? h("span", { class: `tag ${srcMeta.cls}`, title: tr(srcMeta.tip) }, srcMeta.label) : null),
+      h("div", { class: "anal-headline" },
+        h("strong", {}, raw(fmtTokS(sum.tokSGenAvg))),
+        h("span", {}, hasSpeed ? "tok/s medi" : "tok/s non ancora misurati")),
+      h("div", { class: "anal-kv" },
+        h("div", { class: "anal-kv-cell" },
+          h("span", {}, "Prefill"),
+          h("b", {}, raw(sum.tokSPrefillAvg != null ? `${fmtTokS(sum.tokSPrefillAvg)} tok/s` : "—")),
+          h("small", {}, sum.tokSGenMin != null && sum.tokSGenMax != null && sum.tokSGenMin !== sum.tokSGenMax
+            ? raw(`gen ${fmtTokS(sum.tokSGenMin)}–${fmtTokS(sum.tokSGenMax)}`)
+            : "—")),
+        h("div", { class: "anal-kv-cell" },
+          h("span", {}, "TTFT medio"),
+          h("b", {}, raw(sum.ttftAvgMs != null ? fmtMs(sum.ttftAvgMs) : "—")),
+          h("small", {}, raw(sum.ttftP95Ms != null ? `p95 ${fmtMs(sum.ttftP95Ms)}` : (sum.durationAvgMs != null ? tr("durata {ms}", { ms: fmtMs(sum.durationAvgMs) }) : "—")))),
+        h("div", { class: "anal-kv-cell" },
+          h("span", {}, "Chiamate LLM"),
+          h("b", {}, raw(String(sum.callsTotal || 0))),
+          h("small", { class: sum.callsError > 0 ? "err" : "" }, raw(sum.callsError > 0
+            ? tr("{err} err ({pct}%)", { err: sum.callsError, pct: sum.errorRatePct })
+            : tr("0 errori")))),
+        h("div", { class: "anal-kv-cell" },
+          h("span", {}, "Token"),
+          h("b", {}, raw(`${shortTokens(totalTokensIn)} / ${shortTokens(totalTokensOut)}`)),
+          h("small", {}, raw(tokSubParts.join(" · ") || "in / out")))),
+      legacy.tracesWithoutCallTelemetry > 0 && sum.callsTotal === 0
+        ? h("p", { class: "anal-note" }, "I turni precedenti a questo aggiornamento mostrano modello e token totali; velocità (tok/s) e TTFT vengono registrati dai nuovi turni.")
+        : null);
+
+    const bench = h("div", { class: "anal-bench" }, routingCard, speedCard);
+
+    // 2. Time-series chart (stacked primary/fallback/error turns + interactive readout with tok/s)
+    const maxBucketTurns = Math.max(1, ...series.map((b) => (b.turnsPrimary || 0) + (b.turnsFallback || 0) + (b.turnsError || 0)));
+    const maxBucketCalls = Math.max(1, ...series.map((b) => b.calls || 0));
+    const useCallsHeight = series.every((b) => (b.turnsPrimary || 0) + (b.turnsFallback || 0) + (b.turnsError || 0) === 0) && series.some((b) => b.calls > 0);
+    const readout = h("div", { class: "anal-chart-readout" });
+    const defaultReadout = () => {
+      const peakSpeed = series.reduce((best, item) => (item.tokSGenAvg != null && (!best || item.tokSGenAvg > best.tokSGenAvg) ? item : best), null);
+      if (peakSpeed) {
+        readout.replaceChildren(
+          h("span", {}, "Picco velocità:"),
+          h("b", {}, raw(`${fmtTokS(peakSpeed.tokSGenAvg)} tok/s`)),
+          h("small", {}, raw(`(${peakSpeed.label})`)));
+      } else {
+        readout.replaceChildren(h("small", {}, "Passa sulle barre per il dettaglio di ogni fascia."));
+      }
+    };
+    const showBucket = (b) => {
+      const tot = (b.turnsPrimary || 0) + (b.turnsFallback || 0) + (b.turnsError || 0);
+      const parts = [];
+      if (tot > 0) parts.push(tr("{p} prim · {f} fb · {e} err", { p: b.turnsPrimary || 0, f: b.turnsFallback || 0, e: b.turnsError || 0 }));
+      if (b.calls > 0) parts.push(tr("{count} chiamate", { count: b.calls }));
+      if (b.tokSGenAvg != null) parts.push(`${fmtTokS(b.tokSGenAvg)} tok/s`);
+      if (b.ttftAvgMs != null) parts.push(`TTFT ${fmtMs(b.ttftAvgMs)}`);
+      readout.replaceChildren(
+        h("b", {}, raw(b.label)),
+        h("span", {}, raw(parts.join(" · ") || tr("Nessuna attività"))));
+    };
+    defaultReadout();
+
+    const labelEvery = series.length > 20 ? 5 : series.length > 10 ? 4 : 1;
+    const barsEl = h("div", { class: "anal-bars", onmouseleave: defaultReadout },
+      series.map((b, idx) => {
+        const tot = (b.turnsPrimary || 0) + (b.turnsFallback || 0) + (b.turnsError || 0);
+        const denom = useCallsHeight ? maxBucketCalls : maxBucketTurns;
+        const heightPct = useCallsHeight
+          ? (b.calls > 0 ? Math.max(8, Math.round((b.calls / denom) * 100)) : 0)
+          : (tot > 0 ? Math.max(8, Math.round((tot / denom) * 100)) : 0);
+        const pH = tot > 0 ? Math.round(((b.turnsPrimary || 0) / tot) * 100) : 0;
+        const fH = tot > 0 ? Math.round(((b.turnsFallback || 0) / tot) * 100) : 0;
+        const eH = tot > 0 ? Math.max(0, 100 - pH - fH) : 0;
+        const showTick = idx === 0 || idx === series.length - 1 || idx % labelEvery === 0;
+        return h("button", {
+          type: "button",
+          class: `anal-bar-col${tot === 0 && b.calls === 0 ? " empty" : ""}`,
+          "aria-label": `${b.label}: ${tot} turni, ${b.calls || 0} chiamate`,
+          onmouseenter: () => showBucket(b),
+          onfocus: () => showBucket(b),
+          onblur: defaultReadout,
+        },
+          h("span", { class: "anal-bar-track" },
+            heightPct > 0
+              ? h("span", { class: "anal-bar-stack", vars: { "--h": `${heightPct}%` } },
+                  useCallsHeight
+                    ? h("span", { class: "seg-primary", vars: { "--pct": "100%" } })
+                    : [
+                        eH > 0 ? h("span", { class: "seg-error", vars: { "--pct": `${eH}%` } }) : null,
+                        fH > 0 ? h("span", { class: "seg-fallback", vars: { "--pct": `${fH}%` } }) : null,
+                        pH > 0 ? h("span", { class: "seg-primary", vars: { "--pct": `${pH}%` } }) : null,
+                      ])
+              : null),
+          h("span", { class: `anal-bar-tick${showTick ? "" : " dim"}` }, raw(showTick ? b.label : "")));
+      }));
+
+    const chartPanel = panel({
+      icon: "chart",
+      title: "Andamento turni e velocità",
+      actions: readout,
+    }, barsEl);
+
+    // 3. Per-Model / Endpoint Breakdown
+    const modelRows = models.length
+      ? h("div", { class: "anal-models" }, models.map((row) => {
+          const mSrc = tokSSourceMeta(row.dominantSource);
+          const mLed = row.errors > 0 && row.ok === 0 ? "err" : (row.isFallbackUsed && !row.isPrimary ? "warn" : (row.calls > 0 || row.turns > 0 ? "on" : ""));
+          const subBits = [
+            row.endpointName || "",
+            row.harness || "",
+            row.provider && row.provider !== row.harness ? row.provider : "",
+          ].filter(Boolean);
+          const tokExtra = [];
+          if (row.tokensIn > 0 && row.tokensCached > 0) tokExtra.push(tr("cache {pct}%", { pct: Math.round((row.tokensCached / row.tokensIn) * 100) }));
+          if (row.costUsd != null) tokExtra.push(fmtUsdCompact(row.costUsd));
+          return h("div", { class: "anal-model-row" },
+            h("div", { class: "anal-model-id" },
+              h("span", { class: `salute-led${mLed ? " " + mLed : ""}`, "aria-hidden": "true" }),
+              h("div", { class: "anal-model-meta" },
+                h("div", { class: "anal-model-head" },
+                  h("b", { title: row.model }, raw(modelLabel(row.model, { short: true }) || row.model)),
+                  row.isPrimary ? tag("Primario", "on") : (row.isFallbackUsed ? tag("Riserva", "warn") : null),
+                  row.tokSGenAvg != null ? h("span", { class: `tag ${mSrc.cls}`, title: tr(mSrc.tip) }, mSrc.label) : null),
+                subBits.length ? h("div", { class: "anal-model-sub" }, raw(subBits.join(" · "))) : null)),
+            h("div", { class: "anal-model-metrics" },
+              h("div", { class: "anal-m-cell" },
+                h("span", {}, "Turni"),
+                h("b", {}, raw(String(row.turns || 0)))),
+              h("div", { class: "anal-m-cell" },
+                h("span", {}, "Chiamate"),
+                h("b", {}, raw(String(row.calls || 0))),
+                row.errors > 0 ? h("small", { class: "err" }, raw(tr("{count} err", { count: row.errors }))) : null),
+              h("div", { class: "anal-m-cell" },
+                h("span", {}, "Gen tok/s"),
+                h("b", {}, raw(fmtTokS(row.tokSGenAvg))),
+                row.tokSGenMin != null && row.tokSGenMax != null && row.tokSGenMin !== row.tokSGenMax
+                  ? h("small", {}, raw(`${fmtTokS(row.tokSGenMin)}–${fmtTokS(row.tokSGenMax)}`))
+                  : null),
+              h("div", { class: "anal-m-cell" },
+                h("span", {}, "Prefill / TTFT"),
+                h("b", {}, raw(row.tokSPrefillAvg != null ? `${fmtTokS(row.tokSPrefillAvg)} tok/s` : (row.ttftAvgMs != null ? fmtMs(row.ttftAvgMs) : "—"))),
+                row.tokSPrefillAvg != null && row.ttftAvgMs != null
+                  ? h("small", {}, raw(`TTFT ${fmtMs(row.ttftAvgMs)}`))
+                  : (row.durationAvgMs != null ? h("small", {}, raw(fmtMs(row.durationAvgMs))) : null)),
+              h("div", { class: "anal-m-cell" },
+                h("span", {}, "Token"),
+                h("b", {}, raw(`${shortTokens(row.tokensIn || 0)} / ${shortTokens(row.tokensOut || 0)}`)),
+                tokExtra.length ? h("small", {}, raw(tokExtra.join(" · "))) : null)));
+        }))
+      : empty("chip", "Nessun modello registrato in questa finestra.");
+
+    const modelsPanel = panel({
+      icon: "chip",
+      title: "Modelli ed endpoint usati",
+      hint: includeControl ? "Include sia i modelli dell'agente sia quelli di controllo." : "Solo modelli eseguiti dall'agente (chiamate di controllo escluse).",
+    }, modelRows);
+
+    // 4. Two-column bottom section: Fallback & Errors log + Isolated Control Calls
+    const eventsBody = events.length
+      ? h("div", { class: "anal-events" }, events.slice(0, 20).map((ev) => {
+          const [evLabel, evCls] = analyticsEventLabel(ev.kind);
+          const routeLine = ev.kind === "fallback" && ev.fromModel && ev.toModel
+            ? `${modelLabel(ev.fromModel, { short: true })} → ${modelLabel(ev.toModel, { short: true })}`
+            : (modelLabel(ev.model || ev.fromModel, { short: true }) || ev.model || "—");
+          const metricsLine = [
+            ev.durationMs > 0 ? fmtMs(ev.durationMs) : "",
+            ev.tokSGen != null ? `${fmtTokS(ev.tokSGen)} tok/s` : "",
+            (ev.tokensIn || ev.tokensOut) ? `${shortTokens(ev.tokensIn || 0)} / ${shortTokens(ev.tokensOut || 0)} tok` : "",
+          ].filter(Boolean).join(" · ");
+          return h("div", { class: "anal-event" },
+            h("div", { class: "anal-event-head" },
+              tag(evLabel, evCls),
+              h("span", { class: "anal-event-route" }, raw(routeLine)),
+              h("span", { class: "anal-event-time" }, raw(fmtTime(ev.at, true)))),
+            ev.reason ? h("div", { class: "anal-event-reason" }, raw(ev.reason)) : null,
+            h("div", { class: "anal-event-foot" },
+              metricsLine ? h("span", {}, raw(metricsLine)) : h("span", {}),
+              ev.traceId
+                ? h("a", { class: "anal-trace-link", href: `#/agent/${agent.id}/ragionamento/${ev.traceId}` }, icon("bulb"), h("span", {}, "Ragionamento"))
+                : null));
+        }))
+      : h("div", { class: "anal-clean" },
+          h("span", { class: "salute-led on", "aria-hidden": "true" }),
+          h("span", {}, "Nessun fallback o errore nella finestra selezionata."));
+
+    const eventsPanel = panel({
+      icon: "alert",
+      title: "Fallback ed errori",
+      actions: events.length ? tag(raw(String(events.length)), events.some((e) => e.kind !== "fallback") ? "err" : "warn") : null,
+    }, eventsBody);
+
+    const ctrlBody = ctrl.callsTotal > 0
+      ? h("div", { class: "anal-ctrl-box" },
+          h("div", { class: "anal-ctrl-kpis" },
+            h("div", { class: "anal-kv-cell" }, h("span", {}, "Chiamate"), h("b", {}, raw(String(ctrl.callsTotal)))),
+            h("div", { class: "anal-kv-cell" }, h("span", {}, "Errori"), h("b", { class: ctrl.callsError > 0 ? "err" : "" }, raw(String(ctrl.callsError || 0)))),
+            h("div", { class: "anal-kv-cell" }, h("span", {}, "Durata media"), h("b", {}, raw(ctrl.durationAvgMs != null ? fmtMs(ctrl.durationAvgMs) : "—"))),
+            h("div", { class: "anal-kv-cell" }, h("span", {}, "Token"), h("b", {}, raw(`${shortTokens(ctrl.tokensIn || 0)} / ${shortTokens(ctrl.tokensOut || 0)}`)))),
+          ctrl.byOp?.length
+            ? h("div", { class: "anal-ctrl-chips" }, ctrl.byOp.map((op) =>
+                h("span", { class: "anal-op-pill" },
+                  h("b", {}, raw(op.op)),
+                  h("span", {}, raw(String(op.calls))),
+                  op.durationAvgMs != null ? h("small", {}, raw(fmtMs(op.durationAvgMs))) : null)))
+            : null,
+          ctrl.models?.length
+            ? h("div", { class: "anal-ctrl-models" }, ctrl.models.map((m) =>
+                h("div", { class: "anal-ctrl-model-row" },
+                  h("span", {}, raw(modelLabel(m.model, { short: true }) || m.model)),
+                  h("small", {}, raw(`${m.calls} · ${shortTokens(m.tokensIn)} / ${shortTokens(m.tokensOut)} tok`)))))
+            : null,
+          h("p", { class: "anal-note" }, "Tenute separate dalle metriche dell'agente per non falsare tok/s e modelli principali."))
+      : h("div", { class: "anal-clean" },
+          h("span", {}, "Nessuna chiamata di controllo registrata in questa finestra."));
+
+    const ctrlPanel = panel({
+      icon: "sliders",
+      title: "Chiamate di controllo",
+      hint: "Decisore, obiettivi e riassunti interni.",
+    }, ctrlBody);
+
+    const bottomGrid = h("div", { class: "anal-bottom" }, eventsPanel, ctrlPanel);
+
+    // 5. Recent LLM Calls list
+    const visibleCalls = showAllCalls ? recentCalls : recentCalls.slice(0, 12);
+    const callsSection = recentCalls.length
+      ? panel({
+          icon: "pulse",
+          title: "Chiamate LLM recenti",
+          actions: recentCalls.length > 12
+            ? btn(showAllCalls ? "Mostra meno" : tr("Mostra tutte ({count})", { count: recentCalls.length }), {
+                cls: "sm ghost",
+                onclick: () => { showAllCalls = !showAllCalls; paint(data); },
+              })
+            : null,
+        },
+        h("div", { class: "anal-calls" }, visibleCalls.map((call) => {
+          const cLed = call.status === "ok" ? (call.isFallback ? "warn" : "on") : "err";
+          const cSrc = tokSSourceMeta(call.tokSSource);
+          const name = modelLabel(call.model, { short: true }) || call.upstreamModel || call.model || "—";
+          return h("div", { class: "anal-call-row" },
+            h("div", { class: "anal-call-main" },
+              h("span", { class: `salute-led ${cLed}`, "aria-hidden": "true" }),
+              h("b", { title: call.model }, raw(name)),
+              call.endpointName ? h("span", { class: "anal-call-ep" }, raw(call.endpointName)) : null,
+              call.isFallback ? tag("Fallback", "warn") : null,
+              call.role === "control" ? tag(call.callKind || "Controllo", "") : null,
+              call.status !== "ok" ? tag(call.status === "timeout" ? "Timeout" : "Errore", "err") : null),
+            h("div", { class: "anal-call-nums" },
+              h("span", { class: "anal-call-speed", title: tr(cSrc.tip) }, raw(call.tokSGen != null ? `${fmtTokS(call.tokSGen)} tok/s` : "—")),
+              call.ttftMs != null ? h("span", { class: "anal-call-subnum" }, raw(`TTFT ${fmtMs(call.ttftMs)}`)) : null,
+              h("span", { class: "anal-call-subnum" }, raw(fmtMs(call.durationMs || 0))),
+              h("span", { class: "anal-call-subnum" }, raw(`${shortTokens(call.tokensIn || 0)} / ${shortTokens(call.tokensOut || 0)}`)),
+              h("span", { class: "anal-call-time" }, raw(fmtTime(new Date(call.startedAt).toISOString(), true))),
+              call.traceId
+                ? h("a", { class: "anal-trace-link", href: `#/agent/${agent.id}/ragionamento/${call.traceId}`, title: tr("Apri ragionamento") }, icon("bulb"))
+                : null),
+            call.error ? h("div", { class: "anal-event-reason" }, raw(call.error)) : null);
+        })))
+      : null;
+
+    root.replaceChildren(topBar, bench, chartPanel, modelsPanel, bottomGrid, callsSection);
+  };
+
+  let refreshTimer = null;
+  S.live = (event) => {
+    if (!isCurrent()) return;
+    if (event.type === "trace" && event.event === "end" && event.trace?.agentId === agent.id) {
+      clearTimeout(refreshTimer);
+      refreshTimer = setTimeout(() => { void load({ silent: true }); }, 600);
+    }
+  };
+
+  await load();
+  return root;
+}
+
 async function tracesTab(agent, isCurrent = () => true) {
   const read = () => Promise.all([guard(api(`/api/agents/${agent.id}/traces`)), guard(api(`/api/agents/${agent.id}/goals`))]);
   const [initial, otel] = await Promise.all([read(), api("/api/otel").catch(() => null)]);
@@ -11410,6 +11868,7 @@ function renderTraceDrawerHead(drawer, { agent, agentId, traceId, trace = null, 
           trace.status === "running" ? h("span", { class: "salute-led live", "aria-hidden": "true" }) : null,
           tag(label, cls),
           trace.model ? tag(raw(modelLabel(trace.model, { short: true }))) : null,
+          trace.isFallback ? tag("Fallback", "warn") : null,
           h("span", { class: "trace-drawer-clock" }, raw(`${fmtTime(trace.startedAt, true)} · ${duration(trace)} · `), stepText)) : null)),
     h("div", { class: "trace-drawer-actions" }, fullBtn, closeBtn));
   return { stepText, closeBtn };
