@@ -4935,7 +4935,7 @@ body.trace-drawer-resizing {
 }
 
 /* ---------- Tasks (#/tasks) ---------- */
-.mode-tasks .wrap { max-width: 1640px; }
+.mode-tasks .wrap { max-width: 1640px; padding-bottom: 24px; }
 .tasks-workspace .email-workspace-nav .thread-plus { margin-top: 10px; width: 100%; }
 
 .task-toolbar {
@@ -4953,10 +4953,87 @@ body.trace-drawer-resizing {
 .task-closed-toggle input { width: 15px; height: 15px; accent-color: var(--amber); margin: 0; }
 
 /* Kanban board */
-.task-board-wrap { min-width: 0; }
+.task-board-wrap {
+  position: relative;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+}
 .task-board {
-  display: flex; align-items: flex-start; gap: 14px; overflow-x: auto; padding-bottom: 12px;
-  scrollbar-width: thin;
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 2px 2px 14px;
+  min-height: max(320px, calc(var(--app-h, 100vh) - 212px));
+  scrollbar-width: none;
+}
+.task-board::-webkit-scrollbar { display: none; }
+.task-board.is-pannable { cursor: grab; }
+.task-board.is-pannable .task-col-head { cursor: default; }
+.task-board.is-pannable .task-col-empty { user-select: none; }
+.task-board.is-pannable .task-card { cursor: pointer; }
+.task-board.is-pannable .task-col-head button,
+.task-board.is-pannable a { cursor: pointer; }
+.task-board.is-panning,
+.task-board.is-panning * { cursor: grabbing !important; }
+body.task-board-panning,
+body.task-board-panning * { cursor: grabbing !important; user-select: none !important; }
+body.task-board-scrubbing { user-select: none !important; }
+
+.task-board-scrollbar {
+  position: sticky;
+  bottom: 12px;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  height: 26px;
+  padding: 0 8px;
+  margin-top: 2px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--panel) 92%, transparent);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  border: 1px solid var(--line);
+  box-shadow: 0 4px 14px -8px var(--shade);
+  touch-action: none;
+}
+.task-board-scrollbar:focus-visible {
+  outline: 2px solid var(--amber);
+  outline-offset: 2px;
+}
+.task-board-scrollbar-track {
+  position: relative;
+  width: 100%;
+  height: 10px;
+  border-radius: 999px;
+  background: var(--well);
+  cursor: pointer;
+}
+.task-board-scrollbar-thumb {
+  position: absolute;
+  top: 0;
+  left: 0;
+  height: 100%;
+  min-width: 44px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--muted) 42%, var(--line-strong));
+  cursor: grab;
+  transition: background-color .12s ease;
+  will-change: transform;
+}
+.task-board-scrollbar-track:hover .task-board-scrollbar-thumb,
+.task-board-scrollbar:focus-visible .task-board-scrollbar-thumb {
+  background: var(--muted);
+}
+.task-board-scrollbar.is-dragging .task-board-scrollbar-thumb {
+  background: var(--amber);
+  cursor: grabbing;
+}
+@media (prefers-reduced-motion: reduce) {
+  .task-board-scrollbar-thumb { transition: none; }
 }
 .task-col {
   flex: 0 0 278px; min-width: 264px; max-width: 300px;
@@ -5280,6 +5357,9 @@ body.trace-drawer-resizing {
 @media (max-width: 899px) {
   .tasks-workspace .email-workspace-nav .thread-plus { width: 40px; margin-top: 0; padding: 0; justify-content: center; }
   .tasks-workspace .email-workspace-nav .thread-plus > span { display: none; }
+  .task-board { min-height: 0; padding-bottom: 10px; }
+  .task-board-scrollbar { bottom: 8px; height: 22px; padding: 0 6px; }
+  .task-board-scrollbar-track { height: 8px; }
 }
 @media (max-width: 600px) {
   .task-toolbar select { max-width: none; flex: 1 1 46%; }

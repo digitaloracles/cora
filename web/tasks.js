@@ -50,6 +50,7 @@ export const TASKS_EXTRA_I18N = {
     "Modifica": "Editar",
     "Elimina": "Eliminar",
     "Mostra chiusi": "Mostrar cerrados",
+    "Scorri la bacheca orizzontalmente": "Desplazar el tablero horizontalmente",
     "Tutti i progetti": "Todos los proyectos",
     "Tutti gli stati": "Todos los estados",
     "Tutte le priorità": "Todas las prioridades",
@@ -121,6 +122,7 @@ export const TASKS_EXTRA_I18N = {
     "Modifica": "Bearbeiten",
     "Elimina": "Löschen",
     "Mostra chiusi": "Geschlossene anzeigen",
+    "Scorri la bacheca orizzontalmente": "Board horizontal scrollen",
     "Tutti i progetti": "Alle Projekte",
     "Tutti gli stati": "Alle Status",
     "Tutte le priorità": "Alle Prioritäten",
@@ -1368,6 +1370,273 @@ async function renderTaskDetailView(ui, keyOrId) {
   ], { title: `${detail.key} · Tasks`, back: backHref, mode: "tasks" });
 }
 
+/** Pure layout math for the sticky bottom horizontal scrollbar on the Kanban board. */
+export function computeBoardScrollbarMetrics({ scrollWidth, clientWidth, scrollLeft = 0, trackWidth = 0, minThumbWidth = 44 }) {
+  const maxScroll = Math.max(0, Math.round(scrollWidth - clientWidth));
+  if (maxScroll <= 1 || clientWidth <= 0 || scrollWidth <= 0) {
+    return { scrollable: false, maxScroll: 0, ratio: 1, thumbWidth: 0, thumbOffset: 0, percent: 0 };
+  }
+  const clampedScroll = Math.max(0, Math.min(maxScroll, scrollLeft));
+  const ratio = Math.min(1, clientWidth / scrollWidth);
+  const effectiveTrack = Math.max(0, trackWidth);
+  const thumbWidth = effectiveTrack > 0
+    ? Math.max(Math.min(minThumbWidth, effectiveTrack), Math.round(effectiveTrack * ratio))
+    : 0;
+  const maxThumbOffset = Math.max(0, effectiveTrack - thumbWidth);
+  const progress = maxScroll > 0 ? clampedScroll / maxScroll : 0;
+  const thumbOffset = Math.round(maxThumbOffset * progress);
+  const percent = Math.round(progress * 100);
+  return { scrollable: true, maxScroll, ratio, thumbWidth, thumbOffset, percent };
+}
+
+/** True when a pointerdown target on the Kanban board belongs to the pannable background rather than a card or control. */
+export function isBoardPanTarget(target) {
+  if (!target || typeof target.closest !== "function") return false;
+  return !target.closest(".task-card, .task-col-head, button, a, input, select, textarea, label, [draggable='true']");
+}
+
+function setupBoardNavigation(boardContainer, board, scrollbarEl, { initialScrollLeft = 0, onScrollChange = () => {} } = {}) {
+  const trackEl = scrollbarEl.querySelector(".task-board-scrollbar-track");
+  const thumbEl = scrollbarEl.querySelector(".task-board-scrollbar-thumb");
+  let pendingInitialScroll = Math.max(0, Number(initialScrollLeft) || 0);
+  let pan = null;
+  let scrub = null;
+  let rafId = 0;
+  let cleaned = false;
+
+  const stopPan = () => {
+    if (!pan) return;
+    const pointerId = pan.pointerId;
+    pan = null;
+    board.classList.remove("is-panning");
+    document.body.classList.remove("task-board-panning");
+    try {
+      if (board.hasPointerCapture?.(pointerId)) board.releasePointerCapture(pointerId);
+    } catch {}
+  };
+
+  const stopScrub = () => {
+    if (!scrub) return;
+    const pointerId = scrub.pointerId;
+    scrub = null;
+    scrollbarEl.classList.remove("is-dragging");
+    document.body.classList.remove("task-board-scrubbing");
+    try {
+      if (trackEl?.hasPointerCapture?.(pointerId)) trackEl.releasePointerCapture(pointerId);
+    } catch {}
+  };
+
+  const sync = () => {
+    if (cleaned) return;
+    if (!board.isConnected) {
+      cleanup();
+      return;
+    }
+    const scrollWidth = board.scrollWidth;
+    const clientWidth = board.clientWidth;
+    const maxScroll = Math.max(0, Math.round(scrollWidth - clientWidth));
+    const canScroll = maxScroll > 1 && clientWidth > 0;
+
+    if (canScroll && pendingInitialScroll > 0) {
+      const target = Math.min(maxScroll, pendingInitialScroll);
+      pendingInitialScroll = 0;
+      if (board.scrollLeft !== target) board.scrollLeft = target;
+    }
+
+    boardContainer.classList.toggle("is-scrollable", canScroll);
+    board.classList.toggle("is-pannable", canScroll);
+    scrollbarEl.hidden = !canScroll;
+    if (!canScroll) {
+      scrollbarEl.setAttribute("aria-valuenow", "0");
+      return;
+    }
+
+    const trackWidth = trackEl ? trackEl.clientWidth : 0;
+    const metrics = computeBoardScrollbarMetrics({
+      scrollWidth,
+      clientWidth,
+      scrollLeft: board.scrollLeft,
+      trackWidth,
+    });
+    if (thumbEl && metrics.thumbWidth > 0) {
+      thumbEl.style.width = `${metrics.thumbWidth}px`;
+      thumbEl.style.transform = `translateX(${metrics.thumbOffset}px)`;
+    }
+    scrollbarEl.setAttribute("aria-valuenow", String(metrics.percent));
+  };
+
+  const scheduleSync = () => {
+    if (cleaned || rafId) return;
+    rafId = requestAnimationFrame(() => {
+      rafId = 0;
+      sync();
+    });
+  };
+
+  const onBoardScroll = () => {
+    pendingInitialScroll = 0;
+    onScrollChange(board.scrollLeft);
+    sync();
+  };
+
+  const onBoardPointerDown = (event) => {
+    if (event.button !== 0 || event.pointerType === "touch") return;
+    if (Math.round(board.scrollWidth - board.clientWidth) <= 1) return;
+    if (!isBoardPanTarget(event.target)) return;
+    event.preventDefault();
+    pendingInitialScroll = 0;
+    pan = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startScrollLeft: board.scrollLeft,
+    };
+    board.classList.add("is-panning");
+    document.body.classList.add("task-board-panning");
+    try { board.setPointerCapture?.(event.pointerId); } catch {}
+  };
+
+  const onBoardPointerMove = (event) => {
+    if (!pan || event.pointerId !== pan.pointerId) return;
+    const dx = event.clientX - pan.startX;
+    board.scrollLeft = pan.startScrollLeft - dx;
+  };
+
+  const onBoardPointerUp = (event) => {
+    if (!pan || event.pointerId !== pan.pointerId) return;
+    stopPan();
+  };
+
+  const onBoardDragOver = (event) => {
+    if (!event.dataTransfer?.types?.includes("text/cora-task")) return;
+    if (Math.round(board.scrollWidth - board.clientWidth) <= 1) return;
+    const rect = board.getBoundingClientRect();
+    const edge = 56;
+    if (event.clientX - rect.left < edge) board.scrollLeft -= 14;
+    else if (rect.right - event.clientX < edge) board.scrollLeft += 14;
+  };
+
+  const onTrackPointerDown = (event) => {
+    if (!trackEl || !thumbEl || event.button !== 0) return;
+    const maxScroll = Math.max(0, board.scrollWidth - board.clientWidth);
+    if (maxScroll <= 1) return;
+    event.preventDefault();
+    event.stopPropagation();
+    pendingInitialScroll = 0;
+
+    const rect = trackEl.getBoundingClientRect();
+    const thumbW = thumbEl.offsetWidth || 44;
+    const maxThumbOffset = Math.max(1, rect.width - thumbW);
+
+    if (event.target !== thumbEl) {
+      const targetOffset = Math.max(0, Math.min(maxThumbOffset, event.clientX - rect.left - thumbW / 2));
+      board.scrollLeft = (targetOffset / maxThumbOffset) * maxScroll;
+    }
+
+    scrub = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startScrollLeft: board.scrollLeft,
+      maxScroll,
+      maxThumbOffset,
+    };
+    scrollbarEl.classList.add("is-dragging");
+    document.body.classList.add("task-board-scrubbing");
+    try { trackEl.setPointerCapture?.(event.pointerId); } catch {}
+  };
+
+  const onTrackPointerMove = (event) => {
+    if (!scrub || event.pointerId !== scrub.pointerId) return;
+    const dx = event.clientX - scrub.startX;
+    board.scrollLeft = scrub.startScrollLeft + (dx / scrub.maxThumbOffset) * scrub.maxScroll;
+  };
+
+  const onTrackPointerUp = (event) => {
+    if (!scrub || event.pointerId !== scrub.pointerId) return;
+    stopScrub();
+  };
+
+  const onScrollbarWheel = (event) => {
+    if (Math.round(board.scrollWidth - board.clientWidth) <= 1) return;
+    if (Math.abs(event.deltaY) > Math.abs(event.deltaX)) {
+      event.preventDefault();
+      board.scrollLeft += event.deltaY;
+    }
+  };
+
+  const onScrollbarKeyDown = (event) => {
+    if (Math.round(board.scrollWidth - board.clientWidth) <= 1) return;
+    const step = 120;
+    const page = Math.max(step, Math.round(board.clientWidth * 0.85));
+    if (event.key === "ArrowRight") { event.preventDefault(); board.scrollLeft += step; }
+    else if (event.key === "ArrowLeft") { event.preventDefault(); board.scrollLeft -= step; }
+    else if (event.key === "PageDown") { event.preventDefault(); board.scrollLeft += page; }
+    else if (event.key === "PageUp") { event.preventDefault(); board.scrollLeft -= page; }
+    else if (event.key === "Home") { event.preventDefault(); board.scrollLeft = 0; }
+    else if (event.key === "End") { event.preventDefault(); board.scrollLeft = board.scrollWidth; }
+  };
+
+  const onWindowBlur = () => {
+    stopPan();
+    stopScrub();
+  };
+
+  board.addEventListener("scroll", onBoardScroll, { passive: true });
+  board.addEventListener("pointerdown", onBoardPointerDown);
+  board.addEventListener("pointermove", onBoardPointerMove);
+  board.addEventListener("pointerup", onBoardPointerUp);
+  board.addEventListener("pointercancel", onBoardPointerUp);
+  board.addEventListener("lostpointercapture", stopPan);
+  board.addEventListener("dragover", onBoardDragOver);
+
+  trackEl?.addEventListener("pointerdown", onTrackPointerDown);
+  trackEl?.addEventListener("pointermove", onTrackPointerMove);
+  trackEl?.addEventListener("pointerup", onTrackPointerUp);
+  trackEl?.addEventListener("pointercancel", onTrackPointerUp);
+  trackEl?.addEventListener("lostpointercapture", stopScrub);
+  scrollbarEl.addEventListener("wheel", onScrollbarWheel, { passive: false });
+  scrollbarEl.addEventListener("keydown", onScrollbarKeyDown);
+
+  window.addEventListener("resize", scheduleSync, { passive: true });
+  window.addEventListener("blur", onWindowBlur);
+
+  let ro = null;
+  if (typeof ResizeObserver === "function") {
+    ro = new ResizeObserver(scheduleSync);
+    ro.observe(board);
+    ro.observe(boardContainer);
+    if (trackEl) ro.observe(trackEl);
+  }
+
+  scheduleSync();
+
+  function cleanup() {
+    if (cleaned) return;
+    cleaned = true;
+    if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+    stopPan();
+    stopScrub();
+    ro?.disconnect();
+    board.removeEventListener("scroll", onBoardScroll);
+    board.removeEventListener("pointerdown", onBoardPointerDown);
+    board.removeEventListener("pointermove", onBoardPointerMove);
+    board.removeEventListener("pointerup", onBoardPointerUp);
+    board.removeEventListener("pointercancel", onBoardPointerUp);
+    board.removeEventListener("lostpointercapture", stopPan);
+    board.removeEventListener("dragover", onBoardDragOver);
+    trackEl?.removeEventListener("pointerdown", onTrackPointerDown);
+    trackEl?.removeEventListener("pointermove", onTrackPointerMove);
+    trackEl?.removeEventListener("pointerup", onTrackPointerUp);
+    trackEl?.removeEventListener("pointercancel", onTrackPointerUp);
+    trackEl?.removeEventListener("lostpointercapture", stopScrub);
+    scrollbarEl.removeEventListener("wheel", onScrollbarWheel);
+    scrollbarEl.removeEventListener("keydown", onScrollbarKeyDown);
+    window.removeEventListener("resize", scheduleSync);
+    window.removeEventListener("blur", onWindowBlur);
+  }
+
+  return cleanup;
+}
+
 export async function renderTasksView(rawUi) {
   const extraDict = TASKS_EXTRA_I18N[rawUi.lang] || null;
   const tr = (text, vars) => {
@@ -1408,6 +1677,7 @@ export async function renderTasksView(rawUi) {
 
   // Persist user's active filter state across re-renders
   S.tasksState = S.tasksState || { projectId: "", q: "", priority: "all", assignee: "", state: "", label: "", showClosed: true };
+  S.tasksState.boardScrollByProject = S.tasksState.boardScrollByProject || {};
   if (!S.tasksState.projectId || !projects.some((p) => p.id === S.tasksState.projectId)) {
     S.tasksState.projectId = activeProjects[0]?.id || projects[0]?.id || "";
   }
@@ -1443,6 +1713,7 @@ export async function renderTasksView(rawUi) {
 
   /* ---------- Board (Kanban) pane ---------- */
   const boardContainer = h("div", { class: "task-board-wrap" });
+  let boardCleanup = null;
   const boardProjSel = h("select", { "aria-label": tr("Progetto") });
   const boardSearch = h("input", { type: "search", value: S.tasksState.q || "", placeholder: tr("Cerca per chiave, titolo o label…") });
   const boardPrioSel = h("select", { "aria-label": tr("Priorità") },
@@ -1500,6 +1771,9 @@ export async function renderTasksView(rawUi) {
   };
 
   const drawBoard = () => {
+    boardCleanup?.();
+    boardCleanup = null;
+    boardContainer.classList.remove("is-scrollable");
     boardToolbar.hidden = !projects.length;
     if (!projects.length) {
       onboardingFormEl = projectEditorPane(ui, {
@@ -1521,7 +1795,8 @@ export async function renderTasksView(rawUi) {
       : project.states.filter((s) => !["completed", "canceled"].includes(s.category));
     const filtered = filterTasks(allTasks, { projectId: project.id });
 
-    const board = h("div", { class: "task-board" });
+    const boardId = `task-board-${project.id}`;
+    const board = h("div", { class: "task-board", id: boardId });
     for (const st of visibleStates) {
       const colTasks = filtered.filter((t) => t.stateId === st.id);
       const body = h("div", { class: "task-col-body" },
@@ -1559,7 +1834,26 @@ export async function renderTasksView(rawUi) {
       }
       board.append(col);
     }
-    boardContainer.replaceChildren(board);
+    const scrollbar = h("div", {
+      class: "task-board-scrollbar",
+      role: "scrollbar",
+      "aria-orientation": "horizontal",
+      "aria-controls": boardId,
+      "aria-label": tr("Scorri la bacheca orizzontalmente"),
+      "aria-valuemin": "0",
+      "aria-valuemax": "100",
+      "aria-valuenow": "0",
+      tabindex: "0",
+      hidden: true,
+    },
+      h("div", { class: "task-board-scrollbar-track" },
+        h("div", { class: "task-board-scrollbar-thumb" })));
+
+    boardContainer.replaceChildren(board, scrollbar);
+    boardCleanup = setupBoardNavigation(boardContainer, board, scrollbar, {
+      initialScrollLeft: S.tasksState.boardScrollByProject[project.id] || 0,
+      onScrollChange: (left) => { S.tasksState.boardScrollByProject[project.id] = left; },
+    });
   };
 
   boardProjSel.onchange = () => { S.tasksState.projectId = boardProjSel.value; drawBoard(); };
