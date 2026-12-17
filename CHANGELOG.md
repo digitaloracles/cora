@@ -2,6 +2,19 @@
 
 Release entries are copied into GitHub Releases. See the [public changelog](https://usecora.space/docs/changelog).
 
+## 0.28.1
+
+All changes since 0.28.0: [v0.28.0...v0.28.1](https://github.com/digitaloracles/cora/compare/v0.28.0...v0.28.1).
+
+### Improved
+
+- **Agent Analytics tab position.** Moved the **Analytics** tab (`#/agent/:id/analisi`) immediately after **Chat** in the agent tab strip for faster access to live performance metrics.
+
+### Fixed
+
+- **Trailing literal `null` in Agent Analytics.** Filtered empty optional sections before `Element.replaceChildren` so agents with no recent `llm_calls` rows in the selected range no longer render a literal `null` text node at the bottom of the page.
+- **False `aborted` status on completed SSE streams.** The loopback HTTP/SSE telemetry proxy and relay now detect SSE completion markers (`[DONE]`, `message_stop`, `response.completed`, `done`, `stopReason`) and record completed HTTP 200 streams as `ok` when clients such as Pi or Hermes close the socket right after completion, while still marking genuine mid-stream disconnects and turn aborts as `aborted` (displayed consistently as `interrupted` in the Analytics UI).
+
 ## 0.28.0
 
 All changes since 0.27.1: [v0.27.1...v0.28.0](https://github.com/digitaloracles/cora/compare/v0.27.1...v0.28.0).
