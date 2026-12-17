@@ -435,3 +435,53 @@ test("Agents know how to use Cora Tasks across chat & routines, keep Linear opti
   assert.ok(routineToolNames.includes("task_log"));
   assert.ok(!routineToolNames.includes("task_project_create"), "routine turn must not expose task_project_create");
 });
+
+test("board scrollbar metrics and background pan target detection", async () => {
+  const { computeBoardScrollbarMetrics, isBoardPanTarget, TASKS_EXTRA_I18N } = await import("../web/tasks.js");
+
+  // Non-scrollable board hides the scrollbar
+  const fits = computeBoardScrollbarMetrics({ scrollWidth: 900, clientWidth: 1100, scrollLeft: 0, trackWidth: 1080 });
+  assert.equal(fits.scrollable, false);
+  assert.equal(fits.maxScroll, 0);
+  assert.equal(fits.thumbWidth, 0);
+
+  // Scrollable board calculates proportional thumb width & offset accurately
+  const start = computeBoardScrollbarMetrics({ scrollWidth: 1738, clientWidth: 1100, scrollLeft: 0, trackWidth: 1000 });
+  assert.equal(start.scrollable, true);
+  assert.equal(start.maxScroll, 638);
+  assert.equal(start.thumbWidth, 633);
+  assert.equal(start.thumbOffset, 0);
+  assert.equal(start.percent, 0);
+
+  const mid = computeBoardScrollbarMetrics({ scrollWidth: 1738, clientWidth: 1100, scrollLeft: 319, trackWidth: 1000 });
+  assert.equal(mid.percent, 50);
+  assert.equal(mid.thumbOffset, Math.round((1000 - 633) * 0.5));
+
+  const end = computeBoardScrollbarMetrics({ scrollWidth: 1738, clientWidth: 1100, scrollLeft: 9999, trackWidth: 1000 });
+  assert.equal(end.percent, 100);
+  assert.equal(end.thumbOffset, 1000 - 633);
+
+  // Very wide boards enforce minimum thumb width
+  const huge = computeBoardScrollbarMetrics({ scrollWidth: 20000, clientWidth: 400, scrollLeft: 1000, trackWidth: 380, minThumbWidth: 44 });
+  assert.equal(huge.scrollable, true);
+  assert.equal(huge.thumbWidth, 44);
+
+  // Pan target guard: empty board/column areas pan; cards, headers, and interactive controls do not
+  const makeTarget = (matchedSelectors = []) => ({
+    closest(sel) {
+      const parts = sel.split(",").map((s) => s.trim());
+      return parts.some((p) => matchedSelectors.includes(p)) ? {} : null;
+    },
+  });
+  assert.equal(isBoardPanTarget(makeTarget([])), true);
+  assert.equal(isBoardPanTarget(makeTarget([".task-card"])), false);
+  assert.equal(isBoardPanTarget(makeTarget([".task-col-head"])), false);
+  assert.equal(isBoardPanTarget(makeTarget(["button"])), false);
+  assert.equal(isBoardPanTarget(makeTarget(["a"])), false);
+  assert.equal(isBoardPanTarget(makeTarget(["[draggable='true']"])), false);
+  assert.equal(isBoardPanTarget(null), false);
+
+  // Multilingual aria-label present in ES/DE and EN
+  assert.ok(TASKS_EXTRA_I18N.es["Scorri la bacheca orizzontalmente"]);
+  assert.ok(TASKS_EXTRA_I18N.de["Scorri la bacheca orizzontalmente"]);
+});

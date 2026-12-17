@@ -5064,6 +5064,7 @@ Object.assign(EN, {
   "Nessun task corrisponde ai filtri.": "No tasks match the current filters.",
   "Nessun task ancora creato.": "No tasks created yet.",
   "Mostra chiusi": "Show closed",
+  "Scorri la bacheca orizzontalmente": "Scroll board horizontally",
   "Tutti i progetti": "All projects",
   "Tutti gli stati": "All states",
   "Tutte le priorità": "All priorities",
