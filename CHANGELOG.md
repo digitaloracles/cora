@@ -2,6 +2,14 @@
 
 Release entries are copied into GitHub Releases. See the [public changelog](https://usecora.space/docs/changelog).
 
+## 0.28.0
+
+All changes since 0.27.1: [v0.27.1...v0.28.0](https://github.com/digitaloracles/cora/compare/v0.27.1...v0.28.0).
+
+### New
+
+- **Agent LLM performance analytics and fallback tracking.** Added per-call LLM telemetry (`llm_calls`) and logical turn/fallback grouping (`turn_id`, `parent_trace_id`, `primary_model`, `is_fallback`, `fallback_reason`) across every agent and harness. Custom OpenAI/Anthropic endpoints (such as Unsloth / `llama-server` and Ollama), the Kimi relay, Hermes non-custom endpoints, and direct router/Ollama calls now pass through a lightweight loopback HTTP/SSE measurement proxy that captures engine-reported `timings` (generation and prefill `tok/s`), real TTFT, and stream duration; all CLI harnesses (`claude`, `deepseek`, `pi`, `codex`, `gemini`, `grok`, `kimi`, `qwen`, `mistral`, `muse`) record per-call or turn-level throughput and token counts net of MCP tool execution time. Internal control calls (`role = "control"`: decider, `goalFor`, `goalCheck`, summaries) are isolated from agent metrics by default. Added `GET /api/agents/:id/analytics` (with `/app/v1` forwarding and `llmCalls` on `GET /api/traces/:id`) and the new **Analytics** (`#/agent/:id/analisi`) tab on every agent page (IT/EN, all themes), featuring Primary/Fallback/Error split, weighted `tok/s` with measurement-source badges, prefill `tok/s`, avg/p95 TTFT, interactive bucket chart, per-model/endpoint breakdown, chronological fallback and error log linked directly to the right-side reasoning sidebar, a separate Control calls panel (with an opt-in **Include control** toggle), and recent calls list. See [The panel](https://usecora.space/docs/panel).
+
 ## 0.27.1
 
 All changes since 0.27.0: [v0.27.0...v0.27.1](https://github.com/digitaloracles/cora/compare/v0.27.0...v0.27.1).
