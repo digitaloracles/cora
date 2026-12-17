@@ -2,6 +2,14 @@
 
 Release entries are copied into GitHub Releases. See the [public changelog](https://usecora.space/docs/changelog).
 
+## 0.27.1
+
+All changes since 0.27.0: [v0.27.0...v0.27.1](https://github.com/digitaloracles/cora/compare/v0.27.0...v0.27.1).
+
+### Fixed
+
+- **Tasks Board horizontal scrolling and background drag-to-pan.** Added a sticky bottom horizontal scrollbar (`.task-board-scrollbar`) pinned to the bottom of the Board viewport whenever Kanban columns overflow horizontally, so horizontal navigation stays immediately reachable even when tall columns extend well below the fold (and hides automatically when all columns fit). Stretched the desktop Board canvas across the remaining viewport height and enabled 1:1 click-and-drag horizontal panning on empty background areas with an open-hand (`grab`) hover cursor and closed-hand (`grabbing`) drag cursor, without interfering with card clicks, HTML5 card drag-and-drop (now with horizontal edge auto-scroll), column headers, text selection, or interactive controls. Supports thumb dragging, track click-to-jump, wheel scrolling, keyboard navigation, and per-project horizontal scroll preservation across live refreshes. See [Tasks](https://usecora.space/docs/tasks).
+
 ## 0.27.0
 
 All changes since 0.26.1: [v0.26.1...v0.27.0](https://github.com/digitaloracles/cora/compare/v0.26.1...v0.27.0).
