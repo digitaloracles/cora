@@ -12,7 +12,7 @@ import { LOCAL_CATALOG, machineInfo, ollamaBinary, runOllamaSetup, setupState } 
 import { CUSTOM_CLI_HARNESSES, CUSTOM_HARNESS_LABELS, anthropicUrl, defaultAuthHeader, harnessSupportsCustomProtocol, openaiUrl, parseCustomModelId, startCustomEndpointProxy } from "./custom-endpoints.js";
 import { emptyMeter, routerUsage } from "./usage.js";
 import { buildLlmCallRecord, computeCliTurnCall, createHttpStreamMeter, extractCostUsd, parseModelRoute } from "./llm-telemetry.js";
-import { GENERIC_EFFORTS, PI_EFFORTS, clampEffort, codexEfforts, geminiVariant, grokEfforts, mistralEfforts } from "./reasoning.js";
+import { GENERIC_EFFORTS, PI_EFFORTS, clampEffort, claudeLabel, codexEfforts, geminiVariant, grokEfforts, mistralEfforts, normalizeClaudeModels } from "./reasoning.js";
 
 const RESTART_NOTE = "[Cora] Your previous attempt at this turn was stopped halfway to update the harness you run on. Check what you already did (messages, files, tool results) before repeating any action, then continue from where you were.";
 const REQUEST_TIMEOUT_MS = 240000;
@@ -467,7 +467,12 @@ export class LLM {
    * using real cached/shipped IDs so a clean install never stays stuck on unconfigured Ollama defaults.
    */
   recommendedModelsFor(provider, service = "") {
-    if (provider === "claude") return { defaultModel: "claude/claude-sonnet-5-5", decisionModel: "claude/claude-haiku-5-5" };
+    if (provider === "claude") {
+      const live = normalizeClaudeModels(this.subscriptions?.cachedModels?.("claude") || []);
+      const main = live.find((m) => /sonnet/i.test(m.name))?.name || live[0]?.name || "claude-sonnet-5-5";
+      const fast = live.find((m) => /haiku/i.test(m.name))?.name || main;
+      return { defaultModel: `claude/${main}`, decisionModel: `claude/${fast}` };
+    }
     if (provider === "codex") {
       const models = this.codexModels();
       const first = models[0]?.name || "gpt-6-sol";
@@ -904,14 +909,18 @@ export class LLM {
     return { baseUrl: this.hermes.baseUrl, key: "", model: String(name), home: this.hermes.home };
   }
 
-  async listModels({ fresh = false, host = "" } = {}) {
-    if (host && host !== this.ollamaUrl) return this.hostModels(host, { fresh });
+  async listModels({ fresh = false, providers = null, host = "" } = {}) {
+    if (host && host !== this.ollamaUrl) return this.hostModels(host, { fresh: Boolean(fresh || providers) });
+    const refreshSet = Array.isArray(providers) && providers.length
+      ? new Set(providers.map((item) => String(item || "").trim().toLowerCase()).filter(Boolean))
+      : null;
+    const forceRefresh = Boolean(fresh || refreshSet);
     // A connected or dropped account, or a changed custom endpoint, invalidates the cached list.
     const accounts = JSON.stringify([
       ...(this.subscriptions?.list().map(({ id, status }) => [id, status]) || []),
       ...(this.customEndpoints?.records().map(({ id, updatedAt }) => [id, updatedAt]) || []),
     ]);
-    if (!fresh && this.cache.accounts === accounts && Date.now() - this.cache.at < 5 * 60 * 1000 && this.cache.models.length) return this.cache.models;
+    if (!forceRefresh && this.cache.accounts === accounts && Date.now() - this.cache.at < 5 * 60 * 1000 && this.cache.models.length) return this.cache.models;
     const available = this.providers();
     const models = [];
     // The subscription CLIs list what their provider serves today, through the account connected here;
@@ -928,9 +937,15 @@ export class LLM {
     };
     const catalogs = await Promise.all(Object.keys(fallback).map(async (provider) => {
       if (!available[provider]) return [provider, []];
-      const live = await this.subscriptions?.models(provider, { fresh }).catch(() => []) || [];
-      // Claude's answer carries only the levels of the models Cora lists itself.
-      if (provider === "claude") return [provider, CLAUDE_MODELS.map((model) => ({ ...model, ...effortFields(live.find((item) => item.name === model.name)) }))];
+      const providerFresh = Boolean(fresh || refreshSet?.has(provider));
+      const live = await this.subscriptions?.models(provider, { fresh: providerFresh }).catch(() => []) || [];
+      if (provider === "claude") {
+        const clean = normalizeClaudeModels(live).map((model) => ({
+          ...model,
+          efforts: Array.isArray(model.efforts) ? model.efforts : CLAUDE_EFFORTS,
+        }));
+        return [provider, clean.length ? clean : fallback[provider]()];
+      }
       return [provider, live.length ? live : fallback[provider]()];
     }));
     for (const [provider, listed] of catalogs) {
@@ -1129,7 +1144,7 @@ export class LLM {
         models.push({ id: `pi/local/${name}`, provider: "pi", label: name, via: "Ollama", backend: "local", local: true, size: model.size, tools: model.tools, vision: Boolean(model.vision), thinking: Boolean(model.thinking) });
       }
       // And the services a Pi account signed in to: Claude, ChatGPT.
-      const listed = await this.subscriptions?.piModels?.({ fresh }).catch(() => []) || [];
+      const listed = await this.subscriptions?.piModels?.({ fresh: Boolean(fresh || refreshSet?.has("pi")) }).catch(() => []) || [];
       for (const model of listed) models.push({ id: `pi/${model.name}`, provider: "pi", label: model.label, via: model.via, service: model.service, local: false, tools: true, vision: true, thinking: true });
     }
     const customRecords = this.customEndpoints?.records() || [];
@@ -1213,12 +1228,28 @@ export class LLM {
       const found = (await this.martllmCatalog()).find((item) => item.name === hermesRemoteModel(model));
       if (found) return deriveEfforts([{ id: model, provider, label: found.label, backend: "martllm", tools: found.tools, vision: found.vision, thinking: found.reasoning, reasoning: found.reasoning, ...(found.context ? { context: found.context } : {}) }])[0];
     }
+    if (provider === "claude") return { id: model, provider, label: claudeLabel(name), tools: true, vision: true, thinking: true, efforts: CLAUDE_EFFORTS };
     return { id: model, provider, tools: true, vision: provider !== "ollama" && !/^gemini\/gpt-oss-/i.test(model), thinking: false };
   }
 
+  /** Invalidates model caches and queries live provider catalogs (all providers when omitted). */
+  async refreshModels({ providers = null, host = "" } = {}) {
+    const list = Array.isArray(providers) ? providers.map((item) => String(item || "").trim().toLowerCase()).filter(Boolean) : [];
+    if (list.length) {
+      for (const provider of list) {
+        if (provider !== "custom") this.subscriptions?.forgetCatalog?.(provider);
+      }
+    } else {
+      this.subscriptions?.forgetCatalog?.();
+    }
+    this.forgetModels();
+    if (!list.length || list.some((provider) => ["martllm", "hermes", "deepseek"].includes(provider))) this.martllmCache = null;
+    return this.listModels({ fresh: !list.length, providers: list.length ? list : null, host });
+  }
+
   /** MartLLM's public catalog, for what a model can do whoever's key runs it. Ten minutes fresh; empty when it does not answer. */
-  async martllmCatalog() {
-    if (this.martllmCache && Date.now() - this.martllmCache.at < 10 * 60 * 1000) return this.martllmCache.models;
+  async martllmCatalog({ fresh = false } = {}) {
+    if (!fresh && this.martllmCache && Date.now() - this.martllmCache.at < 10 * 60 * 1000) return this.martllmCache.models;
     let models = [];
     try {
       const response = await fetch(this.hermesEnds.martllm.modelsUrl, { signal: AbortSignal.timeout(8000) });

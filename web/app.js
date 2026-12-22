@@ -137,6 +137,7 @@ function refreshHarnessViews() {
   refreshHarnessPane();
   for (const node of document.querySelectorAll(".brain")) node.refreshHarness?.();
   for (const node of document.querySelectorAll(".harness-update-card")) node.refreshHarness?.();
+  for (const node of document.querySelectorAll(".model-chain")) node.refreshModels?.();
 }
 
 /** The makers' own logos, served from the panel's assets (from @lobehub/icons and Simple Icons, the Slack mark from Slack). */
@@ -4164,7 +4165,52 @@ function modelChain(source, {
   const box = h("div", { class: "model-chain", role: "list", "aria-label": tr("Catena dei modelli") });
   // The machine is read again each time a chain opens a link on it, and after a download or an install.
   let machineRead = false;
+  let drawnModels = "";
+  const modelsSignature = () => JSON.stringify((S.data?.models || []).map((m) => [m.id, m.label, m.usable, m.efforts]));
   const machineReady = () => Promise.all([loadMachine({ fresh: true }), loadState()]).then(() => { if (box.isConnected) draw(); }).catch(() => {});
+  const visibleModelIds = (harnessKey, placeKey, hostListed = null) => [...modelSelect("", "", { allowDefault: false, harness: harnessKey, place: placeKey, models: hostListed }).querySelectorAll("option")].map((opt) => opt.value).filter(Boolean);
+  const refreshChainModels = async (entry, harnessKey, placeKey, hostUrl, onMachineLink) => {
+    if (entry.refreshingModels) return;
+    const currentView = onMachineLink && MACHINE.data ? machineView(MACHINE.data, hostUrl) : null;
+    const beforeListed = currentView && currentView.host && currentView.hosts[0] && currentView.host.url !== currentView.hosts[0].url ? hostModels(currentView.host, harnessKey) : null;
+    const beforeIds = new Set(visibleModelIds(harnessKey, placeKey, beforeListed));
+    entry.refreshingModels = true;
+    draw();
+    try {
+      const jobs = [api("/api/models/refresh", { method: "POST", body: { harness: harnessKey, place: placeKey, host: hostUrl || "" } })];
+      if (onMachineLink) jobs.push(loadMachine({ fresh: true }).catch(() => null));
+      const [fresh] = await Promise.all(jobs);
+      if (fresh && S.data) {
+        if (Array.isArray(fresh.models)) S.data.models = fresh.models;
+        if (fresh.providers) S.data.providers = fresh.providers;
+        if (fresh.ollamaCloud) S.data.ollamaCloud = fresh.ollamaCloud;
+        if (Array.isArray(fresh.customEndpoints)) S.data.customEndpoints = fresh.customEndpoints;
+      }
+      const nextView = onMachineLink && MACHINE.data ? machineView(MACHINE.data, hostUrl) : null;
+      const afterListed = nextView && nextView.host && nextView.hosts[0] && nextView.host.url !== nextView.hosts[0].url ? hostModels(nextView.host, harnessKey) : null;
+      const afterIds = visibleModelIds(harnessKey, placeKey, afterListed);
+      const added = afterIds.filter((id) => !beforeIds.has(id)).length;
+      drawnModels = modelsSignature();
+      for (const watch of watchers) watch();
+      for (const node of document.querySelectorAll(".model-chain")) {
+        if (node !== box) node.refreshModels?.();
+      }
+      if (added > 0) {
+        toast(added === 1
+          ? (afterIds.length === 1 ? tr("Trovato 1 nuovo modello.") : tr("Trovato 1 nuovo modello ({count} disponibili).", { count: afterIds.length }))
+          : tr("Trovati {added} nuovi modelli ({count} disponibili).", { added, count: afterIds.length }));
+      } else {
+        toast(afterIds.length === 1
+          ? tr("Elenco modelli aggiornato (1 disponibile).")
+          : tr("Elenco modelli aggiornato ({count} disponibili).", { count: afterIds.length }));
+      }
+    } catch (error) {
+      toast(error?.message || tr("Impossibile aggiornare i modelli. Riprova."), true);
+    } finally {
+      entry.refreshingModels = false;
+      if (box.isConnected) draw();
+    }
+  };
   const watchers = [];
   const value = () => ({
     primary: { model: primary.model, subscriptionId: primary.subscriptionId || "", credentialId: primary.credentialId || "" },
@@ -4531,7 +4577,20 @@ function modelChain(source, {
       placeList ? h("div", { class: "chain-step" }, h("span", { class: "label" }, `${number()} · Dove gira`), searchSelect(placeList, { placeholder: "Cerca dove gira" }), strip) : null,
       hostList ? h("div", { class: "chain-step" }, h("span", { class: "label" }, `${number()} · Scheda`), searchSelect(hostList, { placeholder: "Cerca una scheda" }),
         h("small", { class: "muted" }, tr("Ogni scheda ha il suo Ollama: scegliere il server è come scegliere la scheda."))) : null,
-      h("div", { class: "chain-step" }, h("span", { class: "label" }, `${number()} · Modello`),
+      h("div", { class: "chain-step" },
+        h("div", { class: "chain-step-head" },
+          h("span", { class: "label" }, `${number()} · Modello`),
+          (() => {
+            const refreshBtn = btn(entry.refreshingModels ? "Aggiornamento…" : "Aggiorna modelli", {
+              icon: "refresh",
+              cls: `ghost sm chain-refresh${entry.refreshingModels ? " spinning" : ""}`,
+              title: tr("Cerca nuovi modelli dal provider"),
+              disabled: Boolean(entry.refreshingModels),
+              onclick: () => refreshChainModels(entry, key, place, first && hostChoice ? primary.host : "", onMachine),
+            });
+            refreshBtn.setAttribute("aria-label", tr("Aggiorna elenco modelli"));
+            return refreshBtn;
+          })()),
         placeList ? null : strip,
         setup, pairing,
         searchSelect(models, { placeholder: "Cerca un modello" }),
@@ -4611,12 +4670,20 @@ function modelChain(source, {
     const rows = [link(primary, 0), ...links.map((entry, at) => link(entry, at + 1)), ...(add ? [add] : [])];
     if (empty && !links.length) rows.push(h("p", { class: "chain-hint muted" }, tr(empty)));
     if (space.length) rows.push(h("p", { class: "chain-hint muted" }, tr("Se nessuna di queste risponde, Cora prova le riserve dello Space: {list}.", { list: space.join(", ") })));
+    drawnModels = modelsSignature();
     box.replaceChildren(...rows);
   };
   draw();
   box.refreshSubscription = () => {
     if (!box.isConnected || box.querySelector(".account-join")) return;
     draw();
+  };
+  box.refreshModels = () => {
+    if (!box.isConnected || box.querySelector(".account-join") || box.querySelector(".endpoint-join")) return;
+    const sig = modelsSignature();
+    if (sig === drawnModels && box.querySelector(".search-select.open")) return;
+    draw();
+    for (const watch of watchers) watch();
   };
   const node = h("div", { class: "stack-sm" }, hint ? h("p", { class: "muted chain-hint" }, tr(hint)) : null, box);
   return {

@@ -31,6 +31,7 @@ import { SLACK_CONFIG_SECRET } from "./slack-apps.js";
 import { Telegram } from "./telegram.js";
 import { telegramSetup } from "./telegram-setup.js";
 import { pullModel } from "./llm.js";
+import { harnessSupportsCustomProtocol } from "./custom-endpoints.js";
 import { telegramBotEnvName } from "./telegram-bots.js";
 import { isAppThread, isWebRoom, isSalotto, ownerRoom, privateRoom, roomAgentId } from "./rooms.js";
 import { tagged } from "./orchestrator.js";
@@ -756,7 +757,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       const routineId = /^\/api\/routines\/(rt_[\w-]+)(?:\/|$)/.exec(url.pathname)?.[1];
       const routine = routineId && store.routine(routineId);
       if (routine && !knowledge?.canManage(store.agent(routine.agentId), user)) throw new HttpError(404, "Routine non trovata.");
-      if (user.role !== "owner" && method !== "GET" && (url.pathname === "/api/subscriptions/resident/check" || !/^\/api\/(?:agents|agent-imports|routines|brain|subscriptions|connectors|artifacts|secrets|rooms|app-threads|side-threads|push|tasks)(?:\/|$)/.test(url.pathname))) throw new HttpError(403, "Solo il proprietario gestisce le impostazioni dello spazio.");
+      if (user.role !== "owner" && method !== "GET" && (url.pathname === "/api/subscriptions/resident/check" || !/^\/api\/(?:agents|agent-imports|routines|brain|subscriptions|connectors|artifacts|secrets|rooms|app-threads|side-threads|push|tasks|models)(?:\/|$)/.test(url.pathname))) throw new HttpError(403, "Solo il proprietario gestisce le impostazioni dello spazio.");
     },
   });
 
@@ -2008,6 +2009,44 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
         serverUpdates.request(body.action, body);
         return send(res, 202, serverUpdates.view(assets.build()));
       }
+    }
+    if (path === "/api/models/refresh" && method === "POST") {
+      const body = await readJson(req, 4096).catch(() => ({}));
+      const rawHarness = typeof body?.harness === "string" ? body.harness.trim().toLowerCase() : "";
+      const rawPlace = typeof body?.place === "string" ? body.place.trim().toLowerCase() : "";
+      const rawProvider = typeof body?.provider === "string" ? body.provider.trim().toLowerCase() : "";
+      const host = typeof body?.host === "string" ? body.host.trim() : "";
+      let providers = null;
+      if (Array.isArray(body?.providers) && body.providers.length) {
+        providers = body.providers.map((item) => String(item || "").trim().toLowerCase()).filter(Boolean);
+      } else if (rawProvider) {
+        providers = [rawProvider];
+      } else if (rawHarness) {
+        if (["claude", "codex", "grok", "muse", "gemini", "kimi", "qwen", "mistral", "pi"].includes(rawHarness)) {
+          providers = rawPlace === "custom" ? ["custom"] : [rawHarness];
+        } else if (rawHarness === "hermes" || rawHarness === "deepseek") {
+          providers = rawPlace === "kimi" ? ["kimi"] : rawPlace === "custom" ? ["custom"] : [rawHarness, "ollama", "martllm", "mistral"];
+        } else if (rawHarness === "cora") {
+          providers = rawPlace === "custom" ? ["custom"] : ["ollama", "orcarouter"];
+        }
+      }
+      if (user.role === "owner" && customEndpoints && (rawPlace === "custom" || providers?.includes("custom"))) {
+        const records = customEndpoints.records().filter((ep) => !rawHarness || rawHarness === "cora" || harnessSupportsCustomProtocol(rawHarness, ep.protocol));
+        await Promise.allSettled(records.map((ep) => customEndpoints.probeExisting(ep.id)));
+      }
+      const refreshProviders = providers?.length ? providers : null;
+      const listed = typeof llm.refreshModels === "function"
+        ? await llm.refreshModels({ providers: refreshProviders, host })
+        : (llm.forgetModels?.(), await llm.listModels({ fresh: true, host }));
+      const models = host && host !== llm.ollamaUrl ? await llm.listModels({ fresh: false }) : listed;
+      broadcast({ type: "models" });
+      return send(res, 200, {
+        models,
+        ...(host && host !== llm.ollamaUrl ? { hostModels: listed } : {}),
+        providers: llm.providers(),
+        ollamaCloud: llm.cloudAccount || { signedIn: false, signinUrl: "" },
+        customEndpoints: customEndpoints ? customEndpoints.list({ owner: user.role === "owner" }) : [],
+      });
     }
     if (path === "/api/harnesses/check" && method === "POST") {
       if (user.role !== "owner") throw new HttpError(403, "Solo il proprietario aggiorna gli harness.");

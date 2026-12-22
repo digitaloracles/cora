@@ -73,6 +73,11 @@ function server(state) {
       ];
       return reply(ep, 201);
     }
+    if (url === "/api/models/refresh" && method === "POST") {
+      if (state.refreshError) return reply({ error: state.refreshError }, 502);
+      if (Array.isArray(state.modelsAfterRefresh)) state.models = state.modelsAfterRefresh;
+      return reply({ models: state.models, providers: state.providers, ollamaCloud: state.ollamaCloud || { signedIn: false, signinUrl: "" }, customEndpoints: state.customEndpoints || [] });
+    }
     if (url === "/api/state" && method === "GET") {
       return reply(state);
     }
@@ -712,4 +717,59 @@ test("inline reconnect labels and notices translate cleanly in English", async (
   const rowButtons = wrap.querySelectorAll(".search-select-row-action");
   assert.equal(rowButtons.length, 3);
   assert.equal(text(rowButtons[0]).trim(), "Reconnect");
+});
+
+test("model selector refresh button calls POST /api/models/refresh, surfaces newly discovered Claude models, and updates reasoning efforts", async () => {
+  const initialModels = [
+    { id: "claude/claude-opus-5-5", provider: "claude", label: "Opus 5.5", tools: true, vision: true, thinking: true, efforts: ["low", "medium", "high", "xhigh", "max"] },
+    { id: "claude/claude-haiku-5-5", provider: "claude", label: "Haiku 5.5", tools: true, vision: true, thinking: true, efforts: ["off", "low", "medium", "high"] },
+  ];
+  const refreshedModels = [
+    { id: "claude/claude-opus-5-6", provider: "claude", label: "Opus 5.6", tools: true, vision: true, thinking: true, efforts: ["low", "medium", "high", "xhigh", "max"] },
+    { id: "claude/claude-sonnet-5-6", provider: "claude", label: "Sonnet 5.6", tools: true, vision: true, thinking: true, efforts: ["low", "medium", "high", "xhigh", "max"] },
+    { id: "claude/claude-haiku-5-5", provider: "claude", label: "Haiku 5.5", tools: true, vision: true, thinking: true, efforts: ["off", "low", "medium", "high"] },
+  ];
+  const data = {
+    settings: { defaultModel: "claude/claude-opus-5-5" },
+    providers: { claude: true },
+    models: initialModels,
+    modelsAfterRefresh: refreshedModels,
+    subscriptions: [{ id: "sub_ready1111111", provider: "claude", label: "Claude", email: "seb@example.test", status: "ready" }],
+  };
+  const { chain, api, panel } = brain(data, { id: "ag_claude", name: "Radix", model: "claude/claude-opus-5-5", subscriptionId: "sub_ready1111111" });
+  const refreshBtn = chain.node.querySelector(".chain-refresh");
+  assert.ok(refreshBtn, "refresh button is rendered in the Modello step header");
+  assert.match(text(refreshBtn), /Aggiorna modelli/);
+
+  // Before refresh, Opus 5.6 is not in the selector options.
+  const modelSelectBefore = all(chain.node, (node) => node.tagName === "select" && node.getAttribute("aria-label") === "Modello principale")[0];
+  assert.ok(!all(modelSelectBefore, (node) => node.tagName === "option" && node.value === "claude/claude-opus-5-6").length);
+
+  refreshBtn.click();
+  await settle();
+
+  const call = api.calls.find((entry) => entry.method === "POST" && entry.url === "/api/models/refresh");
+  assert.ok(call, "POST /api/models/refresh called");
+  assert.equal(call.body.harness, "claude");
+
+  const modelSelectAfter = all(chain.node, (node) => node.tagName === "select" && node.getAttribute("aria-label") === "Modello principale")[0];
+  const optionPairs = all(modelSelectAfter, (node) => node.tagName === "option").map((opt) => [opt.value, text(opt).trim()]);
+  assert.ok(optionPairs.some(([val, lbl]) => val === "claude/claude-opus-5-6" && lbl.includes("Opus 5.6")), "Opus 5.6 appears immediately after refresh");
+  assert.ok(optionPairs.some(([val, lbl]) => val === "claude/claude-sonnet-5-6" && lbl.includes("Sonnet 5.6")), "Sonnet 5.6 appears immediately after refresh");
+
+  // English localization check.
+  const enState = JSON.parse(JSON.stringify({ credentials: [], agents: [], keys: {}, customEndpoints: [], currentUser: { id: "u_1", role: "owner" }, ...data }));
+  const enApi = server(enState);
+  const enPanel = shimmed(panelHarness({ fetch: enApi.fetch, language: "en" }));
+  enPanel.run(`S.data = ${JSON.stringify(enState)}; globalThis.__timers = []; globalThis.setTimeout = (fn) => { globalThis.__timers.push(fn); return globalThis.__timers.length; };`);
+  const enChain = enPanel.run("modelChain")({ id: "ag_en_refresh", name: "Agent", model: "claude/claude-opus-5-5", subscriptionId: "sub_ready1111111" });
+  enPanel.run("document").body.append(enChain.node);
+  enChain.open();
+  assert.match(text(enChain.node.querySelector(".chain-refresh")), /Refresh models/);
+
+  // SSE-driven redraw on an open .model-chain updates options without needing manual reload.
+  const sseBox = panel.run("document").querySelector(".model-chain");
+  panel.run(`S.data.models.push({ id: "claude/claude-fable-5-3", provider: "claude", label: "Fable 5.3", tools: true, vision: true, thinking: true, efforts: ["low", "medium", "high"] }); refreshHarnessViews();`);
+  const modelSelectSse = all(sseBox, (node) => node.tagName === "select" && node.getAttribute("aria-label") === "Modello principale")[0];
+  assert.ok(all(modelSelectSse, (node) => node.tagName === "option" && node.value === "claude/claude-fable-5-3").length, "SSE models update redraws open modelChain");
 });

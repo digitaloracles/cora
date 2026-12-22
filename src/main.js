@@ -108,7 +108,7 @@ export function startCora(overrides = {}) {
       web?.broadcast({ type: "settings" });
     }
   };
-  const subscriptions = new Subscriptions({ store, claudeBin: cfg.claudeBin, codexBin: cfg.codexBin, grokBin: cfg.grokBin, museBin: cfg.museBin, geminiBin: cfg.geminiBin, kimiBin: cfg.kimiBin, qwenBin: cfg.qwenBin, mistralBin: cfg.mistralBin, piBin: cfg.piBin, fetchImpl: cfg.kimiFetch || null, timezone: cfg.timezone, residentDirectories: cfg.residentDirectories, ownerScoped: cfg.ownerMemory === true, emit: (event) => web?.broadcast(event), onReady: promoteCleanDefaults });
+  const subscriptions = new Subscriptions({ store, claudeBin: cfg.claudeBin, codexBin: cfg.codexBin, grokBin: cfg.grokBin, museBin: cfg.museBin, geminiBin: cfg.geminiBin, kimiBin: cfg.kimiBin, qwenBin: cfg.qwenBin, mistralBin: cfg.mistralBin, piBin: cfg.piBin, fetchImpl: cfg.kimiFetch || null, timezone: cfg.timezone, residentDirectories: cfg.residentDirectories, ownerScoped: cfg.ownerMemory === true, emit: (event) => web?.broadcast(event), onReady: promoteCleanDefaults, onCatalogUpdated: () => { llm?.forgetModels?.(); web?.broadcast({ type: "models" }); } });
   // What this machine can download, from the Ollama library: read at most once a day, never by the tests.
   const ollamaLibrary = overrides.ollamaLibrary || new OllamaLibrary({ base: cfg.ollamaLibraryUrl, file: join(cfg.home, "ollama-library.json"), live: !process.env.NODE_TEST_CONTEXT });
   ollamaLibrary.onChange = () => web?.broadcast({ type: "ollama-library" });

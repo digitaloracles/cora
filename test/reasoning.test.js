@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { deriveEfforts } from "../src/llm.js";
 import { dshPatch } from "../src/cli.js";
-import { clampEffort, claudeEfforts, codexEfforts, geminiVariant, grokEfforts, groupGeminiModels, kimiEfforts, museEfforts } from "../src/reasoning.js";
+import { clampEffort, claudeEfforts, claudeLabel, codexEfforts, geminiVariant, grokEfforts, groupGeminiModels, kimiEfforts, museEfforts, normalizeClaudeModels } from "../src/reasoning.js";
 
 test("a level a model lacks moves to the nearest one it has, above first; a model without levels gets none", () => {
   assert.equal(clampEffort(["off", "high", "max"], "low"), "high", "DeepSeek V4 Pro has no low");
@@ -18,12 +18,32 @@ test("a level a model lacks moves to the nearest one it has, above first; a mode
 });
 
 test("each harness's catalog row gives the model's own levels and default, as the real CLIs answer", () => {
-  // Claude Code 2.1.332, control_request initialize.
+  // Claude Code 2.1.355, control_request initialize: clean resolved ids, readable labels, aliases/1m folded.
   assert.deepEqual(claudeEfforts([
-    { value: "default", resolvedModel: "claude-opus-5-5", supportsEffort: true, supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"], supportsThinkingOff: false },
+    { value: "default", resolvedModel: "claude-opus-5-6", supportsEffort: true, supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"], supportsThinkingOff: false },
+    { value: "claude-opus-5-6[1m]", resolvedModel: "claude-opus-5-6", supportsEffort: true, supportedEffortLevels: ["low", "medium", "high"], supportsThinkingOff: false },
+    { value: "claude-sonnet-5-6[1m]", resolvedModel: "claude-sonnet-5-6", supportsEffort: true, supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"], supportsThinkingOff: false },
     { value: "claude-fable-5-2[1m]", resolvedModel: "claude-fable-5-2", supportsEffort: true, supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"], supportsThinkingOff: false },
-    { value: "opus", resolvedModel: "claude-opus-5-5", supportedEffortLevels: ["low"] },
-  ]).map((model) => [model.name, model.efforts.length]), [["claude-opus-5-5", 5], ["claude-fable-5-2", 5]]);
+    { value: "opus", resolvedModel: "claude-opus-5-6", supportedEffortLevels: ["low"] },
+    { value: "bad", resolvedModel: "claude-opus-5-6[1m]", supportedEffortLevels: ["low"] },
+  ]).map((model) => [model.name, model.label, model.efforts.length]), [
+    ["claude-opus-5-6", "Opus 5.6", 5],
+    ["claude-sonnet-5-6", "Sonnet 5.6", 5],
+    ["claude-fable-5-2", "Fable 5.2", 5],
+  ]);
+  assert.equal(claudeLabel("claude-opus-5-6"), "Opus 5.6");
+  assert.equal(claudeLabel("claude-sonnet-5-6"), "Sonnet 5.6");
+  assert.equal(claudeLabel("claude-haiku-5-5"), "Haiku 5.5");
+  assert.equal(claudeLabel("claude-opus-6"), "Opus 6");
+  assert.deepEqual(normalizeClaudeModels([
+    { name: "claude-opus-5-6[1m]", label: "Opus 1M" },
+    { name: "claude-opus-5-6", label: "claude-opus-5-6", efforts: ["low", "max"] },
+    { name: "claude-sonnet-5-6", label: "", efforts: ["low", "high"] },
+    { name: "claude-opus-5-6", label: "Duplicate" },
+  ]), [
+    { name: "claude-opus-5-6", label: "Opus 5.6", efforts: ["low", "max"] },
+    { name: "claude-sonnet-5-6", label: "Sonnet 5.6", efforts: ["low", "high"] },
+  ]);
   // Codex 0.172 `debug models`.
   assert.deepEqual(codexEfforts({ default_reasoning_level: "low", supported_reasoning_levels: ["low", "medium", "high", "xhigh", "max", "ultra"].map((effort) => ({ effort, description: "" })) }),
     { efforts: ["low", "medium", "high", "xhigh", "max", "ultra"], defaultEffort: "low" });
