@@ -2,6 +2,18 @@
 
 Release entries are copied into GitHub Releases. See the [public changelog](https://usecora.space/docs/changelog).
 
+## 0.28.2
+
+All changes since 0.28.1: [v0.28.1...v0.28.2](https://github.com/digitaloracles/cora/compare/v0.28.1...v0.28.2).
+
+### New
+
+- **Manual model catalog refresh in every model selector.** Added `POST /api/models/refresh` (supporting targeted refresh for the currently selected harness/provider or a full refresh) and a **Refresh models** button in the **Model** step header of every model selector (`modelChain()`: agent **Brain**, default model, **Librarian**, and **Decider**). Clicking it invalidates cached catalogs, queries the provider live, updates the picker in place (including on background SSE `models` events), and shows loading feedback and a status toast. See [Harnesses and models](https://usecora.space/docs/models).
+
+### Fixed
+
+- **Live Claude model catalog in the model selector.** Stopped discarding clean live models returned by Claude Code `initialize` (such as `claude-opus-5-6` and `claude-sonnet-5-6`) in favor of the hardcoded `CLAUDE_MODELS` list. Claude now surfaces its live provider catalog with readable labels (`Opus 5.6`, `Sonnet 5.6`, `Fable 5.2`, `Haiku 5.5`), strips picker aliases and `[1m]` variants (including any stale cached entries), falls back to defaults only when no live catalog is available, preserves reasoning effort levels (`low…max`) for previously configured Claude models, and propagates background catalog refreshes into cache invalidation and SSE `models` updates.
+
 ## 0.28.1
 
 All changes since 0.28.0: [v0.28.0...v0.28.1](https://github.com/digitaloracles/cora/compare/v0.28.0...v0.28.1).
