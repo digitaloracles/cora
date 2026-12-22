@@ -5280,5 +5280,15 @@ Object.assign(EN, {
   "Mostra meno": "Show fewer",
   "Mostra tutte ({count})": "Show all ({count})",
   "Controllo": "Control",
-  "Apri ragionamento": "Open reasoning"
+  "Apri ragionamento": "Open reasoning",
+  "Aggiorna modelli": "Refresh models",
+  "Aggiornamento…": "Refreshing…",
+  "Cerca nuovi modelli dal provider": "Check for new models from the provider",
+  "Aggiorna elenco modelli": "Refresh model list",
+  "Trovato 1 nuovo modello.": "Found 1 new model.",
+  "Trovato 1 nuovo modello ({count} disponibili).": "Found 1 new model ({count} available).",
+  "Trovati {added} nuovi modelli ({count} disponibili).": "Found {added} new models ({count} available).",
+  "Elenco modelli aggiornato (1 disponibile).": "Model list updated (1 available).",
+  "Elenco modelli aggiornato ({count} disponibili).": "Model list updated ({count} available).",
+  "Impossibile aggiornare i modelli. Riprova.": "Could not refresh models. Try again."
 });

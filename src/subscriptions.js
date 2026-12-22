@@ -211,7 +211,7 @@ export function qwenQuotaMessage({ quota, language = "it", timezone = "UTC" }) {
 }
 
 export class Subscriptions {
-  constructor({ store, claudeBin, codexBin, grokBin = "grok", museBin = "muse", geminiBin = "agy", kimiBin = "kimi", qwenBin = "qwen", mistralBin = "vibe", piBin = "pi", timezone = "UTC", residentDirectories = {}, ownerScoped = false, emit = () => {}, onReady = () => {}, fetchImpl = null }) {
+  constructor({ store, claudeBin, codexBin, grokBin = "grok", museBin = "muse", geminiBin = "agy", kimiBin = "kimi", qwenBin = "qwen", mistralBin = "vibe", piBin = "pi", timezone = "UTC", residentDirectories = {}, ownerScoped = false, emit = () => {}, onReady = () => {}, onCatalogUpdated = null, fetchImpl = null }) {
     this.fetchImpl = fetchImpl;
     this.store = store;
     this.ownerScoped = Boolean(ownerScoped);
@@ -221,6 +221,7 @@ export class Subscriptions {
     this.bins = { claude: claudeBin, codex: codexBin, grok: grokBin, muse: museBin, gemini: geminiBin, kimi: kimiBin, qwen: qwenBin, mistral: mistralBin, pi: piBin };
     this.emit = emit;
     this.onReady = onReady;
+    this.onCatalogUpdated = onCatalogUpdated;
     this.logins = new Map();
     this.stopping = new Map();
     this.running = new Map();
@@ -895,12 +896,22 @@ export class Subscriptions {
 
   catalogFile() { return join(this.store.home, "model-catalogs.json"); }
 
-  /** A provider's catalog is read again on the next look, kept until the new answer arrives. */
-  forgetCatalog(provider) {
-    if (!this.catalogs) return;
-    for (const [key, entry] of Object.entries(this.catalogs)) {
-      if (key === provider || key.startsWith(`${provider}:`)) entry.at = 0;
+  /** A provider's catalog (or every provider's when omitted) is read again on the next look, kept until the new answer arrives. */
+  forgetCatalog(provider = "") {
+    if (!this.catalogs) {
+      try { this.catalogs = JSON.parse(readFileSync(this.catalogFile(), "utf8")); } catch { this.catalogs = {}; }
     }
+    for (const [key, entry] of Object.entries(this.catalogs)) {
+      if (!provider || key === provider || key.startsWith(`${provider}:`)) entry.at = 0;
+    }
+  }
+
+  /** Returns the currently cached catalog rows for a provider without spawning a CLI. */
+  cachedModels(provider) {
+    if (!this.catalogs) {
+      try { this.catalogs = JSON.parse(readFileSync(this.catalogFile(), "utf8")); } catch { this.catalogs = {}; }
+    }
+    return this.catalogs[provider]?.models || [];
   }
 
   /**
@@ -919,10 +930,12 @@ export class Subscriptions {
     const known = this.catalogs[provider];
     const other = !known || known.account !== record.id;
     if ((other || fresh || Date.now() - known.at > CATALOG_MS) && !this.catalogLoads.has(provider)) {
+      const previous = JSON.stringify(known?.models || []);
       const load = this.readCatalog(provider, record).then((models) => {
         if (!models.length) return;
         this.catalogs[provider] = { at: Date.now(), account: record.id, models };
         try { writeFileSync(this.catalogFile(), JSON.stringify(this.catalogs), { mode: 0o600 }); } catch {}
+        if (JSON.stringify(models) !== previous) this.onCatalogUpdated?.(provider);
       }).catch(() => {}).finally(() => this.catalogLoads.delete(provider));
       this.catalogLoads.set(provider, load);
     }
@@ -949,10 +962,12 @@ export class Subscriptions {
       const known = this.catalogs[key];
       const other = !known || known.account !== record.id;
       if ((other || fresh || Date.now() - known.at > CATALOG_MS) && !this.catalogLoads.has(key)) {
+        const previous = JSON.stringify(known?.models || []);
         const load = this.readCatalog("pi", record).then((models) => {
           if (!models.length) return;
           this.catalogs[key] = { at: Date.now(), account: record.id, models };
           try { writeFileSync(this.catalogFile(), JSON.stringify(this.catalogs), { mode: 0o600 }); } catch {}
+          if (JSON.stringify(models) !== previous) this.onCatalogUpdated?.("pi");
         }).catch(() => {}).finally(() => this.catalogLoads.delete(key));
         this.catalogLoads.set(key, load);
       }
@@ -1005,7 +1020,6 @@ export class Subscriptions {
   }
 
   async readCatalog(provider, record) {
-    // Claude keeps Cora's own list: its picker answers aliases and context variants, not the model ids agents run on.
     if (provider === "codex") {
       const output = await this.catalogCommand(record, ["-c", codexCredentialStore(record.resident), "debug", "models"]);
       const data = JSON.parse(output || "{}");
@@ -1015,7 +1029,7 @@ export class Subscriptions {
         .map((model) => ({ name: model.slug, label: String(model.display_name || model.slug), ...codexEfforts(model) }));
     }
     if (provider === "claude") {
-      // Claude keeps Cora's own list of models: its answer to initialize gives only each model's levels.
+      // Claude Code's initialize returns resolvedModel ids and effort levels; claudeEfforts strips aliases and [1m] variants.
       return this.catalogCommand(record, ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--no-session-persistence", "--tools", ""], {
         input: `${JSON.stringify({ type: "control_request", request_id: "cora-models", request: { subtype: "initialize" } })}\n`,
         open: true,

@@ -3816,6 +3816,10 @@ img.ico.brand-logo { object-fit: contain; stroke: none; -webkit-user-drag: none;
 .chain-body { display: grid; gap: 12px; padding: 4px 12px 12px; border-top: 1px solid var(--line); padding-top: 12px; min-width: 0; }
 .chain-body[hidden] { display: none; }
 .chain-step { display: grid; gap: 6px; min-width: 0; }
+.chain-step-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-width: 0; }
+.chain-refresh.btn.sm { height: 28px; padding: 0 8px; gap: 5px; font-size: 11.5px; }
+.chain-refresh .ico { width: 14px; height: 14px; }
+.chain-refresh.spinning .ico { animation: subscription-spin .8s linear infinite; }
 .chain-step select { width: 100%; min-width: 0; }
 /* On this machine a link shows the cards, the verdict of the chosen model and what to download, as the Brain always did. */
 .chain-step > .card-strip { margin-top: 2px; }
@@ -3865,7 +3869,7 @@ img.ico.brand-logo { object-fit: contain; stroke: none; -webkit-user-drag: none;
 .model-chain .subscription-mark .ico { width: 18px; height: 18px; }
 .model-chain .subscription-identity { padding: 8px 0; }
 .model-chain .subscription-footer .btn { min-height: 34px; padding-top: 6px; padding-bottom: 6px; }
-@media (prefers-reduced-motion: reduce) { .chain-toggle .ico { transition: none; } }
+@media (prefers-reduced-motion: reduce) { .chain-toggle .ico { transition: none; } .chain-refresh.spinning .ico { animation: none; } }
 /* A list with its search always on top (searchSelect): replaces a native select, which stays hidden as the value. */
 .search-select { position: relative; min-width: 0; }
 .search-select > select[hidden] { display: none; }

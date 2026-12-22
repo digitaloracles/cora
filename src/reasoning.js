@@ -41,14 +41,53 @@ export function clampEffort(levels, wanted) {
   return [...levels].sort((a, b) => rank(b) - rank(a))[0];
 }
 
-/** Claude Code's answer to `initialize`: every model with the levels it takes. */
+export const CLAUDE_MODEL_ID = /^claude-[\w.-]+$/;
+
+/** Human label for a resolved Claude model id (e.g. claude-opus-5-6 -> "Opus 5.6"). */
+export function claudeLabel(name) {
+  const raw = String(name || "").trim();
+  const versioned = /^claude-([a-z]+)-(\d+)-(\d+)(?:-(.+))?$/i.exec(raw);
+  if (versioned) {
+    const family = `${versioned[1][0].toUpperCase()}${versioned[1].slice(1).toLowerCase()}`;
+    return `${family} ${versioned[2]}.${versioned[3]}${versioned[4] ? ` ${versioned[4]}` : ""}`;
+  }
+  const single = /^claude-([a-z]+)-(\d+)(?:-(.+))?$/i.exec(raw);
+  if (single) {
+    const family = `${single[1][0].toUpperCase()}${single[1].slice(1).toLowerCase()}`;
+    return `${family} ${single[2]}${single[3] ? ` ${single[3]}` : ""}`;
+  }
+  const bare = /^claude-([a-z0-9-]+)$/i.exec(raw);
+  if (bare) {
+    return bare[1].split("-").filter(Boolean).map((part) => `${part[0].toUpperCase()}${part.slice(1)}`).join(" ");
+  }
+  return raw;
+}
+
+/** Filters and normalizes a Claude catalog list, stripping aliases/context variants and formatting labels. */
+export function normalizeClaudeModels(models) {
+  const seen = new Set();
+  const out = [];
+  for (const model of Array.isArray(models) ? models : []) {
+    const name = String(model?.name || "");
+    if (!CLAUDE_MODEL_ID.test(name) || seen.has(name)) continue;
+    seen.add(name);
+    const label = !model.label || model.label === name ? claudeLabel(name) : String(model.label);
+    const entry = { name, label };
+    if (Array.isArray(model.efforts)) entry.efforts = orderEfforts(model.efforts);
+    if (model.defaultEffort && (!entry.efforts || entry.efforts.includes(model.defaultEffort))) entry.defaultEffort = model.defaultEffort;
+    out.push(entry);
+  }
+  return out;
+}
+
+/** Claude Code's answer to `initialize`: every clean model id with its label and effort levels. */
 export function claudeEfforts(models) {
   const out = [];
   for (const model of Array.isArray(models) ? models : []) {
     const name = String(model?.resolvedModel || "");
-    if (!/^claude-[\w.-]+$/.test(name) || out.some((item) => item.name === name)) continue;
+    if (!CLAUDE_MODEL_ID.test(name) || out.some((item) => item.name === name)) continue;
     const efforts = model.supportsEffort === false ? [] : orderEfforts(model.supportedEffortLevels);
-    out.push({ name, label: name, efforts: model.supportsThinkingOff ? ["off", ...efforts] : efforts });
+    out.push({ name, label: claudeLabel(name), efforts: model.supportsThinkingOff ? ["off", ...efforts] : efforts });
   }
   return out;
 }

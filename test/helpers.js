@@ -698,12 +698,14 @@ if (flavor === "claude" && argv.includes("--input-format") && !argv.includes("--
     pending += chunk;
     if (!pending.includes("\\n")) return;
     const request = JSON.parse(pending.slice(0, pending.indexOf("\\n")));
+    const options = fs.existsSync(${JSON.stringify(control)}) ? JSON.parse(fs.readFileSync(${JSON.stringify(control)}, "utf8")) : {};
     const levels = ["low", "medium", "high", "xhigh", "max"];
-    process.stdout.write(JSON.stringify({ type: "control_response", response: { subtype: "success", request_id: request.request_id, response: { models: [
+    const models = Array.isArray(options.claudeModels) ? options.claudeModels : [
       { value: "default", resolvedModel: "claude-opus-5-5", supportsEffort: true, supportedEffortLevels: levels, supportsThinkingOff: false },
       { value: "opus", resolvedModel: "claude-opus-5-5", supportsEffort: true, supportedEffortLevels: levels, supportsThinkingOff: false },
       { value: "haiku", resolvedModel: "claude-haiku-5-5", supportsEffort: true, supportedEffortLevels: ["low", "medium", "high"], supportsThinkingOff: true },
-    ] } } }) + "\\n");
+    ];
+    process.stdout.write(JSON.stringify({ type: "control_response", response: { subtype: "success", request_id: request.request_id, response: { models } } }) + "\\n");
   });
   setTimeout(() => process.exit(0), 20000);
   return;
