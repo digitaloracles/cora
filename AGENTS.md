@@ -453,6 +453,18 @@ workflow guide is the Agent Skill `skills/monid/SKILL.md` (install source
 `test/monid-fixtures.js` (key check, OAuth, authorisation, refusals, refresh, revocation)
 and the connector lists in `test/key-connectors.test.js`.
 
+## Treg connector
+
+`src/connectors/treg.js` connects Treg's MCP server (`https://treg.to/mcp/`) with a team API
+key / agent token or the owner's account (dynamic public-client OAuth 2.1 at `treg.to`, PKCE
+S256, scopes `treg:catalog treg:call treg:read`, resource `https://treg.to/mcp/`, refresh
+tokens and revocation). `inspect()` always calls `balance` after `tools/list` because Treg
+accepts invalid bearer tokens during discovery and reports auth/team errors in `balance`.
+Agents get `treg_*` tools only when authorised, with guidance for `:free`, `max_cost_usd`,
+and cost confirmations; long answers and raw audio go to `/home/agent/work/treg/`. Workflow
+skill: `skills/treg/SKILL.md` (`digitaloracles/cora@treg`). Tests: `test/connector-treg.test.js`
+with `test/treg-fixtures.js` and the connector lists in `test/key-connectors.test.js`.
+
 ## Progress-judge fallbacks and Hermes images
 
 `src/model-health.js` shares auxiliary-model cooldown state across `assessProgress()`, `brain.disengagement()`, `brain.harnessRecovery()`, `librarian.think()`, and `brain.sleep()` (one `ModelHealth` instance per Cora server in `src/main.js`). Timeouts, authentication errors, and rate-limit/quota errors cool the failing model (and the provider account on subscription-wide exhaustion/auth errors), honoring future `resetsAt` / `retry-after` windows up to 7 days and clearing cooldown on success. `assessProgress()` grants each configured judge an independent 20-second deadline. `progress-review` activity events contain model/status/duration only; provider output is excluded. Failed, malformed and unsupported loop verdicts remain distinct from a confirmed loop. A pause after exhausted decisions is explicitly attributed to Cora and retains safe attempt metadata. Owner cancellation prevents fallback calls.

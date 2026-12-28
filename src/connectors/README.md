@@ -27,6 +27,7 @@ that is not authorised for a connector does not even see its tool.
 | `earendil.js` | Eärendil studio: the studio's own MCP server (`earendil.studio/api/mcp`, stateless Streamable HTTP) with an agent key `earendil_…`; its tools discovered on connection and offered as `earendil_<name>`, audio and pictures saved on the agent's computer. |
 | `higgsfield.js` | Higgsfield: the official remote MCP server (`mcp.higgsfield.ai/mcp`) with the owner's account, through OAuth on Higgsfield's Clerk with a dynamically registered public client, PKCE and refresh tokens; its catalog (over 200 tools) read on connection; the main tools are offered whole as `higgsfield_<name>`, the others through `higgsfield_tool_info` and `higgsfield_call`; pictures saved on the agent's computer. The MCP server takes no API key. |
 | `monid.js` | Monid: the official remote MCP server (`mcp.monid.ai/v1`, stateless Streamable HTTP) with a workspace API key or the owner's account (OAuth on Monid's Clerk with a dynamically registered public client, PKCE and refresh tokens); its tools (`monid_discover`, `monid_inspect`, `monid_run`, `monid_get_run`, …) read on connection and offered whole; long run outputs saved on the agent's computer. |
+| `treg.js` | Treg: the official remote MCP server (`treg.to/mcp/`, stateless Streamable HTTP) with a team API key / agent token or the owner's account (OAuth 2.1 DCR, PKCE S256, MCP resource, refresh tokens); verified via `balance`; its 13 tools (`treg_catalog_search`, `treg_catalog_get`, `treg_call`, `treg_call_media`, `treg_call_result`, `treg_task_status`, `treg_balance`, `treg_my_tools`, …) offered whole; long outputs and audio saved on the agent's computer. |
 | `remote-mcp.js` | Shared JSON/SSE transport, sessions, recovery and image files for Lovable and Firecrawl. |
 | `lovable.js` | Lovable: the official MCP server (`mcp.lovable.dev`), reached by Cora as an MCP client with the owner's OAuth token; 31 `lovable_` actions (projects, the project agent's messages, diffs and files, knowledge, skills, database, deploy, analytics, uploads) and `lovable_mcp`. The account's workspaces are kept on the record; the owner picks a default one in the card, which tools use when the agent names none (`settle`, `dress`, `prepare` hooks). |
 | `ubercal.js` | Ubercal: the person's own ubercal (ubercal.fluxkit.dev) as an MCP server, with a dynamically registered public client and PKCE; its tools (`get_overview`, `list_events`, `find_free_time`, `list_bookings`, `list_google_calendars`, `create_event`, `sync_now`) become `ubercal_<name>`. The calendars are the ones already merged in Ubercal: no Google account is connected to Cora. |
@@ -332,3 +333,23 @@ fields plus `full_answer`. A 402 (balance) or 429 is reported once and never rep
 Disconnecting revokes the refresh token on Clerk with the client's own `client_id`; a key is
 only removed from Cora. The agents' guide to the workflow is the skill `skills/monid` in
 this repository, installed from the agent's Skill tab with `digitaloracles/cora@monid`.
+
+## Treg
+
+`treg.js` reaches Treg's MCP server at `https://treg.to/mcp/`, a tool gateway over 4,600+
+external API endpoints (with daily `:free` routes and pay-as-you-go metering) plus the
+connected team's own registered tools and keys (`my_tools`). The server accepts both a team
+API key / agent token (`treg_…`, from `https://treg.to/app#orgs/keys`) and an OAuth access
+token as `Bearer`, so the card exposes both modes. Because Treg's MCP server responds 200 to
+`initialize` and `tools/list` even for an invalid bearer token, `inspect()` always calls
+`balance` and refuses any credential that returns `error` or no active `team`, while reading
+the team's display name (`team_name || team`) and verified identity (`identity`) for the card.
+Account sign-in uses OAuth 2.1 dynamic client registration (`/oauth/register`), PKCE S256,
+scopes `treg:catalog treg:call treg:read`, resource `https://treg.to/mcp/` and refresh token
+rotation; disconnecting revokes the refresh token family on `/oauth/revoke`. Treg's tools are
+prefixed `treg_`, with server `initialize` instructions attached to `treg_catalog_search` and
+guidance on `:free`, `max_cost_usd`, cost confirmations over $0.01 / batch loops, and
+`treg_call_result` recovery. `treg_call`, `treg_call_media`, `treg_call_result` and
+`treg_task_status` wait up to 300 s; answers over 36,000 characters and raw `audio/*` media
+are saved under `/home/agent/work/treg/`. The agents' workflow guide is `skills/treg/SKILL.md`
+(`digitaloracles/cora@treg`).
