@@ -2,6 +2,14 @@
 
 Release entries are copied into GitHub Releases. See the [public changelog](https://usecora.space/docs/changelog).
 
+## 0.29.0
+
+All changes since 0.28.2: [v0.28.2...v0.29.0](https://github.com/digitaloracles/cora/compare/v0.28.2...v0.29.0).
+
+### New
+
+- **Treg MCP connector and skill.** Added the **Treg** connector (`https://treg.to/mcp/`, stateless Streamable HTTP MCP) with dual authentication — **OAuth 2.1 Dynamic Client Registration** (PKCE `S256`, scopes `treg:catalog treg:call treg:read`, `resource: https://treg.to/mcp/`, token refresh, and `/oauth/revoke`) and **Team API key / agent token** (`CORA_TREG_TOKEN`). Credentials are validated strictly through Treg's `balance` tool so invalid keys or teamless tokens are rejected immediately and the card displays the verified team and email. Authorised agents receive all 13 `treg_*` tools with guidance on `:free` daily routes, `treg_my_tools`, `max_cost_usd` caps, confirmation above `$0.01`, and file persistence for long outputs and audio under `/home/agent/work/treg/`, plus the bundled skill `skills/treg/SKILL.md` (`digitaloracles/cora@treg`). See [Treg connector](https://usecora.space/docs/connector-treg).
+
 ## 0.28.2
 
 All changes since 0.28.1: [v0.28.1...v0.28.2](https://github.com/digitaloracles/cora/compare/v0.28.1...v0.28.2).
