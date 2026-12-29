@@ -1977,6 +1977,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
         // Which keys are stored, apart from whether the thing they unlock is reachable some other way.
         keys: { ollama: Boolean(llm.ollamaKey), orcarouter: Boolean(llm.routers.orcarouter.key), typesafe: Boolean(brain.doc?.key), soniox: Boolean(voice?.enabled), deepseek: Boolean(llm.deepseek?.key), martllm: Boolean(llm.martllmKey), mistral: Boolean(llm.mistralKey) },
         keyHints: user.role === "owner" ? Object.fromEntries(Object.entries({ ollama: llm.ollamaKey, orcarouter: llm.routers.orcarouter.key, typesafe: brain.doc?.key, soniox: voice?.key, deepseek: llm.deepseek?.key, martllm: llm.martllmKey, mistral: llm.mistralKey }).map(([provider, value]) => [provider, keyHint(value)])) : {},
+        routerErrors: { ...(llm.routerErrors || {}) },
         doc: { installed: Boolean(brain.doc?.installed), ...(brain.doc?.installed ? brain.doc.activity() : {}), backend: brain.doc ? brain.doc.backendView({ owner: user.role === "owner" }) : null },
         subscriptions: subscriptions.list().filter((entry) => !knowledge?.ownerMemory || entry.connectedBy?.id === user.id),
         credentials: credentials ? credentials.list(user) : [],
@@ -2023,9 +2024,9 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
         providers = [rawProvider];
       } else if (rawHarness) {
         if (["claude", "codex", "grok", "muse", "gemini", "kimi", "qwen", "mistral", "pi"].includes(rawHarness)) {
-          providers = rawPlace === "custom" ? ["custom"] : [rawHarness];
+          providers = rawPlace === "custom" ? ["custom"] : rawHarness === "pi" && rawPlace === "orcarouter" ? ["pi", "orcarouter"] : [rawHarness];
         } else if (rawHarness === "hermes" || rawHarness === "deepseek") {
-          providers = rawPlace === "kimi" ? ["kimi"] : rawPlace === "custom" ? ["custom"] : [rawHarness, "ollama", "martllm", "mistral"];
+          providers = rawPlace === "kimi" ? ["kimi"] : rawPlace === "custom" ? ["custom"] : [rawHarness, "ollama", "martllm", "mistral", "orcarouter"];
         } else if (rawHarness === "cora") {
           providers = rawPlace === "custom" ? ["custom"] : ["ollama", "orcarouter"];
         }
@@ -2045,6 +2046,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
         ...(host && host !== llm.ollamaUrl ? { hostModels: listed } : {}),
         providers: llm.providers(),
         ollamaCloud: llm.cloudAccount || { signedIn: false, signinUrl: "" },
+        routerErrors: { ...(llm.routerErrors || {}) },
         customEndpoints: customEndpoints ? customEndpoints.list({ owner: user.role === "owner" }) : [],
       });
     }
@@ -2152,6 +2154,17 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
         try { await llm.listHermesKeyModels("mistral", key); }
         catch (error) { throw new HttpError(error.status || 400, error.message); }
       }
+      // And an OrcaRouter key, against its authenticated model list: a bad key never enters hush silently.
+      if (provider === "orcarouter") {
+        const answer = await fetch(`${llm.routers.orcarouter.url}/models`, { headers: { Authorization: `Bearer ${key}` }, signal: AbortSignal.timeout(15000) }).catch(() => null);
+        if (!answer) throw new HttpError(502, "OrcaRouter non risponde: riprova tra poco");
+        const detail = answer.ok ? "" : await answer.json().then((parsed) => parsed?.error?.message || parsed?.error || parsed?.message || "").catch(() => "");
+        await answer.body?.cancel().catch(() => {});
+        if (!answer.ok) {
+          const suffix = detail ? `: ${String(detail).slice(0, 120)}` : "";
+          throw new HttpError(400, `OrcaRouter non accetta questa chiave (${answer.status}${suffix})`);
+        }
+      }
       try { await storeSecret({ ollama: "CORA_OLLAMA_API_KEY", orcarouter: "CORA_ORCAROUTER_API_KEY", typesafe: "CORA_TYPESAFE_API_KEY", soniox: "CORA_SONIOX_API_KEY", deepseek: "CORA_DEEPSEEK_API_KEY", martllm: "CORA_MARTLLM_API_KEY", mistral: "CORA_MISTRAL_API_KEY" }[provider], key); }
       catch { throw new HttpError(502, "impossibile salvare la chiave in modo sicuro"); }
       if (provider === "soniox") {
@@ -2167,7 +2180,10 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       else if (provider === "deepseek") llm.deepseek.key = key;
       else if (provider === "martllm") llm.martllmKey = key;
       else if (provider === "mistral") llm.mistralKey = key;
-      else llm.routers.orcarouter.key = key;
+      else {
+        llm.routers.orcarouter.key = key;
+        if (llm.routerErrors) delete llm.routerErrors.orcarouter;
+      }
       if (["ollama", "deepseek", "martllm"].includes(provider)) subscriptions.usage.invalidate(`provider_${provider}`);
       llm.cache = { at: 0, models: [] };
       return send(res, 200, { provider, configured: true, keyHint: keyHint(key) });

@@ -421,6 +421,7 @@ export class LLM {
     this.ollamaUrl = ollamaUrl;
     this.ollamaKey = ollamaKey;
     this.routers = { orcarouter: { url: String(orcaUrl).replace(/\/$/, ""), key: orcaKey } };
+    this.routerErrors = {};
     this.claudeBin = claudeBin;
     this.codexBin = codexBin;
     this.grokBin = grokBin;
@@ -997,20 +998,51 @@ export class LLM {
       } catch {}
     }
     for (const [provider, router] of Object.entries(this.routers)) {
-      if (!available[provider]) continue;
+      if (!available[provider]) {
+        delete this.routerErrors[provider];
+        continue;
+      }
       const ids = new Set();
+      let data = null;
+      let routerError = "";
       try {
         const response = await fetch(`${router.url}/models`, { headers: { Authorization: `Bearer ${router.key}` }, signal: AbortSignal.timeout(8000) });
-        const data = await response.json();
-        for (const model of data.data || []) {
-          if (!model.id || ids.has(model.id)) continue;
-          if (Array.isArray(model.supported_endpoint_types) && !model.supported_endpoint_types.includes("openai")) continue;
-          ids.add(model.id);
-          const params = Array.isArray(model.supported_parameters) ? model.supported_parameters : null;
-          models.push({ id: `${provider}/${model.id}`, provider, label: model.id, tools: true, vision: VISION.test(model.id), thinking: false,
-            ...(params ? { reasoning: params.includes("reasoning") || params.includes("reasoning_effort") } : {}) });
+        const parsed = await response.json().catch(() => ({}));
+        if (response.ok && Array.isArray(parsed?.data)) {
+          data = parsed;
+        } else {
+          const detail = parsed?.error?.message || parsed?.error || parsed?.message || "";
+          const suffix = detail ? `: ${String(detail).slice(0, 120)}` : "";
+          routerError = response.status === 401 || response.status === 403
+            ? `Chiave ${ROUTERS[provider].label} non valida (${response.status}${suffix})`
+            : `${ROUTERS[provider].label} non risponde correttamente (${response.status}${suffix})`;
         }
-      } catch {}
+      } catch (err) {
+        routerError = `${ROUTERS[provider].label}: impossibile leggere il catalogo (${String(err?.message || "errore di rete").slice(0, 120)})`;
+      }
+      if (!data) {
+        try {
+          const pub = await fetch(`${router.url}/models`, { signal: AbortSignal.timeout(8000) });
+          const parsed = await pub.json().catch(() => ({}));
+          if (pub.ok && Array.isArray(parsed?.data)) data = parsed;
+        } catch {}
+      }
+      if (routerError) this.routerErrors[provider] = routerError;
+      else delete this.routerErrors[provider];
+      for (const model of data?.data || []) {
+        if (!model.id || ids.has(model.id)) continue;
+        if (Array.isArray(model.supported_endpoint_types) && !model.supported_endpoint_types.includes("openai")) continue;
+        ids.add(model.id);
+        const params = Array.isArray(model.supported_parameters) ? model.supported_parameters : null;
+        const context = Number(model.context_length || model.top_provider?.context_length) || 0;
+        const inputModalities = Array.isArray(model.architecture?.input_modalities) ? model.architecture.input_modalities : null;
+        const vision = inputModalities ? inputModalities.includes("image") : VISION.test(model.id);
+        models.push({
+          id: `${provider}/${model.id}`, provider, label: model.id, tools: true, vision, thinking: false,
+          ...(context ? { context } : {}),
+          ...(params ? { reasoning: params.includes("reasoning") || params.includes("reasoning_effort") } : {}),
+        });
+      }
       const auto = ROUTERS[provider].auto;
       if (auto && !ids.has(auto)) models.unshift({ id: `${provider}/${auto}`, provider, label: `${auto} (sceglie il router)`, tools: true, vision: false, thinking: false });
     }
@@ -1086,7 +1118,12 @@ export class LLM {
         const id = `hermes/${model.provider}/${splitModel(model.id).name}`;
         if (seen.has(id)) continue;
         seen.add(id);
-        models.push({ id, provider: "hermes", label: model.label, via: ROUTERS[model.provider].label, local: false, tools: model.tools, vision: false, thinking: false });
+        models.push({
+          id, provider: "hermes", label: model.label, via: ROUTERS[model.provider].label, local: false,
+          tools: model.tools, vision: Boolean(model.vision), thinking: false,
+          ...(model.reasoning ? { reasoning: true } : {}),
+          ...(model.context ? { context: model.context } : {}),
+        });
       }
     }
     // DeepSeek Harness on the providers Hermes reaches with a key, which often sell DeepSeek's
@@ -1110,7 +1147,7 @@ export class LLM {
       // Hermes's 64K floor is Hermes's own, on MartLLM and on Mistral: dsh turns away only what MartLLM does not offer now.
       for (const model of await martllmListed()) add("martllm", { ...model, reason: model.available === false ? MARTLLM_UNAVAILABLE : "" });
       for (const model of await mistralListed()) add("mistral", model);
-      for (const model of models.filter((item) => item.provider === "orcarouter")) add("orcarouter", { name: splitModel(model.id).name, label: model.label, tools: model.tools, vision: model.vision });
+      for (const model of models.filter((item) => item.provider === "orcarouter")) add("orcarouter", { name: splitModel(model.id).name, label: model.label, tools: model.tools, vision: model.vision, context: model.context });
       // In every place DeepSeek's own models come first: they are what the harness is for, and a place opens on its first model.
       const rank = (row) => [DSH_PLACES.indexOf(row.backend), /deepseek/i.test(hermesRemoteModel(row.id)) ? 0 : 1];
       models.push(...rows.map((row, index) => ({ row, index, key: rank(row) }))
@@ -1142,6 +1179,16 @@ export class LLM {
         const name = splitModel(model.id).name;
         if (/^argo-/i.test(name)) continue;
         models.push({ id: `pi/local/${name}`, provider: "pi", label: name, via: "Ollama", backend: "local", local: true, size: model.size, tools: model.tools, vision: Boolean(model.vision), thinking: Boolean(model.thinking) });
+      }
+      // And OrcaRouter's models, using the space's router key.
+      for (const model of models.filter((item) => item.provider === "orcarouter")) {
+        const name = splitModel(model.id).name;
+        models.push({
+          id: `pi/orcarouter/${name}`, provider: "pi", label: model.label, via: ROUTERS.orcarouter.label, backend: "orcarouter",
+          local: false, tools: model.tools, vision: Boolean(model.vision), thinking: Boolean(model.reasoning),
+          ...(model.reasoning ? { reasoning: true } : {}),
+          ...(model.context ? { context: model.context } : {}),
+        });
       }
       // And the services a Pi account signed in to: Claude, ChatGPT.
       const listed = await this.subscriptions?.piModels?.({ fresh: Boolean(fresh || refreshSet?.has("pi")) }).catch(() => []) || [];
@@ -1427,13 +1474,20 @@ export class LLM {
         }
         if (provider === "pi") {
           const backend = name.split("/")[0];
-          const piOptions = { bin: this.piBin, ...options, ...(meterEnabled && !relay ? { onCall: (metric) => recordStepCall(metric, { callKind: "step" }) } : {}), vision, ollamaUrl: this.hermesEnds.ollama.baseUrl };
+          const piOptions = { bin: this.piBin, ...options, ...(meterEnabled && !relay ? { onCall: (metric) => recordStepCall(metric, { callKind: "step" }) } : {}), vision, ollamaUrl: this.hermesEnds.ollama.baseUrl, orcaUrl: this.routers.orcarouter.url };
           if (backend === "local") {
             // This machine's Ollama, on the agent's card when it has one: no key, and the window the model really has.
             const url = String(host || this.ollamaHostList().find((item) => item.local)?.url || this.ollamaUrl).replace(/\/$/, "");
             const local = name.split("/").slice(1).join("/");
             const contextWindow = await this.contextLength(`ollama/${local}`, url).catch(() => 0);
             return await runPi({ ...piOptions, ollamaUrl: `${url}/v1`, apiKey: "ollama", contextWindow });
+          }
+          if (backend === "orcarouter") {
+            const router = this.routers.orcarouter;
+            if (!router?.key) throw new Error("manca la chiave OrcaRouter dello space");
+            const known = (await this.listModels().catch(() => [])).find((item) => item.id === model);
+            const contextWindow = Number(known?.context) || 0;
+            return await runPi({ ...piOptions, apiKey: router.key, contextWindow });
           }
           if (relay) return await this.subscriptions.run(subscriptionId, "kimi", turnSignal, () => runPi({ ...piOptions, relay: kimiRelay }));
           if (account === "pi") {

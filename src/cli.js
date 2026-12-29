@@ -1898,7 +1898,7 @@ const PI_THINKING = { off: "off", none: "off", minimal: "minimal", low: "low", m
  * OpenAI-compatible endpoint Pi has no provider for; Kimi's subscription goes through
  * Cora's relay, which adds the account's token.
  */
-export function piFiles({ backend, model, tools = true, bridgeUrl = "", relayUrl = "", ollamaUrl = "https://ollama.com/v1", vision = false, contextWindow = 0, customEndpoint = null }) {
+export function piFiles({ backend, model, tools = true, bridgeUrl = "", relayUrl = "", ollamaUrl = "https://ollama.com/v1", orcaUrl = "https://api.orcarouter.ai/v1", vision = false, contextWindow = 0, customEndpoint = null }) {
   // Cora's tools over HTTP from the run's own bridge, as for Kimi Code: no server process to start, its key from the environment.
   const mcp = tools ? { autoEnableCodemode: false, mcpServers: { cora: { url: `${bridgeUrl}/mcp`, headers: { Authorization: "Bearer ${CORA_BRIDGE_TOKEN}" }, exposure: "direct", timeout: 3600 } } } : { autoEnableCodemode: false, mcpServers: {} };
   const providers = {};
@@ -1909,6 +1909,15 @@ export function piFiles({ backend, model, tools = true, bridgeUrl = "", relayUrl
   if (backend === "local") {
     const window = contextWindow > 0 ? contextWindow : 131072;
     providers["ollama-local"] = { baseUrl: ollamaUrl, api: "openai-completions", apiKey: "${CORA_PI_KEY}", models: [{ id: model, name: model, input: vision ? ["text", "image"] : ["text"], reasoning: true, contextWindow: window, maxTokens: Math.min(32768, Math.floor(window / 2)) }] };
+  }
+  if (backend === "orcarouter") {
+    const window = contextWindow > 0 ? contextWindow : 131072;
+    providers["cora-orcarouter"] = {
+      baseUrl: String(orcaUrl || "https://api.orcarouter.ai/v1").replace(/\/+$/, ""),
+      api: "openai-completions",
+      apiKey: "${CORA_PI_KEY}",
+      models: [{ id: model, name: model, input: vision ? ["text", "image"] : ["text"], reasoning: true, contextWindow: window, maxTokens: Math.min(32768, Math.floor(window / 2)) }],
+    };
   }
   if (backend === "custom" && customEndpoint) {
     const window = contextWindow > 0 ? contextWindow : (customEndpoint.context > 0 ? customEndpoint.context : 131072);
@@ -1925,7 +1934,7 @@ export function piFiles({ backend, model, tools = true, bridgeUrl = "", relayUrl
 }
 
 /** The provider Pi knows each Cora end by. */
-const PI_PROVIDERS = { deepseek: "deepseek", ollama: "ollama", local: "ollama-local", kimi: "kimi-coding", anthropic: "anthropic", "openai-codex": "openai-codex", custom: "cora-custom" };
+const PI_PROVIDERS = { deepseek: "deepseek", ollama: "ollama", local: "ollama-local", orcarouter: "cora-orcarouter", kimi: "kimi-coding", anthropic: "anthropic", "openai-codex": "openai-codex", custom: "cora-custom" };
 /** The services a Pi account signs in to itself: their login lives in the account's auth.json. */
 const PI_ACCOUNT_SERVICES = ["anthropic", "openai-codex"];
 
@@ -1935,7 +1944,7 @@ const PI_ACCOUNT_SERVICES = ["anthropic", "openai-codex"];
  * run (never the owner's ~/.pi), no session, extensions, skills, templates or context files,
  * and only Cora's tools. The key reaches only this child.
  */
-export async function runPi({ bin, model, system, prompt, mcp, toolNames, workDir, timeoutMs, onStep, onUsage, onCall = null, effort = "", apiKey = "", relay = null, agentDir: accountDir = "", vision = false, ollamaUrl, contextWindow = 0, customEndpoint = null, signal }) {
+export async function runPi({ bin, model, system, prompt, mcp, toolNames, workDir, timeoutMs, onStep, onUsage, onCall = null, effort = "", apiKey = "", relay = null, agentDir: accountDir = "", vision = false, ollamaUrl, orcaUrl = "https://api.orcarouter.ai/v1", contextWindow = 0, customEndpoint = null, signal }) {
   const slash = String(model).indexOf("/");
   const backend = slash > 0 ? model.slice(0, slash) : "";
   const name = slash > 0 ? model.slice(slash + 1) : "";
@@ -1952,7 +1961,7 @@ export async function runPi({ bin, model, system, prompt, mcp, toolNames, workDi
   mkdirSync(agentDir, { recursive: true, mode: 0o700 });
   mkdirSync(empty, { recursive: true, mode: 0o700 });
   const tools = Boolean(mcp && toolNames.length);
-  for (const [file, value] of Object.entries(piFiles({ backend, model: name, tools, bridgeUrl: tools ? mcp.url : "", relayUrl: relay?.url || "", ollamaUrl, vision, contextWindow, customEndpoint }))) {
+  for (const [file, value] of Object.entries(piFiles({ backend, model: name, tools, bridgeUrl: tools ? mcp.url : "", relayUrl: relay?.url || "", ollamaUrl, orcaUrl, vision, contextWindow, customEndpoint }))) {
     writeFileSync(join(agentDir, file), `${JSON.stringify(value, null, 2)}\n`, { mode: 0o600 });
   }
   // The account's login is linked, not copied: Pi refreshes it in place under a lock on the real file.

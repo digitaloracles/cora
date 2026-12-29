@@ -5368,5 +5368,14 @@ Object.assign(EN, {
   "Al momento doc usa {label}. Questa chiave resta salvata e torna attiva se selezioni TypeSafe Cloud in Impostazioni → Controlli di doc.": "doc is currently using {label}. This key remains stored and becomes active again if you choose TypeSafe Cloud in Settings → doc checks.",
   "doc risponde e {label} giudica: è operativo.": "doc responds and {label} judges: operational.",
   "doc risponde, ma {label} non ha giudicato: controlla la configurazione.": "doc responds, but {label} did not judge: check the configuration.",
-  "doc risponde con le regole esatte. Per i giudizi System One configura il motore in Controlli di doc o salva la chiave.": "doc responds with exact rules only. For System One judgments, configure the engine in doc checks or save the key."
+  "doc risponde con le regole esatte. Per i giudizi System One configura il motore in Controlli di doc o salva la chiave.": "doc responds with exact rules only. For System One judgments, configure the engine in doc checks or save the key.",
+  "Pi guida sé stesso: su questa macchina, su OrcaRouter, con una chiave DeepSeek o Ollama Cloud, o con un abbonamento Kimi, Claude o ChatGPT.": "Pi drives itself: on this machine, on OrcaRouter, with a DeepSeek or Ollama Cloud key, or with a Kimi, Claude or ChatGPT subscription.",
+  "es. orca/orcacyber-flash-1214": "e.g. orca/orcacyber-flash-1214",
+  "id del modello, es. orcarouter/orca/orcacyber-flash-1214": "model id, e.g. orcarouter/orca/orcacyber-flash-1214",
+  "Id modello non valido: usa fornitore/modello senza spazi.": "Invalid model id: use provider/model with no spaces.",
+  "Scrivi il nome del modello su OrcaRouter (es. orca/orcacyber-flash-1214): il prefisso viene aggiunto in automatico.": "Type the OrcaRouter model name (e.g. orca/orcacyber-flash-1214): the prefix is added automatically.",
+  "I modelli sono mostrati dal catalogo pubblico, ma le richieste falliranno finché non aggiorni la chiave.": "Models are shown from the public catalog, but requests will fail until you update the key.",
+  "Incolla una nuova chiave API qui sotto per sostituirla.": "Paste a new API key below to replace it.",
+  "Chiave non valida": "Invalid key",
+  "{model} (personalizzato)": "{model} (custom)"
 });
