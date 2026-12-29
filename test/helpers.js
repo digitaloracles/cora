@@ -820,9 +820,10 @@ const handle = async () => {
     geminiHooks = fs.existsSync(hooks) ? JSON.parse(fs.readFileSync(hooks, "utf8")) : null;
     server = geminiMcp.mcpServers.cora;
   } else if (flavor === "muse") {
-    // Muse takes the server for this run in -c and fills \${...} in its env from its own environment.
+    // Muse takes the server for this run in -c and fills \${...} in its env from its own environment,
+    // and only starts MCP servers when the workspace is trusted for the run.
     const item = argv.find((arg) => arg.startsWith("mcpServers.cora="));
-    if (item) {
+    if (item && argv.includes("--trust-workspace")) {
       const config = JSON.parse(item.slice("mcpServers.cora=".length));
       const fill = (value) => value.replace(/\\$\\{(\\w+)\\}/g, (_, key) => process.env[key] || "");
       server = { command: config.command, args: config.args, env: Object.fromEntries(Object.entries(config.env).map(([key, value]) => [key, fill(value)])) };

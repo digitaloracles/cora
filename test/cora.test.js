@@ -4086,7 +4086,7 @@ describe("agents in Discord", () => {
     assert.equal(run.argv[run.argv.indexOf("--preset") + 1], "empty", "no built-in tools: only Cora's");
     assert.equal(run.argv[run.argv.indexOf("--contributor-mode") + 1], "off", "Meta does not train on the agent's turns");
     assert.equal(run.argv[run.argv.indexOf("--approval-mode") + 1], "never");
-    for (const flag of ["--json", "--no-foreign-personal-context", "--disable-reminders", "--no-session-log", "--disable-web-tools"]) assert.ok(run.argv.includes(flag), flag);
+    for (const flag of ["--json", "--no-foreign-personal-context", "--disable-reminders", "--no-session-log", "--disable-web-tools", "--trust-workspace"]) assert.ok(run.argv.includes(flag), flag);
     assert.match(JSON.parse(run.argv.find((arg) => arg.startsWith("run.system_prompt=")).slice("run.system_prompt=".length)), /^Sei Mila\./);
     assert.match(run.argv.find((arg) => arg.startsWith("mcpServers.cora=")), /"CORA_BRIDGE_TOKEN":"\$\{CORA_BRIDGE_TOKEN\}"/, "the run token stays out of the arguments");
     assert.match(run.stdin, /Mila, ricordati che il fornitore di carta è Rossi/);

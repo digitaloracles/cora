@@ -1638,7 +1638,7 @@ export async function runMuse({ bin, model, system, prompt, mcp, toolNames, work
   const args = [
     "exec", ...MUSE_FLAGS, "--model", model, ...(effort ? ["--reasoning-effort", effort] : []),
     "-c", `run.system_prompt=${JSON.stringify(system)}`,
-    ...(tools ? ["-c", `mcpServers.cora=${JSON.stringify(server)}`] : []),
+    ...(tools ? ["--trust-workspace", "-c", `mcpServers.cora=${JSON.stringify(server)}`] : []),
     "--prompt-file", promptFile,
   ];
   const env = { MUSE_NO_AUTO_UPDATE: "1", ...(residentAuth ? {} : { TBH_CREDENTIAL_BACKEND: "file" }), ...(tools ? { CORA_BRIDGE_URL: mcp.url, CORA_BRIDGE_TOKEN: mcp.token } : {}) };
