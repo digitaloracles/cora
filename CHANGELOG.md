@@ -2,6 +2,14 @@
 
 Release entries are copied into GitHub Releases. See the [public changelog](https://usecora.space/docs/changelog).
 
+## 0.30.1
+
+All changes since 0.30.0: [v0.30.0...v0.30.1](https://github.com/digitaloracles/cora/compare/v0.30.0...v0.30.1).
+
+### Fixed
+
+- **OrcaRouter in the Pi harness, custom model IDs, and clearer key errors.** Added full **OrcaRouter** support to the **Pi** harness (`pi/orcarouter/<model>`, preserving real `context_length` and image input capabilities from `/v1/models`, telemetry routing, and targeted model refresh). Fixed custom model entry in **Write the model id yourself** (`.chain-custom`): bare router/harness model slugs such as `orca/orcacyber-flash-1214` are now auto-qualified according to the active harness and place (`orcarouter/…`, `pi/orcarouter/…`, `hermes/orcarouter/…`, `deepseek/orcarouter/…`), pressing `Enter` applies the model without prematurely submitting the enclosing form, and reachable custom router models show `(custom)` instead of `(not available now)`. `PUT /api/providers/orcarouter/key` now validates keys against OrcaRouter before saving, and rejected space keys (such as HTTP 401) surface a clear warning badge and notice in **Settings → API keys** and in the **Model** step while falling back to the public `/v1/models` catalog instead of showing only `auto`. See [Harnesses and models](https://usecora.space/docs/models).
+
 ## 0.30.0
 
 All changes since 0.29.1: [v0.29.1...v0.30.0](https://github.com/digitaloracles/cora/compare/v0.29.1...v0.30.0).
