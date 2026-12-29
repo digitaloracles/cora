@@ -2,6 +2,18 @@
 
 Release entries are copied into GitHub Releases. See the [public changelog](https://usecora.space/docs/changelog).
 
+## 0.30.0
+
+All changes since 0.29.1: [v0.29.1...v0.30.0](https://github.com/digitaloracles/cora/compare/v0.29.1...v0.30.0).
+
+### New
+
+- **Configurable System One backend for `doc` checks.** Space owners can now choose which System One server evaluates `doc`'s checks (`publish_guard`, `reply_check`, and rule trials) in **Settings → doc's checks** (`#/settings/controlli`): **TypeSafe Cloud** (default), an existing **Custom endpoint** (such as an on-premise oMLX server serving `mlx-community/clef-flash-4bit`, automatically deriving `/v1/systemone`, sorting discovered `decision` models first, inheriting its auth header and encrypted key, and guarding the endpoint against accidental deletion), or a **Direct URL** with optional AES-256-GCM encrypted key and `Bearer` / `x-api-key` authentication. Non-TypeSafe modes never pass `TYPESAFE_API_KEY` to `doc`. Added `GET|PUT /api/doc/backend`, `POST /api/doc/backend/probe`, and Panel MCP tools `cora_doc_backend_get`, `cora_doc_backend_set`, and `cora_doc_backend_probe`, with live cross-status awareness in **Settings → API keys → TypeSafe**. See [The panel](https://usecora.space/docs/panel).
+
+### Upgrade notes
+
+- To use a custom System One server (`custom_endpoint` or `custom` mode), update the host's `doc` installation (`turinglabsorg/doc`) to a commit supporting `DOC_JEV_URL` (`3c22963` or later).
+
 ## 0.29.1
 
 All changes since 0.29.0: [v0.29.0...v0.29.1](https://github.com/digitaloracles/cora/compare/v0.29.0...v0.29.1).
