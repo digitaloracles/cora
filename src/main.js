@@ -206,7 +206,16 @@ export function startCora(overrides = {}) {
     if (listener && channels.on("discord")) discord.start();
   };
   bots.onChange = pickListener;
-  const doc = new Doc({ root: findDoc(cfg.docDir), key: cfg.typesafeKey, usageLog: join(cfg.home, "doc-usage.jsonl"), rulesFile: join(cfg.home, "doc-rules.json") });
+  const doc = new Doc({
+    root: findDoc(cfg.docDir),
+    key: cfg.typesafeKey,
+    usageLog: join(cfg.home, "doc-usage.jsonl"),
+    rulesFile: join(cfg.home, "doc-rules.json"),
+    store,
+    customEndpoints,
+    sealKey: cfg.vaultKey || cfg.sessionKey || cfg.adminPassword,
+    envBackend: { url: cfg.docJevUrl, model: cfg.docJevModel, apiKey: cfg.docJevApiKey, authHeader: cfg.docJevAuthHeader },
+  });
   const voice = new Voice({ key: cfg.sonioxKey, api: cfg.sonioxApi, ttsUrl: cfg.sonioxTtsUrl, ffmpeg: cfg.ffmpeg });
   // The company brain lives in Postgres (pgvector); without its URL the agents simply have no brain to read.
   const companyBrain = new CompanyBrain({ url: cfg.brainDatabaseUrl, embed: (model, texts) => llm.embed(model, texts, cfg.brainEmbedUrl), embedModel: () => store.settings.brainEmbedModel, log: activity, assertWritable: () => store.assertContentWriteAllowed() });

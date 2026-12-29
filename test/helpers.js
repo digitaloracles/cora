@@ -545,17 +545,26 @@ export function fakeDoc() {
   const log = join(root, "calls.jsonl");
   mkdirSync(join(root, "doc"));
   writeFileSync(join(root, "doc", "__init__.py"), "");
+  writeFileSync(join(root, "doc", "jev.py"), "# stand-in doc/jev.py supporting DOC_JEV_URL\n");
   const record = `import json, os, sys, time
 payload = json.load(sys.stdin)
 def note(outcome):
     log = os.environ.get("DOC_USAGE_LOG")
     if log:
         with open(log, "a") as usage:
-            if os.environ.get("TYPESAFE_API_KEY"):
+            if os.environ.get("TYPESAFE_API_KEY") or os.environ.get("DOC_JEV_URL"):
                 usage.write(json.dumps({"ts": int(time.time()), "purpose": "check", "input_tokens": 100, "ms": 5}) + "\\n")
             usage.write(json.dumps({"ts": int(time.time()), "purpose": "check", "outcome": outcome, "agent": "claude"}) + "\\n")
 with open(${JSON.stringify(log)}, "a") as calls:
-    calls.write(json.dumps({"module": __name__.split(".")[-1] if __name__ != "__main__" else os.path.basename(__file__)[:-3], "payload": payload, "key": os.environ.get("TYPESAFE_API_KEY", "")}) + "\\n")
+    calls.write(json.dumps({
+        "module": __name__.split(".")[-1] if __name__ != "__main__" else os.path.basename(__file__)[:-3],
+        "payload": payload,
+        "key": os.environ.get("TYPESAFE_API_KEY", ""),
+        "url": os.environ.get("DOC_JEV_URL", ""),
+        "model": os.environ.get("DOC_JEV_MODEL", ""),
+        "apiKey": os.environ.get("DOC_JEV_API_KEY", ""),
+        "authHeader": os.environ.get("DOC_JEV_AUTH_HEADER", ""),
+    }) + "\\n")
 `;
   writeFileSync(join(root, "doc", "reply_check.py"), `${record}
 text = payload.get("last_assistant_message") or ""
@@ -566,7 +575,8 @@ except Exception:
 off = set(settings.get("off") or [])
 asks_secret = "INCOLLA-QUI-IL-TOKEN" in text and "reply:secret_request" not in off
 mine = [rule for rule in settings.get("add") or [] if rule.get("enabled", True) and "reply" in rule.get("on", []) and "ACME" in text]
-blocked = "STIMA-DI-PROVA" in text or asks_secret or bool(mine) or ("giorni di sviluppo" in text and os.environ.get("TYPESAFE_API_KEY"))
+has_judge = bool(os.environ.get("TYPESAFE_API_KEY") or os.environ.get("DOC_JEV_URL"))
+blocked = "STIMA-DI-PROVA" in text or asks_secret or bool(mine) or ("giorni di sviluppo" in text and has_judge)
 note("blocked" if blocked else "passed")
 if mine:
     print(json.dumps({"decision": "block", "reason": "doc: your last reply %s (0.95), which the user's rules forbid. %s" % (mine[0]["reason"], mine[0]["fix"])}))
@@ -584,10 +594,12 @@ if decision:
   writeFileSync(join(root, "doc", "rules.py"), `import json, os, sys
 if sys.argv[1:2] == ["try"]:
     request = json.load(sys.stdin)
-    if not os.environ.get("TYPESAFE_API_KEY"):
+    if not (os.environ.get("TYPESAFE_API_KEY") or os.environ.get("DOC_JEV_URL")):
         print(json.dumps({"error": "TYPESAFE_API_KEY is not set"}))
     else:
-        print(json.dumps({"score": 0.95 if "ACME" in (request.get("text") or "") else 0.05}))
+        text = request.get("text") or ""
+        score = 0.95 if ("ACME" in text or "giorni di sviluppo" in text) else 0.05
+        print(json.dumps({"score": score}))
 else:
     print(json.dumps([{"key": "effort", "on": "reply", "reason": "gives an effort or time estimate for work"},
                       {"key": "secret_request", "on": "reply", "reason": "asks the user to paste a secret into the chat"},

@@ -152,7 +152,8 @@ export function parseDiscoveredModels(protocol, data, { visionDefault = true } =
         ? item.vision
         : Boolean(visionDefault);
     const context = Number(item?.max_context_length || item?.context_length || item?.context_window || 0) || 0;
-    out.push({ id, label, vision, ...(context > 0 ? { context } : {}) });
+    const modelType = String(item?.model_type || item?.modelType || "").trim().slice(0, 40);
+    out.push({ id, label, vision, ...(context > 0 ? { context } : {}), ...(modelType ? { modelType } : {}) });
     if (out.length >= MAX_DISCOVERED_MODELS) break;
   }
   return out;
@@ -241,6 +242,7 @@ export class CustomEndpoints {
         label: String(item?.label || id),
         vision: typeof item?.vision === "boolean" ? item.vision : visionDefault,
         ...(Number(item?.context) > 0 ? { context: Number(item.context) } : {}),
+        ...(item?.modelType ? { modelType: String(item.modelType) } : {}),
         discovered: true,
       });
     }
@@ -498,6 +500,12 @@ export class CustomEndpoints {
       || (s.decisionBackups || []).some((entry) => uses(entry?.model))
       || (s.brainBackups || []).some((entry) => uses(entry?.model))) {
       refs.push("Impostazioni");
+    }
+    if (!harness) {
+      const docBackend = this.store.value?.("docBackend");
+      if (docBackend?.mode === "custom_endpoint" && docBackend.endpointId === id) {
+        refs.push("Controlli di doc");
+      }
     }
     return refs;
   }
