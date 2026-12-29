@@ -2,6 +2,14 @@
 
 Release entries are copied into GitHub Releases. See the [public changelog](https://usecora.space/docs/changelog).
 
+## 0.29.1
+
+All changes since 0.29.0: [v0.29.0...v0.29.1](https://github.com/digitaloracles/cora/compare/v0.29.0...v0.29.1).
+
+### Fixed
+
+- **Muse Code MCP startup in isolated working directories.** Passed `--trust-workspace` alongside `-c mcpServers.cora=...` in `runMuse` (`src/cli.js`) whenever MCP tools are enabled (and omitted both when tools are disabled). Previously, `muse exec` ran inside Cora's per-subscription `~/.cora/cli-work/<subId>` directory without workspace trust, silently skipping MCP server startup while still exiting `0` and leaving Muse turns (including fallback turns) with zero tools.
+
 ## 0.29.0
 
 All changes since 0.28.2: [v0.28.2...v0.29.0](https://github.com/digitaloracles/cora/compare/v0.28.2...v0.29.0).
