@@ -75,9 +75,13 @@ export const config = {
   skillsGithubToken: env.SKILLS_GITHUB_TOKEN || "",
   sonioxTtsUrl: setting("SONIOX_TTS_URL") || "https://tts-rt.soniox.com/tts",
   ffmpeg: setting("FFMPEG") || firstExisting(["/usr/bin/ffmpeg", "/usr/local/bin/ffmpeg", "/opt/homebrew/bin/ffmpeg", "ffmpeg"]),
-  // doc's checks on what agents publish and say; Jev judges with this instance's TypeSafe key.
+  // doc's checks on what agents publish and say; System One uses TypeSafe Cloud or a custom server.
   docDir: setting("DOC_DIR") || "",
   typesafeKey: env.TYPESAFE_API_KEY || "",
+  docJevUrl: setting("DOC_JEV_URL") || "",
+  docJevModel: setting("DOC_JEV_MODEL") || "",
+  docJevApiKey: env.DOC_JEV_API_KEY || "",
+  docJevAuthHeader: setting("DOC_JEV_AUTH_HEADER") || "bearer",
   hermesBin: setting("HERMES_BIN") || "hermes",
   hermesHome: setting("HERMES_HOME") || join(homedir(), ".cora", "hermes-home"),
   hermesBaseUrl: setting("HERMES_BASE_URL") || "http://127.0.0.1:11434/v1",

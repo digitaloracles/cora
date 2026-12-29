@@ -1977,7 +1977,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
         // Which keys are stored, apart from whether the thing they unlock is reachable some other way.
         keys: { ollama: Boolean(llm.ollamaKey), orcarouter: Boolean(llm.routers.orcarouter.key), typesafe: Boolean(brain.doc?.key), soniox: Boolean(voice?.enabled), deepseek: Boolean(llm.deepseek?.key), martllm: Boolean(llm.martllmKey), mistral: Boolean(llm.mistralKey) },
         keyHints: user.role === "owner" ? Object.fromEntries(Object.entries({ ollama: llm.ollamaKey, orcarouter: llm.routers.orcarouter.key, typesafe: brain.doc?.key, soniox: voice?.key, deepseek: llm.deepseek?.key, martllm: llm.martllmKey, mistral: llm.mistralKey }).map(([provider, value]) => [provider, keyHint(value)])) : {},
-        doc: { installed: Boolean(brain.doc?.installed), ...(brain.doc?.installed ? brain.doc.activity() : {}) },
+        doc: { installed: Boolean(brain.doc?.installed), ...(brain.doc?.installed ? brain.doc.activity() : {}), backend: brain.doc ? brain.doc.backendView({ owner: user.role === "owner" }) : null },
         subscriptions: subscriptions.list().filter((entry) => !knowledge?.ownerMemory || entry.connectedBy?.id === user.id),
         credentials: credentials ? credentials.list(user) : [],
         customEndpoints: customEndpoints ? customEndpoints.list({ owner: user.role === "owner" }) : [],
@@ -2296,6 +2296,29 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       } catch (error) { throw new HttpError(502, error.message); }
     }
     if (path === "/api/doc/probe" && method === "POST") return send(res, 200, brain.doc ? await brain.doc.probe() : { installed: false, runs: false, jev: false });
+    if (path === "/api/doc/backend" && method === "GET") {
+      const doc = brain.doc;
+      return send(res, 200, doc ? doc.backendView({ owner: user.role === "owner" }) : {
+        installed: false, supportsCustomUrl: false, mode: "typesafe", endpointId: "", endpointName: "",
+        endpointMissing: false, url: "", model: "", authHeader: "bearer", hasKey: false, keyHint: "", configured: false, label: "TypeSafe Jev",
+      });
+    }
+    if (path === "/api/doc/backend" && method === "PUT") {
+      if (user.role !== "owner") throw new HttpError(403, "Solo il proprietario sceglie il motore System One di doc.");
+      const doc = brain.doc;
+      if (!doc?.installed) throw new HttpError(409, "doc non è installato su questa macchina");
+      const body = await readJson(req, 16384);
+      const saved = doc.saveBackend(body);
+      activity({ type: "settings", text: `motore System One di doc aggiornato: ${saved.label}` });
+      return send(res, 200, saved);
+    }
+    if (path === "/api/doc/backend/probe" && method === "POST") {
+      if (user.role !== "owner") throw new HttpError(403, "Solo il proprietario verifica il motore System One di doc.");
+      const doc = brain.doc;
+      if (!doc) return send(res, 200, { ok: false, installed: false, supportsCustomUrl: false, runs: false, judged: false, score: null, ms: 0, mode: "typesafe", model: "", label: "TypeSafe Jev", error: "doc non è installato su questa macchina" });
+      const body = await readJson(req, 16384).catch(() => ({}));
+      return send(res, 200, await doc.probeBackend(body));
+    }
     if (path === "/api/doc/rules" && (method === "GET" || method === "PUT")) {
       const doc = brain.doc;
       if (!doc?.supportsRules) throw new HttpError(409, doc?.installed ? "questa versione di doc non ha i controlli configurabili: aggiornala" : "doc non è installato su questa macchina");
@@ -2316,14 +2339,15 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       return send(res, 200, {
         builtins: builtins.map((rule) => ({ ...rule, enabled: !doc.rules.off.includes(`${rule.on}:${rule.key}`) && !doc.rules.off.includes(rule.key) })),
         added: doc.rules.add,
-        keySet: Boolean(doc.key),
+        keySet: Boolean(doc.judgeConfigured),
+        backend: doc.backendView({ owner: user.role === "owner" }),
         brains: brainsInUse(store.agents(), store.settings.defaultModel),
       });
     }
     if (path === "/api/doc/rules/test" && method === "POST") {
       const doc = brain.doc;
       if (!doc?.supportsRules) throw new HttpError(409, "doc non può provare i controlli su questa macchina");
-      if (!doc.key) throw new HttpError(409, "per provare un controllo serve la chiave TypeSafe");
+      if (!doc.judgeConfigured) throw new HttpError(409, "per provare un controllo configura il motore System One di doc (o la chiave TypeSafe)");
       const body = await readJson(req, 16 * 1024);
       const rule = cleanDocRule(body.rule);
       const brains = brainsInUse(store.agents(), store.settings.defaultModel);

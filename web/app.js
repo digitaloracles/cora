@@ -15979,11 +15979,395 @@ const DOC_CHECKS = {
 };
 const DOC_TARGETS = [["reply", "Messaggi in chat", "Quello che gli agenti scrivono alle persone: say, domande, notifiche e risposte."], ["comment", "Commenti pubblicati", "Quello che pubblicano su GitHub o Linear dal loro computer."]];
 
-/** The checks doc runs for the agents: doc's own, switched on or off, and the owner's, tried on every harness before they are saved. */
-function docChecksPane() {
+function docSystemOneUrl(baseUrl) {
+  const clean = String(baseUrl || "").trim().replace(/\/+$/, "");
+  if (!clean) return "";
+  if (/\/systemone$/i.test(clean)) return clean;
+  if (/\/v\d+$/i.test(clean)) return `${clean}/systemone`;
+  return `${clean}/v1/systemone`;
+}
+
+/** The checks doc runs for the agents: its System One engine, doc's own checks switched on or off, and the owner's tried on every harness before they are saved. */
+function docChecksPane({ onChange = () => {} } = {}) {
   if (!S.data.doc?.installed) return panel({ icon: "shield", title: "Controlli di doc" }, h("p", { class: "muted" }, "doc non è installato su questa macchina: per ora non controlla niente."));
+  const owner = S.data.currentUser?.role === "owner";
   const root = h("div", { class: "stack" });
+  const engineSlot = h("div", {});
+  const rulesSlot = h("div", {});
+  root.append(engineSlot, rulesSlot);
   let data = null;
+  let backend = S.data.doc?.backend || {
+    installed: true, supportsCustomUrl: true, mode: "typesafe", endpointId: "", endpointName: "",
+    endpointMissing: false, url: "", model: "", authHeader: "bearer", hasKey: Boolean(S.data.keys?.typesafe),
+    keyHint: S.data.keyHints?.typesafe || "", configured: Boolean(S.data.keys?.typesafe), label: "TypeSafe Jev",
+  };
+  let engineDraft = {
+    mode: backend.mode || "typesafe",
+    endpointId: backend.endpointId || "",
+    url: backend.mode === "custom" ? (backend.url || "") : "",
+    model: backend.model || "",
+    authHeader: backend.authHeader || "bearer",
+    apiKey: "",
+    clearKey: false,
+    manualModel: false,
+  };
+  let probeStatus = null;
+  let probingEngine = false;
+  let savingEngine = false;
+  let refreshingModels = false;
+
+  const syncDraftFromSaved = (saved) => {
+    backend = saved;
+    S.data.doc = { ...(S.data.doc || {}), backend: saved };
+    if (data) {
+      data.backend = saved;
+      data.keySet = Boolean(saved.configured);
+    }
+    engineDraft = {
+      mode: saved.mode || "typesafe",
+      endpointId: saved.endpointId || "",
+      url: saved.mode === "custom" ? (saved.url || "") : "",
+      model: saved.model || "",
+      authHeader: saved.authHeader || "bearer",
+      apiKey: "",
+      clearKey: false,
+      manualModel: false,
+    };
+  };
+
+  const endpointModelsOf = (ep) => {
+    const list = Array.isArray(ep?.effectiveModels) ? ep.effectiveModels : [];
+    return [...list].sort((a, b) => {
+      const aDec = a.modelType === "decision" ? 0 : 1;
+      const bDec = b.modelType === "decision" ? 0 : 1;
+      if (aDec !== bDec) return aDec - bDec;
+      return String(a.id || "").localeCompare(String(b.id || ""));
+    });
+  };
+
+  const draftPayload = () => {
+    if (engineDraft.mode === "typesafe") {
+      return { mode: "typesafe", model: engineDraft.model.trim() };
+    }
+    if (engineDraft.mode === "custom_endpoint") {
+      return { mode: "custom_endpoint", endpointId: engineDraft.endpointId, model: engineDraft.model.trim() };
+    }
+    return {
+      mode: "custom",
+      url: engineDraft.url.trim(),
+      model: engineDraft.model.trim(),
+      authHeader: engineDraft.authHeader || "bearer",
+      ...(engineDraft.clearKey ? { clearKey: true } : engineDraft.apiKey.trim() ? { apiKey: engineDraft.apiKey.trim() } : {}),
+    };
+  };
+
+  const drawEngine = () => {
+    const statusBadge = backend.configured
+      ? badge(raw(backend.label || tr("Configurato")), "on", "check")
+      : badge("Solo regole esatte", "warn", "alert");
+
+    if (!owner) {
+      engineSlot.replaceChildren(panel({
+        icon: "chip",
+        title: "Motore System One",
+        hint: "Il modello che valuta i controlli semantici di doc su messaggi e commenti.",
+        actions: statusBadge,
+      }, setRows(
+        setRow("Motore attivo", backend.mode === "typesafe" ? "TypeSafe Cloud" : backend.mode === "custom_endpoint" ? "Endpoint custom dello spazio" : "Server System One dedicato",
+          h("code", { class: "mono" }, raw(backend.label || "TypeSafe Jev"))),
+      )));
+      return;
+    }
+
+    const modes = [
+      ["typesafe", "TypeSafe Cloud"],
+      ["custom_endpoint", "Endpoint custom"],
+      ["custom", "URL diretto"],
+    ];
+    const modeSwitch = h("div", { class: "segmented", role: "group", "aria-label": tr("Modalità motore System One") },
+      modes.map(([id, label]) => h("button", {
+        type: "button",
+        class: engineDraft.mode === id ? "on" : "",
+        "aria-pressed": String(engineDraft.mode === id),
+        onclick: () => {
+          if (engineDraft.mode === id) return;
+          engineDraft.mode = id;
+          probeStatus = null;
+          if (id === "custom_endpoint") {
+            const eps = S.data.customEndpoints || [];
+            if (!eps.some((ep) => ep.id === engineDraft.endpointId) && eps.length) {
+              engineDraft.endpointId = eps[0].id;
+            }
+            const chosen = eps.find((ep) => ep.id === engineDraft.endpointId);
+            const models = endpointModelsOf(chosen);
+            if (chosen && (!engineDraft.model || engineDraft.model === "jev-1.13.0")) {
+              const preferred = models.find((m) => m.modelType === "decision") || models[0];
+              engineDraft.model = preferred?.id || "";
+            }
+            engineDraft.manualModel = Boolean(engineDraft.model && !models.some((m) => m.id === engineDraft.model));
+          } else if (id === "typesafe") {
+            engineDraft.model = backend.mode === "typesafe" ? (backend.model || "") : "";
+          } else if (id === "custom") {
+            engineDraft.url = backend.mode === "custom" ? (backend.url || "") : "";
+            engineDraft.model = backend.mode === "custom" ? (backend.model || "") : "";
+          }
+          drawEngine();
+        },
+      }, label)));
+
+    const rows = [setRow("Modalità", "Scegli se usare TypeSafe Cloud oppure un server compatibile con POST /v1/systemone (come oMLX).", modeSwitch, { stack: true })];
+
+    if (engineDraft.mode === "typesafe") {
+      const tsConfigured = Boolean(S.data.keys?.typesafe);
+      const tsHint = S.data.keyHints?.typesafe ? h("code", { class: "settings-key-hint" }, raw(S.data.keyHints.typesafe)) : null;
+      const modelInput = h("input", {
+        type: "text",
+        class: "mono",
+        autocomplete: "off",
+        spellcheck: "false",
+        placeholder: "jev-1.13.0",
+        value: engineDraft.model,
+        "aria-label": tr("Modello TypeSafe"),
+        oninput: () => { engineDraft.model = modelInput.value; },
+      });
+      rows.push(
+        setRow("Chiave TypeSafe", tsConfigured ? "Conservata in hush: usata per le chiamate a api.typesafe.ai." : "Manca la chiave API di TypeSafe: senza di essa restano attive solo le regole esatte.",
+          h("div", { class: "row" },
+            tsHint,
+            badge(tsConfigured ? "Chiave salvata" : "Da configurare", tsConfigured ? "on" : "warn", tsConfigured ? "check" : "key"),
+            btn("Apri Chiavi API", { icon: "key", cls: "sm ghost", onclick: () => { location.hash = "#/settings/chiavi-api"; } }))),
+        setRow("Modello (opzionale)", "Vuoto usa il modello predefinito di doc (jev-1.13.0).", modelInput, { stack: true }),
+      );
+    } else if (engineDraft.mode === "custom_endpoint") {
+      const endpoints = S.data.customEndpoints || [];
+      if (!endpoints.length) {
+        rows.push(setRow("Endpoint custom", "Non hai ancora configurato nessun endpoint custom nello spazio.",
+          btn("Apri Endpoint custom", { icon: "globe", cls: "sm", onclick: () => { location.hash = "#/settings/endpoint-custom"; } })));
+      } else {
+        if (!endpoints.some((ep) => ep.id === engineDraft.endpointId)) {
+          engineDraft.endpointId = endpoints[0].id;
+        }
+        const selectedEp = endpoints.find((ep) => ep.id === engineDraft.endpointId) || endpoints[0];
+        const models = endpointModelsOf(selectedEp);
+        const epSelect = h("select", {
+          "aria-label": tr("Endpoint custom per doc"),
+          onchange: () => {
+            engineDraft.endpointId = epSelect.value;
+            const nextEp = endpoints.find((ep) => ep.id === engineDraft.endpointId);
+            const nextModels = endpointModelsOf(nextEp);
+            const preferred = nextModels.find((m) => m.modelType === "decision") || nextModels[0];
+            engineDraft.model = preferred?.id || "";
+            engineDraft.manualModel = false;
+            probeStatus = null;
+            drawEngine();
+          },
+        }, endpoints.map((ep) => h("option", { value: ep.id, selected: ep.id === selectedEp.id },
+          raw(ep.baseUrl ? `${ep.name} · ${ep.baseUrl}` : ep.name))));
+        const refreshBtn = btn(refreshingModels ? "Aggiorno…" : "Aggiorna modelli", {
+          icon: "refresh",
+          cls: "sm ghost",
+          disabled: refreshingModels,
+          onclick: async () => {
+            refreshingModels = true;
+            drawEngine();
+            const res = await guard(api(`/api/custom-endpoints/${selectedEp.id}/probe`, { method: "POST" }), "Modelli aggiornati");
+            refreshingModels = false;
+            if (res?.endpoint) {
+              S.data.customEndpoints = (S.data.customEndpoints || []).map((ep) => ep.id === res.endpoint.id ? res.endpoint : ep);
+              const updatedModels = endpointModelsOf(res.endpoint);
+              if (!engineDraft.model) {
+                const preferred = updatedModels.find((m) => m.modelType === "decision") || updatedModels[0];
+                if (preferred) engineDraft.model = preferred.id;
+              }
+            }
+            drawEngine();
+          },
+        });
+
+        const modelMatchesList = models.some((m) => m.id === engineDraft.model);
+        const useManualInput = !models.length || engineDraft.manualModel || (Boolean(engineDraft.model) && !modelMatchesList);
+        const modelControl = h("div", { class: "stack-sm" });
+        if (models.length) {
+          const modelSelect = h("select", {
+            "aria-label": tr("Modello System One"),
+            onchange: () => {
+              if (modelSelect.value === "__manual__") {
+                engineDraft.manualModel = true;
+                drawEngine();
+              } else {
+                engineDraft.manualModel = false;
+                engineDraft.model = modelSelect.value;
+                probeStatus = null;
+                drawEngine();
+              }
+            },
+          }, [
+            ...(!engineDraft.model && !useManualInput ? [h("option", { value: "", selected: true }, tr("Scegli un modello…"))] : []),
+            ...models.map((m) => h("option", {
+              value: m.id,
+              selected: !useManualInput && m.id === engineDraft.model,
+            }, raw(m.modelType === "decision" ? `${m.id} (decision)` : m.id))),
+            h("option", { value: "__manual__", selected: useManualInput }, tr("Altro ID modello…")),
+          ]);
+          modelControl.append(modelSelect);
+        }
+        if (useManualInput) {
+          const manual = h("input", {
+            type: "text",
+            class: "mono",
+            autocomplete: "off",
+            spellcheck: "false",
+            placeholder: "mlx-community--clef-flash-4bit",
+            value: engineDraft.model,
+            "aria-label": tr("ID modello System One"),
+            oninput: () => { engineDraft.model = manual.value; },
+          });
+          modelControl.append(manual);
+        }
+
+        const derivedUrl = docSystemOneUrl(selectedEp.baseUrl);
+        const authMeta = selectedEp.hasKey
+          ? tr("Usa la chiave già salvata sull'endpoint ({hint}) con intestazione {header}.", {
+              hint: selectedEp.keyHint || "••••",
+              header: selectedEp.authHeader === "x-api-key" ? "x-api-key" : "Bearer",
+            })
+          : tr("Nessuna chiave API configurata sull'endpoint (connessione diretta senza autenticazione).");
+
+        rows.push(
+          setRow("Endpoint", "Riutilizza indirizzo, intestazione e chiave cifrata dell'endpoint custom.",
+            h("div", { class: "doc-engine-ep-row" }, epSelect, refreshBtn), { stack: true }),
+          setRow("Modello System One", "I modelli decision rilevati compaiono in cima (es. mlx-community--clef-flash-4bit su oMLX).",
+            modelControl, { stack: true }),
+          setRow("Indirizzo System One", authMeta,
+            h("code", { class: "mono doc-engine-url" }, raw(derivedUrl || "—")), { stack: true }),
+        );
+      }
+    } else {
+      const urlInput = h("input", {
+        type: "url",
+        class: "mono",
+        autocomplete: "off",
+        spellcheck: "false",
+        placeholder: "https://mac.tailf55be0.ts.net:8888/v1/systemone",
+        value: engineDraft.url,
+        "aria-label": tr("URL System One"),
+        oninput: () => { engineDraft.url = urlInput.value; },
+      });
+      const modelInput = h("input", {
+        type: "text",
+        class: "mono",
+        autocomplete: "off",
+        spellcheck: "false",
+        placeholder: "mlx-community--clef-flash-4bit",
+        value: engineDraft.model,
+        "aria-label": tr("Modello System One"),
+        oninput: () => { engineDraft.model = modelInput.value; },
+      });
+      const headerSwitch = h("div", { class: "segmented", role: "group", "aria-label": tr("Intestazione autenticazione") },
+        [["bearer", "Bearer"], ["x-api-key", "x-api-key"]].map(([val, lbl]) => h("button", {
+          type: "button",
+          class: (engineDraft.authHeader || "bearer") === val ? "on" : "",
+          "aria-pressed": String((engineDraft.authHeader || "bearer") === val),
+          onclick: () => { engineDraft.authHeader = val; drawEngine(); },
+        }, lbl)));
+      const savedKeyExists = backend.mode === "custom" && backend.hasKey && !engineDraft.clearKey;
+      const keyInput = h("input", {
+        type: "password",
+        autocomplete: "new-password",
+        autocapitalize: "off",
+        spellcheck: "false",
+        value: engineDraft.apiKey,
+        placeholder: savedKeyExists ? "Incolla una nuova chiave per sostituirla" : "Opzionale: lascia vuoto per server locale senza chiave",
+        "aria-label": tr("Chiave API System One"),
+        oninput: () => {
+          engineDraft.apiKey = keyInput.value;
+          if (keyInput.value.trim()) engineDraft.clearKey = false;
+        },
+      });
+      const keyExtras = [];
+      if (savedKeyExists && backend.keyHint) keyExtras.push(h("code", { class: "settings-key-hint" }, raw(backend.keyHint)));
+      if (savedKeyExists) {
+        keyExtras.push(btn("Rimuovi chiave", {
+          icon: "trash",
+          cls: "sm ghost",
+          onclick: () => { engineDraft.clearKey = true; engineDraft.apiKey = ""; drawEngine(); },
+        }));
+      } else if (engineDraft.clearKey && backend.mode === "custom" && backend.hasKey) {
+        keyExtras.push(h("small", { class: "muted" }, "La chiave verrà rimossa al salvataggio."));
+      }
+      rows.push(
+        setRow("URL System One", "Indirizzo completo dell'endpoint POST /v1/systemone.", urlInput, { stack: true }),
+        setRow("Modello System One", "ID del modello esposto dal server System One.", modelInput, { stack: true }),
+        setRow("Autenticazione", "Header HTTP usato quando è presente una chiave API.", headerSwitch),
+        setRow("Chiave API (opzionale)", "Cifrata nel database di Cora; non viene mai inviata la chiave TypeSafe.",
+          h("div", { class: "stack-sm" }, pasteField(keyInput), keyExtras.length ? h("div", { class: "row" }, ...keyExtras) : null), { stack: true }),
+      );
+    }
+
+    const probeBtn = btn(probingEngine ? "Verifico…" : "Verifica adesso", {
+      icon: "shield",
+      disabled: probingEngine || savingEngine,
+      onclick: async () => {
+        probingEngine = true;
+        probeStatus = null;
+        drawEngine();
+        const outcome = await guard(api("/api/doc/backend/probe", { method: "POST", body: draftPayload() }));
+        probingEngine = false;
+        probeStatus = outcome || null;
+        drawEngine();
+      },
+    });
+    const saveBtn = btn(savingEngine ? "Salvo…" : "Salva motore", {
+      icon: "check",
+      cls: "primary",
+      disabled: savingEngine || probingEngine || (engineDraft.mode === "custom_endpoint" && !(S.data.customEndpoints || []).length),
+      onclick: async () => {
+        savingEngine = true;
+        drawEngine();
+        const saved = await guard(api("/api/doc/backend", { method: "PUT", body: draftPayload() }), "Motore System One salvato");
+        savingEngine = false;
+        if (saved) {
+          syncDraftFromSaved(saved);
+          probeStatus = null;
+          onChange();
+          if (data) draw();
+        }
+        drawEngine();
+      },
+    });
+
+    const probeFeedback = probeStatus
+      ? h("div", { class: "doc-engine-probe", role: "status" },
+          probeStatus.ok
+            ? [
+                badge("Operativo", "on", "check"),
+                h("span", {}, raw(tr("{label} risponde e giudica ({score} · {ms} ms).", {
+                  label: probeStatus.label || probeStatus.model || "System One",
+                  score: probeStatus.score !== null && probeStatus.score !== undefined ? points(probeStatus.score) : "ok",
+                  ms: probeStatus.ms || 0,
+                }))),
+              ]
+            : [
+                badge("Non operativo", "warn", "alert"),
+                h("span", {}, raw(probeStatus.error || tr("Il server System One non ha risposto."))),
+              ])
+      : null;
+
+    const customUnsupportedNotice = engineDraft.mode !== "typesafe" && !backend.supportsCustomUrl
+      ? h("p", { class: "notice warn" }, icon("alert"), h("span", {}, "Questa versione di doc non supporta ancora endpoint System One custom: aggiorna doc su questa macchina prima di attivarlo."))
+      : null;
+
+    engineSlot.replaceChildren(panel({
+      icon: "chip",
+      title: "Motore System One",
+      hint: "Dove doc esegue i giudizi System One sulle risposte in chat e sui commenti pubblicati.",
+      actions: statusBadge,
+    },
+      customUnsupportedNotice,
+      setRows(...rows),
+      h("div", { class: "doc-engine-actions" }, probeBtn, saveBtn),
+      probeFeedback));
+  };
   const save = async (off, added, okText = "Controlli aggiornati") => {
     const result = await guard(api("/api/doc/rules", { method: "PUT", body: { off, add: added } }), okText);
     if (result) data = result;
@@ -16059,7 +16443,7 @@ function docChecksPane() {
       field("Cosa deve riconoscere Jev", question, "una domanda a cui si risponde sì o no"),
       field("Cosa dire all'agente quando scatta", fix),
       h("div", { class: "doc-targets" }, targets.map((item) => item.node)),
-      data.keySet ? null : h("p", { class: "notice warn" }, icon("alert"), h("span", {}, "Per provare un controllo serve la chiave TypeSafe, in Impostazioni → TypeSafe.")),
+      data.keySet ? null : h("p", { class: "notice warn" }, icon("alert"), h("span", {}, "Per provare un controllo configura prima il motore System One qui sopra.")),
       h("div", { class: "row" }, tryButton, btn("Annulla", { cls: "ghost", onclick: () => draw() }), saveButton),
       summary, results);
   };
@@ -16089,17 +16473,23 @@ function docChecksPane() {
       data.builtins.filter((rule) => rule.on === target).map(builtinRow),
       data.added.filter((rule) => rule.on.includes(target)).map(ownRow)));
     const adding = editing === null || typeof editing === "string";
-    root.replaceChildren(panel({ icon: "shield", title: "Controlli di doc", hint: "Jev di TypeSafe legge quello che gli agenti scrivono alle persone e i commenti che pubblicano, e ferma quello che un controllo vieta. L'agente riceve il motivo e riscrive." },
-      data.keySet ? null : h("p", { class: "notice warn" }, icon("alert"), h("span", {}, "Senza la chiave TypeSafe Jev non giudica: restano solo le regole esatte. Aggiungila in Impostazioni → TypeSafe.")),
+    rulesSlot.replaceChildren(panel({ icon: "shield", title: "Controlli di doc", hint: "Il motore System One legge quello che gli agenti scrivono alle persone e i commenti che pubblicano, e ferma quello che un controllo vieta. L'agente riceve il motivo e riscrive." },
+      data.keySet ? null : h("p", { class: "notice warn" }, icon("alert"), h("span", {}, "Nessun motore System One attivo: restano solo le regole esatte. Configuralo qui sopra o salva la chiave in Impostazioni → Chiavi API.")),
       adding ? editor(typeof editing === "string" ? data.added.find((rule) => rule.key === editing) : null)
         : h("div", { class: "doc-add" }, btn("Aggiungi un controllo", { icon: "plus", onclick: () => draw(null) })),
       groups,
-      h("p", { class: "muted" }, "Percorsi locali e righe di attribuzione nei commenti sono bloccati sempre: sono regole esatte, non controlli di Jev.")));
+      h("p", { class: "muted" }, "Percorsi locali e righe di attribuzione nei commenti sono bloccati sempre: sono regole esatte, non controlli System One.")));
   };
 
-  root.append(skeleton("rows", 4));
-  api("/api/doc/rules").then((result) => { data = result; draw(); }, (error) => {
-    root.replaceChildren(panel({ icon: "shield", title: "Controlli di doc" }, h("p", { class: "notice warn" }, icon("alert"), h("span", {}, raw(error.message)))));
+  drawEngine();
+  rulesSlot.append(skeleton("rows", 4));
+  api("/api/doc/rules").then((result) => {
+    data = result;
+    if (result?.backend) syncDraftFromSaved(result.backend);
+    drawEngine();
+    draw();
+  }, (error) => {
+    rulesSlot.replaceChildren(panel({ icon: "shield", title: "Controlli di doc" }, h("p", { class: "notice warn" }, icon("alert"), h("span", {}, raw(error.message)))));
   });
   return root;
 }
@@ -17900,24 +18290,42 @@ function renderSettings() {
           subscriptionAccounts(provider, { onChange: drawAccountStatus }))));
   }
   // doc runs on this machine or it does not: the page says which, and proves it on demand.
+  let refreshDocStatus = () => {};
   const docStatus = () => {
-    const doc = S.data.doc || {};
-    const intro = h("p", {}, "La usa doc per controllare quello che gli agenti scrivono in chat e pubblicano, con Jev di TypeSafe. Senza chiave restano solo le regole esatte.");
-    if (!doc.installed) return h("div", { class: "stack-sm" }, intro, h("p", { class: "muted" }, "doc non è installato su questa macchina: per ora non controlla niente."));
-    const result = h("p", { class: "muted", role: "status" });
-    const probe = btn("Verifica adesso", { icon: "shield", onclick: async () => {
-      probe.disabled = true;
-      result.textContent = tr("Verifico…");
-      const outcome = await guard(api("/api/doc/probe", { method: "POST" }));
-      probe.disabled = false;
-      if (!outcome) { result.textContent = ""; return; }
-      result.textContent = tr(outcome.runs && outcome.jev ? "doc risponde e Jev di TypeSafe giudica: è operativo."
-        : outcome.runs ? S.data.keys?.typesafe ? "doc risponde, ma Jev non ha giudicato: controlla la chiave." : "doc risponde con le regole esatte. Per i giudizi di Jev serve la chiave."
-          : "doc non ha risposto su questa macchina.");
-    } });
-    return h("div", { class: "stack-sm" }, intro,
-      h("p", { class: "muted" }, tr("doc è attivo: {checks} controlli nelle ultime 24 ore, {stopped} fermati.", { checks: doc.checks || 0, stopped: doc.stopped || 0 })),
-      h("div", { class: "row" }, probe), result);
+    const box = h("div", { class: "stack-sm" });
+    const paint = () => {
+      const currentDoc = S.data.doc || {};
+      const activeBackend = currentDoc.backend;
+      const usesOther = activeBackend && activeBackend.mode !== "typesafe";
+      const intro = h("p", {}, usesOther
+        ? tr("Al momento doc usa {label}. Questa chiave resta salvata e torna attiva se selezioni TypeSafe Cloud in Impostazioni → Controlli di doc.", { label: activeBackend.label })
+        : "La usa doc per controllare quello che gli agenti scrivono in chat e pubblicano, con Jev di TypeSafe. Senza chiave restano solo le regole esatte.");
+      if (!currentDoc.installed) {
+        box.replaceChildren(intro, h("p", { class: "muted" }, "doc non è installato su questa macchina: per ora non controlla niente."));
+        return;
+      }
+      const result = h("p", { class: "muted", role: "status" });
+      const probe = btn("Verifica adesso", { icon: "shield", onclick: async () => {
+        probe.disabled = true;
+        result.textContent = tr("Verifico…");
+        const outcome = await guard(api("/api/doc/probe", { method: "POST" }));
+        probe.disabled = false;
+        if (!outcome) { result.textContent = ""; return; }
+        const current = S.data.doc?.backend;
+        const label = current?.label || "TypeSafe Jev";
+        result.textContent = tr(outcome.runs && outcome.jev
+          ? (current && current.mode !== "typesafe" ? "doc risponde e {label} giudica: è operativo." : "doc risponde e Jev di TypeSafe giudica: è operativo.")
+          : outcome.runs
+            ? (current?.configured ? "doc risponde, ma {label} non ha giudicato: controlla la configurazione." : "doc risponde con le regole esatte. Per i giudizi System One configura il motore in Controlli di doc o salva la chiave.")
+            : "doc non ha risposto su questa macchina.", { label });
+      } });
+      box.replaceChildren(intro,
+        h("p", { class: "muted" }, tr("doc è attivo: {checks} controlli nelle ultime 24 ore, {stopped} fermati.", { checks: currentDoc.checks || 0, stopped: currentDoc.stopped || 0 })),
+        h("div", { class: "row" }, probe), result);
+    };
+    refreshDocStatus = paint;
+    paint();
+    return box;
   };
   const keyPage = (provider, name, mark) => {
     const configured = Boolean(S.data.keys?.[provider]);
@@ -17937,6 +18345,9 @@ function renderSettings() {
         else if (provider !== "typesafe" && provider !== "soniox" && provider !== "martllm" && provider !== "mistral") S.data.providers[provider] = true;
         S.data.keys = { ...S.data.keys, [provider]: true };
         S.data.keyHints = { ...S.data.keyHints, [provider]: result.keyHint || "" };
+        if (provider === "typesafe" && S.data.doc?.backend?.mode === "typesafe") {
+          S.data.doc = { ...S.data.doc, backend: { ...S.data.doc.backend, configured: true, hasKey: true, keyHint: result.keyHint || "" } };
+        }
         hint.textContent = result.keyHint || "";
         hint.hidden = !result.keyHint;
         drawNav();
@@ -18241,7 +18652,7 @@ function renderSettings() {
   /* ---------- Generale ---------- */
   if (S.data.artifacts?.space) page("spazio", artifactSpacePanel());
   page("cifratura", h("div", { class: "stack" }, encryptedSetting(encryptedUI()), encryptedPasskeySettings(encryptedUI())));
-  page("controlli", docChecksPane());
+  page("controlli", docChecksPane({ onChange: () => { refreshDocStatus(); drawNav(); } }));
   page("preferenze", languagePanel(), notificationsPanel());
   page("aspetto", appearancePane());
   const storage = S.data.currentUser?.role === "owner" ? storagePane() : null;
@@ -18277,7 +18688,14 @@ function renderSettings() {
       return [space.used > space.limit * 0.9 ? "warn" : null, tr("{used} di {limit} per gli artefatti", { used: fmtBytes(space.used), limit: fmtBytes(space.limit) })];
     } }] : []),
     { id: "cifratura", group: "Generale", label: "Spazio cifrato", mark: "lock", state: () => [null, tr("Passkeys e cartelle cifrate")] },
-    { id: "controlli", group: "Generale", label: "Controlli di doc", mark: "shield", state: () => [doc.installed ? "on" : "off", doc.installed ? tr("doc attivo") : tr("doc non installato")] },
+    { id: "controlli", group: "Generale", label: "Controlli di doc", mark: "shield", state: () => {
+      const currentDoc = S.data.doc || {};
+      if (!currentDoc.installed) return ["off", tr("doc non installato")];
+      const b = currentDoc.backend;
+      if (!b) return ["on", tr("doc attivo")];
+      if (b.configured) return ["on", b.label || tr("doc attivo")];
+      return ["warn", tr("Solo regole esatte")];
+    } },
     ...(serverUpdates ? [{ id: "aggiornamenti", group: "Generale", label: "Aggiornamenti", mark: "download", state: () => S.data.access?.serverUpdateAvailable
       ? ["warn", tr("Aggiornamento disponibile")] : [null, tr("Versione server e release")] }] : []),
     ...(storage ? [{ id: "pulizia", group: "Generale", label: "Pulizia e backup", mark: "layers", state: () => [null, tr("Conservazione e spazio disco")] }] : []),
