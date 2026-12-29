@@ -82,7 +82,7 @@ export function parseModelRoute(model, { customEndpoints = null, endpointName = 
   }
   if (harness === "pi") {
     const backend = rest[0] || "";
-    const providerMap = { anthropic: "anthropic", "openai-codex": "openai", deepseek: "deepseek", ollama: "ollama", local: "ollama", kimi: "kimi" };
+    const providerMap = { anthropic: "anthropic", "openai-codex": "openai", deepseek: "deepseek", ollama: "ollama", local: "ollama", kimi: "kimi", orcarouter: "orcarouter" };
     return {
       harness,
       provider: providerMap[backend] || backend || "pi",

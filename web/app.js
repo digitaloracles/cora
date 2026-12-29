@@ -65,7 +65,7 @@ const HARNESSES = {
   kimi: { label: "Kimi Code", hint: "Kimi Code guida sé stesso con l'abbonamento Kimi scelto qui sotto.", providers: ["kimi"] },
   qwen: { label: "Qwen Code", hint: "Qwen Code guida sé stesso con l'abbonamento Qwen scelto qui sotto.", providers: ["qwen"] },
   mistral: { label: "Mistral Vibe", hint: "Mistral Vibe guida sé stesso con l'account Mistral scelto qui sotto, collegato con l'accesso Mistral o con una chiave API.", providers: ["mistral"] },
-  pi: { label: "Pi", hint: "Pi guida sé stesso: su questa macchina, con una chiave DeepSeek o Ollama Cloud, o con un abbonamento Kimi, Claude o ChatGPT.", providers: ["pi"] },
+  pi: { label: "Pi", hint: "Pi guida sé stesso: su questa macchina, su OrcaRouter, con una chiave DeepSeek o Ollama Cloud, o con un abbonamento Kimi, Claude o ChatGPT.", providers: ["pi"] },
   hermes: { label: "Hermes", hint: "Hermes guida sé stesso: su questa macchina, su Ollama Cloud, su DeepSeek, su MartLLM o con l'abbonamento Kimi.", providers: ["hermes"] },
   deepseek: { label: "DeepSeek Harness", hint: "dsh, l'harness di DeepSeek, guida sé stesso: su DeepSeek, su Ollama Cloud, su MartLLM, su Mistral o su OrcaRouter, con la tua chiave o quella dello space.", providers: ["deepseek"] },
 };
@@ -877,8 +877,10 @@ function modelLabel(model, { short = false } = {}) {
     return `${names[parsedCustom.provider] || parsedCustom.provider} · ${known?.label || parsedCustom.modelName || model}`;
   }
   const where = provider === "ollama" && known ? tr(known.local ? "Ollama locale" : "Ollama Cloud") : names[provider] || provider;
-  // Pi on this machine is named by the model alone, as Ollama names it.
-  return `${where} · ${known?.label || parts.slice(piPlaceOf(model) === "local" ? 2 : 1).join("/")}`;
+  // Pi on this machine or on OrcaRouter (and Hermes/dsh on OrcaRouter) drops its place prefix so the model slug reads cleanly.
+  const stripPlace = (provider === "pi" && (piPlaceOf(model) === "local" || piPlaceOf(model) === "orcarouter"))
+    || ((provider === "hermes" || provider === "deepseek") && parts[1] === "orcarouter");
+  return `${where} · ${known?.label || parts.slice(stripPlace ? 2 : 1).join("/")}`;
 }
 
 /** The platforms switched on, the primary one (where Cora writes privately to the owner) first. */
@@ -2933,8 +2935,87 @@ const PI_ACCOUNT_PLACES = { claude: "anthropic", chatgpt: "openai-codex" };
 function piPlaceOf(id) {
   const parts = String(id || "").split("/");
   if (parts[0] !== "pi") return "";
-  if (parts[1] === "kimi" || parts[1] === "deepseek" || parts[1] === "ollama" || parts[1] === "local" || parts[1] === "custom") return parts[1];
+  if (parts[1] === "kimi" || parts[1] === "deepseek" || parts[1] === "ollama" || parts[1] === "local" || parts[1] === "orcarouter" || parts[1] === "custom") return parts[1];
   return Object.keys(PI_ACCOUNT_PLACES).find((place) => PI_ACCOUNT_PLACES[place] === parts[1]) || "";
+}
+
+const MODEL_PROVIDER_PREFIXES = new Set(["claude", "codex", "grok", "muse", "gemini", "kimi", "qwen", "mistral", "pi", "ollama", "orcarouter", "custom", "hermes", "deepseek"]);
+
+/** Qualifies a model id typed inside a chain step using its active harness and place when no full prefix is given. */
+function qualifyCustomModelId(raw, harnessKey, placeKey, currentModel = "") {
+  const trimmed = String(raw || "").trim();
+  if (!trimmed || /\s/.test(trimmed)) return "";
+  if (placeKey === "orcarouter") {
+    if (harnessKey === "cora") return trimmed.startsWith("orcarouter/") ? trimmed : `orcarouter/${trimmed}`;
+    if (harnessKey === "pi" || harnessKey === "hermes" || harnessKey === "deepseek") {
+      if (trimmed.startsWith(`${harnessKey}/orcarouter/`)) return trimmed;
+      if (trimmed.startsWith("orcarouter/")) return `${harnessKey}/${trimmed}`;
+      if (trimmed.startsWith(`${harnessKey}/`)) return trimmed;
+      return `${harnessKey}/orcarouter/${trimmed}`;
+    }
+  }
+  if (placeKey === "custom") {
+    if (parseCustomModel(trimmed)) return trimmed;
+    const existing = parseCustomModel(currentModel);
+    const allowed = customProtocolsOf(harnessKey);
+    const endpoints = (S.data?.customEndpoints || []).filter((ep) => allowed.includes(ep.protocol));
+    const epId = existing?.endpointId || (endpoints.length === 1 ? endpoints[0].id : "");
+    if (epId) return harnessKey === "cora" ? `custom/${epId}/${trimmed}` : `${harnessKey}/custom/${epId}/${trimmed}`;
+  }
+  if (harnessKey === "pi") {
+    if (trimmed.startsWith("pi/")) return trimmed;
+    const piBackend = PI_ACCOUNT_PLACES[placeKey] || placeKey;
+    if (piBackend && piBackend !== "custom") return `pi/${piBackend}/${trimmed}`;
+  }
+  if (harnessKey === "hermes") {
+    if (trimmed.startsWith("hermes/")) return trimmed;
+    if (placeKey && placeKey !== "local" && placeKey !== "custom") return `hermes/${placeKey}/${trimmed}`;
+    return `hermes/${trimmed}`;
+  }
+  if (harnessKey === "deepseek") {
+    if (placeKey && placeKey !== "deepseek" && placeKey !== "custom") {
+      if (trimmed.startsWith(`deepseek/${placeKey}/`)) return trimmed;
+      return `deepseek/${placeKey}/${trimmed}`;
+    }
+    return trimmed.startsWith("deepseek/") ? trimmed : `deepseek/${trimmed}`;
+  }
+  const slash = trimmed.indexOf("/");
+  if (slash > 0 && MODEL_PROVIDER_PREFIXES.has(trimmed.slice(0, slash))) return trimmed;
+  if (harnessKey === "cora") return `ollama/${trimmed}`;
+  if (MODEL_PROVIDER_PREFIXES.has(harnessKey)) return `${harnessKey}/${trimmed}`;
+  return trimmed;
+}
+
+/** Shows the concise model slug inside the custom input when the link is already on OrcaRouter. */
+function customModelInputValue(modelId, harnessKey, placeKey) {
+  if (!modelId || (S.data?.models || []).some((model) => model.id === modelId)) return "";
+  if (placeKey === "orcarouter") {
+    if (harnessKey === "cora" && modelId.startsWith("orcarouter/")) return modelId.slice("orcarouter/".length);
+    const prefix = `${harnessKey}/orcarouter/`;
+    if (modelId.startsWith(prefix)) return modelId.slice(prefix.length);
+  }
+  return modelId;
+}
+
+/** Short display name for a model id absent from the current catalog list. */
+function customModelShortLabel(modelId, harness = "") {
+  const value = String(modelId || "");
+  if (!harness) return value;
+  const parts = value.split("/");
+  if (parts[0] === "pi" && (piPlaceOf(value) === "local" || piPlaceOf(value) === "orcarouter")) return parts.slice(2).join("/") || value;
+  if ((parts[0] === "hermes" || parts[0] === "deepseek") && parts[1] === "orcarouter") return parts.slice(2).join("/") || value;
+  return parts.slice(1).join("/") || value;
+}
+
+/** Whether a custom router model id is immediately usable even when absent from the static catalog. */
+function isCustomModelReachable(modelId) {
+  const value = String(modelId || "");
+  if (!S.data?.providers?.orcarouter || S.data?.routerErrors?.orcarouter) return false;
+  if (value.startsWith("orcarouter/")) return true;
+  if (value.startsWith("pi/orcarouter/")) return Boolean(S.data?.providers?.pi);
+  if (value.startsWith("hermes/orcarouter/")) return Boolean(S.data?.providers?.hermes);
+  if (value.startsWith("deepseek/orcarouter/")) return Boolean(S.data?.providers?.deepseek);
+  return false;
 }
 
 /** The account a brain needs: the CLI's own (when not on a custom endpoint), Kimi's for Hermes or Pi on Kimi, or a Pi sign-in. */
@@ -3021,6 +3102,7 @@ const PI_PLACES = {
   local: ["Su questa macchina", "Ollama su questo computer: i pesi stanno qui e niente esce.", "chip"],
   deepseek: ["DeepSeek", "I modelli DeepSeek, con la tua chiave o quella dello space.", "spark"],
   ollama: ["Ollama Cloud", "I modelli cloud di Ollama, con la tua chiave o quella dello space.", "layers"],
+  orcarouter: ["OrcaRouter", "I modelli del router, con la chiave dello space.", "swap"],
   custom: ["Endpoint custom", "I tuoi server OpenAI-compatibili e Anthropic-compatibili.", "globe"],
   kimi: ["Kimi", "I modelli dell'abbonamento Kimi, con un account Kimi Code collegato.", "layers"],
   claude: ["Claude", "I modelli del tuo abbonamento Claude, con un account Pi collegato a Claude.", "spark"],
@@ -3636,12 +3718,40 @@ function brainPanel(agent) {
       h("small", { class: "muted" }, tr("Vale per tutti gli agenti dello space; la cambi in Impostazioni → Chiavi API.")), status)];
   }
 
-  function routerSide() {
-    const models = (S.data.models || []).filter((model) => String(model.id).startsWith("hermes/orcarouter/"));
-    if (!models.length) return [h("small", { class: "muted" }, "Nessun modello del router.")];
-    return [h("div", { class: "rows", role: "radiogroup", "aria-label": "Modello" }, ...models.map((model) => modelRow(model, {
-      subtitle: tr(model.via || "OrcaRouter"), selected: model.id === chosen,
-    })))];
+  function routerSide(prefix = "hermes") {
+    const models = (S.data.models || []).filter((model) => String(model.id).startsWith(`${prefix}/orcarouter/`));
+    const rows = [...models];
+    if (chosen && chosen.startsWith(`${prefix}/orcarouter/`) && !rows.some((model) => model.id === chosen)) {
+      rows.push({ id: chosen, label: chosen.slice(`${prefix}/orcarouter/`.length), via: "OrcaRouter", tools: true });
+    }
+    const out = [];
+    if (S.data.routerErrors?.orcarouter) {
+      out.push(h("p", { class: "notice warn", role: "alert" }, icon("alert"), h("span", {}, raw(S.data.routerErrors.orcarouter))));
+    }
+    if (rows.length) {
+      out.push(h("div", { class: "rows", role: "radiogroup", "aria-label": "Modello" }, ...rows.map((model) => modelRow(model, {
+        subtitle: tr(model.via || "OrcaRouter"), selected: model.id === chosen,
+      }))));
+    } else {
+      out.push(h("small", { class: "muted" }, "Nessun modello del router."));
+    }
+    const typed = h("input", {
+      type: "text", class: "hermes-model-name", autocomplete: "off", autocapitalize: "off", spellcheck: "false",
+      placeholder: tr("es. orca/orcacyber-flash-1214"), "aria-label": tr("Nome del modello"),
+    });
+    const useTyped = () => {
+      const id = qualifyCustomModelId(typed.value, prefix, "orcarouter", chosen);
+      if (!id) {
+        problem = tr("Id modello non valido: usa fornitore/modello senza spazi.");
+        drawRight();
+        return;
+      }
+      pick(id);
+    };
+    typed.addEventListener("keydown", (event) => { if (event.key === "Enter") { event.preventDefault(); useTyped(); } });
+    const typedRow = h("div", { class: "input-row hermes-typed" }, typed, btn("Usa questo nome", { icon: "check", cls: "sm", onclick: useTyped }));
+    out.push(rows.length ? h("details", { class: "brain-custom" }, h("summary", {}, tr("Un modello che non è in elenco")), h("div", { class: "stack-sm" }, typedRow)) : typedRow);
+    return out;
   }
 
   function drawRight() {
@@ -3683,9 +3793,12 @@ function brainPanel(agent) {
       return;
     }
     if (harness === "pi") {
-      const ends = ["deepseek", "ollama", ...(S.data.providers?.kimi ? ["kimi"] : []), "claude", "chatgpt"];
+      const ends = ["deepseek", "ollama"];
+      if ((S.data.models || []).some((model) => String(model.id).startsWith("pi/orcarouter/")) || S.data.providers?.orcarouter) ends.push("orcarouter");
+      if (S.data.providers?.kimi) ends.push("kimi");
+      ends.push("claude", "chatgpt");
       if (!ends.includes(place)) place = ends.includes(piPlaceOf(chosen || fallback)) ? piPlaceOf(chosen || fallback) : "deepseek";
-      const switcher = h("div", { class: `segmented hermes-places${ends.length > 3 ? " four" : ""}${ends.length > 4 ? " five" : ""}`, role: "tablist", "aria-label": "Dove gira Pi" });
+      const switcher = h("div", { class: `segmented hermes-places${ends.length > 3 ? " four" : ""}${ends.length > 4 ? " five" : ""}${ends.length > 5 ? " six" : ""}`, role: "tablist", "aria-label": "Dove gira Pi" });
       for (const key of ends) {
         switcher.append(h("button", {
           type: "button", role: "tab", class: `hermes-end${place === key ? " on" : ""}`, "aria-selected": String(place === key),
@@ -3729,6 +3842,7 @@ function brainPanel(agent) {
     if (problem) out.push(h("p", { class: "notice warn", role: "alert" }, icon("alert"), h("span", {}, problem)));
     if (harness === "deepseek") out.push(keyBox("deepseek"), ...cloudSide());
     else if (harness === "pi" && (place === "deepseek" || place === "ollama")) out.push(...keyedSide(place, "pi"));
+    else if (harness === "pi" && place === "orcarouter") out.push(...routerSide("pi"));
     else if (harness === "pi") out.push(...accountSide(place === "kimi" ? "pi/kimi/" : `pi/${PI_ACCOUNT_PLACES[place]}/`));
     else if (harness === "hermes" && place === "kimi") out.push(...accountSide("hermes/kimi/"));
     else if (harness === "hermes" && place === "ollama") out.push(...keyedSide("ollama"));
@@ -3767,7 +3881,7 @@ function brainPanel(agent) {
     else if (!harnessReady(harness)) problem = tr("{harness} non è installato su questa macchina: scegli un altro harness.", { harness: tr(HARNESSES[harness].label) });
     else if (typed) problem = harnessOf(typed) === harness ? "" : tr("L'id scritto appartiene a un altro harness.");
     else if (!chosen && !(fallback && harnessOf(fallback) === harness && usableModel(fallback))) problem = tr("Scegli un modello: quello predefinito dell'istanza non gira con questo harness.");
-    else if (chosen && !usableModel(chosen) && !chosen.startsWith("ollama/") && !chosen.startsWith("hermes/") && !chosen.startsWith("pi/")) problem = tr("Questo modello non è disponibile su questa macchina.");
+    else if (chosen && !usableModel(chosen) && !chosen.startsWith("ollama/") && !chosen.startsWith("orcarouter/") && !chosen.startsWith("hermes/") && !chosen.startsWith("pi/")) problem = tr("Questo modello non è disponibile su questa macchina.");
     else if (accountOf(harness, place).provider && !SUBSCRIPTION_HARNESSES.includes(harness) && (harness === "pi" ? piPlaceOf : hermesPlaceOf)(typed || chosen) !== place) problem = tr("Scegli uno dei modelli di questo account.");
     else problem = hermesKeyProblem(typed || chosen);
     if (problem) { drawRight(); toast(problem, true); right.scrollIntoView({ block: "center", behavior: "smooth" }); return false; }
@@ -4055,6 +4169,7 @@ function chainAccount(modelId, subscriptionId = "", credentialId = "") {
     return !managedOnly && S.data.settings?.useResidentSubscriptions !== false ? tr("Account del server") : tr("Da collegare");
   }
   if (keyBackendOf(modelId)) return credentialId ? (S.data.credentials || []).find((item) => item.id === credentialId)?.label || credentialId : tr("Chiave dello space");
+  if (String(modelId || "").startsWith("orcarouter/") || /^(?:pi|hermes|deepseek)\/orcarouter\//.test(String(modelId || ""))) return "OrcaRouter";
   return "";
 }
 
@@ -4184,6 +4299,7 @@ function modelChain(source, {
         if (Array.isArray(fresh.models)) S.data.models = fresh.models;
         if (fresh.providers) S.data.providers = fresh.providers;
         if (fresh.ollamaCloud) S.data.ollamaCloud = fresh.ollamaCloud;
+        if (fresh.routerErrors) S.data.routerErrors = fresh.routerErrors;
         if (Array.isArray(fresh.customEndpoints)) S.data.customEndpoints = fresh.customEndpoints;
       }
       const nextView = onMachineLink && MACHINE.data ? machineView(MACHINE.data, hostUrl) : null;
@@ -4363,7 +4479,8 @@ function modelChain(source, {
     const allowedCustomProtocols = customProtocolsOf(key);
     const places = placeBook ? Object.keys(placeBook).filter((each) => {
       if (each === "kimi") return Boolean(S.data.providers?.kimi);
-      if (each === "orcarouter") return (S.data.models || []).some((model) => (key === "hermes" || key === "deepseek" ? String(model.id).startsWith(`${key}/orcarouter/`) : model.provider === "orcarouter"));
+      if (each === "orcarouter") return (S.data.models || []).some((model) => (key === "hermes" || key === "deepseek" || key === "pi" ? String(model.id).startsWith(`${key}/orcarouter/`) : model.provider === "orcarouter"))
+        || Boolean(entry.model && placeOf(entry.model) === "orcarouter");
       if (each === "custom") return allowedCustomProtocols.length > 0 && (canAddCustomEndpoint() || (S.data.customEndpoints || []).some((ep) => allowedCustomProtocols.includes(ep.protocol)));
       return true;
     }) : [];
@@ -4548,9 +4665,25 @@ function modelChain(source, {
         }
       }
     }
-    const custom = h("input", { type: "text", autocomplete: "off", autocapitalize: "off", spellcheck: "false", placeholder: tr("id del modello, es. orcarouter/deepseek/deepseek-v4.1-flash") });
-    custom.value = entry.model && !(S.data.models || []).some((model) => model.id === entry.model) ? entry.model : "";
-    const useCustom = () => { const id = custom.value.trim(); if (!id) return; const same = keepsAccount(entry.model, id); if (!same) endJoin(entry); Object.assign(entry, { harness: "", model: id, ...(same ? {} : { subscriptionId: defaultSubscriptionIdForModel(id), credentialId: "" }) }); draw(); changed(); };
+    const custom = h("input", {
+      type: "text", autocomplete: "off", autocapitalize: "off", spellcheck: "false",
+      placeholder: tr(place === "orcarouter" ? "es. orca/orcacyber-flash-1214" : "id del modello, es. orcarouter/orca/orcacyber-flash-1214"),
+    });
+    custom.value = customModelInputValue(entry.model, key, place);
+    const useCustom = () => {
+      const rawValue = custom.value.trim();
+      if (!rawValue) return;
+      const id = qualifyCustomModelId(rawValue, key, place, entry.model);
+      if (!id) { toast(tr("Id modello non valido: usa fornitore/modello senza spazi."), true); return; }
+      const same = keepsAccount(entry.model, id);
+      if (!same) endJoin(entry);
+      Object.assign(entry, { harness: "", place: "", model: id, ...(same ? {} : { subscriptionId: defaultSubscriptionIdForModel(id), credentialId: "" }) });
+      draw();
+      changed();
+    };
+    custom.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") { event.preventDefault(); useCustom(); }
+    });
     const shown = (listed || S.data.models || []).find((model) => model.id === entry.model);
     const fit = verdicts && shown ? verdicts(shown)[0] : null;
     const fitLine = fit ? h("div", { class: "badges chain-fit" }, badge(fit[0], fit[1], fit[1] === "on" ? "check" : "alert")) : null;
@@ -4566,6 +4699,11 @@ function modelChain(source, {
         h("span", {}, h("b", {}, tr("Ollama Cloud non è collegato a questa macchina.")), " ",
           tr("I suoi modelli compaiono perché l'Ollama locale li elenca, ma rispondono solo dopo il collegamento.")),
         cloud.signinUrl ? h("span", {}, btn("Collega Ollama Cloud", { icon: "external", cls: "sm", href: cloud.signinUrl, authorization: true, target: "_blank" })) : null)) : null;
+    const orcaErr = place === "orcarouter" && S.data.routerErrors?.orcarouter
+      ? h("div", { class: "notice warn", role: "alert" }, icon("alert"), h("div", { class: "stack-sm" },
+        h("span", {}, h("b", {}, raw(`${S.data.routerErrors.orcarouter}.`) ), " ",
+          tr("I modelli sono mostrati dal catalogo pubblico, ma le richieste falliranno finché non aggiorni la chiave.")),
+        S.data.currentUser?.role === "owner" ? h("span", {}, btn("Apri Chiavi API", { icon: "key", cls: "sm", href: "#/settings/chiavi-api" })) : null)) : null;
     const keyOf = (item) => `${item.model}|${item.subscriptionId || ""}|${item.credentialId || ""}`;
     const twin = first || !entry.model ? "" : keyOf(entry) === keyOf(primary) ? tr("È uguale al principale: scegli un altro account o un altro modello.")
       : links.some((item, at) => at < index - 1 && keyOf(item) === keyOf(entry)) ? tr("È già nella catena: scegli un altro account o un altro modello.") : "";
@@ -4592,7 +4730,7 @@ function modelChain(source, {
             return refreshBtn;
           })()),
         placeList ? null : strip,
-        setup, pairing,
+        setup, pairing, orcaErr,
         searchSelect(models, { placeholder: "Cerca un modello" }),
         place === "custom" && !entry.endpointJoin && !customModels.length
           ? h("small", { class: "muted" }, tr(key === "claude"
@@ -4613,7 +4751,13 @@ function modelChain(source, {
           : null,
         place === "custom" ? entry.endpointJoin : null,
         fitLine, none,
-        h("details", { class: "chain-custom" }, h("summary", {}, tr("Scrivi tu l'id")), h("div", { class: "input-row" }, custom, btn("Usa", { cls: "sm", onclick: useCustom }))),
+        h("details", { class: "chain-custom", ...(custom.value ? { open: true } : {}) },
+          h("summary", {}, tr("Scrivi tu l'id")),
+          h("div", { class: "stack-sm" },
+            h("div", { class: "input-row" }, custom, btn("Usa", { cls: "sm", onclick: useCustom })),
+            place === "orcarouter"
+              ? h("small", { class: "muted" }, tr("Scrivi il nome del modello su OrcaRouter (es. orca/orcacyber-flash-1214): il prefisso viene aggiunto in automatico."))
+              : null)),
         downloads),
       account ? h("div", { class: "chain-step" }, h("span", { class: "label" }, `${number()} · Account`), searchSelect(account, { placeholder: "Cerca un account", onRowAction: onAccountRowAction }),
         accountReconnect,
@@ -4840,8 +4984,12 @@ function modelSelect(name, current, { allowDefault = true, harness = "", place =
     select.append(h("optgroup", { label: group.label }, group.list.map(renderOption)));
   }
   // Inside a harness the list already says where it runs: the model is named as the list names the others.
-  const missing = harness ? String(current).split("/").slice(piPlaceOf(current) === "local" ? 2 : 1).join("/") || current : current;
-  if (current && !known.some((model) => model.id === current)) select.append(h("option", { value: current, selected: true }, tr("{model} (non disponibile ora)", { model: missing })));
+  const missing = customModelShortLabel(current, harness);
+  if (current && !known.some((model) => model.id === current)) {
+    select.append(h("option", { value: current, selected: true }, isCustomModelReachable(current)
+      ? tr("{model} (personalizzato)", { model: missing })
+      : tr("{model} (non disponibile ora)", { model: missing })));
+  }
   return select;
 }
 
@@ -16725,7 +16873,10 @@ function providerState(provider) {
 
 /** An API key, and for Ollama what else counts: a local Ollama, or this machine paired with Ollama Cloud. */
 function keyState(provider) {
-  if (S.data.keys?.[provider]) return provider === "deepseek" && !S.data.providers?.deepseekInstalled ? ["warn", tr("dsh non installato")] : ["on", tr("Chiave salvata")];
+  if (S.data.keys?.[provider]) {
+    if (S.data.routerErrors?.[provider]) return ["warn", tr("Chiave non valida")];
+    return provider === "deepseek" && !S.data.providers?.deepseekInstalled ? ["warn", tr("dsh non installato")] : ["on", tr("Chiave salvata")];
+  }
   if (provider === "ollama" && S.data.ollamaCloud?.signedIn) return ["on", tr("Collegato a Ollama Cloud")];
   if (provider === "ollama" && S.data.providers?.ollamaLocal) return ["on", tr("Ollama locale")];
   return ["off", tr("Da configurare")];
@@ -18334,6 +18485,10 @@ function renderSettings() {
     const badgeFor = ([led, line]) => [raw(line), led === "on" ? "on" : led === "warn" ? "warn" : "", led === "on" ? "check" : led === "warn" ? "alert" : "key"];
     const status = badge(...badgeFor(keyState(provider)));
     const hint = h("code", { class: "settings-key-hint", hidden: !S.data.keyHints?.[provider] }, raw(S.data.keyHints?.[provider] || ""));
+    const routerErrNode = S.data.routerErrors?.[provider]
+      ? h("div", { class: "notice warn", role: "alert" }, icon("alert"),
+          h("span", {}, h("b", {}, raw(`${S.data.routerErrors[provider]}.`)), " ", tr("Incolla una nuova chiave API qui sotto per sostituirla.")))
+      : null;
     const save = btn(configured ? "Aggiorna chiave" : "Salva chiave", { icon: "check", cls: "primary", onclick: async () => {
       if (!key.value.trim()) { key.focus(); return; }
       save.disabled = true;
@@ -18345,6 +18500,8 @@ function renderSettings() {
         else if (provider !== "typesafe" && provider !== "soniox" && provider !== "martllm" && provider !== "mistral") S.data.providers[provider] = true;
         S.data.keys = { ...S.data.keys, [provider]: true };
         S.data.keyHints = { ...S.data.keyHints, [provider]: result.keyHint || "" };
+        if (S.data.routerErrors) delete S.data.routerErrors[provider];
+        routerErrNode?.remove();
         if (provider === "typesafe" && S.data.doc?.backend?.mode === "typesafe") {
           S.data.doc = { ...S.data.doc, backend: { ...S.data.doc.backend, configured: true, hasKey: true, keyHint: result.keyHint || "" } };
         }
@@ -18373,9 +18530,9 @@ function renderSettings() {
                 : cloud.signedIn ? h("p", { class: "muted" }, "Non serve: questa macchina è già collegata a Ollama Cloud.")
                   : h("p", { class: "muted" }, "In alternativa alla chiave, collega questa macchina al tuo account Ollama.",
                     cloud.signinUrl ? [" ", h("a", { href: cloud.signinUrl, onclick: authorizationClick, target: "_blank", rel: "noopener" }, tr("Collega questa macchina"))] : null));
-    const card = panel({ icon: mark, title: name, actions: [hint, status] }, h("div", { class: "provider-key" }, about),
+    const card = panel({ icon: mark, title: name, actions: [hint, status] }, h("div", { class: "provider-key" }, about, ...(routerErrNode ? [routerErrNode] : [])),
       setRows(setRow("Chiave API", "Salvata in hush, non si rivede più.", h("div", { class: "input-row" }, pasteField(key, { confirm: save }), save), { stack: true })));
-    card.setAttribute("data-settings-unconfigured", String(keyState(provider)[0] === "off"));
+    card.setAttribute("data-settings-unconfigured", String(keyState(provider)[0] !== "on"));
     return card;
   };
   const customEndpointsState = () => {

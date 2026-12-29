@@ -724,12 +724,13 @@ input[type=color] { width: 64px; height: 44px; padding: 4px; background: var(--w
 .segmented a.on { background: var(--amber); color: var(--on-accent); font-weight: 600; }
 .segmented .ico { width: 15px; height: 15px; }
 .segmented button.on { background: var(--amber); color: var(--on-accent); font-weight: 600; }
-.brain-custom > summary { cursor: pointer; color: var(--muted); font-size: 13px; list-style: none; }
-.brain-custom > summary::-webkit-details-marker { display: none; }
-.brain-custom > summary::before { content: "▸ "; color: var(--faint); }
-.brain-custom[open] > summary::before { content: "▾ "; }
-.brain-custom > summary:hover { color: var(--text); }
-.brain-custom > .stack-sm { margin-top: 10px; }
+.brain-custom > summary, .chain-custom > summary { cursor: pointer; color: var(--muted); font-size: 13px; list-style: none; }
+.brain-custom > summary::-webkit-details-marker, .chain-custom > summary::-webkit-details-marker { display: none; }
+.brain-custom > summary::before, .chain-custom > summary::before { content: "▸ "; color: var(--faint); }
+.brain-custom[open] > summary::before, .chain-custom[open] > summary::before { content: "▾ "; }
+.brain-custom > summary:hover, .chain-custom > summary:hover { color: var(--text); }
+.brain-custom > summary:focus-visible, .chain-custom > summary:focus-visible { outline: 2px solid var(--amber); outline-offset: 2px; border-radius: var(--r-sm); }
+.brain-custom > .stack-sm, .chain-custom > .stack-sm { margin-top: 8px; }
 .row-link.model-row { padding: 12px 12px 12px 14px; }
 .catalog-row { display: flex; align-items: center; gap: 12px; padding: 10px 12px 10px 14px; cursor: default; }
 .catalog-row > .row-text { flex: 1; min-width: 0; }
@@ -767,6 +768,7 @@ input[type=color] { width: 64px; height: 44px; padding: 4px; background: var(--w
   .hermes-key-add > input, .hermes-key-add > .paste-field, .hermes-typed > input { flex: none; width: 100%; }
   .hermes-key-form .row > .btn, .hermes-typed > .btn { width: 100%; justify-content: center; }
 }
+.notice[hidden] { display: none; }
 .notice { display: flex; gap: 10px; align-items: flex-start; margin: 0; padding: 12px 14px; border-radius: var(--r-md); border: 1px solid var(--line); background: var(--panel-2); color: var(--muted); }
 .notice.warn { border-color: var(--amber-line); background: var(--amber-wash); color: var(--text); }
 .notice > svg { flex: none; margin-top: 3px; color: var(--amber); }

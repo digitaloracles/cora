@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { createServer } from "node:http";
 import { test } from "node:test";
 import { startCora } from "../src/main.js";
 import { passKeys, signPass } from "../src/pass.js";
@@ -10,8 +11,26 @@ import { identityCli } from "./subscription-fixtures.js";
 import { codexCredentialStore } from "../src/harnesses.js";
 import { subscriptionEnvironment } from "../src/subscriptions.js";
 
-async function fixture(t, { storeSecret, harnesses = ["claude", "codex"] } = {}) {
+async function fixture(t, { storeSecret, harnesses = ["claude", "codex"], orcaAccepted = ["fixture-orcarouter-key", "fixture-private-key"] } = {}) {
   const home = tempHome();
+  const orcaServer = createServer((req, res) => {
+    const token = String(req.headers.authorization || "").replace(/^Bearer\s+/i, "");
+    if (req.url === "/v1/models") {
+      if (token && !orcaAccepted.includes(token)) {
+        res.writeHead(401, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ error: { message: "Invalid API key" } }));
+        return;
+      }
+      res.writeHead(200, { "Content-Type": "application/json" });
+      res.end(JSON.stringify({ data: [{ id: "orca/orcacyber-flash-1214", supported_endpoint_types: ["openai"] }] }));
+      return;
+    }
+    res.writeHead(404);
+    res.end();
+  });
+  await new Promise((resolve) => orcaServer.listen(0, "127.0.0.1", resolve));
+  t.after(() => new Promise((resolve) => orcaServer.close(resolve)));
+  const orcaUrl = `http://127.0.0.1:${orcaServer.address().port}/v1`;
   const identity = identityCli();
   const residentDirectories = {};
   for (const provider of harnesses) {
@@ -22,7 +41,7 @@ async function fixture(t, { storeSecret, harnesses = ["claude", "codex"] } = {})
   }
   const app = startCora({ home, host: "127.0.0.1", port: 0, insecureCookies: true,
     adminPassword: "fixture-password", sessionKey: "fixture-session", residentDirectories,
-    discordToken: "", telegramToken: "", ollamaKey: "", orcaKey: "", cloudUrl: "", cloudKey: "", cloudSpace: "",
+    discordToken: "", telegramToken: "", ollamaKey: "", orcaUrl, orcaKey: "", cloudUrl: "", cloudKey: "", cloudSpace: "",
     claudeBin: identity.claude, codexBin: identity.codex, hermesBin: "/missing/hermes", botTokenFor: () => "",
     // Grok and Muse are not installed unless a test asks for them.
     grokBin: harnesses.includes("grok") ? identity.grok : "/missing/grok", museBin: harnesses.includes("muse") ? identity.muse : "/missing/muse",
