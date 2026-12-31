@@ -1,6 +1,7 @@
 import { agentPersona } from "./character.js";
 import { VoiceLink, peakOf } from "./discord-voice.js";
 import { SONIOX_PREFERRED, speakable } from "./voice.js";
+import { localVoiceFor } from "./local-voice.js";
 import { L, promptLanguageOf, tf, withPromptLanguage } from "./prompt-lang.js";
 
 /**
@@ -284,7 +285,7 @@ class Call {
 }
 
 export class VoiceCalls {
-  constructor({ store, bots, llm, fish, voice = null, log = () => {}, emit = () => {}, language = () => "it", makeLink = (options) => new VoiceLink(options), agentChain = AGENT_CHAIN, dispatch = null, listenGapMs = LISTEN_GAP_MS, now = Date.now, context = null, transcript = null, origin = null }) {
+  constructor({ store, bots, llm, fish, voice = null, localVoice = null, log = () => {}, emit = () => {}, language = () => "it", makeLink = (options) => new VoiceLink(options), agentChain = AGENT_CHAIN, dispatch = null, listenGapMs = LISTEN_GAP_MS, now = Date.now, context = null, transcript = null, origin = null }) {
     this.store = store;
     // What the agent knows as its written turns do (memories, threads, plans), and where each call is written down.
     this.context = context;
@@ -296,6 +297,8 @@ export class VoiceCalls {
     this.fish = fish;
     // Soniox speaks in calls and voice messages when it is connected (Seb, 30/11); Fish keeps listening.
     this.voice = voice;
+    // Optional local zero-cost STT+TTS gateway (takes precedence when active).
+    this.localVoice = localVoice;
     this.log = log;
     this.emit = emit;
     this.language = language;
@@ -310,8 +313,16 @@ export class VoiceCalls {
     this.sweeper.unref?.();
   }
 
+  get localActive() {
+    return Boolean(this.localVoice?.active);
+  }
+
+  get sttProvider() {
+    return this.localActive ? "local" : "fish";
+  }
+
   get enabled() {
-    return Boolean(this.fish?.enabled);
+    return Boolean(this.localActive || this.fish?.enabled);
   }
 
   callOf(agentId) {
@@ -334,7 +345,7 @@ export class VoiceCalls {
    */
   async join(agent, { channelId = "", requesterId = "", allowedGuild = () => true, origin = "" } = {}) {
     if (!this.enabled) this.refreshKey?.();
-    if (!this.enabled) throw new Error("Fish Audio is not connected: the owner adds its key (FISH_AUDIO_API_KEY or the vault secret FISH_AUDIO_CORA)");
+    if (!this.enabled) throw new Error("Fish Audio is not connected and Local Voice is off: enable Local Voice in Settings → Local Voice or add FISH_AUDIO_API_KEY / FISH_AUDIO_CORA");
     const client = this.bots?.client(agent.id);
     if (!client?.user) throw new Error(`${agent.name} has no Discord bot of its own connected: voice calls need it`);
     let target = String(channelId || "");
@@ -399,7 +410,7 @@ export class VoiceCalls {
   /** Attach an active Google Meet session to the live voice pipeline (STT, LLM, TTS, barge-in, LAVORO:). */
   async joinMeet(agent, { sessionId, link, name = "Google Meet", origin = "", work = false, allowedSpeakers = [], workAuthor = null, onVisualState = null, onSpoken = null, onLeaveRequest = null } = {}) {
     if (!this.enabled) this.refreshKey?.();
-    if (!this.enabled) throw new Error("Fish Audio is not connected: the owner adds its key (FISH_AUDIO_API_KEY or the vault secret FISH_AUDIO_CORA)");
+    if (!this.enabled) throw new Error("Fish Audio is not connected and Local Voice is off: enable Local Voice in Settings → Local Voice or add FISH_AUDIO_API_KEY / FISH_AUDIO_CORA");
     const channelId = `meet:${sessionId}`;
     const existing = this.calls.get(channelId);
     if (existing?.members.has(agent.id)) {
@@ -693,7 +704,8 @@ export class VoiceCalls {
     const name = this.personName(call, userId) || "qualcuno";
     let stt;
     try {
-      stt = this.fish.openStt({ sampleRate: SAMPLE_RATE, reference: `${call.channelId}:${userId}`.slice(0, 256), history: this.sttContext(call), terms: [...call.members.values()].map((entry) => entry.agent.name.slice(0, 32)).slice(0, 100) });
+      const sttOptions = { sampleRate: SAMPLE_RATE, language: this.store?.settings?.language || "auto", reference: `${call.channelId}:${userId}`.slice(0, 256), history: this.sttContext(call), terms: [...call.members.values()].map((entry) => entry.agent.name.slice(0, 32)).slice(0, 100) };
+      stt = this.sttProvider === "local" ? this.localVoice.openStt(sttOptions) : this.fish.openStt(sttOptions);
     } catch (error) {
       this.log({ type: "error", channelId: call.channelId, text: `voice: ${error.message}` });
       return null;
@@ -730,7 +742,7 @@ export class VoiceCalls {
       clearInterval(speaker.pump);
       this.dropEarly(speaker);
       call.speakers.delete(userId);
-      this.log({ type: "error", channelId: call.channelId, text: `voice: speech to text for ${name} closed by Fish; it reopens with the next sound` });
+      this.log({ type: "error", channelId: call.channelId, text: `voice: speech to text for ${name} closed by ${this.sttProvider === "local" ? "local voice server" : "Fish"}; it reopens with the next sound` });
     });
     stt.on("failure", (error) => {
       speaker.open = false;
@@ -1128,16 +1140,23 @@ Hai risposto PASS, ma la persona ha parlato a te: rispondi a voce con parole ver
     return agent.voiceModel || settings.voiceModel || [agent.model, settings.defaultModel].find(quick) || agent.model || settings.defaultModel;
   }
 
+  voiceEffort(model) {
+    const explicit = this.store?.settings?.voiceEffort;
+    if (["none", "low", "medium"].includes(explicit)) return explicit;
+    return String(model || "").startsWith("custom/") ? "none" : "low";
+  }
+
   async think(agent, { system, prompt }, signal) {
     const model = this.voiceModel(agent);
+    const effort = this.voiceEffort(model);
     const timeout = AbortSignal.timeout(REPLY_TIMEOUT_MS);
     const both = AbortSignal.any([signal, timeout]);
     const voiceTelemetry = { agentId: agent.id, traceId: "", turnId: "", channelId: "", role: "agent", callKind: "voice", isFallback: false };
     if (this.llm.isAgentic(model)) {
-      const result = await this.llm.runAgent({ model, subscriptionId: agent.subscriptionId || undefined, credentialId: agent.credentialId || "", system, prompt, tools: [], execute: null, timeoutMs: REPLY_TIMEOUT_MS, effort: "low", signal: both, host: agent.ollamaHost || "", telemetry: voiceTelemetry });
+      const result = await this.llm.runAgent({ model, subscriptionId: agent.subscriptionId || undefined, credentialId: agent.credentialId || "", system, prompt, tools: [], execute: null, timeoutMs: REPLY_TIMEOUT_MS, effort, signal: both, host: agent.ollamaHost || "", telemetry: voiceTelemetry });
       return result.text;
     }
-    const result = await this.llm.chat({ model, messages: [{ role: "system", content: system }, { role: "user", content: prompt }], tools: [], effort: "low", signal: both, host: agent.ollamaHost || "", telemetry: voiceTelemetry });
+    const result = await this.llm.chat({ model, messages: [{ role: "system", content: system }, { role: "user", content: prompt }], tools: [], effort, signal: both, host: agent.ollamaHost || "", telemetry: voiceTelemetry });
     return result.text;
   }
 
@@ -1250,61 +1269,88 @@ Hai risposto PASS, ma la persona ha parlato a te: rispondi a voce con parole ver
       });
   }
 
-  /** Who makes the agents' voice: Soniox when its key is there, else Fish. */
+  /** Who makes the agents' voice: local gateway when active, else Soniox when connected, else Fish. */
   get speechProvider() {
+    if (this.localActive) return "local";
     return this.voice?.enabled ? "soniox" : "fish";
   }
 
-  async voiceOf(agent) {
+  async voiceOf(agent, provider = this.speechProvider) {
     const agents = this.store?.agents?.() || [];
-    if (this.speechProvider === "fish") return agentVoice(agent, agents);
+    if (provider === "local") {
+      const catalog = await this.localVoice.voices().catch(() => []);
+      return localVoiceFor(agent, agents, catalog, this.language(agent));
+    }
+    if (provider === "fish") return agentVoice(agent, agents);
     const catalog = await this.voice.voices().catch(() => []);
     return sonioxVoiceFor(agent, agents, catalog, this.language(agent));
   }
 
-  /** A speech stream in the agent's voice, on Soniox or on Fish. */
-  openSpeech(agent, voice, { language = "", latency = "normal" } = {}) {
+  /** A speech stream in the agent's voice, on local voice, Soniox, or Fish. */
+  openSpeech(agent, voice, { language = "", latency = "normal", provider = this.speechProvider } = {}) {
     const tongue = language || this.language(agent);
-    if (this.speechProvider === "soniox") return this.voice.openTts({ voice, language: tongue, speed: this.speechSpeed(agent) });
-    return this.fish.openTts({ voice, language: tongue, latency, speed: this.speechSpeed(agent) });
+    if (provider === "local") return this.localVoice.openTts({ voice, language: tongue, speed: this.speechSpeed(agent, provider) });
+    if (provider === "soniox") return this.voice.openTts({ voice, language: tongue, speed: this.speechSpeed(agent, provider) });
+    return this.fish.openTts({ voice, language: tongue, latency, speed: this.speechSpeed(agent, provider) });
   }
 
-  /** Voice messages speak with the call's voice when Fish is connected. */
+  /** Voice messages speak with the call's voice when Local Voice or Fish is connected. */
   get speaks() {
-    if (!this.fish?.enabled) this.refreshKey?.();
-    return Boolean(this.fish?.enabled);
+    if (!this.localActive && !this.fish?.enabled) this.refreshKey?.();
+    return Boolean(this.localActive || this.fish?.enabled);
   }
 
-  /** Voice messages are heard by Fish too when it is connected: the same ears as in a call. */
-  transcribe(bytes, options) {
+  /** Voice messages are heard by Local Voice when active (with optional cloud fallback), else Fish. */
+  async transcribe(bytes, options) {
+    if (this.localActive) {
+      try {
+        return await this.localVoice.transcribe(bytes, options);
+      } catch (error) {
+        if (!this.localVoice.fallback) throw error;
+        if (this.fish?.enabled) return this.fish.transcribe(bytes, options);
+        if (this.voice?.enabled) return this.voice.transcribe(bytes, options);
+        throw error;
+      }
+    }
     return this.fish.transcribe(bytes, options);
   }
 
-  /** A voice message said as the agent says it in a call: same Fish voice, same speed. 24 kHz mono PCM. */
+  /** A voice message said as the agent says it in a call: 24 kHz mono PCM. */
   async speech(agent, text, language = "") {
-    const voice = await this.voiceOf(agent);
-    const provider = this.speechProvider === "soniox" ? "Soniox" : "Fish";
-    const tts = this.openSpeech(agent, voice, { language, latency: "normal" });
-    const chunks = [];
-    const louder = voiceGain(voice);
-    tts.on("audio", (pcm) => chunks.push(louder(pcm)));
+    const run = async (provider) => {
+      const voice = await this.voiceOf(agent, provider);
+      const label = provider === "local" ? "Voce locale" : provider === "soniox" ? "Soniox" : "Fish";
+      const tts = this.openSpeech(agent, voice, { language, latency: "normal", provider });
+      const chunks = [];
+      const louder = provider === "fish" ? voiceGain(voice) : (pcm) => pcm;
+      tts.on("audio", (pcm) => chunks.push(louder(pcm)));
+      try {
+        await tts.ready;
+        tts.sendText(text);
+        tts.flush();
+        await tts.end();
+      } catch (error) {
+        tts.abort?.();
+        throw new Error(`${label}: ${error.status || error.code || error.message}`);
+      }
+      const pcm = Buffer.concat(chunks);
+      if (pcm.length < 480) throw new Error(`${label}: no audio`);
+      return pcm;
+    };
+    const primary = this.speechProvider;
     try {
-      await tts.ready;
-      tts.sendText(text);
-      tts.flush();
-      await tts.end();
+      return await run(primary);
     } catch (error) {
-      tts.abort?.();
-      throw new Error(`${provider}: ${error.status || error.code || error.message}`);
+      if (primary !== "local" || !this.localVoice?.fallback) throw error;
+      const fallbackProvider = this.voice?.enabled ? "soniox" : this.fish?.enabled ? "fish" : "";
+      if (!fallbackProvider) throw error;
+      return run(fallbackProvider);
     }
-    const pcm = Buffer.concat(chunks);
-    if (pcm.length < 480) throw new Error(`${provider}: no audio`);
-    return pcm;
   }
 
   /** How fast the voice speaks: the agent's own, else the space's, else the measured default. */
-  speechSpeed(agent) {
-    const fallback = this.speechProvider === "soniox" ? SONIOX_SPEECH_SPEED : SPEECH_SPEED;
+  speechSpeed(agent, provider = this.speechProvider) {
+    const fallback = provider === "local" ? 1 : provider === "soniox" ? SONIOX_SPEECH_SPEED : SPEECH_SPEED;
     const wanted = Number(agent?.voiceSpeed ?? this.store?.settings?.voiceSpeed ?? fallback);
     return Number.isFinite(wanted) && wanted >= 0.5 && wanted <= 2 ? wanted : fallback;
   }

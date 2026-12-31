@@ -2692,7 +2692,7 @@ export class Orchestrator {
 
   async speak(agent, state, text, language = "", { archive = false, traceId, ...options } = {}) {
     const callVoice = Boolean(this.callVoice?.speaks && (await this.voice?.hasEncoder?.()));
-    if (!this.voice?.enabled && !callVoice) return { error: "Soniox is not connected: the owner adds its key in Settings → Connections" };
+    if (!this.voice?.enabled && !callVoice) return { error: "No voice provider is connected: configure Local Voice or Soniox in Settings" };
     const parts = speechParts(text);
     if (!parts.length) return { error: "nothing in this message can be said aloud" };
     try {
