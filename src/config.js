@@ -64,6 +64,9 @@ export const config = {
   sonioxKey: env.SONIOX_API_KEY || "",
   // Fish Audio: live voice calls in Discord voice channels (realtime speech to text and streaming speech).
   fishKey: env.FISH_AUDIO_API_KEY || "",
+  // Local zero-cost voice gateway (HTTP/WebSocket STT + TTS, e.g. on Mac mini over Tailnet).
+  localVoiceUrl: (setting("LOCAL_VOICE_URL") || "").replace(/\/$/, ""),
+  localVoiceKey: env.LOCAL_VOICE_API_KEY || setting("LOCAL_VOICE_API_KEY") || "",
   sonioxApi: setting("SONIOX_API") || "https://api.soniox.com",
   githubApi: setting("GITHUB_API") || "https://api.github.com",
   githubWeb: setting("GITHUB_WEB") || "https://github.com",

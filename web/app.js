@@ -6688,7 +6688,7 @@ function voicePanel(agent, genderInput) {
       ...fits().map((item) => h("option", { value: item.id, selected: item.id === chosen }, raw(`${item.name || item.id}${item.gender ? ` · ${item.gender}` : ""}`))));
     if (chosen && !fits().some((item) => item.id === chosen)) voice.value = "";
     const picked = catalog.find((item) => item.id === voice.value);
-    about.textContent = picked ? picked.description : provider === "fish" ? tr("Automatica: una voce Fish del suo genere, la stessa in chiamata e nei vocali.") : tr("Automatica: la prima voce di Soniox per la sua lingua e il suo genere.");
+    about.textContent = picked ? picked.description : provider === "local" ? tr("Automatica: una voce locale del suo genere, la stessa in chiamata e nei vocali.") : provider === "fish" ? tr("Automatica: una voce Fish del suo genere, la stessa in chiamata e nei vocali.") : tr("Automatica: la prima voce di Soniox per la sua lingua e il suo genere.");
   };
   const listen = btn("Ascolta", { icon: "play", cls: "ghost", onclick: async () => {
     const heard = voice.value || fits()[0]?.id || catalog[0]?.id;
@@ -6716,13 +6716,13 @@ function voicePanel(agent, genderInput) {
     if (!data.configured) {
       for (const control of [voice, language]) control.disabled = true;
       listen.disabled = true;
-      about.replaceChildren(tr("Per dare una voce agli agenti collega Soniox in "), h("a", { href: "#/settings/soniox" }, tr("Impostazioni → Soniox")), ".");
+      about.replaceChildren(tr("Per dare una voce agli agenti attiva "), h("a", { href: "#/settings/voce-locale" }, tr("Voce locale")), tr(" oppure collega Soniox in "), h("a", { href: "#/settings/chiavi-api" }, tr("Chiavi API")), ".");
       return;
     }
     catalog = data.voices;
     provider = data.provider || "soniox";
     fill();
-  }).catch(() => { about.textContent = tr("Le voci di Soniox non rispondono: riprova tra poco."); });
+  }).catch(() => { about.textContent = tr("Il servizio vocale non risponde: riprova tra poco."); });
   return panel({ icon: "mic", title: "Voce", hint: "A un vocale risponde solo a voce. Per avere il testo, chiediglielo." }, body);
 }
 
@@ -18655,7 +18655,283 @@ function renderSettings() {
     return root;
   }
 
+
+  const localVoiceState = () => {
+    const lv = S.data.localVoice;
+    if (!lv?.configured) return [null, tr("Non configurata")];
+    if (!lv.active) return [null, tr("Configurata (spenta)")];
+    if (lv.status === "error") return ["warn", tr("Errore connessione")];
+    const parts = [tr("Attiva · Locale")];
+    if (lv.voicesCount) parts.push(tr("{count} voci", { count: lv.voicesCount }));
+    return ["on", parts.join(" · ")];
+  };
+
+  function localVoicePane({ onChange = () => {} } = {}) {
+    const owner = S.data.currentUser?.role === "owner";
+    const root = h("div", { class: "stack" });
+    let saved = S.data.localVoice || { enabled: false, configured: false, active: false, url: "", hasKey: false, keyHint: "", fallback: false, status: "unconfigured", ttsModel: "", sttModel: "", voicesCount: 0, mlxActiveMb: 0, lastError: "" };
+    let draft = {
+      enabled: Boolean(saved.enabled),
+      url: saved.url || "",
+      apiKey: "",
+      clearKey: false,
+      fallback: Boolean(saved.fallback),
+      voiceModel: S.data.settings?.voiceModel || "",
+      voiceEffort: S.data.settings?.voiceEffort || "",
+    };
+    let probeResult = null;
+    let detectedVoices = [];
+    let probing = false;
+    let saving = false;
+
+    const statusBadge = () => {
+      if (saved.active && saved.status === "error") return badge("Errore", "warn", "alert");
+      if (saved.active) return badge("Attiva · Locale", "on", "check");
+      if (saved.configured) return badge("Spenta", "", "info");
+      return badge("Non configurata", "", "info");
+    };
+
+    const draw = () => {
+      if (!owner) {
+        root.replaceChildren(panel({
+          icon: "mic",
+          title: "Voce locale",
+          hint: "Server STT e TTS locale a costo zero per messaggi vocali, Discord e Google Meet.",
+          actions: statusBadge(),
+        }, setRows(
+          setRow("Stato", saved.active ? "Gli agenti usano il server vocale locale." : "Solo il proprietario può configurare la voce locale.",
+            h("code", { class: "mono" }, raw(saved.url || tr("Non configurata")))),
+        )));
+        return;
+      }
+
+      const enabledWrap = switchInput("localVoiceEnabled", "Attiva voce locale", draft.enabled);
+      const enabledInput = enabledWrap.querySelector("input");
+      enabledInput.addEventListener("change", () => { draft.enabled = enabledInput.checked; });
+
+      const urlInput = h("input", {
+        type: "url",
+        name: "localVoiceUrl",
+        value: draft.url,
+        placeholder: "https://mac.tailf55be0.ts.net:8890",
+        "aria-label": tr("URL del server vocale locale"),
+        oninput: () => { draft.url = urlInput.value; },
+      });
+
+      const keyInput = h("input", {
+        type: "password",
+        name: "localVoiceKey",
+        value: draft.apiKey,
+        autocomplete: "off",
+        placeholder: saved.hasKey && !draft.clearKey ? tr("Lascia vuoto per mantenere il token salvato") : tr("Token Bearer (opzionale)"),
+        "aria-label": tr("Token API server vocale locale"),
+        oninput: () => {
+          draft.apiKey = keyInput.value;
+          if (draft.apiKey) draft.clearKey = false;
+        },
+      });
+      const keyMeta = [];
+      if (saved.hasKey && !draft.clearKey) {
+        if (saved.keyHint) keyMeta.push(h("code", { class: "settings-key-hint" }, raw(saved.keyHint)));
+        keyMeta.push(btn("Rimuovi token", { cls: "sm ghost", onclick: () => { draft.clearKey = true; draft.apiKey = ""; draw(); } }));
+      } else if (draft.clearKey) {
+        keyMeta.push(h("span", { class: "muted" }, tr("Il token salvato verrà rimosso al salvataggio.")));
+        keyMeta.push(btn("Annulla", { cls: "sm ghost", onclick: () => { draft.clearKey = false; draw(); } }));
+      }
+
+      const fallbackWrap = switchInput("localVoiceFallback", "Consenti fallback cloud", draft.fallback);
+      const fallbackInput = fallbackWrap.querySelector("input");
+      fallbackInput.addEventListener("change", () => { draft.fallback = fallbackInput.checked; });
+
+      const probeNotice = (() => {
+        const p = probeResult || (saved.status === "ready" && saved.ttsModel ? {
+          ok: true, ttsModel: saved.ttsModel, sttModel: saved.sttModel, voicesCount: saved.voicesCount, mlxActiveMb: saved.mlxActiveMb,
+        } : saved.status === "error" && saved.lastError ? { ok: false, error: saved.lastError } : null);
+        if (!p) return null;
+        if (!p.ok) {
+          return h("p", { class: "notice warn", role: "alert" }, icon("alert"), h("span", {}, raw(p.error || tr("Il server vocale locale non risponde."))));
+        }
+        const details = [
+          p.ttsModel ? `TTS: ${p.ttsModel.split("/").pop()}` : "",
+          p.sttModel ? `STT: ${p.sttModel.split("/").pop()}` : "",
+          p.voicesCount ? tr("{count} voci", { count: p.voicesCount }) : "",
+          p.mlxActiveMb ? `${(p.mlxActiveMb / 1024).toFixed(2)} GB MLX` : "",
+          p.latencyMs ? `${p.latencyMs} ms` : "",
+        ].filter(Boolean).join(" · ");
+        return h("p", { class: "notice" }, icon("check"), h("span", {}, raw(`${tr("Server vocale pronto")} — ${details}`)));
+      })();
+
+      const probeBtn = btn(probing ? "Verifica…" : "Verifica connessione", {
+        icon: "refresh",
+        cls: "ghost",
+        disabled: probing || saving,
+        onclick: async () => {
+          if (!draft.url.trim()) return toast("Inserisci prima l'URL del server vocale locale.", true);
+          probing = true;
+          draw();
+          const res = await guard(api("/api/voice/local/probe", {
+            method: "POST",
+            body: {
+              url: draft.url.trim(),
+              ...(draft.clearKey ? { clearKey: true } : draft.apiKey.trim() ? { apiKey: draft.apiKey.trim() } : {}),
+            },
+          }));
+          probing = false;
+          if (res) {
+            probeResult = res;
+            if (Array.isArray(res.voices)) detectedVoices = res.voices;
+            if (res.localVoice) {
+              saved = res.localVoice;
+              S.data.localVoice = saved;
+              onChange();
+            }
+            if (res.ok) toast("Connessione al server vocale locale riuscita");
+            else toast(res.error || "Connessione non riuscita", true);
+          }
+          draw();
+        },
+      });
+
+      const saveBtn = btn(saving ? "Salvataggio…" : "Salva", {
+        icon: "check",
+        cls: "primary",
+        disabled: probing || saving,
+        onclick: async () => {
+          if (draft.enabled && !draft.url.trim()) return toast("Inserisci l'URL del server vocale locale prima di attivarlo.", true);
+          saving = true;
+          draw();
+          const res = await guard(api("/api/voice/local", {
+            method: "PUT",
+            body: {
+              enabled: draft.enabled,
+              url: draft.url.trim(),
+              fallback: draft.fallback,
+              voiceModel: draft.voiceModel,
+              voiceEffort: draft.voiceEffort,
+              ...(draft.clearKey ? { clearKey: true } : draft.apiKey.trim() ? { apiKey: draft.apiKey.trim() } : {}),
+            },
+          }), "Voce locale salvata");
+          saving = false;
+          if (res?.localVoice) {
+            saved = res.localVoice;
+            S.data.localVoice = saved;
+            if (res.settings) S.data.settings = res.settings;
+            draft.apiKey = "";
+            draft.clearKey = false;
+            onChange();
+          }
+          draw();
+        },
+      });
+
+      const serverCard = panel({
+        icon: "mic",
+        title: "Voce locale",
+        hint: "STT e TTS sul tuo server locale (es. Mac mini su Tailnet), a costo zero per vocali, Discord e Meet.",
+        actions: statusBadge(),
+        cls: "settings-always-open",
+      },
+      ...(probeNotice ? [probeNotice] : []),
+      setRows(
+        setRow("Attiva voce locale", "Quando è attiva, messaggi vocali e chiamate passano dal server locale invece di Fish/Soniox.", enabledWrap),
+        setRow("URL del server vocale", "Indirizzo HTTP/HTTPS raggiungibile da Cora (es. Tailnet https://mac.tailf55be0.ts.net:8890).", urlInput, { stack: true }),
+        setRow("Token API (opzionale)", "Salvato cifrato su Cora, inviato come Authorization: Bearer.", h("div", { class: "stack-sm" }, pasteField(keyInput, { confirm: saveBtn }), keyMeta.length ? h("div", { class: "row" }, ...keyMeta) : null), { stack: true }),
+        setRow("Fallback su Soniox/Fish", "Spento = solo locale (zero costi API). Acceso = usa Soniox/Fish se il server locale è irraggiungibile.", fallbackWrap),
+      ),
+      h("div", { class: "actions" }, probeBtn, saveBtn));
+
+      // Call LLM model + effort panel
+      const modelOptions = [h("option", { value: "", selected: !draft.voiceModel }, tr("Automatico (modello dell'agente o predefinito)"))];
+      const allModels = Array.isArray(S.data.models) ? S.data.models : [];
+      for (const m of allModels) {
+        modelOptions.push(h("option", { value: m.id, selected: draft.voiceModel === m.id }, raw(`${m.label || m.id} (${m.provider})`)));
+      }
+      if (draft.voiceModel && !allModels.some((m) => m.id === draft.voiceModel)) {
+        modelOptions.push(h("option", { value: draft.voiceModel, selected: true }, raw(draft.voiceModel)));
+      }
+      const voiceModelSelect = h("select", { "aria-label": tr("Modello LLM per le chiamate vocali") }, ...modelOptions);
+      voiceModelSelect.addEventListener("change", () => { draft.voiceModel = voiceModelSelect.value; });
+
+      const effortSelect = h("select", { "aria-label": tr("Reasoning nelle chiamate vocali") },
+        h("option", { value: "", selected: !draft.voiceEffort }, tr("Automatico (spento su endpoint custom, basso altrove)")),
+        h("option", { value: "none", selected: draft.voiceEffort === "none" }, tr("Nessuno (risposte più rapide)")),
+        h("option", { value: "low", selected: draft.voiceEffort === "low" }, tr("Basso")),
+        h("option", { value: "medium", selected: draft.voiceEffort === "medium" }, tr("Medio")),
+      );
+      effortSelect.addEventListener("change", () => { draft.voiceEffort = effortSelect.value; });
+
+      const brainRows = [
+        setRow("Modello in chiamata", "Il modello LLM che risponde a voce (es. Muse-Glimmer su oMLX via Endpoint custom per 0 € anche sull'LLM).", voiceModelSelect, { stack: true }),
+        setRow("Reasoning in chiamata", "Disattivarlo sui modelli locali (come Muse-Glimmer) dimezza il tempo di risposta vocale.", effortSelect, { stack: true }),
+      ];
+
+      // Quick voice preview when active or probed
+      const previewNodes = [];
+      if (saved.active || detectedVoices.length) {
+        const previewSelect = h("select", { "aria-label": tr("Voce da ascoltare") });
+        const player = h("audio", { class: "voice-preview", controls: true, hidden: true });
+        const fillVoices = (list) => {
+          previewSelect.replaceChildren(...(list.length ? list : [{ id: "it_male", name: "Marco (IT)", gender: "male" }]).map((v) =>
+            h("option", { value: v.id }, raw(`${v.name || v.id}${v.gender ? ` · ${v.gender}` : ""}`))));
+        };
+        fillVoices(detectedVoices);
+        if (!detectedVoices.length && saved.active) {
+          api("/api/voices").then((data) => {
+            if (data?.provider === "local" && Array.isArray(data.voices) && data.voices.length) {
+              detectedVoices = data.voices;
+              fillVoices(detectedVoices);
+            }
+          }).catch(() => {});
+        }
+        const listenBtn = btn("Ascolta", {
+          icon: "play",
+          cls: "ghost",
+          onclick: async () => {
+            if (!saved.active) return toast("Salva e attiva prima la voce locale per ascoltare l'anteprima.", true);
+            listenBtn.disabled = true;
+            try {
+              const response = await fetch("/api/voices/preview", {
+                method: "POST",
+                headers: { "Content-Type": "application/json", "X-Cora": "1" },
+                body: JSON.stringify({ voice: previewSelect.value, language: S.data.settings?.language || "it" }),
+              });
+              if (!response.ok) throw new Error((await response.json().catch(() => ({}))).error || tr("Anteprima non riuscita"));
+              player.src = URL.createObjectURL(await response.blob());
+              player.hidden = false;
+              await player.play().catch(() => {});
+            } catch (error) {
+              toast(error.message, true);
+            }
+            listenBtn.disabled = false;
+          },
+        });
+        previewNodes.push(
+          setRow("Anteprima voci locali", "Verifica la voce dal vivo dal tuo server locale.", h("div", { class: "voice-pick" }, previewSelect, listenBtn)),
+          h("div", { class: "voice-listen" }, player),
+        );
+      }
+
+      const brainCard = panel({
+        icon: "chip",
+        title: "Cervello e voci in chiamata",
+        hint: "Scegli il modello locale per le risposte vocali e ascolta una voce di prova.",
+        cls: "settings-always-open",
+      }, setRows(...brainRows, ...previewNodes), h("div", { class: "actions" }, btn("Salva impostazioni chiamata", {
+        icon: "check",
+        cls: "ghost",
+        disabled: saving || probing,
+        onclick: () => saveBtn.click(),
+      })));
+
+      root.replaceChildren(serverCard, brainCard);
+    };
+
+    draw();
+    return root;
+  }
+
   page("endpoint-custom", customEndpointsPane({ onChange: drawNav }));
+  page("voce-locale", localVoicePane({ onChange: drawNav }));
   page("chiavi-api", ...CONNECTION_KEYS.map(([provider, name, mark]) => keyPage(provider, name, mark)));
 
   /* ---------- Agenti ---------- */
@@ -18832,6 +19108,7 @@ function renderSettings() {
     ...providers.map((provider) => ({ id: provider, group: "Intelligenza", label: SUBSCRIPTION_NAMES[provider], mark: SUBSCRIPTION_ICONS[provider], state: () => providerState(provider) })),
     { id: "harness", group: "Intelligenza", label: "Harness", mark: "terminal", state: harnessState },
     { id: "endpoint-custom", group: "Intelligenza", label: "Endpoint custom", mark: "globe", state: customEndpointsState },
+    { id: "voce-locale", group: "Intelligenza", label: "Voce locale", mark: "mic", state: localVoiceState },
     { id: "chiavi-api", group: "Intelligenza", label: "Chiavi API", mark: "key", state: () => [null, tr("{count} chiavi salvate", { count: CONNECTION_KEYS.filter(([provider]) => S.data.keys?.[provider]).length })] },
     { id: "regia", group: "Agenti", label: "Regia", mark: "sliders", state: () => [null, tr("Controllo progressi · obiettivi {goals}", { goals: tr(S.data.settings.goalMode ? "accesi" : "spenti") })] },
     { id: "modelli", group: "Agenti", label: "Modelli e sonno", mark: "chip", state: () => {

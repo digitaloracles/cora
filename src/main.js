@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { AgentTransfer } from "./agent-transfer.js";
 import { AgentBots } from "./agent-bots.js";
 import { FishLive } from "./fish-live.js";
+import { LocalVoice } from "./local-voice.js";
 import { VoiceCalls } from "./voice-calls.js";
 import { Artifacts } from "./artifacts.js";
 import { AppPages } from "./app-pages.js";
@@ -351,6 +352,16 @@ export function startCora(overrides = {}) {
     try { fish.setKey(secret ? vault.value(secret) : ""); } catch { fish.setKey(""); }
   };
   fishFromVault();
+  const localVoice = new LocalVoice({
+    store,
+    sealKey: cfg.vaultKey || cfg.sessionKey || cfg.adminPassword,
+    envUrl: cfg.localVoiceUrl,
+    envKey: cfg.localVoiceKey,
+    vaultKeyFor: () => {
+      const secret = ["CORA_LOCAL_VOICE_API_KEY", "LOCAL_VOICE_API_KEY"].map((name) => store.vaultSecret(name)).find(Boolean);
+      try { return secret ? vault.value(secret).toString("utf8").trim() : ""; } catch { return ""; }
+    },
+  });
   // Notifications to the iOS app: the APNs key, its id and the team from the environment, or from the vault (CORA_APNS_KEY_P8, CORA_APNS_KEY_ID, CORA_APNS_TEAM_ID).
   let apnsLoaded = "";
   push.loadApns = () => {
@@ -391,7 +402,7 @@ export function startCora(overrides = {}) {
   };
   push.loadFcm();
   const voiceCalls = new VoiceCalls({
-    store, bots, llm, fish, voice, log: activity, emit: live, language: (agent) => agent.voiceLanguage || store.settings.language || "it",
+    store, bots, llm, fish, voice, localVoice, log: activity, emit: live, language: (agent) => agent.voiceLanguage || store.settings.language || "it",
     // In a call the agent knows what it knows in writing, and every call is written down in a thread of its own.
     context: (agent, options) => brain.callContext(agent, options),
     transcript: {
@@ -439,7 +450,7 @@ export function startCora(overrides = {}) {
     log: activity,
   });
   brain.payments = payments;
-  web = createWeb({ storage, config: { ...cfg, filesDir }, store, subscriptions, discord, telegram, slack, channels, boxes, llm, orchestrator, brain, deciderHealth, bots, tgBots, skBots, activity, storeSecret, traces, push, voice, companyBrain, librarian, slackApps, syncMainSlackApp, artifacts, vault, functions, credentials, customEndpoints, github, mailDomains, email, googleConnector, keyConnectors, knowledge, agentTransfer, voiceCalls, harnessUpdates, serverUpdates, skills, meet, appPages, payments });
+  web = createWeb({ storage, config: { ...cfg, filesDir }, store, subscriptions, discord, telegram, slack, channels, boxes, llm, orchestrator, brain, deciderHealth, bots, tgBots, skBots, activity, storeSecret, traces, push, voice, localVoice, companyBrain, librarian, slackApps, syncMainSlackApp, artifacts, vault, functions, credentials, customEndpoints, github, mailDomains, email, googleConnector, keyConnectors, knowledge, agentTransfer, voiceCalls, harnessUpdates, serverUpdates, skills, meet, appPages, payments });
 
   discord.on("message", (message) => {
     // An agent already receives guild messages on its own gateway.

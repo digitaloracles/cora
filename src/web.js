@@ -117,6 +117,7 @@ const STATIC = {
 const CSP = [
   "default-src 'self'",
   "img-src 'self' https: data: blob:",
+  "media-src 'self' blob:",
   "style-src 'self' https://fonts.googleapis.com",
   "font-src https://fonts.gstatic.com",
   "frame-src 'self'",
@@ -256,7 +257,7 @@ async function readJson(req, limit = 256 * 1024) {
   }
 }
 
-export function createWeb({ storage, config, store, subscriptions, discord, telegram, slack = null, channels, boxes, llm, orchestrator, brain, deciderHealth = null, bots, tgBots, skBots = null, activity, storeSecret, traces, push = null, voice = null, companyBrain = null, librarian = null, slackApps = null, syncMainSlackApp = null, artifacts = null, vault = null, functions = null, credentials = null, customEndpoints = null, github = null, mailDomains = null, email = null, googleConnector = null, keyConnectors = null, knowledge = null, agentTransfer = null, voiceCalls = null, harnessUpdates = null, serverUpdates = null, skills = null, meet = null, appPages = null, payments = null }) {
+export function createWeb({ storage, config, store, subscriptions, discord, telegram, slack = null, channels, boxes, llm, orchestrator, brain, deciderHealth = null, bots, tgBots, skBots = null, activity, storeSecret, traces, push = null, voice = null, localVoice = null, companyBrain = null, librarian = null, slackApps = null, syncMainSlackApp = null, artifacts = null, vault = null, functions = null, credentials = null, customEndpoints = null, github = null, mailDomains = null, email = null, googleConnector = null, keyConnectors = null, knowledge = null, agentTransfer = null, voiceCalls = null, harnessUpdates = null, serverUpdates = null, skills = null, meet = null, appPages = null, payments = null }) {
   // Tries of a doc rule across the brains in use: they take a while, so the panel follows them.
   const ruleTests = new Map();
   const encrypted = encryptedSpaceFor(store, { llm, knowledge, artifacts, publicOrigin: config.publicHost ? `https://${config.publicHost}` : "" });
@@ -1982,6 +1983,7 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
         subscriptions: subscriptions.list().filter((entry) => !knowledge?.ownerMemory || entry.connectedBy?.id === user.id),
         credentials: credentials ? credentials.list(user) : [],
         customEndpoints: customEndpoints ? customEndpoints.list({ owner: user.role === "owner" }) : [],
+        localVoice: localVoice ? localVoice.view({ owner: user.role === "owner" }) : null,
         quotaAccounts: quotaAccountsFor(user),
         providerUsage: providerQuotasFor(user),
         boxImage: { name: config.boxImage, ready: imageReady },
@@ -2280,13 +2282,52 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       catch (error) { throw new HttpError(error.status || 400, error.message); }
     }
 
+    // Local zero-cost voice gateway configuration and health probe (owner only for writes/probes).
+    if (path === "/api/voice/local" && method === "GET") {
+      return send(res, 200, localVoice ? localVoice.view({ owner: user.role === "owner" }) : { enabled: false, configured: false, active: false, url: "", hasKey: false, fallback: false, status: "unconfigured" });
+    }
+    if (path === "/api/voice/local/probe" && method === "POST") {
+      if (user.role !== "owner") throw new HttpError(403, "Solo il proprietario verifica la voce locale.");
+      if (!localVoice) throw new HttpError(409, "voce locale non disponibile");
+      const body = await readJson(req, 8192);
+      const outcome = await localVoice.probe(body);
+      return send(res, 200, { ...outcome, localVoice: localVoice.view({ owner: true }) });
+    }
+    if (path === "/api/voice/local" && method === "PUT") {
+      if (user.role !== "owner") throw new HttpError(403, "Solo il proprietario gestisce la voce locale.");
+      if (!localVoice) throw new HttpError(409, "voce locale non disponibile");
+      const body = await readJson(req, 8192);
+      const saved = localVoice.save(body);
+      const settingsPatch = {};
+      if (body.voiceModel !== undefined) settingsPatch.voiceModel = body.voiceModel;
+      if (body.voiceEffort !== undefined) settingsPatch.voiceEffort = body.voiceEffort;
+      const settings = Object.keys(settingsPatch).length ? store.updateSettings(settingsPatch) : store.settings;
+      activity({ type: "settings", text: saved.active ? `voce locale attivata (${saved.url})` : saved.configured ? "voce locale salvata (disattiva)" : "voce locale rimossa" });
+      broadcast({ type: "state" });
+      return send(res, 200, { localVoice: saved, settings });
+    }
+
     // The voices agents can speak with, and a sample of one, for the agent's Voice panel.
     if (path === "/api/voices" && method === "GET") {
+      if (voiceCalls?.speaks && voiceCalls.speechProvider === "local") {
+        try { return send(res, 200, { configured: true, provider: "local", languages: VOICE_LANGUAGES, voices: await localVoice.voices() }); }
+        catch (error) { throw new HttpError(502, error.message); }
+      }
       // Agents speak with Soniox when it is connected; with only Fish they speak with a Fish voice: those are the ones to pick.
       if (voiceCalls?.speaks && voiceCalls.speechProvider === "fish") return send(res, 200, { configured: true, provider: "fish", languages: VOICE_LANGUAGES, voices: FISH_CATALOG.map(({ id, name, gender, description }) => ({ id, name, gender, languages: ["it"], description })) });
       if (!voice?.enabled) return send(res, 200, { configured: false, languages: VOICE_LANGUAGES, voices: [] });
-      try { return send(res, 200, { configured: true, languages: VOICE_LANGUAGES, voices: await voice.voices() }); }
+      try { return send(res, 200, { configured: true, provider: "soniox", languages: VOICE_LANGUAGES, voices: await voice.voices() }); }
       catch (error) { throw new HttpError(502, error.message); }
+    }
+    if (path === "/api/voices/preview" && method === "POST" && voiceCalls?.speaks && voiceCalls.speechProvider === "local") {
+      const body = await readJson(req, 4096);
+      const language = VOICE_LANGUAGES.includes(body.language) ? body.language : "it";
+      const sample = String(body.text || "").trim().slice(0, 300) || (language === "en" ? "Hi, this is my voice. I answer like this when you talk to me." : "Ciao, questa è la mia voce. Ti rispondo così quando mi parli.");
+      try {
+        const audio = await localVoice.synthesize(sample, { voice: String(body.voice || "").slice(0, 60), language, format: "mp3", speed: voiceCalls.speechSpeed({ voiceLanguage: language }, "local") });
+        res.writeHead(200, { "Content-Type": "audio/mpeg", "Content-Length": audio.length, "Cache-Control": "no-store" });
+        return res.end(audio);
+      } catch (error) { throw new HttpError(502, error.message); }
     }
     if (path === "/api/voices/preview" && method === "POST" && voiceCalls?.speaks && voiceCalls.speechProvider === "fish") {
       const body = await readJson(req, 4096);
