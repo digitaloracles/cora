@@ -2,6 +2,14 @@
 
 Release entries are copied into GitHub Releases. See the [public changelog](https://usecora.space/docs/changelog).
 
+## 0.31.0
+
+All changes since 0.30.1: [v0.30.1...v0.31.0](https://github.com/digitaloracles/cora/compare/v0.30.1...v0.31.0).
+
+### New
+
+- **Local zero-cost voice provider (STT/TTS) and call LLM settings.** Added a self-hosted HTTP/WebSocket **Local voice** provider (`src/local-voice.js`, configured in **Settings → Local voice** `#/settings/voce-locale` or via `CORA_LOCAL_VOICE_URL` / `LOCAL_VOICE_API_KEY`) so agents can handle async voice messages (Discord, Telegram, Slack) and live voice calls (Discord voice channels and Google Meet) without paid third-party voice APIs. Supports encrypted Bearer token storage, live health/voices probing, voice preview playback (including CSP `media-src 'self' blob:` fix), per-agent local voice selection, and strict zero-cost mode (`fallback: false` by default, with an opt-in fallback toggle to Soniox/Fish). Added space-wide `voiceModel` and `voiceEffort` settings (defaulting to `none` for `custom/` endpoints to eliminate multi-second reasoning overhead on local thinking models during live calls). See [Voice calls](https://usecora.space/docs/voice-calls) and [Voice messages](https://usecora.space/docs/voice-messages).
+
 ## 0.30.1
 
 All changes since 0.30.0: [v0.30.0...v0.30.1](https://github.com/digitaloracles/cora/compare/v0.30.0...v0.30.1).
