@@ -90,9 +90,9 @@ const REPLY_TIMEOUT_MS = 45000;
 const CONTEXT_REFRESH_MS = 15000;
 const CONTEXT_FRESH_MS = 60000;
 const CONTEXT_WAIT_MS = 1500;
-const CONTEXT_CHARS = 9000;
+const CONTEXT_CHARS = 4500;
 // The thread the agent was called from has its own room in the prompt: what was written there comes first.
-const ORIGIN_CHARS = 8000;
+const ORIGIN_CHARS = 4000;
 // The transcript is written in batches, the audio never kept.
 const TRANSCRIPT_FLUSH_MS = 8000;
 const TRANSCRIPT_BACKLOG = 400;
@@ -100,12 +100,14 @@ const TRANSCRIPT_BACKLOG = 400;
 const fold = (text) => String(text || "").normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
 // The words a person uses only to acknowledge, to test the line or to fill a silence: not a request.
 const FILLERS = new Set(["mm", "mmm", "mmh", "mhm", "hmm", "eh", "ah", "oh", "beh", "boh", "ok", "okay", "okei", "grazie", "mille", "ciao", "ecco", "allora", "pronto", "ascolta", "ascoltate", "ascoltami", "senti", "dimmi", "perfetto", "certo", "bene", "buono", "giusto", "esatto", "test", "ti", "mi", "ci", "sei", "sono", "qui", "eccomi", "sento", "sentite", "sentito", "presente", "anche", "ora", "che", "come", "va", "vabbe", "un", "il", "la", "di", "dunque", "hmm"]);
-const BARGE_MS = 700;
+const BARGE_MS = 350;
 // The person must still be making sound this recently for the cut to be theirs and not a leftover turn.
-const BARGE_SILENCE_MS = 280;
+const BARGE_SILENCE_MS = 220;
 const WORK_DEDUPE_MS = 120000;
 // An answer a person cut off stays owed this long: the agent picks it up again instead of losing the request.
 const CUT_MEMORY_MS = 90000;
+// Remember what an agent just said aloud before being interrupted so it does not repeat itself.
+const RECENT_SPOKEN_MS = 45000;
 const SPEECH_SPEED = 1.3;
 // Soniox speaks between 0.7 and 1.3 and loses its rhythm when pushed: a little faster than natural.
 const SONIOX_SPEECH_SPEED = 1.15;
@@ -246,6 +248,31 @@ export function spokenReply(text, agentName = "") {
   return spoken.trim();
 }
 
+/** Estimate how much of an agent's reply was already spoken aloud before an interruption. */
+export function estimateSpoken(text, { firstAudioAt = 0, stoppedAt = 0, audioBytes = 0, sampleRate = 24000, speed = 1 } = {}) {
+  const clean = String(text || "").trim();
+  if (!clean) return { spoken: "", remaining: "", ratio: 1 };
+  if (!firstAudioAt || !stoppedAt || stoppedAt <= firstAudioAt) return { spoken: "", remaining: clean, ratio: 0 };
+  const playedMs = Math.max(0, stoppedAt - firstAudioAt);
+  const bytesPerMs = (Math.max(8000, Number(sampleRate) || 24000) * 2) / 1000;
+  const audioMs = audioBytes > 0 ? audioBytes / bytesPerMs : 0;
+  const safeSpeed = Number.isFinite(speed) && speed > 0 ? speed : 1;
+  const charMs = (clean.length / (15 * safeSpeed)) * 1000;
+  const expectedMs = Math.max(audioMs, charMs, 350);
+  const ratio = Math.max(0, Math.min(1, playedMs / expectedMs));
+  if (ratio >= 0.85) return { spoken: clean, remaining: "", ratio };
+  if (ratio <= 0.05) return { spoken: "", remaining: clean, ratio };
+  const target = Math.max(1, Math.min(clean.length, Math.round(clean.length * ratio)));
+  const spaceBefore = clean.lastIndexOf(" ", target);
+  const spaceAfter = clean.indexOf(" ", target);
+  let split = target;
+  if (spaceBefore > 0 && target - spaceBefore <= 10) split = spaceBefore;
+  else if (spaceAfter > 0 && spaceAfter - target <= 6) split = spaceAfter;
+  const spoken = clean.slice(0, split).trim();
+  const remaining = clean.slice(split).trim();
+  return { spoken, remaining, ratio };
+}
+
 class Call {
   constructor({ guildId = "", channelId, name, now = Date.now, platform = "discord", workEnabled = true, allowedSpeakers = [], workAuthor = null, onVisualState = null, onSpoken = null, onLeaveRequest = null }) {
     this.guildId = guildId;
@@ -270,6 +297,7 @@ class Call {
     this.pending = null;
     this.works = [];
     this.cut = null;
+    this.recentSpoken = null;
     this.farewell = false;
     const at = now();
     this.lastHumanAt = at;
@@ -821,15 +849,27 @@ export class VoiceCalls {
    * Nothing is said or logged: the committed turn uses it only when its words and the call are unchanged.
    */
   prepare(call, speaker, text) {
-    this.dropEarly(speaker);
-    if (!text || (isNoise(text) && !this.askedQuestion(call)) || !this.calls.has(call.channelId)) return;
+    if (!text || call.speaking || (isNoise(text) && !this.askedQuestion(call)) || !this.calls.has(call.channelId)) {
+      this.dropEarly(speaker);
+      return;
+    }
     const turn = { userId: speaker.userId, name: speaker.name, text, agent: null };
     const agent = this.responder(call, turn);
-    if (!agent) return;
+    if (!agent) {
+      this.dropEarly(speaker);
+      return;
+    }
+    const key = sameWords(text);
+    const existing = speaker.early;
+    if (existing && !existing.controller.signal.aborted && existing.agentId === agent.id && existing.key === key
+      && existing.history === call.history.length && existing.last === call.history.at(-1) && existing.works === call.works.length) {
+      return;
+    }
+    this.dropEarly(speaker);
     const controller = new AbortController();
     const reply = this.think(agent, this.prompt(call, agent, turn), controller.signal);
     reply.catch(() => {});
-    speaker.early = { key: sameWords(text), agentId: agent.id, history: call.history.length, last: call.history.at(-1), works: call.works.length, controller, reply, at: Date.now() };
+    speaker.early = { key, agentId: agent.id, history: call.history.length, last: call.history.at(-1), works: call.works.length, controller, reply, at: Date.now() };
   }
 
   dropEarly(speaker) {
@@ -845,22 +885,47 @@ export class VoiceCalls {
 
   /** A person started talking over an agent: the agent stops, and what it was preparing is dropped. */
   bargeIn(call, speaker) {
-    const agentId = call.speaking?.agentId || call.thinking?.agentId;
-    // The request the agent was answering stays owed: its next answer picks it up, unless the person changes subject.
-    if (agentId) call.cut = { agentId, said: call.speaking?.text || call.cut?.said || "", at: Date.now() };
-    if (call.speaking) {
-      const said = call.speaking.text ? ` mentre diceva «${call.speaking.text.slice(0, 80)}»` : "";
-      this.log({ type: "voice", channelId: call.channelId, text: `${speaker.name} interrompe ${call.speaking.name}${said}` });
+    const now = this.now();
+    const speaking = call.speaking;
+    const thinking = call.thinking;
+    if (speaking) {
+      const est = estimateSpoken(speaking.text, {
+        firstAudioAt: speaking.firstAudioAt,
+        stoppedAt: now,
+        audioBytes: speaking.audioBytes,
+        speed: speaking.speed,
+      });
+      if (est.spoken) call.recentSpoken = { agentId: speaking.agentId, text: est.spoken, full: speaking.text, at: now };
+      if (speaking.resumed || est.ratio >= 0.85 || !est.remaining) {
+        if (call.cut?.agentId === speaking.agentId) call.cut = null;
+      } else {
+        call.cut = { agentId: speaking.agentId, said: speaking.text, spoken: est.spoken, remaining: est.remaining, at: now };
+      }
+      const said = speaking.text ? ` mentre diceva «${speaking.text.slice(0, 80)}»` : "";
+      this.log({ type: "voice", channelId: call.channelId, text: `${speaker.name} interrompe ${speaking.name}${said}` });
       this.stopSpeaking(call);
+    } else if (thinking) {
+      if (thinking.resuming) {
+        if (call.cut?.agentId === thinking.agentId) call.cut = null;
+      } else if (!call.cut || call.cut.agentId !== thinking.agentId) {
+        call.cut = { agentId: thinking.agentId, said: "", spoken: "", remaining: "", at: now };
+      }
     }
-    if (call.thinking) call.thinking.controller.abort();
+    if (thinking) thinking.controller.abort();
   }
 
   /** The answer this agent owes because a person cut it off, while it is still fresh. */
   pendingCut(call, agent = null) {
     const cut = call.cut;
-    if (!cut || Date.now() - cut.at > CUT_MEMORY_MS || !call.members.has(cut.agentId)) return null;
+    if (!cut || this.now() - cut.at > CUT_MEMORY_MS || !call.members.has(cut.agentId)) return null;
     return !agent || cut.agentId === agent.id ? cut : null;
+  }
+
+  /** What this agent just spoke aloud right before being interrupted, so it avoids repeating itself. */
+  recentSpokenFor(call, agent) {
+    const recent = call.recentSpoken;
+    if (!recent || recent.agentId !== agent?.id || this.now() - recent.at > RECENT_SPOKEN_MS) return null;
+    return recent;
   }
 
   stopSpeaking(call) {
@@ -915,7 +980,7 @@ export class VoiceCalls {
       if (cut && !call.speaking && !call.thinking) {
         const agent = call.members.get(cut.agentId).agent;
         this.log({ type: "voice", agentId: agent.id, channelId: call.channelId, text: `${agent.name} riprende la risposta interrotta` });
-        this.answer(call, agent).catch((error) => {
+        this.answer(call, agent, null, { resuming: true }).catch((error) => {
           if (error.name !== "AbortError" || error.message?.includes("timed out")) this.log({ type: "error", agentId: agent.id, channelId: call.channelId, text: `voice: ${error.message}` });
         });
       }
@@ -937,7 +1002,16 @@ export class VoiceCalls {
     if (!agent) return;
     // One answer at a time: what is being prepared for an older turn gives way to the newer one.
     if (call.thinking) call.thinking.controller.abort();
-    if (call.speaking && !turn.agent) this.stopSpeaking(call);
+    if (call.speaking && !turn.agent) {
+      const est = estimateSpoken(call.speaking.text, {
+        firstAudioAt: call.speaking.firstAudioAt,
+        stoppedAt: this.now(),
+        audioBytes: call.speaking.audioBytes,
+        speed: call.speaking.speed,
+      });
+      if (est.spoken) call.recentSpoken = { agentId: call.speaking.agentId, text: est.spoken, full: call.speaking.text, at: this.now() };
+      this.stopSpeaking(call);
+    }
     this.answer(call, agent, ready).catch((error) => {
       if (error.name !== "AbortError" || error.message?.includes("timed out")) this.log({ type: "error", agentId: agent.id, channelId: call.channelId, text: `voice: ${error.message}` });
     });
@@ -976,7 +1050,7 @@ export class VoiceCalls {
     return withPromptLanguage(promptLanguageOf(agent?.language) || this.language(agent), () => this.promptIn(call, agent, extra, options));
   }
 
-  promptIn(call, agent, extra = null, { insist = false, farewell = null } = {}) {
+  promptIn(call, agent, extra = null, { insist = false, farewell = null, resuming = false } = {}) {
     const latest = extra || call.history.at(-1);
     const others = [...call.members.values()].filter((member) => member.agent.id !== agent.id).map((member) => member.agent.name);
     const people = this.people(call).map((person) => person.name).filter(Boolean);
@@ -988,12 +1062,13 @@ export class VoiceCalls {
     const canDelegate = !isMeet || Boolean(call.workAuthor?.isOwner);
     const language = this.language(agent);
     const cut = this.pendingCut(call, agent);
+    const recent = !cut ? this.recentSpokenFor(call, agent) : null;
     const known = String(call.members.get(agent.id)?.context?.text || "").trim().slice(0, CONTEXT_CHARS);
     const origin = String(call.members.get(agent.id)?.context?.origin || "").trim().slice(-ORIGIN_CHARS);
     const system = [
       L`Sei ${agent.name}.`,
-      agentPersona(agent, tf) ? L`## Chi sei\n${agentPersona(agent, tf).slice(0, 2500)}` : "",
-      agent.core?.trim() ? L`## La tua scheda\n${agent.core.trim().slice(0, 3000)}` : "",
+      agentPersona(agent, tf) ? L`## Chi sei\n${agentPersona(agent, tf).slice(0, 1500)}` : "",
+      agent.core?.trim() ? L`## La tua scheda\n${agent.core.trim().slice(0, 1800)}` : "",
       origin ? L`## Il thread da cui ti hanno chiamato\nTi hanno chiamato in questa chiamata da un thread: la chiamata ne continua il discorso. Questi sono i suoi ultimi messaggi, comprese le tue risposte scritte; dove la tua memoria dice altro, vale il thread:\n${origin}` : "",
       known ? L`## Cosa sai e cosa stai facendo\nUn estratto della tua memoria, dei tuoi thread e dei tuoi piani, gli stessi che hai quando lavori per scritto:\n${known}` : "",
       [
@@ -1004,6 +1079,7 @@ export class VoiceCalls {
         L`Nella chiamata: ${[...people, ...others].join(", ") || L`nessun altro per ora`}${others.length ? L` (${others.join(", ")} ${others.length === 1 ? L`è un agente` : L`sono agenti`} come te)` : ""}.`,
         L`Quello che scrivi viene detto subito ad alta voce dalla tua voce: rispondi con parole parlate, in ${{ en: L`inglese`, es: L`spagnolo`, de: L`tedesco`, fr: L`francese`, pt: L`portoghese` }[language] || L`italiano`} se non ti parlano in un'altra lingua, una o due frasi brevi, al massimo una ventina di parole.`,
         L`Niente elenchi, markdown, link, emoji o didascalie: solo quello che diresti a voce. Non scrivere il tuo nome davanti alla risposta.`,
+        L`Rispondi subito, senza lunghi ragionamenti interni: vai dritto alle parole da dire a voce.`,
         L`Parli solo per te.`,
         toMe
           ? L`Una persona ti sta parlando: rispondi sempre a voce, anche solo «sì, ci sono» o una frase breve. Qui PASS non è ammesso.`
@@ -1011,8 +1087,12 @@ export class VoiceCalls {
             ? L`Ci sono più persone in riunione: rispondi a voce solo se parlano con te, ti chiamano per nome o è utile il tuo intervento; se parlano tra loro, rispondi esattamente PASS.`
             : L`Non riempire i silenzi e non confermare la tua presenza a un collega. Se non c'è niente da dire, PASS.`,
         cut
-          ? L`La persona ti ha interrotto mentre ${cut.said ? `dicevi «${cut.said.slice(0, 280)}»` : L`preparavi la risposta`}: la sua richiesta è rimasta senza risposta. Se adesso non cambia discorso e non ti chiede di fermarti o di stare zitto, riprendi in breve da dove eri rimasto, senza ricominciare e senza chiedere di ripetere; se cambia discorso, rispondi alle parole nuove.`
-          : L`Rispondi all'ultima richiesta e basta: non ripetere quello che hai già detto.`,
+          ? (resuming
+            ? L`La persona ti ha interrotto mentre ${cut.said ? `dicevi «${cut.said.slice(0, 280)}»${cut.spoken ? ` (avevi già detto circa «${cut.spoken.slice(0, 180)}»)` : ""}` : L`preparavi la risposta`}: ha fatto solo un breve cenno, quindi continua in breve solo dalla parte mancante, senza ripetere ciò che hai già detto e senza chiedere di ripetere.`
+            : L`La persona ti ha interrotto mentre ${cut.said ? `dicevi «${cut.said.slice(0, 280)}»${cut.spoken ? ` (avevi già detto circa «${cut.spoken.slice(0, 180)}»)` : ""}` : L`preparavi la risposta`}. Rispondi solo a quello che ha appena detto adesso; non ripetere ciò che stavi dicendo prima, a meno che non te lo chieda esplicitamente.`)
+          : recent
+            ? L`Hai appena detto ad alta voce prima di essere interrotto: «${recent.text.slice(0, 220)}». Non ripeterlo: rispondi solo all'ultima frase.`
+            : L`Rispondi all'ultima richiesta e basta: non ripetere quello che hai già detto.`,
         L`A voce dai numeri, cifre, importi, date e fatti solo se sono scritti ${origin ? L`nel thread da cui ti hanno chiamato o ` : ""}in quello che sai qui, con le stesse parole: non stimarli, non calcolarli e non ricordarli a memoria. Se non li trovi scritti, di' «lo verifico e te lo scrivo»${canWork ? L` e aggiungi la riga «LAVORO:» con la domanda` : ""}.`,
         L`Parla poco: niente riassunti, niente spiegazioni non richieste, niente aggiornamenti a voce sui lavori in corso (i risultati vanno per scritto).`,
         ...(canWork ? [
@@ -1226,9 +1306,9 @@ Hai risposto PASS, ma la persona ha parlato a te: rispondi a voce con parole ver
     return result.text;
   }
 
-  async answer(call, agent, early = null, { farewell = null } = {}) {
+  async answer(call, agent, early = null, { farewell = null, resuming = false } = {}) {
     const controller = early?.controller || new AbortController();
-    const thinking = { agentId: agent.id, controller };
+    const thinking = { agentId: agent.id, controller, resuming: Boolean(resuming) };
     call.thinking = thinking;
     this.syncVisualState(call);
     const started = Date.now();
@@ -1238,7 +1318,7 @@ Hai risposto PASS, ma la persona ha parlato a te: rispondi a voce con parole ver
     const lastIsHuman = Boolean(call.history.at(-1) && !call.history.at(-1).agent);
     // Leaving comes only from a person: their last words, or a colleague's goodbye to them.
     const mayLeave = lastIsHuman || Boolean(farewell);
-    const resumed = Boolean(this.pendingCut(call, agent));
+    const hadCut = Boolean(this.pendingCut(call, agent));
     const groupMeet = Boolean(call.platform === "meet" && lastIsHuman && this.people(call).length > 1 && !namedAgent(asker?.text, [agent]) && !this.askedQuestion(call));
     let text;
     let reply;
@@ -1246,14 +1326,14 @@ Hai risposto PASS, ma la persona ha parlato a te: rispondi a voce con parole ver
     try {
       if (!early) await this.contextFor(call, agent);
       if (controller.signal.aborted) return;
-      const raw = String(await (early ? early.reply : this.think(agent, this.prompt(call, agent, null, { farewell }), controller.signal)) || "");
+      const raw = String(await (early ? early.reply : this.think(agent, this.prompt(call, agent, null, { farewell, resuming }), controller.signal)) || "");
       leaving = mayLeave && LEAVE_LINE.test(raw);
       if (!mayLeave && LEAVE_LINE.test(raw)) this.log({ type: "voice", agentId: agent.id, channelId: call.channelId, text: `${agent.name} voleva uscire ma nessuna persona gliel'ha chiesto: resta` });
       reply = splitWork(raw.replace(new RegExp(LEAVE_LINE.source, "gim"), ""));
       text = spokenReply(reply.said, agent.name);
       // A person spoke to this agent and got PASS: it is asked once more, plainly, to answer.
       if (!text && !reply.task && !leaving && lastIsHuman && !groupMeet && !controller.signal.aborted) {
-        const again = String(await this.think(agent, this.prompt(call, agent, null, { insist: true }), controller.signal) || "");
+        const again = String(await this.think(agent, this.prompt(call, agent, null, { insist: true, resuming }), controller.signal) || "");
         leaving = LEAVE_LINE.test(again);
         reply = splitWork(again.replace(new RegExp(LEAVE_LINE.source, "gim"), ""));
         text = spokenReply(reply.said, agent.name);
@@ -1284,12 +1364,13 @@ Hai risposto PASS, ma la persona ha parlato a te: rispondi a voce con parole ver
       await this.leave(agent);
     };
     if (!text) {
+      if (!resuming && call.cut?.agentId === agent.id) call.cut = null;
       if (leaving && member) return void await exitCall();
       this.log({ type: "voice", agentId: agent.id, channelId: call.channelId, text: `${agent.name} non risponde (PASS, pensato in ${((Date.now() - started) / 1000).toFixed(1)} s)` });
       return;
     }
     if (!member || !this.calls.has(call.channelId)) return;
-    await this.speak(call, member, text, Date.now() - started, ahead, { leaving, resumed });
+    await this.speak(call, member, text, Date.now() - started, ahead, { leaving, resumed: hadCut, isResume: Boolean(resuming) });
     // Asked by a person to leave: it says goodbye, then goes.
     if (leaving && call.members.get(agent.id) === member) await exitCall();
   }
@@ -1421,22 +1502,28 @@ Hai risposto PASS, ma la persona ha parlato a te: rispondi a voce con parole ver
     return Number.isFinite(wanted) && wanted >= 0.5 && wanted <= 2 ? wanted : fallback;
   }
 
-  async speak(call, member, text, thoughtMs = 0, aheadMs = null, { leaving = false, resumed = false, announcement = false } = {}) {
+  async speak(call, member, text, thoughtMs = 0, aheadMs = null, { leaving = false, resumed = false, isResume = false, announcement = false } = {}) {
     this.stopSpeaking(call);
     const { agent, link } = member;
+    if (!isResume && call.cut?.agentId === agent.id) call.cut = null;
+    const speed = this.speechSpeed(agent);
     const tts = this.openSpeech(agent, member.voice, { latency: "balanced" });
-    const speaking = { agentId: agent.id, name: agent.name, tts, speech: null, text };
+    const started = Date.now();
+    const speaking = { agentId: agent.id, name: agent.name, tts, speech: null, text, startedAt: started, firstAudioAt: 0, audioBytes: 0, speed, resumed: Boolean(isResume) };
     call.speaking = speaking;
     this.setAgentSpeaking(call, true);
     this.syncVisualState(call);
-    const started = Date.now();
     let firstAudio = 0;
     try {
       const speech = link.speak();
       speaking.speech = speech;
       const louder = voiceGain(member.voice);
       tts.on("audio", (pcm) => {
-        if (!firstAudio) firstAudio = Date.now() - started;
+        if (!firstAudio) {
+          firstAudio = Date.now() - started;
+          speaking.firstAudioAt = this.now();
+        }
+        speaking.audioBytes += pcm.length;
         if (call.speaking === speaking) speech.write(louder(pcm));
       });
       await tts.ready;
@@ -1449,7 +1536,10 @@ Hai risposto PASS, ma la persona ha parlato a te: rispondi a voce con parole ver
       call.speaking = null;
       this.setAgentSpeaking(call, false);
       this.syncVisualState(call);
-      if (how === "played" && call.cut?.agentId === agent.id) call.cut = null;
+      if (how === "played") {
+        if (call.cut?.agentId === agent.id) call.cut = null;
+        if (call.recentSpoken?.agentId === agent.id) call.recentSpoken = null;
+      }
       this.log({ type: "voice", agentId: agent.id, channelId: call.channelId, text: `${agent.name} ha parlato (pensato in ${(thoughtMs / 1000).toFixed(1)} s${aheadMs !== null ? `, iniziato ${(aheadMs / 1000).toFixed(1)} s prima della fine del turno` : ""}${resumed ? ", dopo un'interruzione" : ""}, prima voce dopo ${(firstAudio / 1000).toFixed(1)} s, ${how})` });
       if (how === "played") {
         try { call.onSpoken?.({ at: Date.now(), agentId: agent.id, name: agent.name, text }); } catch {}

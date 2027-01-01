@@ -162,7 +162,8 @@ export async function runGemini({ bin, model, system, prompt, mcp, toolNames, wo
   const tools = mcp && toolNames.length ? toolNames : [];
   // An image from a Cora tool reaches the model only as a file there, opened with read_file.
   const brain = tools.length ? join(geminiDir, "antigravity-cli", "brain") : "";
-  writeFileSync(join(agents, "cora.md"), `---\nname: cora\ndescription: Cora agent with Cora MCP tools only\nmainAgent: true\nsubagent: false\ntools: [${brain ? "read_file" : ""}]\ncommandExecutionPolicy: off\n---\n${system}\n`, { mode: 0o600 });
+  const agentBody = tools.length ? system : "Follow the instructions in <istruzioni_di_sistema> inside the prompt. Reply directly without tools.";
+  writeFileSync(join(agents, "cora.md"), `---\nname: cora\ndescription: Cora agent with Cora MCP tools only\nmainAgent: true\nsubagent: false\ntools: [${brain ? "read_file" : ""}]\ncommandExecutionPolicy: off\n---\n${agentBody}\n`, { mode: 0o600 });
   if (brain) writeFileSync(join(directory, ".agents", "hooks.json"), JSON.stringify(geminiHooks(brain)), { mode: 0o600 });
   writeFileSync(join(geminiDir, "config", "mcp_config.json"), JSON.stringify({ mcpServers: tools.length ? {
     cora: { command: process.execPath, args: [MCP_SCRIPT], env: { CORA_BRIDGE_URL: mcp.url, CORA_BRIDGE_TOKEN: mcp.token, CORA_TOOLS_BUDGET: String(GEMINI_TOOLS_BUDGET),
