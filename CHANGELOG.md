@@ -2,6 +2,14 @@
 
 Release entries are copied into GitHub Releases. See the [public changelog](https://usecora.space/docs/changelog).
 
+## 0.31.2
+
+All changes since 0.31.1: [v0.31.1...v0.31.2](https://github.com/digitaloracles/cora/compare/v0.31.1...v0.31.2).
+
+### Fixed
+
+- **Voice call barge-in repetition loop, latency, and speculative turn churn.** Live voice calls now estimate how much of an agent's reply was already spoken aloud (`estimateSpoken()`) when interrupted, remember that spoken prefix (`recentSpoken`) without re-arming infinite `call.cut` loops on near-complete replies or consecutive interruptions, and instruct the model to answer only the user's new words without repeating itself. Cut responsiveness improved (`BARGE_MS` 700 → 350 ms), speculative `eager_end_of_turn` drafts are skipped while an agent is speaking and deduplicated on identical partials, voice context budgets were tightened for faster spoken replies, and tool-less `runGemini()` voice turns no longer duplicate the full system prompt in `.agents/agents/cora.md`. See [Voice calls](https://usecora.space/docs/voice-calls).
+
 ## 0.31.1
 
 All changes since 0.31.0: [v0.31.0...v0.31.1](https://github.com/digitaloracles/cora/compare/v0.31.0...v0.31.1).
