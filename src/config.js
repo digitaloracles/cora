@@ -32,6 +32,8 @@ export const config = {
   slackApi: setting("SLACK_API") || "https://slack.com/api",
   docker: setting("DOCKER") || firstExisting(["/usr/local/bin/docker", "/usr/bin/docker", "docker"]),
   boxImage: setting("BOX_IMAGE") || "cora-box:latest",
+  boxCamera: setting("BOX_CAMERA") || "auto",
+  boxVideoDevices: setting("BOX_VIDEO_DEVICES") || "",
   gitAttribution: setting("GIT_ATTRIBUTION") !== "0",
   gitCoauthorEmail: setting("GIT_COAUTHOR_EMAIL") || CORA_GIT_COAUTHOR_EMAIL,
   googleConnectorEnabled: setting("GOOGLE_CONNECTOR_ENABLED") === "1",

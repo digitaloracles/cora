@@ -175,7 +175,7 @@ export function startCora(overrides = {}) {
     return [...new Set([...host, ...store.settings.sshKeys])];
   };
   const mailboxFor = (agent) => store.value(`agentMailbox:${agent.id}`, null);
-  const boxes = new Boxes({ desktopCacheDir: join(cfg.home, "desktop-cache-policy"), docker: cfg.docker, image: cfg.boxImage, timezone: cfg.timezone, access: (agent) => agent.id.startsWith("meet_") ? {} : ({ sshPort: store.sshPort(agent.id), keys: sshKeys() }), sealed: (id) => Boolean(store.agent(id)?.sealed),
+  const boxes = new Boxes({ desktopCacheDir: join(cfg.home, "desktop-cache-policy"), docker: cfg.docker, image: cfg.boxImage, cameraMode: cfg.boxCamera, videoDevices: cfg.boxVideoDevices, timezone: cfg.timezone, access: (agent) => agent.id.startsWith("meet_") ? {} : ({ sshPort: store.sshPort(agent.id), keys: sshKeys() }), sealed: (id) => Boolean(store.agent(id)?.sealed),
     gitAttribution: { enabled: cfg.gitAttribution, email: cfg.gitCoauthorEmail },
     mailbox: { endpoint: cfg.mailEndpoint, domain: cfg.mailDomain, namespace: cfg.mailNamespace, token: cfg.mailRegistrationToken, identity: mailboxFor,
       changed: (agent, state) => {
