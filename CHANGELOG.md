@@ -2,6 +2,14 @@
 
 Release entries are copied into GitHub Releases. See the [public changelog](https://usecora.space/docs/changelog).
 
+## 0.31.3
+
+All changes since 0.31.2: [v0.31.2...v0.31.3](https://github.com/digitaloracles/cora/compare/v0.31.2...v0.31.3).
+
+### Fixed
+
+- **Voice call end-to-end LLM→TTS streaming, persistent Soniox WebSocket pool, async cost lookup, and pre-audio barge-in protection.** Live voice calls now stream speakable clauses directly from OpenAI-compatible streaming models (OrcaRouter, custom endpoints, and direct DeepSeek HTTP fast-path) into TTS as tokens arrive — handing off buffered `eager_end_of_turn` deltas on commit without waiting for full reply completion. Soniox TTS keeps one authenticated multi-stream WebSocket warm per call (`keep_alive`, immediate chunk sending, `{ cancel: true }` on barge-in without closing the socket), OrcaRouter voice calls no longer block on `GET /generation` (cost backfills asynchronously in `llm_calls`), Qwen models on OrcaRouter send `enable_thinking: false` at `effort=none`, Fish STT silence pumping starts sooner (`SILENCE_PUMP_AFTER_MS` 100 → 20 ms), and pre-audio barge-in requires 600 ms while active playback keeps 350 ms responsiveness. See [Voice calls](https://usecora.space/docs/voice-calls).
+
 ## 0.31.2
 
 All changes since 0.31.1: [v0.31.1...v0.31.2](https://github.com/digitaloracles/cora/compare/v0.31.1...v0.31.2).
