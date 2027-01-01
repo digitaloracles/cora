@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { Readable } from "node:stream";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync, statSync } from "node:fs";
 import { posix } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -423,9 +423,87 @@ export function desktopShmSize(memoryGb) {
   return "1g";
 }
 
+export const BOX_CAMERA_MODES = ["auto", "virtual", "passthrough", "off"];
+export const DEFAULT_BOX_CAMERA_MODE = "auto";
+const VIDEO_DEVICE_PATH = /^\/dev\/video(\d+)$/;
+
+export function parseBoxCameraMode(value) {
+  if (value === undefined || value === null || value === "") return DEFAULT_BOX_CAMERA_MODE;
+  if (typeof value !== "string") return null;
+  const normalized = value.trim().toLowerCase();
+  return BOX_CAMERA_MODES.includes(normalized) ? normalized : null;
+}
+
+export function normalizeBoxCameraMode(value) {
+  return parseBoxCameraMode(value) ?? DEFAULT_BOX_CAMERA_MODE;
+}
+
+export function parseBoxVideoDevices(value) {
+  if (value === undefined || value === null || value === "") return { auto: false, paths: [] };
+  if (typeof value === "string") {
+    const trimmed = value.trim();
+    if (!trimmed) return { auto: false, paths: [] };
+    if (trimmed.toLowerCase() === "auto") return { auto: true, paths: [] };
+    return parseBoxVideoDevices(trimmed.split(/[\s,]+/).filter(Boolean));
+  }
+  if (!Array.isArray(value)) return null;
+  const unique = new Map();
+  for (const item of value) {
+    if (typeof item !== "string") return null;
+    const trimmed = item.trim();
+    if (!trimmed) continue;
+    const match = VIDEO_DEVICE_PATH.exec(trimmed);
+    if (!match) return null;
+    unique.set(trimmed, Number(match[1]));
+  }
+  const paths = [...unique.entries()].sort((a, b) => a[1] - b[1]).map(([path]) => path);
+  return { auto: false, paths };
+}
+
+export function normalizeBoxVideoDevices(value) {
+  return parseBoxVideoDevices(value) ?? { auto: false, paths: [] };
+}
+
+export function resolveHostVideoDevices(spec, { devDir = "/dev", readdir = readdirSync, stat = statSync } = {}) {
+  const parsed = spec && typeof spec === "object" && !Array.isArray(spec) && "auto" in spec && Array.isArray(spec.paths)
+    ? spec
+    : normalizeBoxVideoDevices(spec);
+  let candidates = [];
+  if (parsed.auto) {
+    let entries = [];
+    try { entries = readdir(devDir); } catch { return []; }
+    candidates = entries
+      .map((name) => {
+        const match = /^video(\d+)$/.exec(String(name));
+        return match ? { path: `/dev/video${match[1]}`, hostPath: posix.join(devDir, String(name)), index: Number(match[1]) } : null;
+      })
+      .filter(Boolean)
+      .sort((a, b) => a.index - b.index);
+  } else {
+    candidates = parsed.paths
+      .map((path) => {
+        const match = VIDEO_DEVICE_PATH.exec(path);
+        return match ? { path, hostPath: devDir === "/dev" ? path : posix.join(devDir, `video${match[1]}`), index: Number(match[1]) } : null;
+      })
+      .filter(Boolean)
+      .sort((a, b) => a.index - b.index);
+  }
+  const devices = [];
+  for (const item of candidates) {
+    try {
+      const info = stat(item.hostPath);
+      if (info && typeof info.isCharacterDevice === "function" && info.isCharacterDevice()) {
+        const gid = Number.isInteger(info.gid) && info.gid > 0 ? info.gid : null;
+        devices.push({ path: item.path, gid });
+      }
+    } catch {}
+  }
+  return devices;
+}
+
 export class Boxes {
   /** `access(agent)` gives the box's SSH port on the host and the public keys allowed in. */
-  constructor({ docker, image, timezone, access = () => ({}), mailbox = null, gitAttribution = null, desktopCacheDir = null, sealed = () => false }) {
+  constructor({ docker, image, timezone, access = () => ({}), mailbox = null, gitAttribution = null, desktopCacheDir = null, sealed = () => false, cameraMode = DEFAULT_BOX_CAMERA_MODE, videoDevices = "", videoDevDir = "/dev", videoStat = statSync, videoReaddir = readdirSync }) {
     this.docker = docker;
     this.sealed = sealed;
     this.image = image;
@@ -434,6 +512,11 @@ export class Boxes {
     this.mailbox = mailbox;
     this.gitAttribution = gitAttribution;
     this.desktopCacheDir = desktopCacheDir;
+    this.cameraMode = normalizeBoxCameraMode(cameraMode);
+    this.videoDevicesSpec = normalizeBoxVideoDevices(videoDevices);
+    this.videoDevDir = videoDevDir;
+    this.videoStat = videoStat;
+    this.videoReaddir = videoReaddir;
     this.gitChecks = new Map();
     this.mailboxChecks = new Map();
     this.mailboxQueue = Promise.resolve();
@@ -462,12 +545,26 @@ export class Boxes {
     return Boolean(await this.imageId());
   }
 
+  cameraConfig(agentId) {
+    if (String(agentId || "").startsWith("meet_")) {
+      return { mode: "off", devices: [], groups: [], signature: "off:" };
+    }
+    const mode = this.cameraMode;
+    const allowHostDevices = !this.sealed(agentId) && (mode === "auto" || mode === "passthrough");
+    const devices = allowHostDevices
+      ? resolveHostVideoDevices(this.videoDevicesSpec, { devDir: this.videoDevDir, readdir: this.videoReaddir, stat: this.videoStat })
+      : [];
+    const groups = [...new Set(devices.map((device) => device.gid).filter((gid) => Number.isInteger(gid) && gid > 0))].sort((a, b) => a - b);
+    const signature = `${mode}:${devices.map((device) => device.path).join(",")}`;
+    return { mode, devices, groups, signature };
+  }
+
   async inspect(agentId, { expectedMemoryGb = null } = {}) {
     const result = await runProcess(this.docker, [
-      "inspect", this.name(agentId), "--format", "{{json .State}}\t{{json .NetworkSettings.Ports}}\t{{.Image}}\t{{range .Mounts}}{{.Destination}},{{end}}\t{{.HostConfig.NetworkMode}}\t{{.HostConfig.Memory}}\t{{.HostConfig.ShmSize}}",
+      "inspect", this.name(agentId), "--format", "{{json .State}}\t{{json .NetworkSettings.Ports}}\t{{.Image}}\t{{range .Mounts}}{{.Destination}},{{end}}\t{{.HostConfig.NetworkMode}}\t{{.HostConfig.Memory}}\t{{.HostConfig.ShmSize}}\t{{index .Config.Labels \"cora.camera\"}}",
     ], { timeoutMs: 20000 });
     if (result.code !== 0) return { exists: false, running: false, port: null, status: "missing" };
-    const [stateJson, desktopPorts, image = "", mounts = "", networkMode = "", memoryRaw = "", shmRaw = ""] = result.stdout.toString("utf8").trim().split("\t");
+    const [stateJson, desktopPorts, image = "", mounts = "", networkMode = "", memoryRaw = "", shmRaw = "", cameraRaw = ""] = result.stdout.toString("utf8").replace(/[\r\n]+$/, "").split("\t");
     let portsJson = desktopPorts, guard = null;
     if (this.sealed(agentId)) {
       const checked = await runProcess(this.docker, ["inspect", this.networkGuard(agentId), "--format", "{{json .State}}\t{{json .NetworkSettings.Ports}}\t{{.Id}}\t{{index .Config.Labels \"cora.networkPolicy\"}}"], { timeoutMs: 20000 });
@@ -499,9 +596,14 @@ export class Boxes {
       (memoryBytes > 0 && memoryBytes !== expectedGb * GIB)
       || (shmBytes > 0 && shmBytes !== desktopShmBytes(expectedGb))
     ));
+    const expectedCamera = this.cameraConfig(agentId);
+    const cameraOutdated = Boolean(
+      (cameraRaw !== "" && cameraRaw !== expectedCamera.signature)
+      || (expectedCamera.devices.length > 0 && cameraRaw !== expectedCamera.signature)
+    );
     const imageOutdated = Boolean(current && image && image !== current);
-    const outdated = imageOutdated || !mounts.split(",").includes("/var/lib/cora") || (!agentId.startsWith("meet_") && !sshPort) || wrongNetwork || exposed || memoryOutdated;
-    return { exists: true, running: Boolean(state.Running), port, sshPort, outdated, imageOutdated, memoryOutdated, memoryGb, status: state.Status || "unknown", startedAt: state.StartedAt };
+    const outdated = imageOutdated || !mounts.split(",").includes("/var/lib/cora") || (!agentId.startsWith("meet_") && !sshPort) || wrongNetwork || exposed || memoryOutdated || cameraOutdated;
+    return { exists: true, running: Boolean(state.Running), port, sshPort, outdated, imageOutdated, memoryOutdated, cameraOutdated, memoryGb, camera: { mode: expectedCamera.mode, devices: expectedCamera.devices.map((device) => device.path) }, status: state.Status || "unknown", startedAt: state.StartedAt };
   }
 
   /**
@@ -673,6 +775,7 @@ export class Boxes {
     ], { timeoutMs: 15000 });
     const supervisedCache = cacheImage?.code === 0 && cacheImage.stdout.toString().trim() === "1";
     const memoryGb = normalizeDesktopMemoryGb(agent?.desktopMemoryGb);
+    const camera = this.cameraConfig(agent.id);
     const created = await runProcess(this.docker, [
       "run", "-d",
       "--name", this.name(agent.id),
@@ -684,6 +787,9 @@ export class Boxes {
       "--cpus", "2",
       ...(!isolated ? ["-p", "127.0.0.1::6080"] : ["--cap-drop", "NET_RAW"]),
       "-e", `TZ=${this.timezone}`,
+      "-e", `CORA_BOX_CAMERA=${camera.mode}`,
+      ...camera.devices.flatMap((device) => ["--device", `${device.path}:${device.path}:rw`]),
+      ...camera.groups.flatMap((gid) => ["--group-add", String(gid)]),
       ...(!isolated && sshPort ? ["-p", `127.0.0.1:${sshPort}:22`] : []),
       "--network", isolated ? `container:${this.networkGuard(agent.id)}` : network,
       "-v", `${this.volume(agent.id)}:/home/agent`,
@@ -692,6 +798,7 @@ export class Boxes {
         "-v", `${this.desktopCacheDir}:/opt/cora/desktop-cache:ro`,
         "--label", "cora.desktop-cache=native",
       ] : []),
+      "--label", `cora.camera=${camera.signature}`,
       "--label", `cora.agent=${agent.id}`,
       this.image,
     ], { timeoutMs: 120000 });

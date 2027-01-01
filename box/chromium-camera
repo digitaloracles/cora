@@ -1,0 +1,46 @@
+# Desktop camera policy for Chromium inside cora-box.
+# Modes: auto (default), virtual, passthrough, off.
+_cora_camera_mode="${CORA_BOX_CAMERA:-}"
+_cora_camera_file="${CORA_BOX_CAMERA_MODE_FILE:-/run/cora-camera-mode}"
+if [ -z "$_cora_camera_mode" ] && [ -r "$_cora_camera_file" ]; then
+  IFS= read -r _cora_camera_mode < "$_cora_camera_file" || _cora_camera_mode=""
+fi
+[ -n "$_cora_camera_mode" ] || _cora_camera_mode="auto"
+_cora_camera_mode="$(printf '%s' "$_cora_camera_mode" | tr '[:upper:]' '[:lower:]')"
+
+_cora_camera_enable_virtual=0
+case "$_cora_camera_mode" in
+  off|0|false|none|passthrough)
+    ;;
+  virtual)
+    _cora_camera_enable_virtual=1
+    ;;
+  *)
+    _cora_camera_dir="${CORA_BOX_CAMERA_DEV_DIR:-/dev}"
+    _cora_camera_has_device=0
+    for _cora_camera_dev in "$_cora_camera_dir"/video[0-9]*; do
+      _cora_camera_name="${_cora_camera_dev##*/}"
+      _cora_camera_suffix="${_cora_camera_name#video}"
+      case "$_cora_camera_suffix" in
+        ""|*[!0-9]*) continue ;;
+      esac
+      if [ -c "$_cora_camera_dev" ] && [ -r "$_cora_camera_dev" ]; then
+        _cora_camera_has_device=1
+        break
+      fi
+    done
+    if [ "$_cora_camera_has_device" -eq 0 ]; then
+      _cora_camera_enable_virtual=1
+    fi
+    unset _cora_camera_dir _cora_camera_has_device _cora_camera_dev _cora_camera_name _cora_camera_suffix
+    ;;
+esac
+
+if [ "$_cora_camera_enable_virtual" -eq 1 ]; then
+  case " $CHROMIUM_FLAGS " in
+    *" --use-fake-device-for-media-stream "*) ;;
+    *) export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --use-fake-device-for-media-stream" ;;
+  esac
+fi
+
+unset _cora_camera_mode _cora_camera_file _cora_camera_enable_virtual

@@ -16,6 +16,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 RUN usermod -l agent -d /home/agent -m node && groupmod -n agent node \
+    && usermod -aG video agent \
     && echo 'agent ALL=(ALL) NOPASSWD:ALL' > /etc/sudoers.d/agent && chmod 440 /etc/sudoers.d/agent \
     && echo 'export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --disable-dev-shm-usage --no-first-run --password-store=basic --test-type"' > /etc/chromium.d/cora \
     && ln -sf /usr/share/novnc/vnc.html /usr/share/novnc/index.html \
@@ -50,10 +51,12 @@ LABEL cora.desktop-cache.image="1"
 COPY supervisord.conf /etc/supervisor/cora.conf
 COPY start.sh /usr/local/bin/cora-box-start
 COPY cdp.mjs /usr/local/bin/cora-cdp
+COPY chromium-camera /etc/chromium.d/cora-camera
 # The same Chromium the owner watches also answers on its debugging port, so the agent
 # can read the page and its session. It is never started by a driver and never gets
 # --enable-automation: the browser stays an ordinary one, and the port stays inside.
 RUN chmod 755 /usr/local/bin/cora-box-start /usr/local/bin/cora-cdp \
+    && chmod 644 /etc/chromium.d/cora-camera \
     && echo 'export CHROMIUM_FLAGS="$CHROMIUM_FLAGS --remote-debugging-port=9222 --remote-debugging-address=127.0.0.1"' > /etc/chromium.d/cora-cdp
 
 EXPOSE 6080
