@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { VoiceCalls, namedAgent, fishVoiceFor, agentVoice, sonioxVoiceFor, spokenReply, splitWork, voiceGain, FISH_CATALOG, FISH_VOICES } from "../src/voice-calls.js";
+import { VoiceCalls, estimateSpoken, namedAgent, fishVoiceFor, agentVoice, sonioxVoiceFor, spokenReply, splitWork, voiceGain, FISH_CATALOG, FISH_VOICES } from "../src/voice-calls.js";
 import { Upsampler, toMono, peakOf } from "../src/discord-voice.js";
 
 const GUILD = "g1";
@@ -864,4 +864,107 @@ test("voice calls: joined without a thread, the prompt has no origin and jobs st
   await calls.leave(radix);
   await wait(30);
   assert.deepEqual(mirrored, [], "no origin, nothing written back");
+});
+
+test("voice calls: estimateSpoken splits spoken prefix and marks >=85% replies as finished", () => {
+  const line = "Cohere trascrive la tua voce in testo, il mio modello risponde e Voxtral parla in locale.";
+  assert.deepEqual(estimateSpoken(line, { firstAudioAt: 0, stoppedAt: 5000 }), { spoken: "", remaining: line, ratio: 0 });
+  const mid = estimateSpoken(line, { firstAudioAt: 1000, stoppedAt: 4000, audioBytes: 48000 * 6, speed: 1 });
+  assert.ok(mid.spoken.length > 10 && mid.remaining.length > 10, "mid-sentence cut estimates spoken prefix and remainder");
+  assert.ok(mid.ratio > 0.3 && mid.ratio < 0.85);
+  const done = estimateSpoken(line, { firstAudioAt: 1000, stoppedAt: 7000, audioBytes: 48000 * 6, speed: 1 });
+  assert.equal(done.spoken, line);
+  assert.equal(done.remaining, "");
+  assert.ok(done.ratio >= 0.85);
+});
+
+test("voice calls: barge-in never loops on nearly finished replies, new words, or interrupted resumes", async (t) => {
+  let clock = 10000;
+  const { calls, fish, links, asked } = setup({
+    now: () => clock,
+    replies: {
+      Radix: (prompt) => {
+        if (/Spiegami come funziona/.test(prompt)) return "Cohere trascrive la tua voce e Voxtral risponde in locale sul Mac mini.";
+        return "Capito, cambio subito discorso.";
+      },
+    },
+  });
+  t.after(() => calls.stop());
+  await calls.join(radix, { channelId: VOICE });
+  const [link] = links;
+  link.hold = true;
+  link.emit("audio", SEB, speech16(8000));
+  await until(() => fish.stts.length === 1, "Seb's stream");
+  const stt = fish.stts[0];
+
+  // 1. Nearly finished reply (>=85% elapsed) interrupted -> does NOT arm call.cut, sets recentSpoken instead
+  stt.emit("committed", { text: "Spiegami come funziona.", user_turn: true });
+  await until(() => link.speeches[0]?.ended, "first reply started");
+  const call = calls.calls.get(VOICE);
+  clock += 11000;
+  calls.bargeIn(call, call.speakers.get(SEB));
+  assert.equal(call.cut, null, "nearly finished speech does not arm call.cut");
+  assert.ok(call.recentSpoken?.text.includes("Voxtral"), "recentSpoken keeps what was already spoken");
+
+  link.hold = false;
+  stt.emit("committed", { text: "Come te parli?", user_turn: true });
+  await until(() => link.speeches.length === 2, "answer to follow-up");
+  assert.match(asked.at(-1).system, /Hai appena detto ad alta voce prima di essere interrotto/);
+  assert.doesNotMatch(asked.at(-1).system, /La persona ti ha interrotto mentre/);
+
+  // 2. Cut mid-sentence -> murmur resumes -> cutting the resume clears call.cut instead of looping
+  link.hold = true;
+  stt.emit("committed", { text: "Spiegami come funziona il secondo giro.", user_turn: true });
+  await until(() => link.speeches[2]?.ended, "third speech started");
+  clock += 500;
+  calls.bargeIn(call, call.speakers.get(SEB));
+  assert.equal(call.cut?.agentId, radix.id, "mid-sentence cut arms call.cut");
+  assert.ok(call.cut.spoken.length > 0 || call.cut.remaining.length > 0);
+
+  stt.emit("committed", { text: "eh", user_turn: true });
+  await until(() => link.speeches[3]?.ended, "resumed speech started");
+  assert.match(asked.at(-1).system, /continua in breve solo dalla parte mancante/);
+  clock += 500;
+  calls.bargeIn(call, call.speakers.get(SEB));
+  assert.equal(call.cut, null, "interrupting an already resumed reply clears call.cut instead of re-arming a loop");
+
+  // 3. New words after a cut get strict non-repeat instruction and consume call.cut on speak start
+  stt.emit("committed", { text: "Spiegami come funziona il terzo giro.", user_turn: true });
+  await until(() => link.speeches[4]?.ended, "fifth speech started");
+  clock += 400;
+  calls.bargeIn(call, call.speakers.get(SEB));
+  assert.equal(call.cut?.agentId, radix.id);
+  stt.emit("committed", { text: "Lascia stare, parliamo di tinyasr.", user_turn: true });
+  await until(() => link.speeches[5]?.ended, "sixth speech started");
+  assert.match(asked.at(-1).system, /Rispondi solo a quello che ha appena detto adesso; non ripetere ciò che stavi dicendo prima/);
+  assert.equal(call.cut, null, "new words consume the old cut as soon as speaking begins");
+  link.hold = false;
+});
+
+test("voice calls: eager_end_of_turn skips while agent speaks and deduplicates identical partials", async (t) => {
+  const { calls, fish, links, asked } = setup({ replies: { Radix: "Una risposta." } });
+  t.after(() => calls.stop());
+  await calls.join(radix, { channelId: VOICE });
+  const [link] = links;
+  link.hold = true;
+  link.emit("audio", SEB, speech16(8000));
+  await until(() => fish.stts.length === 1, "Seb's stream");
+  const stt = fish.stts[0];
+
+  stt.emit("committed", { text: "Prima domanda.", user_turn: true });
+  await until(() => link.speeches[0]?.ended, "Radix speaking");
+  const countBefore = asked.length;
+  stt.emit("eager_end_of_turn", { text: "Aspetta un secondo" });
+  await wait(30);
+  assert.equal(asked.length, countBefore, "eager_end_of_turn while agent is speaking does not spawn wasted LLM calls");
+
+  link.hold = false;
+  link.speeches[0].finish("played");
+  await until(() => !calls.calls.get(VOICE).speaking, "finished speaking");
+
+  stt.emit("eager_end_of_turn", { text: "Seconda domanda" });
+  await until(() => asked.length === countBefore + 1, "first eager prepared");
+  stt.emit("eager_end_of_turn", { text: "Seconda domanda." });
+  await wait(30);
+  assert.equal(asked.length, countBefore + 1, "identical eager_end_of_turn reuses active draft instead of aborting and restarting");
 });

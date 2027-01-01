@@ -400,3 +400,44 @@ test("panel UI Modello predefinito exposes account selection, hides fake Server 
   assert.ok(!optionTexts.some((t) => /Account del server/i.test(t)), "Gemini never shows a fake Account del server option");
   assert.ok(optionTexts.some((t) => /agy@example\.test/.test(t)), "Gemini shows the connected managed account");
 });
+
+test("tool-less runGemini avoids duplicating system prompt in cora.md while keeping <istruzioni_di_sistema>", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "cora-gemini-voice-"));
+  const home = join(root, "sub-home");
+  const workDir = join(root, "work");
+  mkdirSync(join(home, ".gemini", "antigravity-cli"), { recursive: true, mode: 0o700 });
+  mkdirSync(workDir, { recursive: true, mode: 0o700 });
+  writeFileSync(join(home, ".gemini", "antigravity-cli", "antigravity-oauth-token"), JSON.stringify({ access_token: "tok" }), { mode: 0o600 });
+  const inspected = join(root, "inspected.json");
+  const fakeAgy = join(root, "agy");
+  writeFileSync(fakeAgy, `#!/usr/bin/env node
+const fs = require("node:fs");
+const path = require("node:path");
+const readline = require("node:readline");
+let runCwd = process.cwd();
+const out = (msg) => process.stdout.write(JSON.stringify(msg) + "\\n");
+readline.createInterface({ input: process.stdin }).on("line", (line) => {
+  const msg = JSON.parse(line);
+  if (msg.method === "initialize") return out({ jsonrpc: "2.0", id: msg.id, result: {} });
+  if (msg.method === "session/new") {
+    if (msg.params?.cwd) runCwd = msg.params.cwd;
+    return out({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "s1" } });
+  }
+  if (msg.method === "session/set_model" || msg.method === "session/set_config_option") return out({ jsonrpc: "2.0", id: msg.id, result: {} });
+  if (msg.method === "session/prompt") {
+    const coraMd = fs.readFileSync(path.join(runCwd, ".agents", "agents", "cora.md"), "utf8");
+    fs.writeFileSync(${JSON.stringify(inspected)}, JSON.stringify({ coraMd, prompt: msg.params.prompt[0].text }));
+    out({ jsonrpc: "2.0", method: "session/update", params: { update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text: "Pronto." } } } });
+    out({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn", usage: { inputTokens: 10, outputTokens: 2 } } });
+  }
+});
+`, { mode: 0o755 });
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const marker = "UNIQUE_VOICE_SYSTEM_BLOCK_12345";
+  const authEnv = { PATH: process.env.PATH, HOME: home, ANTIGRAVITY_CREDENTIAL_SCOPE: "cora-test-scope" };
+  const res = await runGemini({ bin: fakeAgy, model: "gemini-4-neon", system: marker, prompt: "Ciao", mcp: null, toolNames: [], workDir, timeoutMs: 5000, authEnv });
+  assert.equal(res.text, "Pronto.");
+  const seen = JSON.parse(readFileSync(inspected, "utf8"));
+  assert.ok(!seen.coraMd.includes(marker), "tool-less voice turn does not duplicate system prompt inside cora.md");
+  assert.ok(seen.prompt.includes(`<istruzioni_di_sistema>\n${marker}\n</istruzioni_di_sistema>`), "system prompt still reaches the model once inside <istruzioni_di_sistema>");
+});
