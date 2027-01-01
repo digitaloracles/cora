@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { VoiceCalls, estimateSpoken, namedAgent, fishVoiceFor, agentVoice, sonioxVoiceFor, spokenReply, splitWork, voiceGain, FISH_CATALOG, FISH_VOICES } from "../src/voice-calls.js";
+import { VoiceCalls, createSpeechStreamer, estimateSpoken, namedAgent, fishVoiceFor, agentVoice, sonioxVoiceFor, spokenReply, splitWork, voiceGain, FISH_CATALOG, FISH_VOICES } from "../src/voice-calls.js";
 import { Upsampler, toMono, peakOf } from "../src/discord-voice.js";
 
 const GUILD = "g1";
@@ -967,4 +967,111 @@ test("voice calls: eager_end_of_turn skips while agent speaks and deduplicates i
   stt.emit("eager_end_of_turn", { text: "Seconda domanda." });
   await wait(30);
   assert.equal(asked.length, countBefore + 1, "identical eager_end_of_turn reuses active draft instead of aborting and restarting");
+});
+
+test("voice calls: createSpeechStreamer emits first clause immediately and strips think, agent prefix, PASS, LAVORO and ESCI", () => {
+  const chunks = [];
+  const streamer = createSpeechStreamer({ agentName: "Radix", onChunk: (c) => chunks.push(c) });
+  streamer.push("<think>ragionamento nascosto</think>Radix: Ti sento ");
+  streamer.push("bene. Sto guardando i log ");
+  assert.deepEqual(chunks, ["Ti sento bene."], "first sentence emitted before stream completes");
+  streamer.push("del server adesso.\nLAVORO: controlla i log di notseb\nESCI");
+  const done = streamer.finish();
+  assert.equal(done.emittedAny, true);
+  assert.equal(chunks.join(" "), "Ti sento bene. Sto guardando i log del server adesso.");
+  assert.ok(!chunks.join(" ").includes("LAVORO") && !chunks.join(" ").includes("ESCI") && !chunks.join(" ").includes("ragionamento"));
+
+  const passChunks = [];
+  const passStreamer = createSpeechStreamer({ agentName: "Radix", onChunk: (c) => passChunks.push(c) });
+  passStreamer.push("PA");
+  passStreamer.push("SS");
+  passStreamer.finish();
+  assert.deepEqual(passChunks, [], "PASS never emits speech chunks");
+});
+
+test("voice calls: streaming LLM pipes first sentence to TTS before LLM finishes and triggers LAVORO without speaking it", async (t) => {
+  const jobs = [];
+  const { calls, fish, links } = setup({ dispatch: (job) => jobs.push(job) });
+  t.after(() => calls.stop());
+  let llmFinishedAt = 0;
+  calls.llm.chat = async (options) => {
+    if (typeof options.onDelta === "function") {
+      options.onDelta("Ti sento forte e chiaro. ");
+      await wait(70);
+      options.onDelta("Controllo subito il server.\nLAVORO: verifica log live");
+    }
+    llmFinishedAt = Date.now();
+    return { text: "Ti sento forte e chiaro. Controllo subito il server.\nLAVORO: verifica log live" };
+  };
+
+  let firstChunkAt = 0;
+  const origOpenTts = fish.openTts.bind(fish);
+  fish.openTts = (opts) => {
+    const tts = origOpenTts(opts);
+    const origSend = tts.sendText.bind(tts);
+    tts.sendText = (txt) => {
+      if (!firstChunkAt && txt.includes("Ti sento")) firstChunkAt = Date.now();
+      return origSend(txt);
+    };
+    return tts;
+  };
+
+  await calls.join(radix, { channelId: VOICE });
+  const [link] = links;
+  link.emit("audio", SEB, speech16(8000));
+  await until(() => fish.stts.length === 1, "Seb's stream");
+  const stt = fish.stts[0];
+
+  stt.emit("committed", { text: "Radix ci sei? Controlla il server.", user_turn: true });
+  await until(() => link.speeches.length === 1 && link.speeches[0].ended, "streamed TTS ended");
+  await until(() => jobs.length === 1, "dispatched LAVORO job");
+  assert.ok(firstChunkAt > 0 && llmFinishedAt > 0 && firstChunkAt < llmFinishedAt, `first TTS chunk (${firstChunkAt}) must precede LLM finish (${llmFinishedAt})`);
+  assert.equal(fish.ttss[0].text, "Ti sento forte e chiaro. Controllo subito il server.");
+  assert.equal(jobs[0].task, "verifica log live");
+});
+
+test("voice calls: early eager_end_of_turn streaming buffers deltas before commit and flushes on commit without waiting for LLM end", async (t) => {
+  const { calls, fish, links } = setup();
+  t.after(() => calls.stop());
+  let releaseTail;
+  const tailGate = new Promise((resolve) => { releaseTail = resolve; });
+  calls.llm.chat = async (options) => {
+    options.onDelta?.("Subito pronto. ");
+    await tailGate;
+    options.onDelta?.("Eccoti il resto.");
+    return { text: "Subito pronto. Eccoti il resto." };
+  };
+
+  await calls.join(radix, { channelId: VOICE });
+  const [link] = links;
+  link.emit("audio", SEB, speech16(8000));
+  await until(() => fish.stts.length === 1, "Seb's stream");
+  const stt = fish.stts[0];
+
+  stt.emit("eager_end_of_turn", { text: "Radix ci sei?" });
+  await wait(25);
+  assert.equal(fish.ttss.length, 0, "eager streaming buffers text and opens no TTS before commit");
+
+  stt.emit("committed", { text: "Radix ci sei?", user_turn: true });
+  await until(() => fish.ttss.length === 1 && fish.ttss[0].text.includes("Subito pronto."), "buffered first clause flushed to TTS before LLM tail finishes");
+  assert.equal(fish.ttss[0].text, "Subito pronto.");
+
+  releaseTail();
+  await until(() => link.speeches.length === 1 && link.speeches[0].ended, "stream finished after tail");
+  assert.equal(fish.ttss[0].text, "Subito pronto. Eccoti il resto.");
+});
+
+test("voice calls: barge-in threshold is firmer before first audio and fast once audible speech begins", async (t) => {
+  const { calls } = setup();
+  t.after(() => calls.stop());
+  await calls.join(radix, { channelId: VOICE });
+  const call = calls.calls.get(VOICE);
+  call.thinking = { agentId: radix.id, controller: new AbortController(), resuming: false };
+  assert.equal(calls.bargeThreshold(call), 600, "thinking uses pre-audio threshold");
+  call.speaking = { agentId: radix.id, name: "Radix", tts: null, speech: null, text: "Ciao", startedAt: Date.now(), firstAudioAt: 0, audioBytes: 0, speed: 1, resumed: false };
+  assert.equal(calls.bargeThreshold(call), 600, "pre-audio speaking uses firmer threshold");
+  call.speaking.firstAudioAt = Date.now();
+  assert.equal(calls.bargeThreshold(call), 350, "once audio plays, fast barge-in threshold applies");
+  call.thinking = null;
+  call.speaking = null;
 });

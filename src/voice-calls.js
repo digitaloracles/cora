@@ -3,7 +3,7 @@ import { VoiceLink, peakOf } from "./discord-voice.js";
 import { SONIOX_PREFERRED, speakable } from "./voice.js";
 import { parseCustomModelId } from "./custom-endpoints.js";
 import { subscriptionProviderOf } from "./harnesses.js";
-import { modelKeyBackend } from "./hermes-keys.js";
+import { dshPlace, modelKeyBackend } from "./hermes-keys.js";
 import { localVoiceFor } from "./local-voice.js";
 import { L, promptLanguageOf, tf, withPromptLanguage } from "./prompt-lang.js";
 
@@ -74,7 +74,7 @@ export const AGENT_CHAIN = 6;
 const VOICE_PEAK = 300;
 // Discord sends nothing while a person is silent: after this long without audio the speech to text
 // is given silence in real time, so its own turn detection hears the pause as it happens.
-const SILENCE_PUMP_AFTER_MS = 100;
+const SILENCE_PUMP_AFTER_MS = 20;
 const SILENCE_PUMP_TICK_MS = 20;
 const SILENCE_PUMP_MAX_MS = 4000;
 const FINALIZE_AFTER_MS = 1500;
@@ -101,6 +101,8 @@ const fold = (text) => String(text || "").normalize("NFD").replace(/\p{M}/gu, ""
 // The words a person uses only to acknowledge, to test the line or to fill a silence: not a request.
 const FILLERS = new Set(["mm", "mmm", "mmh", "mhm", "hmm", "eh", "ah", "oh", "beh", "boh", "ok", "okay", "okei", "grazie", "mille", "ciao", "ecco", "allora", "pronto", "ascolta", "ascoltate", "ascoltami", "senti", "dimmi", "perfetto", "certo", "bene", "buono", "giusto", "esatto", "test", "ti", "mi", "ci", "sei", "sono", "qui", "eccomi", "sento", "sentite", "sentito", "presente", "anche", "ora", "che", "come", "va", "vabbe", "un", "il", "la", "di", "dunque", "hmm"]);
 const BARGE_MS = 350;
+// Before audible playback begins (thinking / TTS warmup), require sustained speech so brief noise does not silently drop a reply.
+const PRE_AUDIO_BARGE_MS = 600;
 // The person must still be making sound this recently for the cut to be theirs and not a leftover turn.
 const BARGE_SILENCE_MS = 220;
 const WORK_DEDUPE_MS = 120000;
@@ -248,6 +250,184 @@ export function spokenReply(text, agentName = "") {
   return spoken.trim();
 }
 
+const DIRECTIVE_START_RE = /^[ \t*_>-]*(?:LAVORO(?:\s+per\s+[^:\n]{1,40})?\s*:|ESCI[.!]?[ \t]*(?:\n|$))/i;
+const DIRECTIVE_PREFIX_WORDS = ["lavoro", "esci", "pass"];
+
+function mayBeDirectivePrefix(fragment, agentPrefix = "") {
+  const clean = String(fragment || "").replace(/^[ \t*_>-]+/, "").toLowerCase();
+  if (!clean) return true;
+  if (clean.startsWith("<think") || "<think>".startsWith(clean)) return true;
+  for (const word of DIRECTIVE_PREFIX_WORDS) {
+    if (word.startsWith(clean) || clean.startsWith(word)) return true;
+  }
+  if (agentPrefix && (agentPrefix.startsWith(clean) || clean.startsWith(agentPrefix))) return true;
+  return false;
+}
+
+function hasUnclosedInlineToken(text) {
+  if ((text.match(/```/g) || []).length % 2 === 1) return true;
+  if (/\[[^\]]*$/.test(text) || /\[[^\]]+\]\([^)]*$/.test(text)) return true;
+  if (/<[@#][!&]?\d*$/.test(text) || /https?:\/\/\S*$/.test(text)) return true;
+  return false;
+}
+
+/**
+ * Incremental filter for LLM -> TTS voice streaming: emits clean speakable clauses as soon as
+ * they are safe, while suppressing <think>, PASS, agent-name prefixes, LAVORO: directives,
+ * ESCI lines, markdown, and capping total spoken text to maxReply characters.
+ */
+export function createSpeechStreamer({ agentName = "", maxReply = MAX_REPLY, onChunk = () => {} } = {}) {
+  const nameRe = agentName ? new RegExp(`^${agentName.replace(/[.*+?^$()|[\]\\]/g, "\\/** Estimate how much of an agent's reply was already spoken aloud before an interruption. */")}\\s*:\\s*`, "i") : null;
+  const agentPrefix = agentName ? `${agentName.toLowerCase()}:` : "";
+  let pending = "";
+  let inThink = false;
+  let strippedName = !nameRe;
+  let emittedAny = false;
+  let emittedLen = 0;
+  let emittedParts = [];
+  let stopped = false;
+
+  const emitClean = (rawSegment) => {
+    if (stopped || !rawSegment) return;
+    let piece = speakable(rawSegment);
+    if (!piece) return;
+    if (!emittedAny && /^pass\.?$/i.test(piece)) return;
+    const remaining = maxReply - emittedLen;
+    if (remaining <= 0) {
+      stopped = true;
+      return;
+    }
+    if (piece.length > remaining) {
+      const cut = piece.slice(0, remaining);
+      const end = Math.max(cut.lastIndexOf(". "), cut.lastIndexOf("? "), cut.lastIndexOf("! "), cut.lastIndexOf(" "));
+      piece = (end > Math.floor(remaining / 3) ? cut.slice(0, end + 1) : cut).trim();
+      stopped = true;
+    }
+    if (!piece) return;
+    emittedAny = true;
+    emittedLen += (emittedParts.length ? 1 : 0) + piece.length;
+    emittedParts.push(piece);
+    onChunk(piece);
+    if (emittedLen >= maxReply) stopped = true;
+  };
+
+  const stripThink = () => {
+    while (pending) {
+      if (inThink) {
+        const close = pending.toLowerCase().indexOf("</think>");
+        if (close === -1) {
+          if (pending.length > 16) pending = pending.slice(-16);
+          return false;
+        }
+        pending = pending.slice(close + 8);
+        inThink = false;
+      }
+      const open = pending.toLowerCase().indexOf("<think>");
+      if (open === -1) return true;
+      const before = pending.slice(0, open);
+      pending = pending.slice(open + 7);
+      inThink = true;
+      if (before.trim()) emitClean(before);
+    }
+    return true;
+  };
+
+  const flushSafeLines = () => {
+    while (!stopped) {
+      const nl = pending.indexOf("\n");
+      if (nl === -1) break;
+      const line = pending.slice(0, nl);
+      pending = pending.slice(nl + 1);
+      if (!strippedName) {
+        const trimmedLine = line.trimStart();
+        if (trimmedLine) {
+          strippedName = true;
+          const cleaned = nameRe ? trimmedLine.replace(nameRe, "") : trimmedLine;
+          if (DIRECTIVE_START_RE.test(cleaned)) { stopped = true; pending = ""; return; }
+          if (!/^pass\.?$/i.test(cleaned.trim())) emitClean(cleaned);
+          continue;
+        }
+      }
+      if (DIRECTIVE_START_RE.test(line)) {
+        stopped = true;
+        pending = "";
+        return;
+      }
+      if (!emittedAny && /^\s*pass\.?\s*$/i.test(line)) continue;
+      emitClean(line);
+    }
+  };
+
+  const flushCurrentLine = () => {
+    if (stopped || !pending) return;
+    if (!strippedName) {
+      const trimmed = pending.trimStart();
+      if (!trimmed) return;
+      if (nameRe && nameRe.test(trimmed)) {
+        pending = trimmed.replace(nameRe, "");
+        strippedName = true;
+      } else if (mayBeDirectivePrefix(trimmed, agentPrefix) && trimmed.length < Math.max(12, agentPrefix.length + 2)) {
+        return;
+      } else {
+        strippedName = true;
+      }
+    }
+    if (DIRECTIVE_START_RE.test(pending)) {
+      stopped = true;
+      pending = "";
+      return;
+    }
+    const trimmed = pending.trimStart();
+    if (!trimmed) return;
+    if (mayBeDirectivePrefix(trimmed, "") && trimmed.length < 14) return;
+    if (hasUnclosedInlineToken(pending)) return;
+
+    const sentenceMatch = /^([\s\S]*?[.!?])\s+/.exec(pending);
+    if (sentenceMatch && speakable(sentenceMatch[1]).length >= 8) {
+      emitClean(sentenceMatch[1]);
+      pending = pending.slice(sentenceMatch[0].length);
+      return;
+    }
+    if (!emittedAny) {
+      const clauseMatch = /^([\s\S]*?[,;:])\s+/.exec(pending);
+      if (clauseMatch && speakable(clauseMatch[1]).length >= 20) {
+        emitClean(clauseMatch[1]);
+        pending = pending.slice(clauseMatch[0].length);
+        return;
+      }
+    }
+    if (pending.length >= 64) {
+      const cut = pending.lastIndexOf(" ", 64);
+      if (cut >= 24) {
+        emitClean(pending.slice(0, cut));
+        pending = pending.slice(cut + 1);
+      }
+    }
+  };
+
+  return {
+    push(delta) {
+      if (stopped || typeof delta !== "string" || !delta) return;
+      pending += delta;
+      if (!stripThink()) return;
+      flushSafeLines();
+      flushCurrentLine();
+    },
+    finish() {
+      if (!stopped && !inThink && pending.trim()) {
+        const cleaned = splitWork(pending.replace(new RegExp(LEAVE_LINE.source, "gim"), "")).said;
+        let tail = cleaned;
+        if (!strippedName && nameRe) tail = tail.trimStart().replace(nameRe, "");
+        if (!(!emittedAny && /^pass\.?$/i.test(speakable(tail)))) emitClean(tail);
+      }
+      pending = "";
+      return { emittedAny, emittedText: emittedParts.join(" ").trim(), stopped };
+    },
+    get emittedAny() { return emittedAny; },
+    get emittedText() { return emittedParts.join(" ").trim(); },
+  };
+}
+
 /** Estimate how much of an agent's reply was already spoken aloud before an interruption. */
 export function estimateSpoken(text, { firstAudioAt = 0, stoppedAt = 0, audioBytes = 0, sampleRate = 24000, speed = 1 } = {}) {
   const clean = String(text || "").trim();
@@ -312,6 +492,8 @@ class Call {
     this.transcript = { channelId: "", opening: null, lines: [], timer: null, writing: null, ended: false, closed: false };
     // The threads the agents were called from: each one reads the call as it goes.
     this.origins = new Set();
+    // Persistent Soniox TTS WebSocket pool for zero-handshake turns.
+    this.sonioxPool = null;
   }
 }
 
@@ -421,6 +603,7 @@ export class VoiceCalls {
       if (call.members.get(agent.id)?.link === link) this.drop(call, agent.id, reason);
     });
     this.log({ type: "voice", agentId: agent.id, channelId: target, text: `${agent.name} è entrato nel canale vocale «${call.name}»` });
+    this.ensureTtsPool(call);
     this.openTranscript(call, member);
     this.refreshContext(call, member);
     this.changed();
@@ -474,6 +657,7 @@ export class VoiceCalls {
     member.meetListeners = [["audio", onAudio], ["speaking", onSpeaking], ["quiet", onQuiet], ["closed", onClosed]];
     for (const [ev, fn] of member.meetListeners) link.on(ev, fn);
     this.log({ type: "voice", agentId: agent.id, channelId, text: `${agent.name} parla dal vivo in Google Meet («${call.name}»)` });
+    this.ensureTtsPool(call);
     this.refreshContext(call, member);
     this.syncVisualState(call);
     this.changed();
@@ -595,6 +779,8 @@ export class VoiceCalls {
     for (const speaker of [...call.speakers.values()]) if (speaker.ear === agentId) this.closeSpeaker(call, speaker);
     if (!call.members.size) {
       for (const speaker of [...call.speakers.values()]) this.closeSpeaker(call, speaker);
+      call.sonioxPool?.close?.();
+      call.sonioxPool = null;
       this.calls.delete(call.channelId);
       call.transcript.ended = true;
       this.flushTranscript(call);
@@ -806,38 +992,45 @@ export class VoiceCalls {
     return call.history.slice(-8).map((turn) => ({ role: turn.agent ? "assistant" : "user", text: turn.text.slice(0, 2000) }));
   }
 
+  /** Threshold before user sound interrupts: fast once audible speech plays, firmer before first audio. */
+  bargeThreshold(call) {
+    return call.speaking && call.speaking.firstAudioAt > 0 ? BARGE_MS : PRE_AUDIO_BARGE_MS;
+  }
+
   /** A short "mm-hmm" does not cut an agent: it stops only if the person keeps talking over it. */
   pendingBarge(call, speaker) {
     if (!call.speaking && !call.thinking) return;
     clearTimeout(speaker.bargeTimer);
     if (!speaker.bargeAt) speaker.bargeAt = Date.now();
+    const waitMs = Math.max(10, this.bargeThreshold(call) - (Date.now() - speaker.bargeAt));
     speaker.bargeTimer = setTimeout(() => {
       speaker.bargeTimer = null;
       this.checkBarge(call, speaker);
-    }, BARGE_MS);
+    }, waitMs);
     speaker.bargeTimer.unref?.();
   }
 
   /**
-   * The cut is proven by sound: the person must have been talking for BARGE_MS and still be talking now.
-   * The recogniser keeps its turn open after the words, so an open turn alone proves nothing.
+   * The cut is proven by sound: the person must have been talking for the active barge threshold
+   * and still be talking now. The recogniser keeps its turn open after the words, so an open turn alone proves nothing.
    */
   checkBarge(call, speaker) {
     if (!call.speaking && !call.thinking) return;
     const since = speaker.bargeAt;
     if (!since) return;
+    const threshold = this.bargeThreshold(call);
     const talking = Date.now() - (speaker.lastSoundAt || 0) <= BARGE_SILENCE_MS;
-    if (talking && Date.now() - since >= BARGE_MS) {
+    if (talking && Date.now() - since >= threshold) {
       speaker.bargeAt = 0;
       this.bargeIn(call, speaker);
       return;
     }
     // Still a murmur, or the sound stopped: look again only while the person keeps making sound.
-    if (talking && Date.now() - since < BARGE_MS) {
+    if (talking && Date.now() - since < threshold) {
       speaker.bargeTimer = setTimeout(() => {
         speaker.bargeTimer = null;
         this.checkBarge(call, speaker);
-      }, BARGE_MS - (Date.now() - since));
+      }, threshold - (Date.now() - since));
       speaker.bargeTimer.unref?.();
       return;
     }
@@ -866,10 +1059,26 @@ export class VoiceCalls {
       return;
     }
     this.dropEarly(speaker);
+    this.prewarmSpeech(call);
     const controller = new AbortController();
-    const reply = this.think(agent, this.prompt(call, agent, turn), controller.signal);
-    reply.catch(() => {});
-    speaker.early = { key, agentId: agent.id, history: call.history.length, last: call.history.at(-1), works: call.works.length, controller, reply, at: Date.now() };
+    const deltas = [];
+    let onDeltaListener = null;
+    const early = {
+      key, agentId: agent.id, history: call.history.length, last: call.history.at(-1), works: call.works.length,
+      controller, reply: null, at: Date.now(),
+      attach(fn) {
+        onDeltaListener = fn;
+        for (const chunk of deltas.splice(0)) fn(chunk);
+      },
+    };
+    early.reply = this.think(agent, this.prompt(call, agent, turn), controller.signal, {
+      onDelta: (chunk) => {
+        if (onDeltaListener) onDeltaListener(chunk);
+        else deltas.push(chunk);
+      },
+    });
+    early.reply.catch(() => {});
+    speaker.early = early;
   }
 
   dropEarly(speaker) {
@@ -1235,7 +1444,9 @@ Hai risposto PASS, ma la persona ha parlato a te: rispondi a voce con parole ver
   voiceEffort(model) {
     const explicit = this.store?.settings?.voiceEffort;
     if (["none", "low", "medium"].includes(explicit)) return explicit;
-    return parseCustomModelId(model) || String(model || "").startsWith("custom/") ? "none" : "low";
+    if (parseCustomModelId(model) || String(model || "").startsWith("custom/")) return "none";
+    if (dshPlace(model) === "deepseek") return "none";
+    return "low";
   }
 
   voiceTarget(agent) {
@@ -1292,17 +1503,31 @@ Hai risposto PASS, ma la persona ha parlato a te: rispondi a voce con parole ver
     return { model, runModel, subscriptionId, credentialId, source };
   }
 
-  async think(agent, { system, prompt }, signal) {
+  async think(agent, { system, prompt }, signal, { onDelta = null } = {}) {
     const { runModel: model, subscriptionId, credentialId } = this.voiceTarget(agent);
     const effort = this.voiceEffort(model);
     const timeout = AbortSignal.timeout(REPLY_TIMEOUT_MS);
     const both = AbortSignal.any([signal, timeout]);
     const voiceTelemetry = { agentId: agent.id, traceId: "", turnId: "", channelId: "", role: "agent", callKind: "voice", isFallback: false };
-    if (this.llm.isAgentic(model)) {
+    const direct = typeof this.llm.canDirectVoiceChat === "function"
+      ? this.llm.canDirectVoiceChat(model, { credentialId })
+      : !this.llm.isAgentic(model);
+    if (!direct) {
       const result = await this.llm.runAgent({ model, subscriptionId: subscriptionId || undefined, credentialId, system, prompt, tools: [], execute: null, timeoutMs: REPLY_TIMEOUT_MS, effort, signal: both, host: agent.ollamaHost || "", telemetry: voiceTelemetry });
       return result.text;
     }
-    const result = await this.llm.chat({ model, messages: [{ role: "system", content: system }, { role: "user", content: prompt }], tools: [], effort, signal: both, host: agent.ollamaHost || "", telemetry: voiceTelemetry });
+    const result = await this.llm.chat({
+      model,
+      messages: [{ role: "system", content: system }, { role: "user", content: prompt }],
+      tools: [],
+      effort,
+      signal: both,
+      host: agent.ollamaHost || "",
+      credentialId,
+      telemetry: voiceTelemetry,
+      deferCost: true,
+      ...(typeof onDelta === "function" ? { onDelta } : {}),
+    });
     return result.text;
   }
 
@@ -1320,31 +1545,66 @@ Hai risposto PASS, ma la persona ha parlato a te: rispondi a voce con parole ver
     const mayLeave = lastIsHuman || Boolean(farewell);
     const hadCut = Boolean(this.pendingCut(call, agent));
     const groupMeet = Boolean(call.platform === "meet" && lastIsHuman && this.people(call).length > 1 && !namedAgent(asker?.text, [agent]) && !this.askedQuestion(call));
+    this.prewarmSpeech(call);
+    let streamSession = null;
+    const streamer = createSpeechStreamer({
+      agentName: agent.name,
+      maxReply: MAX_REPLY,
+      onChunk: (chunk) => {
+        if (controller.signal.aborted || !this.calls.has(call.channelId)) return;
+        const liveMember = call.members.get(agent.id);
+        if (!liveMember) return;
+        if (!streamSession) {
+          streamSession = this.beginSpeakStream(call, liveMember, {
+            aheadMs: ahead,
+            resumed: hadCut,
+            isResume: Boolean(resuming),
+          });
+        }
+        streamSession?.push(chunk);
+      },
+    });
     let text;
     let reply;
     let leaving = false;
+    let thoughtMs = 0;
     try {
       if (!early) await this.contextFor(call, agent);
-      if (controller.signal.aborted) return;
-      const raw = String(await (early ? early.reply : this.think(agent, this.prompt(call, agent, null, { farewell, resuming }), controller.signal)) || "");
+      if (controller.signal.aborted) {
+        streamSession?.abort();
+        return;
+      }
+      if (early && typeof early.attach === "function") early.attach((delta) => streamer.push(delta));
+      const raw = String(await (early
+        ? early.reply
+        : this.think(agent, this.prompt(call, agent, null, { farewell, resuming }), controller.signal, { onDelta: (delta) => streamer.push(delta) })) || "");
+      streamer.finish();
+      thoughtMs = Date.now() - started;
       leaving = mayLeave && LEAVE_LINE.test(raw);
       if (!mayLeave && LEAVE_LINE.test(raw)) this.log({ type: "voice", agentId: agent.id, channelId: call.channelId, text: `${agent.name} voleva uscire ma nessuna persona gliel'ha chiesto: resta` });
       reply = splitWork(raw.replace(new RegExp(LEAVE_LINE.source, "gim"), ""));
       text = spokenReply(reply.said, agent.name);
       // A person spoke to this agent and got PASS: it is asked once more, plainly, to answer.
-      if (!text && !reply.task && !leaving && lastIsHuman && !groupMeet && !controller.signal.aborted) {
+      if (!text && !streamSession && !reply.task && !leaving && lastIsHuman && !groupMeet && !controller.signal.aborted) {
         const again = String(await this.think(agent, this.prompt(call, agent, null, { insist: true, resuming }), controller.signal) || "");
+        thoughtMs = Date.now() - started;
         leaving = LEAVE_LINE.test(again);
         reply = splitWork(again.replace(new RegExp(LEAVE_LINE.source, "gim"), ""));
         text = spokenReply(reply.said, agent.name);
       }
+    } catch (error) {
+      streamSession?.abort();
+      throw error;
     } finally {
       if (call.thinking === thinking) {
         call.thinking = null;
         this.syncVisualState(call);
       }
     }
-    if (controller.signal.aborted) return;
+    if (controller.signal.aborted) {
+      streamSession?.abort();
+      return;
+    }
     if (reply.task && this.dispatch && lastIsHuman && asker) {
       if (call.platform === "meet" && !this.speakerAllowed(call, asker.name)) {
         const why = !call.workEnabled
@@ -1355,7 +1615,7 @@ Hai risposto PASS, ma la persona ha parlato a te: rispondi a voce con parole ver
         this.log({ type: "voice", agentId: agent.id, channelId: call.channelId, text: `Meet: operazione bloccata (${why}): ${reply.task.slice(0, 160)}` });
       } else {
         this.startWork(call, agent, asker, reply.task, reply.for);
-        if (!text) text = this.language(agent) === "en" ? "On it." : "Ci lavoro.";
+        if (!text && !streamSession) text = this.language(agent) === "en" ? "On it." : "Ci lavoro.";
       }
     }
     const member = call.members.get(agent.id);
@@ -1363,6 +1623,12 @@ Hai risposto PASS, ma la persona ha parlato a te: rispondi a voce con parole ver
       if (call.platform === "meet" && call.onLeaveRequest) return void await call.onLeaveRequest();
       await this.leave(agent);
     };
+    if (streamSession) {
+      const finalText = text || streamer.emittedText;
+      await streamSession.finish({ finalText, thoughtMs, leaving });
+      if (leaving && call.members.get(agent.id) === member) await exitCall();
+      return;
+    }
     if (!text) {
       if (!resuming && call.cut?.agentId === agent.id) call.cut = null;
       if (leaving && member) return void await exitCall();
@@ -1370,7 +1636,7 @@ Hai risposto PASS, ma la persona ha parlato a te: rispondi a voce con parole ver
       return;
     }
     if (!member || !this.calls.has(call.channelId)) return;
-    await this.speak(call, member, text, Date.now() - started, ahead, { leaving, resumed: hadCut, isResume: Boolean(resuming) });
+    await this.speak(call, member, text, thoughtMs || (Date.now() - started), ahead, { leaving, resumed: hadCut, isResume: Boolean(resuming) });
     // Asked by a person to leave: it says goodbye, then goes.
     if (leaving && call.members.get(agent.id) === member) await exitCall();
   }
@@ -1433,12 +1699,40 @@ Hai risposto PASS, ma la persona ha parlato a te: rispondi a voce con parole ver
     return sonioxVoiceFor(agent, agents, catalog, this.language(agent));
   }
 
-  /** A speech stream in the agent's voice, on local voice, Soniox, or Fish. */
-  openSpeech(agent, voice, { language = "", latency = "normal", provider = this.speechProvider } = {}) {
+  /** Ensure a persistent Soniox WebSocket pool is warm for the lifetime of a live call. */
+  ensureTtsPool(call) {
+    if (!call || this.speechProvider !== "soniox") return null;
+    if (typeof this.voice?.openTtsPool !== "function") return null;
+    if (!call.sonioxPool || call.sonioxPool.closed) {
+      try {
+        call.sonioxPool = this.voice.openTtsPool();
+      } catch {
+        return null;
+      }
+    }
+    call.sonioxPool.warm?.();
+    return call.sonioxPool;
+  }
+
+  /** Keep the persistent Soniox transport warm while the LLM thinks (never opens a billable TTS stream early). */
+  prewarmSpeech(call) {
+    if (!call || this.speechProvider !== "soniox") return;
+    this.ensureTtsPool(call);
+  }
+
+  /** A speech stream in the agent's voice, on local voice, Soniox (pooled in calls), or Fish. */
+  openSpeech(agent, voice, { language = "", latency = "normal", provider = this.speechProvider, call = null } = {}) {
     const tongue = language || this.language(agent);
-    if (provider === "local") return this.localVoice.openTts({ voice, language: tongue, speed: this.speechSpeed(agent, provider) });
-    if (provider === "soniox") return this.voice.openTts({ voice, language: tongue, speed: this.speechSpeed(agent, provider) });
-    return this.fish.openTts({ voice, language: tongue, latency, speed: this.speechSpeed(agent, provider) });
+    const speed = this.speechSpeed(agent, provider);
+    if (provider === "local") return this.localVoice.openTts({ voice, language: tongue, speed });
+    if (provider === "soniox") {
+      if (call) {
+        const pool = this.ensureTtsPool(call);
+        if (pool) return pool.openStream({ voice, language: tongue, speed });
+      }
+      return this.voice.openTts({ voice, language: tongue, speed });
+    }
+    return this.fish.openTts({ voice, language: tongue, latency, speed });
   }
 
   /** Voice messages speak with the call's voice when Local Voice or Fish is connected. */
@@ -1502,12 +1796,99 @@ Hai risposto PASS, ma la persona ha parlato a te: rispondi a voce con parole ver
     return Number.isFinite(wanted) && wanted >= 0.5 && wanted <= 2 ? wanted : fallback;
   }
 
+  /**
+   * Incremental streaming speech session: pipes text chunks into a warm Soniox/Fish TTS stream
+   * while the LLM is still generating, so audio starts playing on the first clause.
+   */
+  beginSpeakStream(call, member, { aheadMs = null, resumed = false, isResume = false } = {}) {
+    this.stopSpeaking(call);
+    const { agent, link } = member;
+    if (!isResume && call.cut?.agentId === agent.id) call.cut = null;
+    const provider = this.speechProvider;
+    const speed = this.speechSpeed(agent, provider);
+    const tts = this.openSpeech(agent, member.voice, { latency: "balanced", provider, call });
+    const started = Date.now();
+    const speech = link.speak();
+    const speaking = { agentId: agent.id, name: agent.name, tts, speech, text: "", startedAt: started, firstAudioAt: 0, audioBytes: 0, speed, resumed: Boolean(isResume) };
+    call.speaking = speaking;
+    this.setAgentSpeaking(call, true);
+    this.syncVisualState(call);
+    let firstAudio = 0;
+    const louder = provider === "fish" ? voiceGain(member.voice) : (pcm) => pcm;
+    tts.on("audio", (pcm) => {
+      if (!firstAudio) {
+        firstAudio = Date.now() - started;
+        speaking.firstAudioAt = this.now();
+      }
+      speaking.audioBytes += pcm.length;
+      if (call.speaking === speaking) speech.write(louder(pcm));
+    });
+    let chunkCount = 0;
+    let streamFailed = null;
+    let writeChain = Promise.resolve(tts.ready).catch((err) => { streamFailed = err; });
+    return {
+      push: (chunk) => {
+        if (!chunk || call.speaking !== speaking) return;
+        const piece = chunkCount > 0 ? ` ${chunk}` : chunk;
+        chunkCount += 1;
+        speaking.text = speaking.text ? `${speaking.text} ${chunk}` : chunk;
+        writeChain = writeChain.then(() => {
+          if (streamFailed || call.speaking !== speaking) return;
+          tts.sendText(piece);
+          if (provider === "fish") tts.flush();
+        }).catch((err) => { streamFailed = err; });
+      },
+      abort: () => {
+        if (call.speaking === speaking) this.stopSpeaking(call);
+        else {
+          try { tts.abort?.(); } catch {}
+          try { speech.stop?.(); } catch {}
+        }
+      },
+      finish: async ({ finalText = "", thoughtMs = 0, leaving = false } = {}) => {
+        const text = finalText || speaking.text;
+        if (text) speaking.text = text;
+        try {
+          await writeChain;
+          if (streamFailed) throw streamFailed;
+          if (call.speaking !== speaking) return;
+          if (provider === "fish") tts.flush();
+          await tts.end();
+          speech.end();
+          const how = await speech.done;
+          if (call.speaking !== speaking) return;
+          call.speaking = null;
+          this.setAgentSpeaking(call, false);
+          this.syncVisualState(call);
+          if (how === "played") {
+            if (call.cut?.agentId === agent.id) call.cut = null;
+            if (call.recentSpoken?.agentId === agent.id) call.recentSpoken = null;
+          }
+          this.log({ type: "voice", agentId: agent.id, channelId: call.channelId, text: `${agent.name} ha parlato (pensato in ${(thoughtMs / 1000).toFixed(1)} s${aheadMs !== null ? `, iniziato ${(aheadMs / 1000).toFixed(1)} s prima della fine del turno` : ""}${resumed ? ", dopo un'interruzione" : ""}, prima voce dopo ${(firstAudio / 1000).toFixed(1)} s, stream, ${how})` });
+          if (how === "played") {
+            try { call.onSpoken?.({ at: Date.now(), agentId: agent.id, name: agent.name, text }); } catch {}
+            this.turn(call, { userId: member.userId, name: agent.name, text, agent, ...(leaving ? { leaving: true } : {}) });
+          }
+          if (call.announcements.length) this.drainAnnouncements(call);
+        } catch (error) {
+          if (call.speaking === speaking) {
+            call.speaking = null;
+            speaking.speech?.stop();
+            this.setAgentSpeaking(call, false);
+            this.syncVisualState(call);
+          }
+          if (error?.code !== "aborted") throw new Error(`${agent.name} could not speak: ${error?.status || error?.code || error?.message}`);
+        }
+      },
+    };
+  }
+
   async speak(call, member, text, thoughtMs = 0, aheadMs = null, { leaving = false, resumed = false, isResume = false, announcement = false } = {}) {
     this.stopSpeaking(call);
     const { agent, link } = member;
     if (!isResume && call.cut?.agentId === agent.id) call.cut = null;
     const speed = this.speechSpeed(agent);
-    const tts = this.openSpeech(agent, member.voice, { latency: "balanced" });
+    const tts = this.openSpeech(agent, member.voice, { latency: "balanced", call });
     const started = Date.now();
     const speaking = { agentId: agent.id, name: agent.name, tts, speech: null, text, startedAt: started, firstAudioAt: 0, audioBytes: 0, speed, resumed: Boolean(isResume) };
     call.speaking = speaking;

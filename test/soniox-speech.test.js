@@ -72,3 +72,71 @@ test("soniox speech: a provider error fails the stream, a cut sends cancel", asy
   assert.ok(fake.seen.messages.slice(sent).some((message) => message.cancel === true), "the server is told to stop");
   assert.throws(() => new Voice({}).openTts({ voice: "Riccardo" }), /non è configurato/);
 });
+
+test("soniox persistent pool: reuses one WebSocket across turns, streams chunks immediately, keeps alive, and survives abort", async (t) => {
+  let connections = 0;
+  const messages = [];
+  const server = createServer();
+  const wss = new WebSocketServer({ server });
+  wss.on("connection", (socket) => {
+    connections += 1;
+    socket.on("message", (bytes) => {
+      const msg = JSON.parse(String(bytes));
+      messages.push(msg);
+      if (msg.keep_alive) return;
+      if (msg.cancel) {
+        socket.send(JSON.stringify({ stream_id: msg.stream_id, terminated: true }));
+        return;
+      }
+      if (typeof msg.text === "string" && msg.text.length > 0 && msg.text_end === false) {
+        socket.send(JSON.stringify({ stream_id: msg.stream_id, audio: Buffer.alloc(480, 7).toString("base64"), audio_end: false }));
+      }
+      if (msg.text_end === true) {
+        socket.send(JSON.stringify({ stream_id: msg.stream_id, audio: Buffer.alloc(240, 9).toString("base64"), audio_end: true }));
+        socket.send(JSON.stringify({ stream_id: msg.stream_id, terminated: true }));
+      }
+    });
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  const url = `ws://127.0.0.1:${server.address().port}/tts-websocket`;
+  const voice = new Voice({ key: "snx-pool", ttsWsUrl: url });
+  const pool = voice.openTtsPool({ keepaliveMs: 40 });
+  t.after(async () => { pool.close(); for (const c of wss.clients) c.terminate(); await new Promise((resolve) => { wss.close(); server.close(resolve); }); });
+
+  // Turn 1: incremental streaming before end()
+  const s1 = pool.openStream({ voice: "Riccardo", language: "it", speed: 1.15 });
+  const audio1 = [];
+  s1.on("audio", (pcm) => audio1.push(pcm));
+  await s1.ready;
+  s1.sendText("Prima frase. ");
+  await new Promise((r) => setTimeout(r, 30));
+  assert.equal(audio1.length, 1, "first audio chunk arrives before text_end");
+  s1.sendText("Seconda frase.");
+  await s1.end();
+  assert.equal(Buffer.concat(audio1).length, 480 + 480 + 240);
+
+  // Wait for keepalive between turns
+  await new Promise((r) => setTimeout(r, 70));
+  assert.ok(messages.some((m) => m.keep_alive === true), "keep_alive sent while idle");
+
+  // Turn 2: aborted mid-stream sends cancel without closing shared socket
+  const s2 = pool.openStream({ voice: "Riccardo", language: "it", speed: 1.15 });
+  await s2.ready;
+  s2.sendText("Frase interrotta.");
+  s2.abort();
+  await assert.rejects(s2.done, (err) => err.code === "aborted");
+  await new Promise((r) => setTimeout(r, 30));
+  assert.ok(messages.some((m) => m.stream_id === s2.streamId && m.cancel === true), "cancel sent for aborted stream");
+
+  // Turn 3: still reuses the exact same WebSocket connection
+  const s3 = pool.openStream({ voice: "Riccardo", language: "it", speed: 1.15 });
+  const audio3 = [];
+  s3.on("audio", (pcm) => audio3.push(pcm));
+  await s3.ready;
+  s3.sendText("Terzo turno caldo.");
+  await s3.end();
+  assert.equal(Buffer.concat(audio3).length, 480 + 240);
+  assert.equal(connections, 1, "all 3 turns shared a single persistent WebSocket");
+  assert.notEqual(s1.streamId, s3.streamId);
+});

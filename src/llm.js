@@ -394,6 +394,69 @@ export function onPath(bin) {
   return (process.env.PATH || "").split(":").some((dir) => dir && existsSync(join(dir, bin)));
 }
 
+async function readOpenAiSse(response, { meter = null, onDelta = null } = {}) {
+  meter?.onResponse(response.status, response.headers.get("content-type") || "");
+  const reader = response.body?.getReader?.();
+  if (!reader) return { text: "", thinking: "", usage: {}, streamError: "" };
+  const decoder = new TextDecoder();
+  let buffer = "";
+  let text = "";
+  let thinking = "";
+  let usage = {};
+  let streamError = "";
+  const handleLine = (rawLine) => {
+    const line = rawLine.trim();
+    if (!line || !line.startsWith("data:")) return;
+    const payload = line.slice(5).trim();
+    if (!payload || payload === "[DONE]") return;
+    let obj;
+    try { obj = JSON.parse(payload); } catch { return; }
+    if (!obj || typeof obj !== "object") return;
+    if (obj.error) {
+      streamError = String(obj.error?.message || obj.error || "").slice(0, 200);
+      return;
+    }
+    if (obj.usage && typeof obj.usage === "object") usage = { ...usage, ...obj.usage };
+    const delta = obj.choices?.[0]?.delta;
+    if (!delta || typeof delta !== "object") return;
+    const reason = delta.reasoning_content || delta.reasoning;
+    if (typeof reason === "string" && reason) thinking += reason;
+    if (typeof delta.content === "string" && delta.content) {
+      text += delta.content;
+      onDelta?.(delta.content);
+    }
+  };
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    meter?.push(value);
+    buffer += decoder.decode(value, { stream: true });
+    let idx;
+    while ((idx = buffer.indexOf("\n")) !== -1) {
+      handleLine(buffer.slice(0, idx));
+      buffer = buffer.slice(idx + 1);
+    }
+  }
+  buffer += decoder.decode();
+  if (buffer.trim()) handleLine(buffer);
+  return { text, thinking, usage, streamError };
+}
+
+async function fetchRouterReceipt(router, requestId, { signal = null, timeoutMs = 2000 } = {}) {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      const receipt = await fetch(`${router.url}/generation?${new URLSearchParams({ id: requestId })}`, {
+        headers: { Authorization: `Bearer ${router.key}` },
+        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs),
+      });
+      if (receipt.status === 404 && attempt < 2) { await wait(200 * (attempt + 1)); continue; }
+      if (receipt.ok) return (await receipt.json())?.data?.total_cost ?? null;
+    } catch {}
+    break;
+  }
+  return null;
+}
+
 export class LLM {
   constructor({ ollamaUrl, ollamaKey, orcaUrl = "https://api.orcarouter.ai/v1", orcaKey = "", claudeBin = "claude", codexBin = "codex", grokBin = "grok", museBin = "muse", geminiBin = "agy", kimiBin = "kimi", qwenBin = "qwen", mistralBin = "vibe", piBin = "pi", grokHome = "", hermesBin = "hermes", hermesHome = "", hermesBaseUrl = "http://127.0.0.1:11434/v1", hermesEnds = null, deepseekBin = "dsh", deepseekKey = "", deepseekHome = "", martllmKey = "", mistralKey = "", cliWorkDir, bridge, codexModelsFile, subscriptions, library = null, customEndpoints = null, onLlmCall = null }) {
     this.hermes = { bin: hermesBin, home: hermesHome || join(homedir(), ".cora", "hermes-home"), baseUrl: String(hermesBaseUrl).replace(/\/$/, "") };
@@ -444,7 +507,7 @@ export class LLM {
   }
 
   emitLlmCall(telemetry, model, metric, extra = {}) {
-    if (!this.onLlmCall || !telemetry) return;
+    if (!this.onLlmCall || !telemetry) return null;
     try {
       const route = parseModelRoute(model, { customEndpoints: this.customEndpoints, endpointName: extra.endpointName || telemetry.endpointName || "" });
       const record = buildLlmCallRecord({
@@ -455,7 +518,10 @@ export class LLM {
         ...(extra.callKind ? { callKind: extra.callKind } : {}),
       }, metric);
       this.onLlmCall(record);
-    } catch {}
+      return record;
+    } catch {
+      return null;
+    }
   }
 
   /** An Ollama on this machine or this network answers without a key: on-premise has its own GPU. */
@@ -755,6 +821,17 @@ export class LLM {
   /** The CLIs run the whole tool loop themselves; Ollama and the routers go through the Cora harness. */
   isAgentic(model) {
     return isSubscriptionProvider(splitModel(model).provider) || ["hermes", "deepseek", "pi"].includes(splitModel(model).provider);
+  }
+
+  /** Whether a tool-less voice turn can run directly over HTTP streaming without spawning a CLI wrapper. */
+  canDirectVoiceChat(model, { credentialId = "" } = {}) {
+    if (!model) return false;
+    if (!this.isAgentic(model)) return true;
+    const { provider } = splitModel(model);
+    if (provider === "deepseek" && dshPlace(model) === "deepseek") {
+      return Boolean(credentialId ? this.credentials?.secret(credentialId) : this.deepseek?.key);
+    }
+    return false;
   }
 
   /** The space key of a keyed Hermes end: Ollama Cloud, DeepSeek or MartLLM. */
@@ -1640,22 +1717,29 @@ export class LLM {
    */
   /** One model call, retried on a passing failure: it has no side effects, so trying again is free. */
   async chat(options) {
+    let emitted = false;
+    const callOptions = typeof options.onDelta === "function"
+      ? { ...options, onDelta: (chunk) => { if (chunk) emitted = true; options.onDelta(chunk); } }
+      : options;
     for (let attempt = 0; ; attempt += 1) {
       options.signal?.throwIfAborted();
       try {
-        return await this.chatOnce(options);
+        return await this.chatOnce(callOptions);
       } catch (error) {
         options.signal?.throwIfAborted();
-        if (error.code === "MODEL_HTTP_404" || attempt >= RETRIES || !TRANSIENT.test(String(error.message || ""))) throw error;
+        if (emitted || error.code === "MODEL_HTTP_404" || attempt >= RETRIES || !TRANSIENT.test(String(error.message || ""))) throw error;
         await wait(RETRY_WAIT_MS * (attempt + 1));
       }
     }
   }
 
-  async chatOnce({ model, messages, tools = [], effort = "", signal, host = "", telemetry = null }) {
+  async chatOnce({ model, messages, tools = [], effort = "", signal, host = "", credentialId = "", telemetry = null, onDelta = null, deferCost = false }) {
     const { provider, name } = splitModel(model);
-    if (this.routers[provider]) return this.routerChat(provider, name, model, { messages, tools, effort, signal, telemetry });
-    if (provider === "custom") return this.customChat(model, { messages, tools, effort, signal, telemetry });
+    if (this.routers[provider]) return this.routerChat(provider, name, model, { messages, tools, effort, signal, telemetry, onDelta, deferCost });
+    if (provider === "custom") return this.customChat(model, { messages, tools, effort, signal, telemetry, onDelta });
+    if (provider === "deepseek" && dshPlace(model) === "deepseek" && !tools.length) {
+      return this.deepseekDirectChat(name, model, { messages, effort, signal, credentialId, telemetry, onDelta });
+    }
     if (provider !== "ollama") throw new Error(`unknown model provider: ${provider}`);
     // An agent put on a card talks to that card's Ollama; everyone else to the instance's own.
     const url = host || this.ollamaUrl;
@@ -1725,7 +1809,7 @@ export class LLM {
    * One model call through a router that speaks the OpenAI chat format
    * (OrcaRouter): same messages and tools as Ollama, same {text, thinking, toolCalls}.
    */
-  async routerChat(provider, name, model, { messages, tools, effort = "", signal, telemetry = null }) {
+  async routerChat(provider, name, model, { messages, tools = [], effort = "", signal, telemetry = null, onDelta = null, deferCost = false }) {
     const router = this.routers[provider];
     if (!router.key) throw new Error(`${ROUTERS[provider].label}: no API key (CORA_${provider.toUpperCase()}_API_KEY in hush)`);
     const caps = await this.capabilities(model);
@@ -1748,10 +1832,16 @@ export class LLM {
         out.push({ role: message.role, content: String(message.content ?? "") });
       }
     }
+    const wantStream = typeof onDelta === "function" && !tools.length;
     const body = { model: name, messages: out, temperature: 0.8 };
+    if (wantStream) {
+      body.stream = true;
+      body.stream_options = { include_usage: true };
+    }
     // OpenRouter's shape, which OrcaRouter takes for the models that declare reasoning.
     const level = clampEffort(caps.efforts ?? [], effort);
     if (level) body.reasoning = { effort: level };
+    if ((effort === "none" || effort === "off") && /^qwen\//i.test(name)) body.enable_thinking = false;
     if (tools.length && caps.tools) {
       body.tools = tools.map((tool) => ({ type: "function", function: { name: tool.name, description: tool.description, parameters: tool.parameters } }));
     }
@@ -1769,47 +1859,159 @@ export class LLM {
       if (meter) this.emitLlmCall(telemetry, model, meter.finish({ httpStatus: 0, error: err?.message || "fetch failed", aborted: Boolean(signal?.aborted), timedOut: err?.name === "TimeoutError" }), { callKind: telemetry.callKind || "chat" });
       throw err;
     }
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok || data.error) {
-      const reason = data.error?.message || data.error || data.message || response.status;
-      const errMsg = `${ROUTERS[provider].label} ${name}: ${String(reason).slice(0, 200)}`;
-      if (meter) this.emitLlmCall(telemetry, model, meter.finish({ httpStatus: response.status, error: errMsg }), { callKind: telemetry.callKind || "chat" });
-      throw modelHttpError(response, errMsg);
+    const contentType = String(response.headers.get("content-type") || "").toLowerCase();
+    const isSse = response.ok && wantStream && contentType.includes("text/event-stream");
+    let text = "";
+    let thinking = "";
+    let toolCalls = [];
+    let usage = {};
+    let data = null;
+    if (isSse) {
+      let streamed;
+      try {
+        streamed = await readOpenAiSse(response, { meter, onDelta });
+      } catch (err) {
+        if (meter) this.emitLlmCall(telemetry, model, meter.finish({ httpStatus: response.status, error: err?.message || "stream failed", aborted: Boolean(signal?.aborted), timedOut: err?.name === "TimeoutError" }), { callKind: telemetry.callKind || "chat" });
+        throw err;
+      }
+      if (streamed.streamError) {
+        const errMsg = `${ROUTERS[provider].label} ${name}: ${streamed.streamError}`;
+        if (meter) this.emitLlmCall(telemetry, model, meter.finish({ httpStatus: response.status, error: errMsg }), { callKind: telemetry.callKind || "chat" });
+        throw modelHttpError(response, errMsg);
+      }
+      text = streamed.text;
+      thinking = streamed.thinking;
+      usage = { ...streamed.usage };
+    } else {
+      data = await response.json().catch(() => ({}));
+      if (!response.ok || data.error) {
+        const reason = data.error?.message || data.error || data.message || response.status;
+        const errMsg = `${ROUTERS[provider].label} ${name}: ${String(reason).slice(0, 200)}`;
+        if (meter) this.emitLlmCall(telemetry, model, meter.finish({ httpStatus: response.status, error: errMsg }), { callKind: telemetry.callKind || "chat" });
+        throw modelHttpError(response, errMsg);
+      }
+      const message = data.choices?.[0]?.message || {};
+      text = Array.isArray(message.content) ? message.content.map((part) => part.text || "").join("") : message.content || "";
+      thinking = message.reasoning_content || message.reasoning || "";
+      toolCalls = (message.tool_calls || []).map((call) => ({ id: call.id || callId(), name: call.function?.name, args: parseArgs(call.function?.arguments) }));
+      usage = { ...data.usage };
+      if (wantStream && text) onDelta(text);
     }
     const routerEndedAt = Date.now();
-    const message = data.choices?.[0]?.message || {};
-    const text = Array.isArray(message.content) ? message.content.map((part) => part.text || "").join("") : message.content || "";
-    const usage = { ...data.usage };
     const requestId = response.headers.get("x-orca-request-id");
-    if (usage.cost == null && requestId) {
-      for (let attempt = 0; attempt < 3; attempt += 1) {
-        try {
-          const receipt = await fetch(`${router.url}/generation?${new URLSearchParams({ id: requestId })}`, {
-            headers: { Authorization: `Bearer ${router.key}` },
-            signal: AbortSignal.any([...(signal ? [signal] : []), AbortSignal.timeout(2000)]),
-          });
-          if (receipt.status === 404 && attempt < 2) { await wait(200 * (attempt + 1)); continue; }
-          if (receipt.ok) usage.cost = (await receipt.json())?.data?.total_cost;
-        } catch {}
-        break;
-      }
+    const shouldDeferCost = Boolean(deferCost || telemetry?.callKind === "voice");
+    if (usage.cost == null && requestId && !shouldDeferCost) {
+      const cost = await fetchRouterReceipt(router, requestId, { signal });
+      if (cost != null) usage.cost = cost;
     }
     const parsedUsage = routerUsage(usage, "OrcaRouter");
+    let emitted = null;
     if (meter) {
-      meter.ingestJson(data);
+      if (!isSse && data) meter.ingestJson(data);
       const metric = meter.finish({ httpStatus: response.status, endedAt: routerEndedAt });
       metric.costUsd = extractCostUsd(parsedUsage);
-      this.emitLlmCall(telemetry, model, metric, { callKind: telemetry.callKind || "chat" });
+      emitted = this.emitLlmCall(telemetry, model, metric, { callKind: telemetry.callKind || "chat" });
     }
+    if (usage.cost == null && requestId && shouldDeferCost && emitted && this.onLlmCall) {
+      fetchRouterReceipt(router, requestId, { timeoutMs: 3000 })
+        .then((cost) => {
+          if (cost == null) return;
+          const costUsd = extractCostUsd(routerUsage({ ...usage, cost }, "OrcaRouter"));
+          if (costUsd != null) {
+            try { this.onLlmCall({ ...emitted, costUsd }); } catch {}
+          }
+        })
+        .catch(() => {});
+    }
+    return { usage: parsedUsage, text, thinking, toolCalls };
+  }
+
+  /**
+   * Direct OpenAI-compatible HTTP call to DeepSeek's API for tool-less voice turns,
+   * avoiding CLI cold-start overhead while preserving streaming and telemetry.
+   */
+  async deepseekDirectChat(name, model, { messages, effort = "", signal, credentialId = "", telemetry = null, onDelta = null }) {
+    const apiKey = credentialId ? (this.credentials?.secret(credentialId) || "") : this.deepseek.key;
+    if (!apiKey) throw new Error("DeepSeek: no API key (CORA_DEEPSEEK_API_KEY in hush)");
+    const out = messages.map((message) => ({ role: message.role, content: String(message.content ?? "") }));
+    const wantStream = typeof onDelta === "function";
+    const body = { model: name, messages: out, temperature: 0.8 };
+    if (wantStream) {
+      body.stream = true;
+      body.stream_options = { include_usage: true };
+    }
+    if ((effort === "none" || effort === "off") && name !== "deepseek-chat") {
+      body.thinking = { type: "disabled" };
+    }
+    const startedAt = Date.now();
+    const meter = this.onLlmCall && telemetry ? createHttpStreamMeter({ protocol: "openai", startedAt, requestModel: name }) : null;
+    let response;
+    try {
+      response = await fetch(openaiUrl(this.hermesEnds.deepseek.baseUrl, "/chat/completions"), {
+        method: "POST",
+        headers: { "Content-Type": "application/json", Authorization: `Bearer ${apiKey}` },
+        body: JSON.stringify(body),
+        signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(REQUEST_TIMEOUT_MS)]) : AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      });
+    } catch (err) {
+      if (meter) this.emitLlmCall(telemetry, model, meter.finish({ httpStatus: 0, error: err?.message || "fetch failed", aborted: Boolean(signal?.aborted), timedOut: err?.name === "TimeoutError" }), { callKind: telemetry.callKind || "chat" });
+      throw err;
+    }
+    const contentType = String(response.headers.get("content-type") || "").toLowerCase();
+    const isSse = response.ok && wantStream && contentType.includes("text/event-stream");
+    let text = "";
+    let thinking = "";
+    let usage = {};
+    let data = null;
+    if (isSse) {
+      let streamed;
+      try {
+        streamed = await readOpenAiSse(response, { meter, onDelta });
+      } catch (err) {
+        if (meter) this.emitLlmCall(telemetry, model, meter.finish({ httpStatus: response.status, error: err?.message || "stream failed", aborted: Boolean(signal?.aborted), timedOut: err?.name === "TimeoutError" }), { callKind: telemetry.callKind || "chat" });
+        throw err;
+      }
+      if (streamed.streamError) {
+        const errMsg = `DeepSeek ${name}: ${streamed.streamError}`;
+        if (meter) this.emitLlmCall(telemetry, model, meter.finish({ httpStatus: response.status, error: errMsg }), { callKind: telemetry.callKind || "chat" });
+        throw modelHttpError(response, errMsg);
+      }
+      text = streamed.text;
+      thinking = streamed.thinking;
+      usage = { ...streamed.usage };
+    } else {
+      data = await response.json().catch(() => ({}));
+      if (!response.ok || data.error) {
+        const reason = data.error?.message || data.error || data.message || response.status;
+        const errMsg = `DeepSeek ${name}: ${String(reason).slice(0, 200)}`;
+        if (meter) this.emitLlmCall(telemetry, model, meter.finish({ httpStatus: response.status, error: errMsg }), { callKind: telemetry.callKind || "chat" });
+        throw modelHttpError(response, errMsg);
+      }
+      const message = data.choices?.[0]?.message || {};
+      text = Array.isArray(message.content) ? message.content.map((part) => part.text || "").join("") : message.content || "";
+      thinking = message.reasoning_content || message.reasoning || "";
+      usage = { ...data.usage };
+      if (wantStream && text) onDelta(text);
+    }
+    if (meter) {
+      if (!isSse && data) meter.ingestJson(data);
+      this.emitLlmCall(telemetry, model, meter.finish({ httpStatus: response.status }), { callKind: telemetry.callKind || "chat" });
+    }
+    const cached = Number(usage.prompt_tokens_details?.cached_tokens || usage.prompt_cache_hit_tokens) || 0;
     return {
-      usage: parsedUsage,
+      usage: {
+        in: Number(usage.prompt_tokens) || 0,
+        out: Number(usage.completion_tokens) || 0,
+        ...(cached ? { cacheRead: cached } : {}),
+        meter: { ...emptyMeter(), modelSteps: 1, unpriced: 1 },
+      },
       text,
-      thinking: message.reasoning_content || message.reasoning || "",
-      toolCalls: (message.tool_calls || []).map((call) => ({ id: call.id || callId(), name: call.function?.name, args: parseArgs(call.function?.arguments) })),
+      thinking,
+      toolCalls: [],
     };
   }
 
-  async customChat(model, { messages, tools = [], effort = "", signal, telemetry = null }) {
+  async customChat(model, { messages, tools = [], effort = "", signal, telemetry = null, onDelta = null }) {
     const parsed = parseCustomModelId(model);
     if (!parsed || parsed.harness !== "custom") throw new Error(`modello custom non valido: ${model}`);
     const ep = this.customEndpoints?.record(parsed.endpointId);
@@ -1818,10 +2020,10 @@ export class LLM {
     if (ep.protocol === "anthropic") {
       return this.anthropicCustomChat(ep, parsed.modelName, model, { messages, tools, effort, signal, headers, telemetry });
     }
-    return this.openaiCustomChat(ep, parsed.modelName, model, { messages, tools, effort, signal, headers, telemetry });
+    return this.openaiCustomChat(ep, parsed.modelName, model, { messages, tools, effort, signal, headers, telemetry, onDelta });
   }
 
-  async openaiCustomChat(ep, name, model, { messages, tools = [], effort = "", signal, headers, telemetry = null }) {
+  async openaiCustomChat(ep, name, model, { messages, tools = [], effort = "", signal, headers, telemetry = null, onDelta = null }) {
     const caps = await this.capabilities(model);
     const picture = (image) => ({ type: "image_url", image_url: { url: String(image).startsWith("data:") ? image : `data:${imageMime(image) || "image/png"};base64,${image}` } });
     const out = [];
@@ -1841,7 +2043,12 @@ export class LLM {
         out.push({ role: message.role, content: String(message.content ?? "") });
       }
     }
+    const wantStream = typeof onDelta === "function" && !tools.length;
     const body = { model: name, messages: out, temperature: 0.8 };
+    if (wantStream) {
+      body.stream = true;
+      body.stream_options = { include_usage: true };
+    }
     if (effort) body.reasoning_effort = effort === "off" ? "none" : effort;
     if (tools.length && caps.tools) {
       body.tools = tools.map((tool) => ({ type: "function", function: { name: tool.name, description: tool.description, parameters: tool.parameters } }));
@@ -1860,20 +2067,48 @@ export class LLM {
       if (meter) this.emitLlmCall(telemetry, model, meter.finish({ httpStatus: 0, error: err?.message || "fetch failed", aborted: Boolean(signal?.aborted), timedOut: err?.name === "TimeoutError" }), { callKind: telemetry.callKind || "chat", endpointName: ep.name });
       throw err;
     }
-    const data = await response.json().catch(() => ({}));
-    if (!response.ok || data.error) {
-      const reason = data.error?.message || data.error || data.message || response.status;
-      const errMsg = `${ep.name} (${name}): ${String(reason).slice(0, 200)}`;
-      if (meter) this.emitLlmCall(telemetry, model, meter.finish({ httpStatus: response.status, error: errMsg }), { callKind: telemetry.callKind || "chat", endpointName: ep.name });
-      throw modelHttpError(response, errMsg);
+    const contentType = String(response.headers.get("content-type") || "").toLowerCase();
+    const isSse = response.ok && wantStream && contentType.includes("text/event-stream");
+    let text = "";
+    let thinking = "";
+    let toolCalls = [];
+    let usage = {};
+    let data = null;
+    if (isSse) {
+      let streamed;
+      try {
+        streamed = await readOpenAiSse(response, { meter, onDelta });
+      } catch (err) {
+        if (meter) this.emitLlmCall(telemetry, model, meter.finish({ httpStatus: response.status, error: err?.message || "stream failed", aborted: Boolean(signal?.aborted), timedOut: err?.name === "TimeoutError" }), { callKind: telemetry.callKind || "chat", endpointName: ep.name });
+        throw err;
+      }
+      if (streamed.streamError) {
+        const errMsg = `${ep.name} (${name}): ${streamed.streamError}`;
+        if (meter) this.emitLlmCall(telemetry, model, meter.finish({ httpStatus: response.status, error: errMsg }), { callKind: telemetry.callKind || "chat", endpointName: ep.name });
+        throw modelHttpError(response, errMsg);
+      }
+      text = streamed.text;
+      thinking = streamed.thinking;
+      usage = { ...streamed.usage };
+    } else {
+      data = await response.json().catch(() => ({}));
+      if (!response.ok || data.error) {
+        const reason = data.error?.message || data.error || data.message || response.status;
+        const errMsg = `${ep.name} (${name}): ${String(reason).slice(0, 200)}`;
+        if (meter) this.emitLlmCall(telemetry, model, meter.finish({ httpStatus: response.status, error: errMsg }), { callKind: telemetry.callKind || "chat", endpointName: ep.name });
+        throw modelHttpError(response, errMsg);
+      }
+      const message = data.choices?.[0]?.message || {};
+      text = Array.isArray(message.content) ? message.content.map((part) => part.text || "").join("") : message.content || "";
+      thinking = message.reasoning_content || message.reasoning || "";
+      toolCalls = (message.tool_calls || []).map((call) => ({ id: call.id || callId(), name: call.function?.name, args: parseArgs(call.function?.arguments) }));
+      usage = data.usage || {};
+      if (wantStream && text) onDelta(text);
     }
     if (meter) {
-      meter.ingestJson(data);
+      if (!isSse && data) meter.ingestJson(data);
       this.emitLlmCall(telemetry, model, meter.finish({ httpStatus: response.status }), { callKind: telemetry.callKind || "chat", endpointName: ep.name });
     }
-    const message = data.choices?.[0]?.message || {};
-    const text = Array.isArray(message.content) ? message.content.map((part) => part.text || "").join("") : message.content || "";
-    const usage = data.usage || {};
     const cached = Number(usage.prompt_tokens_details?.cached_tokens) || 0;
     return {
       usage: {
@@ -1883,8 +2118,8 @@ export class LLM {
         meter: { ...emptyMeter(), modelSteps: 1, unpriced: 1 },
       },
       text,
-      thinking: message.reasoning_content || message.reasoning || "",
-      toolCalls: (message.tool_calls || []).map((call) => ({ id: call.id || callId(), name: call.function?.name, args: parseArgs(call.function?.arguments) })),
+      thinking,
+      toolCalls,
     };
   }
 
