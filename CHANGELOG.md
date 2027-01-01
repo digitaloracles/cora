@@ -2,6 +2,14 @@
 
 Release entries are copied into GitHub Releases. See the [public changelog](https://usecora.space/docs/changelog).
 
+## 0.31.1
+
+All changes since 0.31.0: [v0.31.0...v0.31.1](https://github.com/digitaloracles/cora/compare/v0.31.0...v0.31.1).
+
+### Fixed
+
+- **Per-agent voice call model, subscription/effort resolution, native local voices, and panel save.** When **Call model** is on **Automatic**, every agent now reliably replies in live voice calls with its own model (never overridden by a non-agentic `defaultModel`), while STT and TTS stay zero-cost on the local voice gateway. CLI-wrapped custom endpoints (such as `pi/custom/…` on oMLX) take a direct HTTP fast-path with automatic `none` reasoning during tool-less spoken turns. Added `voiceSubscriptionId` / `voiceCredentialId` and a conditional **Call account** selector in **Settings → Local voice** so global CLI/keyed call overrides never leak a mismatched agent subscription. `localVoiceFor()` keeps automatic local voice assignment on native voices for the agent's language instead of spilling onto foreign-accent voices, and saving **Settings → Local voice** no longer requires re-entering an already saved optional Bearer token. See [Voice calls](https://usecora.space/docs/voice-calls).
+
 ## 0.31.0
 
 All changes since 0.30.1: [v0.30.1...v0.31.0](https://github.com/digitaloracles/cora/compare/v0.30.1...v0.31.0).
