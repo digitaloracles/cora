@@ -18677,6 +18677,8 @@ function renderSettings() {
       clearKey: false,
       fallback: Boolean(saved.fallback),
       voiceModel: S.data.settings?.voiceModel || "",
+      voiceSubscriptionId: S.data.settings?.voiceSubscriptionId || "",
+      voiceCredentialId: S.data.settings?.voiceCredentialId || "",
       voiceEffort: S.data.settings?.voiceEffort || "",
     };
     let probeResult = null;
@@ -18792,11 +18794,7 @@ function renderSettings() {
         },
       });
 
-      const saveBtn = btn(saving ? "Salvataggio…" : "Salva", {
-        icon: "check",
-        cls: "primary",
-        disabled: probing || saving,
-        onclick: async () => {
+      const submit = async () => {
           if (draft.enabled && !draft.url.trim()) return toast("Inserisci l'URL del server vocale locale prima di attivarlo.", true);
           saving = true;
           draw();
@@ -18807,6 +18805,8 @@ function renderSettings() {
               url: draft.url.trim(),
               fallback: draft.fallback,
               voiceModel: draft.voiceModel,
+              voiceSubscriptionId: draft.voiceModel ? draft.voiceSubscriptionId : "",
+              voiceCredentialId: draft.voiceModel ? draft.voiceCredentialId : "",
               voiceEffort: draft.voiceEffort,
               ...(draft.clearKey ? { clearKey: true } : draft.apiKey.trim() ? { apiKey: draft.apiKey.trim() } : {}),
             },
@@ -18815,13 +18815,24 @@ function renderSettings() {
           if (res?.localVoice) {
             saved = res.localVoice;
             S.data.localVoice = saved;
-            if (res.settings) S.data.settings = res.settings;
+            if (res.settings) {
+              S.data.settings = res.settings;
+              draft.voiceModel = res.settings.voiceModel || "";
+              draft.voiceSubscriptionId = res.settings.voiceSubscriptionId || "";
+              draft.voiceCredentialId = res.settings.voiceCredentialId || "";
+              draft.voiceEffort = res.settings.voiceEffort || "";
+            }
             draft.apiKey = "";
             draft.clearKey = false;
             onChange();
           }
           draw();
-        },
+      };
+      const saveBtn = btn(saving ? "Salvataggio…" : "Salva", {
+        icon: "check",
+        cls: "primary",
+        disabled: probing || saving,
+        onclick: submit,
       });
 
       const serverCard = panel({
@@ -18835,13 +18846,13 @@ function renderSettings() {
       setRows(
         setRow("Attiva voce locale", "Quando è attiva, messaggi vocali e chiamate passano dal server locale invece di Fish/Soniox.", enabledWrap),
         setRow("URL del server vocale", "Indirizzo HTTP/HTTPS raggiungibile da Cora (es. Tailnet https://mac.tailf55be0.ts.net:8890).", urlInput, { stack: true }),
-        setRow("Token API (opzionale)", "Salvato cifrato su Cora, inviato come Authorization: Bearer.", h("div", { class: "stack-sm" }, pasteField(keyInput, { confirm: saveBtn }), keyMeta.length ? h("div", { class: "row" }, ...keyMeta) : null), { stack: true }),
+        setRow("Token API (opzionale)", "Salvato cifrato su Cora, inviato come Authorization: Bearer.", h("div", { class: "stack-sm" }, pasteField(keyInput), keyMeta.length ? h("div", { class: "row" }, ...keyMeta) : null), { stack: true }),
         setRow("Fallback su Soniox/Fish", "Spento = solo locale (zero costi API). Acceso = usa Soniox/Fish se il server locale è irraggiungibile.", fallbackWrap),
       ),
       h("div", { class: "actions" }, probeBtn, saveBtn));
 
-      // Call LLM model + effort panel
-      const modelOptions = [h("option", { value: "", selected: !draft.voiceModel }, tr("Automatico (modello dell'agente o predefinito)"))];
+      // Call LLM model + account + effort panel
+      const modelOptions = [h("option", { value: "", selected: !draft.voiceModel }, tr("Automatico (ogni agente usa il proprio modello)"))];
       const allModels = Array.isArray(S.data.models) ? S.data.models : [];
       for (const m of allModels) {
         modelOptions.push(h("option", { value: m.id, selected: draft.voiceModel === m.id }, raw(`${m.label || m.id} (${m.provider})`)));
@@ -18850,7 +18861,28 @@ function renderSettings() {
         modelOptions.push(h("option", { value: draft.voiceModel, selected: true }, raw(draft.voiceModel)));
       }
       const voiceModelSelect = h("select", { "aria-label": tr("Modello LLM per le chiamate vocali") }, ...modelOptions);
-      voiceModelSelect.addEventListener("change", () => { draft.voiceModel = voiceModelSelect.value; });
+      voiceModelSelect.addEventListener("change", () => {
+        const prev = draft.voiceModel;
+        draft.voiceModel = voiceModelSelect.value;
+        if (subscriptionAccountOf(prev).provider !== subscriptionAccountOf(draft.voiceModel).provider) draft.voiceSubscriptionId = "";
+        if (keyBackendOf(prev) !== keyBackendOf(draft.voiceModel)) draft.voiceCredentialId = "";
+        draw();
+      });
+
+      const voiceAccountSelect = draft.voiceModel
+        ? brainAccountSelect(draft.voiceModel, { subscriptionId: draft.voiceSubscriptionId, credentialId: draft.voiceCredentialId }, "Account per le chiamate")
+        : null;
+      if (voiceAccountSelect) {
+        voiceAccountSelect.addEventListener("change", () => {
+          if (keyBackendOf(draft.voiceModel)) {
+            draft.voiceCredentialId = voiceAccountSelect.value;
+            draft.voiceSubscriptionId = "";
+          } else {
+            draft.voiceSubscriptionId = voiceAccountSelect.value;
+            draft.voiceCredentialId = "";
+          }
+        });
+      }
 
       const effortSelect = h("select", { "aria-label": tr("Reasoning nelle chiamate vocali") },
         h("option", { value: "", selected: !draft.voiceEffort }, tr("Automatico (spento su endpoint custom, basso altrove)")),
@@ -18861,7 +18893,8 @@ function renderSettings() {
       effortSelect.addEventListener("change", () => { draft.voiceEffort = effortSelect.value; });
 
       const brainRows = [
-        setRow("Modello in chiamata", "Il modello LLM che risponde a voce (es. Muse-Glimmer su oMLX via Endpoint custom per 0 € anche sull'LLM).", voiceModelSelect, { stack: true }),
+        setRow("Modello in chiamata", "Lascia Automatico perché ogni agente risponda col proprio modello (STT/TTS restano locali a 0 €), oppure scegli un modello unico per tutte le chiamate.", voiceModelSelect, { stack: true }),
+        ...(voiceAccountSelect ? [setRow("Account in chiamata", "Account o chiave usati quando imposti un modello unico per tutte le chiamate.", voiceAccountSelect, { stack: true })] : []),
         setRow("Reasoning in chiamata", "Disattivarlo sui modelli locali (come Muse-Glimmer) dimezza il tempo di risposta vocale.", effortSelect, { stack: true }),
       ];
 
@@ -18920,7 +18953,7 @@ function renderSettings() {
         icon: "check",
         cls: "ghost",
         disabled: saving || probing,
-        onclick: () => saveBtn.click(),
+        onclick: submit,
       })));
 
       root.replaceChildren(serverCard, brainCard);

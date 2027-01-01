@@ -2,7 +2,7 @@
 
 Cora supports a self-hosted HTTP/WebSocket voice gateway so agents can handle async voice messages (Discord, Telegram, Slack) and live voice calls (Discord voice channels and Google Meet) without paid third-party voice APIs.
 
-Paired with a local OpenAI-compatible LLM endpoint (such as oMLX running `Muse-Glimmer 30B` via **Settings → Custom endpoints**), the full voice stack runs at zero API cost.
+STT and TTS run locally regardless of which LLM each agent uses. Leave **Call model** on **Automatic** so every agent replies in calls with its own model and account (with direct HTTP fast-path for CLI-wrapped custom endpoints such as `pi/custom/…`), or pick a single global model (plus its account/key when required) in **Settings → Local voice**. Automatic local voice selection keeps agents on native voices for their language when available rather than spilling onto foreign-accent voices.
 
 ## Gateway contract
 

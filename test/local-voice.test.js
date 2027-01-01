@@ -226,20 +226,47 @@ test("LocalVoice probe, voices, transcribe, synthesize, and WebSocket STT/TTS st
   }
 });
 
-test("localVoiceFor assigns distinct gender/language voices without duplicates", () => {
+test("localVoiceFor stays on native language voices instead of spilling onto foreign accents", () => {
   const catalog = [
     { id: "it_male", name: "Marco", gender: "male", languages: ["it", "en"], description: "" },
     { id: "casual_male", name: "Casual Male", gender: "male", languages: ["it", "en"], description: "" },
+    { id: "de_male", name: "Lukas", gender: "male", languages: ["de", "en"], description: "" },
+    { id: "fr_male", name: "Lucas", gender: "male", languages: ["fr", "en"], description: "" },
     { id: "it_female", name: "Giulia", gender: "female", languages: ["it", "en"], description: "" },
+    { id: "de_female", name: "Hannah", gender: "female", languages: ["de", "en"], description: "" },
   ];
   const agents = [
-    { id: "ag_1", name: "Radix", gender: "male", voice: "", createdAt: "2026-01-01T00:00:00Z" },
-    { id: "ag_2", name: "Nico", gender: "male", voice: "", createdAt: "2026-01-02T00:00:00Z" },
-    { id: "ag_3", name: "Ada", gender: "female", voice: "", createdAt: "2026-01-03T00:00:00Z" },
+    { id: "ag_1", name: "Radix", gender: "male", voice: "it_male", createdAt: "2026-01-01T00:00:00Z" },
+    { id: "ag_2", name: "Buzz", gender: "male", voice: "", createdAt: "2026-01-02T00:00:00Z" },
+    { id: "ag_3", name: "Fab", gender: "male", voice: "", createdAt: "2026-01-03T00:00:00Z" },
+    { id: "ag_4", name: "Ada", gender: "female", voice: "", createdAt: "2026-01-04T00:00:00Z" },
+    { id: "ag_5", name: "Dobi", gender: "female", voice: "", createdAt: "2026-01-05T00:00:00Z" },
+    { id: "ag_6", name: "Custom", gender: "male", voice: "casual_male", createdAt: "2026-01-06T00:00:00Z" },
   ];
+  // With a single native Italian voice per gender, every automatic Italian agent stays native
   assert.equal(localVoiceFor(agents[0], agents, catalog, "it"), "it_male");
-  assert.equal(localVoiceFor(agents[1], agents, catalog, "it"), "casual_male");
-  assert.equal(localVoiceFor(agents[2], agents, catalog, "it"), "it_female");
+  assert.equal(localVoiceFor(agents[1], agents, catalog, "it"), "it_male");
+  assert.equal(localVoiceFor(agents[2], agents, catalog, "it"), "it_male");
+  assert.equal(localVoiceFor(agents[3], agents, catalog, "it"), "it_female");
+  assert.equal(localVoiceFor(agents[4], agents, catalog, "it"), "it_female");
+  // Explicit user-chosen voice is always respected
+  assert.equal(localVoiceFor(agents[5], agents, catalog, "it"), "casual_male");
+
+  // When multiple native voices exist, they are distributed without duplicates first
+  const twoNative = [...catalog, { id: "it_male_2", name: "Luca", gender: "male", languages: ["it"], description: "" }];
+  assert.equal(localVoiceFor(agents[1], agents, twoNative, "it"), "it_male_2");
+
+  // When no native prefix exists (e.g. English), only language-compatible voices are picked
+  const enAgents = [
+    { id: "en_1", name: "A", gender: "male", voice: "", createdAt: "2026-01-01T00:00:00Z" },
+    { id: "en_2", name: "B", gender: "male", voice: "", createdAt: "2026-01-02T00:00:00Z" },
+  ];
+  const enCatalog = [
+    { id: "casual_male", name: "Casual Male", gender: "male", languages: ["en", "it"], description: "" },
+    { id: "pt_male", name: "Tiago", gender: "male", languages: ["pt", "es"], description: "" },
+  ];
+  assert.equal(localVoiceFor(enAgents[0], enAgents, enCatalog, "en"), "casual_male");
+  assert.equal(localVoiceFor(enAgents[1], enAgents, enCatalog, "en"), "casual_male");
 });
 
 test("VoiceCalls runs live calls and voice messages on LocalVoice without Fish/Soniox keys, uses effort=none on custom models, and enforces strict zero-cost fallback policy", async () => {
@@ -456,4 +483,163 @@ test("Cora Web API configures, probes, persists, lists voices, and previews MP3 
 
   const htmlRes = await fetch(`${base}/`, { headers: { Cookie: cookie } });
   assert.match(htmlRes.headers.get("content-security-policy") || "", /media-src 'self' blob:/);
+});
+
+test("VoiceCalls Automatico uses each agent's own model, fast-paths CLI-wrapped custom endpoints, and resolves subscriptions/credentials per provider", async () => {
+  const { store, cleanup } = makeTempStore();
+  try {
+    const subGemini = store.updateSubscription(store.createSubscription({ provider: "gemini", label: "Gemini" }).id, { status: "ready" });
+    const subClaude = store.updateSubscription(store.createSubscription({ provider: "claude", label: "Claude" }).id, { status: "ready" });
+    const subCodex = store.updateSubscription(store.createSubscription({ provider: "codex", label: "Codex" }).id, { status: "ready" });
+    store.saveCredential({ id: "key_aaaaaaaaaaaa", provider: "martllm", label: "MartLLM", sealed: { iv: "a", tag: "b", data: "c" } });
+
+    // Even when defaultModel is non-agentic (ollama), Automatico keeps every agent on its own brain
+    store.updateSettings({
+      defaultModel: "ollama/qwen3:8b",
+      defaultSubscriptionId: "",
+      voiceModel: "",
+      voiceEffort: "",
+    });
+
+    const radix = store.createAgent({ name: "Radix", gender: "male", role: "Custode", model: "gemini/gemini-4-neon", subscriptionId: subGemini.id });
+    const buzz = store.createAgent({ name: "Buzz", gender: "male", role: "Custode", model: "claude/claude-opus-5-6", subscriptionId: subClaude.id });
+    const locki = store.createAgent({ name: "Locki", gender: "male", role: "Custode", model: "pi/custom/ep_5f28d61f2482/seudonym/Muse-Glimmer-1.5-30B-QAD-INT4-MLX-4bit" });
+    const dora = store.createAgent({ name: "Dora", gender: "female", role: "Custode", model: "" });
+
+    const runCalls = [];
+    const chatCalls = [];
+    const llm = {
+      isAgentic: (model) => /^(claude|codex|gemini|grok|muse|kimi|qwen|mistral|hermes|deepseek|pi)\//.test(String(model || "")),
+      async runAgent(opts) { runCalls.push(opts); return { text: "ok-cli" }; },
+      async chat(opts) { chatCalls.push(opts); return { text: "ok-http" }; },
+    };
+    const calls = new VoiceCalls({ store, bots: { client: () => null }, llm, fish: { enabled: false }, voice: { enabled: false } });
+
+    // 1. Automatico: Radix uses Gemini + its own sub; Buzz uses Claude + its own sub
+    assert.equal(calls.voiceModel(radix), "gemini/gemini-4-neon");
+    assert.equal(calls.voiceEffort("gemini/gemini-4-neon"), "low");
+    await calls.think(radix, { system: "sys", prompt: "ciao" }, new AbortController().signal);
+    assert.equal(runCalls.at(-1).model, "gemini/gemini-4-neon");
+    assert.equal(runCalls.at(-1).subscriptionId, subGemini.id);
+    assert.equal(runCalls.at(-1).effort, "low");
+
+    assert.equal(calls.voiceModel(buzz), "claude/claude-opus-5-6");
+    await calls.think(buzz, { system: "sys", prompt: "ciao" }, new AbortController().signal);
+    assert.equal(runCalls.at(-1).model, "claude/claude-opus-5-6");
+    assert.equal(runCalls.at(-1).subscriptionId, subClaude.id);
+    assert.equal(runCalls.at(-1).effort, "low");
+
+    // 2. Locki (pi/custom/ep_...): fast-paths to direct HTTP custom/ep_... with effort=none
+    assert.equal(calls.voiceModel(locki), "pi/custom/ep_5f28d61f2482/seudonym/Muse-Glimmer-1.5-30B-QAD-INT4-MLX-4bit");
+    assert.equal(calls.voiceEffort(locki.model), "none");
+    await calls.think(locki, { system: "sys", prompt: "ciao" }, new AbortController().signal);
+    assert.equal(chatCalls.at(-1).model, "custom/ep_5f28d61f2482/seudonym/Muse-Glimmer-1.5-30B-QAD-INT4-MLX-4bit");
+    assert.equal(chatCalls.at(-1).effort, "none");
+
+    // 3. Agent without own model inherits defaultModel + defaultSubscriptionId
+    store.updateSettings({ defaultModel: "codex/gpt-6.2-sol", defaultSubscriptionId: subCodex.id });
+    await calls.think(dora, { system: "sys", prompt: "ciao" }, new AbortController().signal);
+    assert.equal(runCalls.at(-1).model, "codex/gpt-6.2-sol");
+    assert.equal(runCalls.at(-1).subscriptionId, subCodex.id);
+
+    // 4. Global CLI voiceModel override: Buzz (Claude) NEVER passes its Claude sub to Gemini; uses voiceSubscriptionId
+    store.updateSettings({ voiceModel: "gemini/gemini-4-hydrogen", voiceSubscriptionId: subGemini.id });
+    await calls.think(buzz, { system: "sys", prompt: "ciao" }, new AbortController().signal);
+    assert.equal(runCalls.at(-1).model, "gemini/gemini-4-hydrogen");
+    assert.equal(runCalls.at(-1).subscriptionId, subGemini.id);
+
+    // 5. Global CLI voiceModel without voiceSubscriptionId: never leaks Buzz's Claude sub to Gemini
+    store.updateSettings({ voiceModel: "gemini/gemini-4-hydrogen", voiceSubscriptionId: "" });
+    await calls.think(buzz, { system: "sys", prompt: "ciao" }, new AbortController().signal);
+    assert.equal(runCalls.at(-1).model, "gemini/gemini-4-hydrogen");
+    assert.equal(runCalls.at(-1).subscriptionId, undefined);
+    // While Radix (already on Gemini) can still reuse its compatible ready Gemini sub
+    await calls.think(radix, { system: "sys", prompt: "ciao" }, new AbortController().signal);
+    assert.equal(runCalls.at(-1).subscriptionId, subGemini.id);
+    calls.stop();
+  } finally {
+    cleanup();
+  }
+});
+
+test("PUT /api/voice/local validates voiceSubscriptionId and clears it when switching back to Automatico", async (t) => {
+  const gw = await makeFakeGateway({ token: "tok-sub" });
+  t.after(() => gw.close());
+  const app = startCora({
+    home: tempHome(),
+    host: "127.0.0.1",
+    port: 0,
+    insecureCookies: true,
+    adminPassword: "pw",
+    sessionKey: "sk-sub",
+    discordToken: "",
+    telegramToken: "",
+    ollamaKey: "",
+    orcaKey: "",
+    sonioxKey: "",
+    fishKey: "",
+    cloudUrl: "",
+    cloudKey: "",
+    cloudSpace: "",
+    ownerMemory: true,
+    claudeBin: "/missing/claude",
+    codexBin: "/missing/codex",
+    hermesBin: "/missing/hermes",
+    botTokenFor: () => "",
+    docker: fakeDocker().path,
+    startBoxes: false,
+    schedulerTickMs: 3600000,
+    ownerInstructions: "/missing/instructions",
+    sshAuthorizedKeys: "/missing/keys",
+  });
+  await app.ready;
+  t.after(() => app.stop());
+  const base = `http://127.0.0.1:${app.server.address().port}`;
+
+  const subGemini = app.store.updateSubscription(app.store.createSubscription({ provider: "gemini", label: "Gemini" }).id, { status: "ready" });
+  const subClaude = app.store.updateSubscription(app.store.createSubscription({ provider: "claude", label: "Claude" }).id, { status: "ready" });
+
+  const login = await fetch(`${base}/api/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "X-Cora": "1" },
+    body: JSON.stringify({ password: "pw" }),
+  });
+  const cookie = login.headers.get("set-cookie").split(";")[0];
+  const putLocal = async (body) => {
+    const res = await fetch(`${base}/api/voice/local`, {
+      method: "PUT",
+      headers: { Cookie: cookie, "X-Cora": "1", "Content-Type": "application/json" },
+      body: JSON.stringify(body),
+    });
+    return { status: res.status, data: await res.json() };
+  };
+
+  // Mismatched provider subscription is rejected
+  const bad = await putLocal({
+    enabled: true, url: gw.url, apiKey: "tok-sub", fallback: false,
+    voiceModel: "gemini/gemini-4-hydrogen", voiceSubscriptionId: subClaude.id, voiceEffort: "",
+  });
+  assert.equal(bad.status, 400);
+
+  // Matching provider subscription succeeds
+  const ok = await putLocal({
+    enabled: true, url: gw.url, apiKey: "tok-sub", fallback: false,
+    voiceModel: "gemini/gemini-4-hydrogen", voiceSubscriptionId: subGemini.id, voiceEffort: "",
+  });
+  assert.equal(ok.status, 200);
+  assert.equal(ok.data.settings.voiceModel, "gemini/gemini-4-hydrogen");
+  assert.equal(ok.data.settings.voiceSubscriptionId, subGemini.id);
+
+  // Deleting subscription clears settings.voiceSubscriptionId
+  app.store.deleteSubscription(subGemini.id);
+  assert.equal(app.store.settings.voiceSubscriptionId, "");
+
+  // Switching back to Automatico clears voiceModel and voiceSubscriptionId
+  const auto = await putLocal({
+    enabled: true, url: gw.url, fallback: false,
+    voiceModel: "", voiceSubscriptionId: "", voiceEffort: "",
+  });
+  assert.equal(auto.status, 200);
+  assert.equal(auto.data.settings.voiceModel, "");
+  assert.equal(auto.data.settings.voiceSubscriptionId, "");
 });

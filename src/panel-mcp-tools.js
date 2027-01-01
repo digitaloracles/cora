@@ -70,6 +70,10 @@ const ROUTINE_FIELDS = {
 const SETTINGS_FIELDS = {
   language: { type: "string", enum: ["it", "en"], description: "Panel and agent language." },
   defaultModel: str("Default model for agents without one."),
+  voiceModel: str("Optional global model override for voice calls; empty uses each agent's own model."),
+  voiceSubscriptionId: str("Subscription for the global voice call model."),
+  voiceCredentialId: str("Own key for the global voice call model."),
+  voiceEffort: { type: "string", enum: ["", "none", "low", "medium"], description: "Reasoning effort in voice calls; empty uses none on custom endpoints and low elsewhere." },
   decisionModel: str("Model that decides who speaks."),
   decisionSubscriptionId: str("Subscription for the decision model."),
   decisionCredentialId: str("Own key for the decision model."),

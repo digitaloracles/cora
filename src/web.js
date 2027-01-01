@@ -2300,8 +2300,12 @@ export function createWeb({ storage, config, store, subscriptions, discord, tele
       const saved = localVoice.save(body);
       const settingsPatch = {};
       if (body.voiceModel !== undefined) settingsPatch.voiceModel = body.voiceModel;
+      if (body.voiceSubscriptionId !== undefined) settingsPatch.voiceSubscriptionId = body.voiceSubscriptionId;
+      if (body.voiceCredentialId !== undefined) settingsPatch.voiceCredentialId = body.voiceCredentialId;
       if (body.voiceEffort !== undefined) settingsPatch.voiceEffort = body.voiceEffort;
-      const settings = Object.keys(settingsPatch).length ? store.updateSettings(settingsPatch) : store.settings;
+      const settings = Object.keys(settingsPatch).length
+        ? store.updateSettings(store.resolveSettingsSubscriptions(settingsPatch, { ownerScoped: Boolean(knowledge?.ownerMemory) }))
+        : store.settings;
       activity({ type: "settings", text: saved.active ? `voce locale attivata (${saved.url})` : saved.configured ? "voce locale salvata (disattiva)" : "voce locale rimossa" });
       broadcast({ type: "state" });
       return send(res, 200, { localVoice: saved, settings });

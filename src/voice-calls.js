@@ -1,6 +1,9 @@
 import { agentPersona } from "./character.js";
 import { VoiceLink, peakOf } from "./discord-voice.js";
 import { SONIOX_PREFERRED, speakable } from "./voice.js";
+import { parseCustomModelId } from "./custom-endpoints.js";
+import { subscriptionProviderOf } from "./harnesses.js";
+import { modelKeyBackend } from "./hermes-keys.js";
 import { localVoiceFor } from "./local-voice.js";
 import { L, promptLanguageOf, tf, withPromptLanguage } from "./prompt-lang.js";
 
@@ -1131,29 +1134,92 @@ Hai risposto PASS, ma la persona ha parlato a te: rispondi a voce con parole ver
   }
 
   /**
-   * The model an agent answers with in a call: the one chosen for voice, else its own when it answers in
-   * one quick request, else the space's default one; an agentic CLI only when nothing quicker exists.
+   * The model an agent answers with in a call: explicit per-agent voice override, else the space-wide
+   * voice override, else the agent's own model, else the space default.
    */
   voiceModel(agent) {
     const settings = this.store.settings;
-    const quick = (model) => model && !this.llm.isAgentic(model);
-    return agent.voiceModel || settings.voiceModel || [agent.model, settings.defaultModel].find(quick) || agent.model || settings.defaultModel;
+    return agent.voiceModel || settings.voiceModel || agent.model || settings.defaultModel;
+  }
+
+  /**
+   * Tool-less spoken turns on a CLI-wrapped custom endpoint (e.g. pi/custom/ep_…/model) talk to the
+   * exact same endpoint directly over HTTP without spawning a CLI wrapper.
+   */
+  voiceDirectModel(model) {
+    const parsed = parseCustomModelId(model);
+    if (parsed && parsed.harness !== "custom") return `custom/${parsed.endpointId}/${parsed.modelName}`;
+    return model;
   }
 
   voiceEffort(model) {
     const explicit = this.store?.settings?.voiceEffort;
     if (["none", "low", "medium"].includes(explicit)) return explicit;
-    return String(model || "").startsWith("custom/") ? "none" : "low";
+    return parseCustomModelId(model) || String(model || "").startsWith("custom/") ? "none" : "low";
+  }
+
+  voiceTarget(agent) {
+    const settings = this.store.settings || {};
+    let source = "default";
+    let model = settings.defaultModel || "";
+    if (agent.voiceModel) { source = "agentVoice"; model = agent.voiceModel; }
+    else if (settings.voiceModel) { source = "settingsVoice"; model = settings.voiceModel; }
+    else if (agent.model) { source = "agent"; model = agent.model; }
+
+    const runModel = this.voiceDirectModel(model);
+    const account = subscriptionProviderOf(runModel);
+    const service = account === "pi" ? String(runModel || "").split("/")[1] || "" : "";
+    const compatibleSub = (id, { requireReady = false, fromModel = "" } = {}) => {
+      if (!id || !account) return "";
+      if (typeof this.store?.subscription === "function") {
+        const sub = this.store.subscription(id);
+        if (!sub || sub.provider !== account) return "";
+        if (account === "pi" && service && sub.service !== service) return "";
+        if (sub.resident && settings.useResidentSubscriptions === false) return "";
+        if (requireReady && sub.status !== "ready") return "";
+        return id;
+      }
+      if (fromModel && subscriptionProviderOf(fromModel) !== account) return "";
+      return id;
+    };
+    let subscriptionId = "";
+    if (source === "agent") subscriptionId = compatibleSub(agent.subscriptionId);
+    else if (source === "default") subscriptionId = compatibleSub(settings.defaultSubscriptionId);
+    else if (source === "settingsVoice") {
+      subscriptionId = compatibleSub(settings.voiceSubscriptionId) || compatibleSub(agent.subscriptionId, { requireReady: true, fromModel: agent.model });
+    } else if (source === "agentVoice") {
+      subscriptionId = compatibleSub(agent.subscriptionId, { fromModel: agent.model });
+    }
+
+    const backend = modelKeyBackend(runModel);
+    const compatibleCred = (id, fromModel = "") => {
+      if (!id || !backend) return "";
+      if (typeof this.store?.credential === "function") {
+        const cred = this.store.credential(id);
+        return cred && cred.provider === backend ? id : "";
+      }
+      if (fromModel && modelKeyBackend(fromModel) !== backend) return "";
+      return id;
+    };
+    let credentialId = "";
+    if (source === "agent") credentialId = compatibleCred(agent.credentialId);
+    else if (source === "default") credentialId = compatibleCred(settings.defaultCredentialId);
+    else if (source === "settingsVoice") {
+      credentialId = compatibleCred(settings.voiceCredentialId) || compatibleCred(agent.credentialId, agent.model);
+    } else if (source === "agentVoice") {
+      credentialId = compatibleCred(agent.credentialId, agent.model);
+    }
+    return { model, runModel, subscriptionId, credentialId, source };
   }
 
   async think(agent, { system, prompt }, signal) {
-    const model = this.voiceModel(agent);
+    const { runModel: model, subscriptionId, credentialId } = this.voiceTarget(agent);
     const effort = this.voiceEffort(model);
     const timeout = AbortSignal.timeout(REPLY_TIMEOUT_MS);
     const both = AbortSignal.any([signal, timeout]);
     const voiceTelemetry = { agentId: agent.id, traceId: "", turnId: "", channelId: "", role: "agent", callKind: "voice", isFallback: false };
     if (this.llm.isAgentic(model)) {
-      const result = await this.llm.runAgent({ model, subscriptionId: agent.subscriptionId || undefined, credentialId: agent.credentialId || "", system, prompt, tools: [], execute: null, timeoutMs: REPLY_TIMEOUT_MS, effort, signal: both, host: agent.ollamaHost || "", telemetry: voiceTelemetry });
+      const result = await this.llm.runAgent({ model, subscriptionId: subscriptionId || undefined, credentialId, system, prompt, tools: [], execute: null, timeoutMs: REPLY_TIMEOUT_MS, effort, signal: both, host: agent.ollamaHost || "", telemetry: voiceTelemetry });
       return result.text;
     }
     const result = await this.llm.chat({ model, messages: [{ role: "system", content: system }, { role: "user", content: prompt }], tools: [], effort, signal: both, host: agent.ollamaHost || "", telemetry: voiceTelemetry });
