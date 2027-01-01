@@ -90,7 +90,8 @@ function normalizeVoiceEntry(item) {
 
 /**
  * Picks a deterministic voice from the local gateway catalog for an agent:
- * its own configured voice if present in the catalog, else gender+language match without duplicates.
+ * its own configured voice if present in the catalog, else gender-matched native voices for the
+ * language (never spilling onto foreign-accent voices when native voices exist).
  */
 export function localVoiceFor(agent, agents = [], catalog = [], language = "it") {
   const voices = Array.isArray(catalog) ? catalog : [];
@@ -98,7 +99,7 @@ export function localVoiceFor(agent, agents = [], catalog = [], language = "it")
   const ids = new Set(voices.map((item) => item.id));
   if (agent?.voice && ids.has(agent.voice)) return agent.voice;
 
-  const lang = String(language || "it").toLowerCase().split("-")[0];
+  const lang = String(language || "it").toLowerCase().split("-")[0] || "it";
   const rank = (item) => {
     const native = item.id.startsWith(`${lang}_`) ? 0 : item.languages.includes(lang) ? 1 : 2;
     const pref = LOCAL_PREFERRED.indexOf(item.id);
@@ -106,25 +107,34 @@ export function localVoiceFor(agent, agents = [], catalog = [], language = "it")
   };
   const poolFor = (gender) => {
     const own = gender ? voices.filter((item) => item.gender === gender) : voices;
-    return [...(own.length ? own : voices)].sort((a, b) => rank(a) - rank(b) || a.id.localeCompare(b.id));
+    const base = own.length ? own : voices;
+    const native = base.filter((item) => item.id.startsWith(`${lang}_`));
+    const langMatch = base.filter((item) => item.languages.includes(lang));
+    const eligible = native.length ? native : langMatch.length ? langMatch : base;
+    return [...eligible].sort((a, b) => rank(a) - rank(b) || a.id.localeCompare(b.id));
   };
 
-  const taken = new Set();
+  const counts = new Map();
   for (const other of agents) {
     if (!other || other.id === agent?.id) continue;
-    if (other.voice && ids.has(other.voice)) taken.add(other.voice);
+    if (other.voice && ids.has(other.voice)) counts.set(other.voice, (counts.get(other.voice) || 0) + 1);
   }
+  const pickFrom = (pool) => {
+    const unused = pool.find((item) => !counts.get(item.id));
+    if (unused) return unused;
+    return [...pool].sort((a, b) => (counts.get(a.id) || 0) - (counts.get(b.id) || 0) || rank(a) - rank(b) || a.id.localeCompare(b.id))[0];
+  };
   const ordered = [...agents].filter(Boolean).sort((a, b) => String(a.createdAt || "").localeCompare(String(b.createdAt || "")) || String(a.id || "").localeCompare(String(b.id || "")));
   const targetId = agent?.id;
   for (const entry of ordered) {
     if (entry.voice && ids.has(entry.voice)) continue;
     const pool = poolFor(entry.gender);
-    const chosen = pool.find((item) => !taken.has(item.id)) || pool[0];
+    const chosen = pickFrom(pool) || pool[0];
     if (entry.id === targetId) return chosen?.id || voices[0].id;
-    if (chosen) taken.add(chosen.id);
+    if (chosen) counts.set(chosen.id, (counts.get(chosen.id) || 0) + 1);
   }
   const pool = poolFor(agent?.gender);
-  return (pool.find((item) => !taken.has(item.id)) || pool[0] || voices[0]).id;
+  return (pickFrom(pool) || pool[0] || voices[0]).id;
 }
 
 class LocalVoiceSession extends EventEmitter {

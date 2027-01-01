@@ -49,6 +49,8 @@ const DEFAULT_SETTINGS = {
   defaultSubscriptionId: "",
   defaultCredentialId: "",
   voiceModel: "",
+  voiceSubscriptionId: "",
+  voiceCredentialId: "",
   voiceEffort: "",
   decisionModel: DEFAULT_DECISION_MODEL,
   decisionSubscriptionId: "",
@@ -584,6 +586,8 @@ export function sanitizeSettings(input, previous = DEFAULT_SETTINGS) {
     defaultSubscriptionId: cleanAccountId(merged.defaultSubscriptionId, SUBSCRIPTION_ID),
     defaultCredentialId: cleanAccountId(merged.defaultCredentialId, CREDENTIAL_ID),
     voiceModel: merged.voiceModel ? checkModel(merged.voiceModel) : "",
+    voiceSubscriptionId: merged.voiceModel && subscriptionProviderOf(merged.voiceModel) ? cleanAccountId(merged.voiceSubscriptionId, SUBSCRIPTION_ID) : "",
+    voiceCredentialId: merged.voiceModel && modelKeyBackend(merged.voiceModel) ? cleanAccountId(merged.voiceCredentialId, CREDENTIAL_ID) : "",
     voiceEffort: ["none", "low", "medium"].includes(merged.voiceEffort) ? merged.voiceEffort : "",
     decisionModel: checkModel(merged.decisionModel) || DEFAULT_SETTINGS.decisionModel,
     decisionSubscriptionId: cleanAccountId(merged.decisionSubscriptionId, SUBSCRIPTION_ID),
@@ -1191,6 +1195,7 @@ CREATE INDEX IF NOT EXISTS thread_sessions_channel ON thread_sessions(channel_id
       if (s.defaultSubscriptionId === id) patch.defaultSubscriptionId = "";
       if (s.decisionSubscriptionId === id) patch.decisionSubscriptionId = "";
       if (s.brainSubscriptionId === id) patch.brainSubscriptionId = "";
+      if (s.voiceSubscriptionId === id) patch.voiceSubscriptionId = "";
       if (Object.keys(patch).length) this.updateSettings(patch);
     }
     return removed;
@@ -1327,6 +1332,7 @@ CREATE INDEX IF NOT EXISTS thread_sessions_channel ON thread_sessions(channel_id
       { modelKey: "defaultModel", subKey: "defaultSubscriptionId", credKey: "defaultCredentialId", allowEmptyModel: false },
       { modelKey: "decisionModel", subKey: "decisionSubscriptionId", credKey: "decisionCredentialId", allowEmptyModel: false },
       { modelKey: "brainModel", subKey: "brainSubscriptionId", credKey: "brainCredentialId", allowEmptyModel: true },
+      { modelKey: "voiceModel", subKey: "voiceSubscriptionId", credKey: "voiceCredentialId", allowEmptyModel: true },
     ];
     for (const { modelKey, subKey, credKey } of slots) {
       if (changes[modelKey] !== undefined && changes[subKey] === undefined) {
@@ -1339,7 +1345,7 @@ CREATE INDEX IF NOT EXISTS thread_sessions_channel ON thread_sessions(channel_id
       }
     }
     const next = sanitizeSettings(changes, previous);
-    for (const { modelKey, subKey, allowEmptyModel } of slots) {
+    for (const { modelKey, subKey, credKey, allowEmptyModel } of slots) {
       const modelChanged = next[modelKey] !== previous[modelKey];
       const subChanged = next[subKey] !== previous[subKey];
       if (!modelChanged && !subChanged) continue;
@@ -1347,6 +1353,7 @@ CREATE INDEX IF NOT EXISTS thread_sessions_channel ON thread_sessions(channel_id
       if (allowEmptyModel && !model) {
         changes[subKey] = "";
         next[subKey] = "";
+        if (credKey) { changes[credKey] = ""; next[credKey] = ""; }
         continue;
       }
       const subProvider = subscriptionProviderOf(model);
