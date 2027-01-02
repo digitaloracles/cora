@@ -455,4 +455,10 @@ export default {
  "La persona ti ha interrotto mentre {0}: ha fatto solo un breve cenno, quindi continua in breve solo dalla parte mancante, senza ripetere ciò che hai già detto e senza chiedere di ripetere.": "The person interrupted you while {0}: they only gave a brief nod, so briefly continue only from the remaining part, without repeating what you already said and without asking them to repeat.",
  "La persona ti ha interrotto mentre {0}. Rispondi solo a quello che ha appena detto adesso; non ripetere ciò che stavi dicendo prima, a meno che non te lo chieda esplicitamente.": "The person interrupted you while {0}. Answer only what they just said now; do not repeat what you were saying before unless they explicitly ask you to.",
  "Hai appena detto ad alta voce prima di essere interrotto: «{0}». Non ripeterlo: rispondi solo all'ultima frase.": "You just said aloud before being interrupted: «{0}». Do not repeat it: answer only the last line.",
+  "{0} è stato interrotto poco fa mentre diceva: «{1}». Non ripetere ciò che ha già detto.": "{0} was just interrupted while saying: «{1}». Do not repeat what they already said.",
+  "in corso": "in progress",
+  "completato": "completed",
+  "in attesa di scelta in chat": "waiting for choice in chat",
+  "fallito": "failed",
+  "fermato": "stopped",
 };

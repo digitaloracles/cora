@@ -480,4 +480,10 @@ export default {
  "La persona ti ha interrotto mentre {0}: ha fatto solo un breve cenno, quindi continua in breve solo dalla parte mancante, senza ripetere ciò che hai già detto e senza chiedere di ripetere.": "La persona te ha interrumpido mientras {0}: solo ha hecho un breve gesto, así que continúa brevemente solo con la parte que faltaba, sin repetir lo que ya dijiste y sin pedir que repita.",
  "La persona ti ha interrotto mentre {0}. Rispondi solo a quello che ha appena detto adesso; non ripetere ciò che stavi dicendo prima, a meno che non te lo chieda esplicitamente.": "La persona te ha interrumpido mientras {0}. Responde solo a lo que acaba de decir ahora; no repitas lo que estabas diciendo antes, salvo que te lo pida explícitamente.",
  "Hai appena detto ad alta voce prima di essere interrotto: «{0}». Non ripeterlo: rispondi solo all'ultima frase.": "Acabas de decir en voz alta antes de ser interrumpido: «{0}». No lo repitas: responde solo a la última frase.",
+  "{0} è stato interrotto poco fa mentre diceva: «{1}». Non ripetere ciò che ha già detto.": "{0} fue interrumpido hace poco mientras decía: «{1}». No repitas lo que ya dijo.",
+  "in corso": "en curso",
+  "completato": "completado",
+  "in attesa di scelta in chat": "esperando elección en el chat",
+  "fallito": "fallido",
+  "fermato": "detenido",
 };

@@ -103,9 +103,20 @@ const FILLERS = new Set(["mm", "mmm", "mmh", "mhm", "hmm", "eh", "ah", "oh", "be
 const BARGE_MS = 350;
 // Before audible playback begins (thinking / TTS warmup), require sustained speech so brief noise does not silently drop a reply.
 const PRE_AUDIO_BARGE_MS = 600;
+// Faster semantic barge-in when an explicit verbal interrupt arrives before audible playback begins.
+const PRE_AUDIO_SEMANTIC_BARGE_MS = 220;
+// While live STT partials stay a passive backchannel ("sì, ok, perfetto, vai"), hold acoustic barge-in so TTS is not cut.
+const BACKCHANNEL_HOLD_MS = 1400;
+// Brief hold when a backchannel prefix has a single non-cue trailing word (guards mid-word ASR hypotheses like "penso" -> "perfetto").
+const TENTATIVE_PARTIAL_HOLD_MS = 420;
+// Live partials older than this are ignored during barge-in decisions.
+const PARTIAL_FRESH_MS = 1800;
 // The person must still be making sound this recently for the cut to be theirs and not a leftover turn.
 const BARGE_SILENCE_MS = 220;
 const WORK_DEDUPE_MS = 120000;
+const ANNOUNCEMENT_TTL_MS = 180000;
+const ANNOUNCEMENT_RETRY_MS = 400;
+const BACKEND_SUMMARY_TIMEOUT_MS = 12000;
 // An answer a person cut off stays owed this long: the agent picks it up again instead of losing the request.
 const CUT_MEMORY_MS = 90000;
 // Remember what an agent just said aloud before being interrupted so it does not repeat itself.
@@ -116,6 +127,65 @@ const SONIOX_SPEECH_SPEED = 1.15;
 
 // A refusal or a request to wait changes what the agents do: never a murmur, whatever else it says.
 const MEANINGFUL = new Set(["no", "non", "aspetta", "stop", "fermo", "fermati", "smetti", "basta"]);
+
+const INTERRUPT_WORDS = new Set([
+  ...MEANINGFUL,
+  "aspettate", "aspettami", "ferma", "fermatevi", "smettete", "scusa", "scusami",
+  "piano", "cambia", "anzi", "alt", "zitto", "zitti", "taci", "silenzio", "blocca", "annulla",
+  "ma", "pero", "wait", "hold", "pause", "quiet", "actually", "sorry", "cancel", "but", "however", "change", "nevermind", "never",
+  "cosa", "come", "perche", "quando", "dove", "chi", "quale", "quali", "quanto", "quanti",
+  "puoi", "potresti", "controlla", "controllami", "cerca", "apri", "guarda", "spiega", "parlami", "fammi",
+  "what", "why", "how", "when", "where", "who", "which", "can", "could", "check", "search", "open", "explain",
+]);
+
+const INTERRUPT_PHRASES = [
+  "un attimo", "un secondo", "hold on", "excuse me", "never mind",
+  "lascia stare", "va via", "dimmi una", "tell me",
+];
+
+const BACKCHANNEL_WORDS = new Set([
+  "si", "sii", "ok", "okay", "okei", "va", "bene", "vabbe", "perfetto", "certo", "esatto",
+  "giusto", "capito", "chiaro", "bravo", "ottimo", "grande", "dai", "vai", "continua", "avanti",
+  "dimmi", "ecco", "gia", "d", "accordo", "daccordo", "mm", "mmm", "mmh", "mhm", "mh",
+  "uh", "uhm", "ah", "eh", "oh", "beh", "hum", "hmm", "grazie", "mille", "esattamente", "corretto", "benissimo", "buono",
+  "yes", "yeah", "yep", "yup", "huh", "right", "sure", "got", "it", "cool", "nice", "good",
+  "great", "fine", "go", "on", "ahead", "continue", "true", "exactly", "understood", "thanks", "thank", "you", "alright",
+]);
+
+function isBackchannelTokens(words) {
+  if (!words.length || words.length > 4) return false;
+  for (let i = 0; i < words.length; i += 1) {
+    const w = words[i];
+    if (!BACKCHANNEL_WORDS.has(w)) return false;
+    if (w === "d" && words[i + 1] !== "accordo") return false;
+    if (w === "va" && words[i + 1] !== "bene") return false;
+    if (w === "it" && words[i - 1] !== "got") return false;
+    if (w === "you" && words[i - 1] !== "thank") return false;
+    if (w === "go" && words[i + 1] !== "on" && words[i + 1] !== "ahead") return false;
+  }
+  return true;
+}
+
+/**
+ * Semantic barge-in classifier (IT + EN): distinguishes passive backchannels/continuers
+ * ("sì, ok, perfetto, vai", "uh-huh, got it") from real verbal interruptions ("no, aspetta",
+ * "sì ma...", questions, named agents, or multi-word speech).
+ */
+export function classifyBargeIn(text, { agents = [], askedQuestion = false } = {}) {
+  const folded = fold(text);
+  const words = folded.match(/[\p{L}\p{N}]+/gu) || [];
+  if (!words.length) return { kind: "unknown", reason: "empty" };
+  if (askedQuestion) return { kind: "interrupt", reason: "answer" };
+  if (agents.length && namedAgent(text, agents)) return { kind: "interrupt", reason: "named_agent" };
+  const joined = words.join(" ");
+  if (words.some((word) => INTERRUPT_WORDS.has(word))) return { kind: "interrupt", reason: "cue" };
+  if (INTERRUPT_PHRASES.some((phrase) => joined.includes(phrase))) return { kind: "interrupt", reason: "cue" };
+  if (isBackchannelTokens(words)) return { kind: "backchannel", reason: "ack" };
+  if (words.length >= 2 && words.length <= 4 && isBackchannelTokens(words.slice(0, -1))) {
+    return { kind: "tentative", reason: "trailing_word" };
+  }
+  return { kind: "interrupt", reason: "speech" };
+}
 
 /** What a person says only to acknowledge or to test the line: it is not a request and does not cut an agent. */
 export function isNoise(text) {
@@ -478,6 +548,7 @@ class Call {
     this.works = [];
     this.cut = null;
     this.recentSpoken = null;
+    this.lastInterrupted = null;
     this.farewell = false;
     const at = now();
     this.lastHumanAt = at;
@@ -711,48 +782,118 @@ export class VoiceCalls {
     });
   }
 
-  async workCompleted({ callChannelId, agentId, workId = "", task = "", summary = "" } = {}) {
+  anySpeakerInTurn(call) {
+    if (!call?.speakers) return false;
+    for (const speaker of call.speakers.values()) {
+      if (speaker.inTurn) return true;
+    }
+    return false;
+  }
+
+  findWork(call, { workId = "", agentId = "", task = "" } = {}) {
+    if (!call?.works?.length) return null;
+    if (workId) {
+      const exact = call.works.find((entry) => entry.id === workId);
+      if (exact) return exact;
+    }
+    const key = task ? workKey(task) : "";
+    for (let i = call.works.length - 1; i >= 0; i -= 1) {
+      const entry = call.works[i];
+      if (agentId && entry.agentId !== agentId) continue;
+      if (!key || sameWork(entry.key, key)) return entry;
+    }
+    return null;
+  }
+
+  async workCompleted({ callChannelId, agentId, fromAgentId = "", workId = "", task = "", summary = "", status = "done" } = {}) {
     const call = this.calls.get(callChannelId);
     if (!call) return;
-    if (workId) call.pendingWorks.delete(workId);
+    if (workId) call.pendingWorks?.delete(workId);
     this.syncVisualState(call);
-    const member = call.members.get(agentId);
-    if (!member || call.platform !== "meet") return;
+    const work = this.findWork(call, { workId, agentId, task });
     const clean = speakable(summary).trim();
-    if (!clean) return;
+    const state = ["done", "waiting", "failed", "stopped"].includes(status) ? status : "done";
+    if (work) {
+      work.status = state;
+      work.completedAt = this.now();
+      if (clean) work.summary = clean.slice(0, 600);
+    }
+    if (state === "stopped") return;
+    const member = call.members.get(agentId)
+      || (fromAgentId ? call.members.get(fromAgentId) : null)
+      || (work?.delegatorId ? call.members.get(work.delegatorId) : null);
+    if (!member) return;
+    const delegated = member.agent.id !== agentId;
+    const workerName = work?.agentName || this.store?.agent?.(agentId)?.name || "";
+    const langCode = this.language(member.agent);
     let line = clean;
-    if (line.length > 160) {
+    if (!line) {
+      if (state === "waiting") {
+        line = langCode === "en"
+          ? "I need your choice in chat to continue the task."
+          : "Mi serve una tua scelta in chat per continuare il lavoro.";
+      } else if (state === "failed") {
+        line = langCode === "en"
+          ? "I could not complete that task, details are in chat."
+          : "Non sono riuscito a completare quel lavoro, trovi i dettagli in chat.";
+      } else {
+        return;
+      }
+    }
+    const needsSummary = line.length > 160 || delegated || state === "waiting" || state === "failed";
+    if (needsSummary && typeof this.think === "function" && this.llm && (typeof this.llm.chat === "function" || typeof this.llm.runAgent === "function")) {
       try {
-        const lang = this.language(member.agent) === "en" ? "English" : "Italian";
-        const brief = await this.think(member.agent, {
-          system: `You are ${member.agent.name} in a live Google Meet call. Summarize the completed task result in ONE short natural spoken sentence in ${lang} (max 22 words), plain speech only, no markdown or links.`,
-          prompt: `Task: ${String(task || "").slice(0, 200)}\nResult: ${clean.slice(0, 1200)}\nOne short spoken update:`,
-        });
-        line = spokenReply(brief, member.agent.name) || clean;
+        const lang = langCode === "en" ? "English" : "Italian";
+        const place = call.platform === "meet" ? "Google Meet" : "voice";
+        const outcome = state === "waiting"
+          ? "The background task paused and needs the user's decision in chat."
+          : state === "failed"
+            ? "The background task failed with an error."
+            : delegated && workerName
+              ? `Your colleague ${workerName} completed the delegated background task.`
+              : "The background task completed.";
+        const brief = await this.think(
+          member.agent,
+          {
+            system: `You are ${member.agent.name} in a live ${place} call. ${outcome} Summarize the update in ONE short natural spoken sentence in ${lang} (max 24 words), plain speech only, no markdown or links.`,
+            prompt: `Task: ${String(task || work?.task || "").slice(0, 200)}\nStatus: ${state}\nResult: ${line.slice(0, 1200)}\nOne short spoken update:`,
+          },
+          AbortSignal.timeout(BACKEND_SUMMARY_TIMEOUT_MS),
+        );
+        line = spokenReply(brief, member.agent.name) || line;
       } catch {
-        line = clean;
+        // Keep cleaned fallback text when summarizer fails.
       }
     }
     const spoken = spokenReply(line, member.agent.name);
     if (!spoken) return;
-    call.announcements.push({ agentId, text: spoken, at: Date.now() });
+    call.announcements ||= [];
+    call.announcements.push({ agentId: member.agent.id, workId: workId || work?.id || "", task: task || work?.task || "", status: state, text: spoken, at: this.now() });
+    this.log({ type: "voice", agentId: member.agent.id, channelId: call.channelId, text: `[backend→voce] ${member.agent.name}: aggiornamento lavoro (${state}) accodato` });
     this.drainAnnouncements(call);
   }
 
   drainAnnouncements(call) {
-    if (!call || call.drainingAnnouncements || !call.announcements.length) return;
+    if (!call || call.drainingAnnouncements || !call.announcements?.length) return;
     if (!this.calls.has(call.channelId)) { call.announcements.length = 0; return; }
-    if (call.speaking || call.thinking) {
-      const retry = setTimeout(() => this.drainAnnouncements(call), 500);
-      retry.unref?.();
+    if (call.speaking || call.thinking || this.anySpeakerInTurn(call)) {
+      if (!call.announcementTimer) {
+        call.announcementTimer = setTimeout(() => {
+          call.announcementTimer = null;
+          this.drainAnnouncements(call);
+        }, ANNOUNCEMENT_RETRY_MS);
+        call.announcementTimer.unref?.();
+      }
       return;
     }
     const next = call.announcements.shift();
-    if (!next || Date.now() - next.at > 60000) return void this.drainAnnouncements(call);
+    if (!next || this.now() - next.at > ANNOUNCEMENT_TTL_MS) return void this.drainAnnouncements(call);
+    const work = next.workId ? this.findWork(call, { workId: next.workId }) : null;
+    if (work?.announced) return void this.drainAnnouncements(call);
     const member = call.members.get(next.agentId);
     if (!member) return void this.drainAnnouncements(call);
     call.drainingAnnouncements = true;
-    this.speak(call, member, next.text, 0, null, { announcement: true })
+    this.speak(call, member, next.text, 0, null, { announcement: true, workId: next.workId })
       .catch((error) => this.log({ type: "error", agentId: next.agentId, channelId: call.channelId, text: `voice announce: ${error.message}` }))
       .finally(() => {
         call.drainingAnnouncements = false;
@@ -779,6 +920,8 @@ export class VoiceCalls {
     for (const speaker of [...call.speakers.values()]) if (speaker.ear === agentId) this.closeSpeaker(call, speaker);
     if (!call.members.size) {
       for (const speaker of [...call.speakers.values()]) this.closeSpeaker(call, speaker);
+      clearTimeout(call.announcementTimer);
+      call.announcementTimer = null;
       call.sonioxPool?.close?.();
       call.sonioxPool = null;
       this.calls.delete(call.channelId);
@@ -927,18 +1070,33 @@ export class VoiceCalls {
       this.log({ type: "error", channelId: call.channelId, text: `voice: ${error.message}` });
       return null;
     }
-    const speaker = { userId, name, ear: member.agent.id, channelId: call.channelId, stt, ready: false, open: true, queued: [], inTurn: false, lastAt: Date.now(), fedAt: 0, pump: null, lastSoundAt: 0, finalizer: null, bargeTimer: null, bargeAt: 0, early: null };
+    const speaker = { userId, name, ear: member.agent.id, channelId: call.channelId, stt, ready: false, open: true, queued: [], inTurn: false, lastAt: Date.now(), fedAt: 0, pump: null, lastSoundAt: 0, finalizer: null, bargeTimer: null, bargeAt: 0, early: null, partialText: "", partialAt: 0, hasPartials: false, tentativeAt: 0 };
     call.speakers.set(userId, speaker);
-    stt.on("speech_start", () => { speaker.inTurn = true; this.syncVisualState(call); this.pendingBarge(call, speaker); });
+    stt.on("speech_start", () => {
+      speaker.inTurn = true;
+      speaker.partialText = "";
+      speaker.partialAt = 0;
+      speaker.tentativeAt = 0;
+      this.syncVisualState(call);
+      this.pendingBarge(call, speaker);
+    });
     stt.on("user_turn_taken", () => this.pendingBarge(call, speaker));
+    stt.on("partial", (event) => this.onPartial(call, speaker, event));
+    stt.on("interim", (event) => this.onPartial(call, speaker, event));
+    stt.on("transcript", (event) => { if (event && event.is_final !== true) this.onPartial(call, speaker, event); });
     // The recogniser expects the turn to be over: the answer starts now, and is kept only if the words stay the same.
     stt.on("eager_end_of_turn", (event) => {
       if (call.platform === "meet") speaker.name = this.personName(call, userId) || speaker.name;
-      this.prepare(call, speaker, String(event.text || "").trim());
+      const text = String(event.text || "").trim();
+      if (text && speaker.inTurn && (call.speaking || call.thinking)) this.onPartial(call, speaker, { text });
+      this.prepare(call, speaker, text);
     });
     stt.on("turn_resumed", () => this.dropEarly(speaker));
     stt.on("committed", (event) => {
       speaker.inTurn = false;
+      speaker.partialText = "";
+      speaker.partialAt = 0;
+      speaker.tentativeAt = 0;
       this.syncVisualState(call);
       speaker.bargeAt = 0;
       clearTimeout(speaker.bargeTimer);
@@ -947,7 +1105,11 @@ export class VoiceCalls {
       const text = String(event.text || "").trim();
       const early = speaker.early;
       speaker.early = null;
-      if (event.user_turn === false || !text) return void early?.controller.abort();
+      if (event.user_turn === false || !text) {
+        early?.controller.abort();
+        if (call.announcements?.length) this.drainAnnouncements(call);
+        return;
+      }
       if (call.platform === "meet") speaker.name = this.personName(call, userId) || speaker.name;
       this.turn(call, { userId, name: speaker.name, text, agent: null }, early);
     });
@@ -997,12 +1159,81 @@ export class VoiceCalls {
     return call.speaking && call.speaking.firstAudioAt > 0 ? BARGE_MS : PRE_AUDIO_BARGE_MS;
   }
 
+  semanticVerdict(call, text) {
+    const agents = [...call.members.values()].map((entry) => entry.agent);
+    return classifyBargeIn(text, { agents, askedQuestion: this.askedQuestion(call) });
+  }
+
+  effectiveBargeThreshold(call, speaker) {
+    const base = this.bargeThreshold(call);
+    const freshPartial = speaker.partialText && this.now() - (speaker.partialAt || 0) <= PARTIAL_FRESH_MS ? speaker.partialText : "";
+    if (!freshPartial) return base;
+    const verdict = this.semanticVerdict(call, freshPartial);
+    if (verdict.kind === "backchannel") return Math.max(base, BACKCHANNEL_HOLD_MS);
+    if (verdict.kind === "tentative") {
+      const tentativeWait = speaker.tentativeAt && speaker.bargeAt
+        ? Math.max(0, (speaker.tentativeAt - speaker.bargeAt) + TENTATIVE_PARTIAL_HOLD_MS)
+        : base + TENTATIVE_PARTIAL_HOLD_MS;
+      return Math.min(BACKCHANNEL_HOLD_MS, Math.max(base, tentativeWait));
+    }
+    if (verdict.kind === "interrupt") {
+      return call.speaking && call.speaking.firstAudioAt > 0 ? 0 : PRE_AUDIO_SEMANTIC_BARGE_MS;
+    }
+    return base;
+  }
+
+  /** Consume live STT partial transcripts for semantic barge-in: hold on backchannels, cut immediately on real interrupts. */
+  onPartial(call, speaker, event) {
+    const text = String(event?.text || event?.transcript || "").trim();
+    speaker.hasPartials = true;
+    if (!text) return;
+    speaker.partialText = text;
+    speaker.partialAt = this.now();
+    if (!call.speaking && !call.thinking) return;
+    const activeSpeech = speaker.inTurn || speaker.bargeAt > 0 || (Date.now() - (speaker.lastSoundAt || 0) <= BARGE_SILENCE_MS * 2);
+    if (!activeSpeech) return;
+    const verdict = this.semanticVerdict(call, text);
+    if (verdict.kind === "backchannel") {
+      speaker.tentativeAt = 0;
+      if (speaker.bargeAt) this.pendingBarge(call, speaker);
+      return;
+    }
+    if (verdict.kind === "tentative") {
+      if (!speaker.tentativeAt) speaker.tentativeAt = this.now();
+      if (this.now() - speaker.tentativeAt >= TENTATIVE_PARTIAL_HOLD_MS) {
+        clearTimeout(speaker.bargeTimer);
+        speaker.bargeTimer = null;
+        speaker.bargeAt = 0;
+        speaker.tentativeAt = 0;
+        this.bargeIn(call, speaker, { reason: "semantic:speech", text });
+        return;
+      }
+      if (speaker.bargeAt) this.pendingBarge(call, speaker);
+      return;
+    }
+    if (verdict.kind === "interrupt") {
+      speaker.tentativeAt = 0;
+      const audible = Boolean(call.speaking && call.speaking.firstAudioAt > 0);
+      const elapsed = speaker.bargeAt ? (Date.now() - speaker.bargeAt) : 0;
+      const instant = audible || verdict.reason === "cue" || verdict.reason === "named_agent" || verdict.reason === "answer" || elapsed >= PRE_AUDIO_SEMANTIC_BARGE_MS;
+      if (instant) {
+        clearTimeout(speaker.bargeTimer);
+        speaker.bargeTimer = null;
+        speaker.bargeAt = 0;
+        this.bargeIn(call, speaker, { reason: `semantic:${verdict.reason}`, text });
+      } else {
+        this.pendingBarge(call, speaker);
+      }
+    }
+  }
+
   /** A short "mm-hmm" does not cut an agent: it stops only if the person keeps talking over it. */
   pendingBarge(call, speaker) {
     if (!call.speaking && !call.thinking) return;
     clearTimeout(speaker.bargeTimer);
     if (!speaker.bargeAt) speaker.bargeAt = Date.now();
-    const waitMs = Math.max(10, this.bargeThreshold(call) - (Date.now() - speaker.bargeAt));
+    const threshold = this.effectiveBargeThreshold(call, speaker);
+    const waitMs = Math.max(10, threshold - (Date.now() - speaker.bargeAt));
     speaker.bargeTimer = setTimeout(() => {
       speaker.bargeTimer = null;
       this.checkBarge(call, speaker);
@@ -1011,26 +1242,27 @@ export class VoiceCalls {
   }
 
   /**
-   * The cut is proven by sound: the person must have been talking for the active barge threshold
-   * and still be talking now. The recogniser keeps its turn open after the words, so an open turn alone proves nothing.
+   * The cut is proven by sound (or semantic interrupt on live partials): the person must have been talking
+   * for the active barge threshold and still be talking now. Passive backchannels hold longer so TTS finishes cleanly.
    */
   checkBarge(call, speaker) {
     if (!call.speaking && !call.thinking) return;
     const since = speaker.bargeAt;
     if (!since) return;
-    const threshold = this.bargeThreshold(call);
+    const threshold = this.effectiveBargeThreshold(call, speaker);
     const talking = Date.now() - (speaker.lastSoundAt || 0) <= BARGE_SILENCE_MS;
     if (talking && Date.now() - since >= threshold) {
       speaker.bargeAt = 0;
+      speaker.tentativeAt = 0;
       this.bargeIn(call, speaker);
       return;
     }
-    // Still a murmur, or the sound stopped: look again only while the person keeps making sound.
+    // Still a murmur, backchannel, or the sound stopped: look again only while the person keeps making sound.
     if (talking && Date.now() - since < threshold) {
       speaker.bargeTimer = setTimeout(() => {
         speaker.bargeTimer = null;
         this.checkBarge(call, speaker);
-      }, threshold - (Date.now() - since));
+      }, Math.max(10, threshold - (Date.now() - since)));
       speaker.bargeTimer.unref?.();
       return;
     }
@@ -1093,7 +1325,7 @@ export class VoiceCalls {
   }
 
   /** A person started talking over an agent: the agent stops, and what it was preparing is dropped. */
-  bargeIn(call, speaker) {
+  bargeIn(call, speaker, meta = null) {
     const now = this.now();
     const speaking = call.speaking;
     const thinking = call.thinking;
@@ -1104,14 +1336,18 @@ export class VoiceCalls {
         audioBytes: speaking.audioBytes,
         speed: speaking.speed,
       });
-      if (est.spoken) call.recentSpoken = { agentId: speaking.agentId, text: est.spoken, full: speaking.text, at: now };
+      if (est.spoken) {
+        call.recentSpoken = { agentId: speaking.agentId, text: est.spoken, full: speaking.text, at: now };
+        call.lastInterrupted = { agentId: speaking.agentId, name: speaking.name, spoken: est.spoken, at: now };
+      }
       if (speaking.resumed || est.ratio >= 0.85 || !est.remaining) {
         if (call.cut?.agentId === speaking.agentId) call.cut = null;
       } else {
         call.cut = { agentId: speaking.agentId, said: speaking.text, spoken: est.spoken, remaining: est.remaining, at: now };
       }
       const said = speaking.text ? ` mentre diceva «${speaking.text.slice(0, 80)}»` : "";
-      this.log({ type: "voice", channelId: call.channelId, text: `${speaker.name} interrompe ${speaking.name}${said}` });
+      const why = meta?.reason ? ` (${meta.reason})` : "";
+      this.log({ type: "voice", channelId: call.channelId, text: `${speaker.name} interrompe ${speaking.name}${said}${why}` });
       this.stopSpeaking(call);
     } else if (thinking) {
       if (thinking.resuming) {
@@ -1170,6 +1406,12 @@ export class VoiceCalls {
 
   turn(call, turn, early = null) {
     if (!this.calls.has(call.channelId)) return void early?.controller.abort();
+    // Committed backchannel while an agent is still speaking: never cut TTS and do not treat as a new turn.
+    if (!turn.agent && call.speaking && this.semanticVerdict(call, turn.text).kind === "backchannel") {
+      this.log({ type: "voice", channelId: call.channelId, text: `[voce] ${turn.name}: ${turn.text.slice(0, 120)} (backchannel mentre ${call.speaking.name} parla, continua)` });
+      early?.controller.abort();
+      return;
+    }
     call.history.push({ ...turn, at: Date.now() });
     if (call.history.length > HISTORY) call.history.splice(0, call.history.length - HISTORY);
     if (!turn.agent) {
@@ -1192,6 +1434,8 @@ export class VoiceCalls {
         this.answer(call, agent, null, { resuming: true }).catch((error) => {
           if (error.name !== "AbortError" || error.message?.includes("timed out")) this.log({ type: "error", agentId: agent.id, channelId: call.channelId, text: `voice: ${error.message}` });
         });
+      } else if (call.announcements?.length) {
+        this.drainAnnouncements(call);
       }
       return;
     }
@@ -1212,13 +1456,17 @@ export class VoiceCalls {
     // One answer at a time: what is being prepared for an older turn gives way to the newer one.
     if (call.thinking) call.thinking.controller.abort();
     if (call.speaking && !turn.agent) {
+      const stoppedAt = this.now();
       const est = estimateSpoken(call.speaking.text, {
         firstAudioAt: call.speaking.firstAudioAt,
-        stoppedAt: this.now(),
+        stoppedAt,
         audioBytes: call.speaking.audioBytes,
         speed: call.speaking.speed,
       });
-      if (est.spoken) call.recentSpoken = { agentId: call.speaking.agentId, text: est.spoken, full: call.speaking.text, at: this.now() };
+      if (est.spoken) {
+        call.recentSpoken = { agentId: call.speaking.agentId, text: est.spoken, full: call.speaking.text, at: stoppedAt };
+        call.lastInterrupted = { agentId: call.speaking.agentId, name: call.speaking.name, spoken: est.spoken, at: stoppedAt };
+      }
       this.stopSpeaking(call);
     }
     this.answer(call, agent, ready).catch((error) => {
@@ -1267,11 +1515,12 @@ export class VoiceCalls {
     const groupMeet = Boolean(isMeet && latest && !latest.agent && people.length > 1 && !namedAgent(latest.text, [agent]) && !this.askedQuestion(call));
     // A person spoke last and this agent was picked to answer: they get words, never silence (unless multi-person Meet not addressing the agent).
     const toMe = Boolean(latest && !latest.agent && !groupMeet);
-    const canWork = Boolean(this.dispatch && call.workEnabled && (!isMeet || (call.allowedSpeakers.length > 0 && (!latest || latest.agent || this.speakerAllowed(call, latest.name)))));
+    const canWork = Boolean(this.dispatch && call.workEnabled !== false && (!isMeet || (call.allowedSpeakers.length > 0 && (!latest || latest.agent || this.speakerAllowed(call, latest.name)))));
     const canDelegate = !isMeet || Boolean(call.workAuthor?.isOwner);
     const language = this.language(agent);
     const cut = this.pendingCut(call, agent);
     const recent = !cut ? this.recentSpokenFor(call, agent) : null;
+    const peerCut = !cut && !recent && call.lastInterrupted && call.lastInterrupted.agentId !== agent.id && this.now() - call.lastInterrupted.at <= RECENT_SPOKEN_MS ? call.lastInterrupted : null;
     const known = String(call.members.get(agent.id)?.context?.text || "").trim().slice(0, CONTEXT_CHARS);
     const origin = String(call.members.get(agent.id)?.context?.origin || "").trim().slice(-ORIGIN_CHARS);
     const system = [
@@ -1301,7 +1550,9 @@ export class VoiceCalls {
             : L`La persona ti ha interrotto mentre ${cut.said ? `dicevi «${cut.said.slice(0, 280)}»${cut.spoken ? ` (avevi già detto circa «${cut.spoken.slice(0, 180)}»)` : ""}` : L`preparavi la risposta`}. Rispondi solo a quello che ha appena detto adesso; non ripetere ciò che stavi dicendo prima, a meno che non te lo chieda esplicitamente.`)
           : recent
             ? L`Hai appena detto ad alta voce prima di essere interrotto: «${recent.text.slice(0, 220)}». Non ripeterlo: rispondi solo all'ultima frase.`
-            : L`Rispondi all'ultima richiesta e basta: non ripetere quello che hai già detto.`,
+            : peerCut
+              ? L`${peerCut.name} è stato interrotto poco fa mentre diceva: «${peerCut.spoken.slice(0, 220)}». Non ripetere ciò che ha già detto.`
+              : L`Rispondi all'ultima richiesta e basta: non ripetere quello che hai già detto.`,
         L`A voce dai numeri, cifre, importi, date e fatti solo se sono scritti ${origin ? L`nel thread da cui ti hanno chiamato o ` : ""}in quello che sai qui, con le stesse parole: non stimarli, non calcolarli e non ricordarli a memoria. Se non li trovi scritti, di' «lo verifico e te lo scrivo»${canWork ? L` e aggiungi la riga «LAVORO:» con la domanda` : ""}.`,
         L`Parla poco: niente riassunti, niente spiegazioni non richieste, niente aggiornamenti a voce sui lavori in corso (i risultati vanno per scritto).`,
         ...(canWork ? [
@@ -1316,7 +1567,19 @@ export class VoiceCalls {
           L`In chiamata non puoi usare strumenti né fare lavori: se ti chiedono un lavoro, dillo e proponi di scriverlo in chat.`,
           L`Quello che sai qui è solo un estratto. Se ti chiedono di qualcosa che non trovi qui, non dire mai che non esiste o che non lo conosci: di' che controlli e che rispondi per scritto.`,
         ]),
-        ...(call.works.length ? [L`Lavori già avviati da questa chiamata (li svolgete nella conversazione scritta):\n${call.works.slice(-8).map((work) => `- ${work.agentName}, per ${work.by}: ${work.task.slice(0, 200)}`).join("\n")}`] : []),
+        ...(call.works.length ? [L`Lavori già avviati da questa chiamata (li svolgete nella conversazione scritta):\n${call.works.slice(-8).map((work) => {
+          const state = work.status === "done"
+            ? L`completato`
+            : work.status === "waiting"
+              ? L`in attesa di scelta in chat`
+              : work.status === "failed"
+                ? L`fallito`
+                : work.status === "stopped"
+                  ? L`fermato`
+                  : L`in corso`;
+          const detail = work.summary ? ` — ${work.summary.slice(0, 220)}` : "";
+          return `- [${state}] ${work.agentName}, per ${work.by}: ${work.task.slice(0, 180)}${detail}`;
+        }).join("\n")}`] : []),
         L`Se una persona vi chiede di uscire o di staccarvi dalla chiamata, saluta in poche parole e aggiungi in fondo una riga a parte con «ESCI».`,
         ...(farewell ? [L`${farewell.name} è appena uscito perché una persona gliel'ha chiesto. Se quella richiesta era anche per te (per tutti, oppure ti nomina), saluta in tre parole e aggiungi in fondo la riga «ESCI»; se era solo per ${farewell.name}, rispondi esattamente PASS.`] : []),
         ...(toMe ? [] : [L`Se un collega ha già risposto, non aggiungere niente: PASS.`, L`Se la frase non era per te o non hai niente da aggiungere, rispondi esattamente PASS.`]),
@@ -1507,7 +1770,7 @@ Hai risposto PASS, ma la persona ha parlato a te: rispondi a voce con parole ver
     const { runModel: model, subscriptionId, credentialId } = this.voiceTarget(agent);
     const effort = this.voiceEffort(model);
     const timeout = AbortSignal.timeout(REPLY_TIMEOUT_MS);
-    const both = AbortSignal.any([signal, timeout]);
+    const both = signal ? AbortSignal.any([signal, timeout]) : timeout;
     const voiceTelemetry = { agentId: agent.id, traceId: "", turnId: "", channelId: "", role: "agent", callKind: "voice", isFallback: false };
     const direct = typeof this.llm.canDirectVoiceChat === "function"
       ? this.llm.canDirectVoiceChat(model, { credentialId })
@@ -1659,26 +1922,38 @@ Hai risposto PASS, ma la persona ha parlato a te: rispondi a voce con parole ver
       return;
     }
     const workId = `w_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
-    const work = { id: workId, key, agentId: worker.id, agentName: worker.name, by: asker.name, byId: asker.userId, task, said: asker.text, at: Date.now(), channelId: member.origin || call.channelId };
+    const work = {
+      id: workId, key, agentId: worker.id, agentName: worker.name, delegatorId: agent.id, delegatorName: agent.name,
+      by: asker.name, byId: asker.userId, task, said: asker.text, at: Date.now(), channelId: member.origin || call.channelId,
+      status: "running", summary: "", completedAt: 0, announced: false,
+    };
     call.works.push(work);
     if (call.works.length > 20) call.works.shift();
     const isMeet = call.platform === "meet";
-    if (isMeet) {
-      call.pendingWorks.add(workId);
-      this.syncVisualState(call);
-    }
+    call.pendingWorks?.add(workId);
+    this.syncVisualState(call);
     const who = worker === agent ? `${agent.name} prende` : `${agent.name} passa a ${worker.name}`;
     this.log({ type: "voice", agentId: worker.id, channelId: call.channelId, text: `${who} un lavoro dalla chiamata per ${asker.name}: ${task.slice(0, 300)}` });
     Promise.resolve()
       .then(() => this.dispatch({
-        agent: worker, from: agent, channelId: work.channelId, fromOrigin: Boolean(member.origin),
+        agent: worker, from: agent, fromAgentId: agent.id, channelId: work.channelId, fromOrigin: Boolean(member.origin),
         speakerId: isMeet ? (ownerLive ? (call.workAuthor?.userId || asker.userId) : asker.userId) : asker.userId,
         speakerName: asker.name, said: asker.text, task, callName: call.name, callChannelId: call.channelId,
-        platform: call.platform, announce: isMeet, workId, ownerAuthorized: isMeet ? ownerLive : undefined,
+        platform: call.platform, announce: true, workId, ownerAuthorized: isMeet ? ownerLive : undefined,
       }))
       .catch((error) => {
-        if (isMeet) { call.pendingWorks.delete(workId); this.syncVisualState(call); }
+        work.status = "failed";
+        work.summary = String(error?.message || "errore avvio lavoro").slice(0, 200);
+        work.completedAt = this.now();
+        call.pendingWorks?.delete(workId);
+        this.syncVisualState(call);
         this.log({ type: "error", agentId: agent.id, channelId: call.channelId, text: `voice: work not started (${error.message})` });
+        if (this.calls.has(call.channelId)) {
+          this.workCompleted({
+            callChannelId: call.channelId, agentId: worker.id, fromAgentId: agent.id, workId, task,
+            status: "failed", summary: error?.message || "",
+          }).catch(() => {});
+        }
       });
   }
 
@@ -1883,7 +2158,7 @@ Hai risposto PASS, ma la persona ha parlato a te: rispondi a voce con parole ver
     };
   }
 
-  async speak(call, member, text, thoughtMs = 0, aheadMs = null, { leaving = false, resumed = false, isResume = false, announcement = false } = {}) {
+  async speak(call, member, text, thoughtMs = 0, aheadMs = null, { leaving = false, resumed = false, isResume = false, announcement = false, workId = "" } = {}) {
     this.stopSpeaking(call);
     const { agent, link } = member;
     if (!isResume && call.cut?.agentId === agent.id) call.cut = null;
@@ -1926,8 +2201,17 @@ Hai risposto PASS, ma la persona ha parlato a te: rispondi a voce con parole ver
         try { call.onSpoken?.({ at: Date.now(), agentId: agent.id, name: agent.name, text }); } catch {}
         if (!announcement) this.turn(call, { userId: member.userId, name: agent.name, text, agent, ...(leaving ? { leaving: true } : {}) });
         else {
-          call.history.push({ userId: member.userId, name: agent.name, text, agent, at: Date.now() });
+          const entry = { userId: member.userId, name: agent.name, text, agent, at: Date.now(), announcement: true };
+          call.history.push(entry);
           if (call.history.length > HISTORY) call.history.splice(0, call.history.length - HISTORY);
+          if (workId) {
+            const doneWork = this.findWork(call, { workId });
+            if (doneWork) doneWork.announced = true;
+          }
+          this.record(call, entry);
+          for (const speaker of call.speakers.values()) {
+            if (speaker.ready && speaker.open) try { speaker.stt.addContext([{ role: "assistant", text: text.slice(0, 2000) }]); } catch {}
+          }
         }
       }
       if (!announcement && call.announcements.length) this.drainAnnouncements(call);
