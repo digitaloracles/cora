@@ -2,6 +2,14 @@
 
 Release entries are copied into GitHub Releases. See the [public changelog](https://usecora.space/docs/changelog).
 
+## 0.31.4
+
+All changes since 0.31.3: [v0.31.3...v0.31.4](https://github.com/digitaloracles/cora/compare/v0.31.3...v0.31.4).
+
+### New
+
+- **Voice call async dual-loop backend return channel (Discord + Google Meet) and semantic barge-in.** Delegated background tasks launched from live voice calls (`LAVORO:` / `WORK:`) now track live status (`running`, `done`, `waiting`, `failed`, `stopped`) and verified summaries directly in the voice prompt and speak concise `<backend>` return updates back into both Discord and Google Meet calls once no human or agent is mid-turn — falling back to the delegating call member when the worker is not in the call. Added zero-latency IT+EN semantic barge-in classification (`classifyBargeIn`) consuming live STT `partial`/`interim` transcripts to hold playback through passive backchannels (*"sì"*, *"ok"*, *"va bene"*, *"perfetto"*, *"uh-huh"*, *"got it"*) while cutting immediately on explicit interruptions, questions, or agent mentions, and recording already-spoken interrupted fragments in call history for follow-ups and colleagues across all 4 prompt languages (`it`, `en`, `es`, `de`). See [Voice calls](https://usecora.space/docs/voice-calls).
+
 ## 0.31.3
 
 All changes since 0.31.2: [v0.31.2...v0.31.3](https://github.com/digitaloracles/cora/compare/v0.31.2...v0.31.3).
