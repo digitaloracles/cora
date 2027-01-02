@@ -1567,6 +1567,7 @@ export class Orchestrator {
       // nothing — it marks the message it took instead. No line in the channel either way.
       const working = this.showWorking(state, agent, last);
       let result;
+      let turnFailed = false;
       try {
         const occupied = await this.withSession(agent, state.id, "chat", () => {
           return this.brain.chatTurn({
@@ -1584,6 +1585,7 @@ export class Orchestrator {
         result = occupied.value;
         if (result.stopped) this.cancelColleagueReturns(state.id, agent.id);
       } catch (error) {
+        turnFailed = true;
         this.log({ type: "error", agentId: agent.id, channelId: state.id, text: error.message, ...(error.traceId ? { traceId: error.traceId } : {}) });
         if (error.answeredMessageIds?.length) this.acknowledge(state, agent.id, error.answeredMessageIds);
         const handled = [...new Set([queued?.id, ...(error.handledMessageIds || [])].filter(Boolean))];
@@ -1592,6 +1594,9 @@ export class Orchestrator {
           ? { text: update.text, action: update.action, traceId: error.traceId, handledMessageIds: handled }
           : { text: error.userMessage || `(non riesco a rispondere: ${error.message.slice(0, 180)})`, traceId: error.traceId, handledMessageIds: handled };
         else {
+          if (queued?.callWork) {
+            this.callVoice?.workCompleted?.({ ...queued.callWork, status: "failed", summary: error.userMessage || error.message }).catch(() => {});
+          }
           if (error.handledMessageIds?.length) this.acknowledge(state, agent.id, error.handledMessageIds);
           return;
         }
@@ -1601,8 +1606,9 @@ export class Orchestrator {
       }
       if (!result.text) {
         this.returnSpokenResult(state, agent, queued, result, started);
-        if (queued?.callWork && !result.stopped) {
-          this.callVoice?.workCompleted?.({ ...queued.callWork, summary: lastCallSaid }).catch(() => {});
+        if (queued?.callWork) {
+          const status = result.stopped ? "stopped" : result.asked ? "waiting" : turnFailed ? "failed" : "done";
+          this.callVoice?.workCompleted?.({ ...queued.callWork, status, summary: result.stopped ? "" : lastCallSaid }).catch(() => {});
         }
         this.acknowledge(state, agent.id, result.handledMessageIds || []);
         return;
@@ -1614,8 +1620,9 @@ export class Orchestrator {
         try {
           await this.postAs(agent, state, result.text, undefined, result.traceId, { ...this.replyDelivery(result.replyTo || queued), delegationAuthorized, returnToAgentId: !result.stopped && !result.asked ? this.colleagueRequester(queued, state) : "", ...(result.action ? { action: result.action } : {}) });
           posted += 1;
-          if (queued?.callWork && !result.stopped) {
-            this.callVoice?.workCompleted?.({ ...queued.callWork, summary: result.text }).catch(() => {});
+          if (queued?.callWork) {
+            const status = result.stopped ? "stopped" : result.asked ? "waiting" : turnFailed ? "failed" : "done";
+            this.callVoice?.workCompleted?.({ ...queued.callWork, status, summary: result.stopped ? "" : result.text }).catch(() => {});
           }
         } catch (error) {
           this.log({ type: "error", agentId: agent.id, channelId: state.id, text: `post: ${error.message}` });
@@ -1645,7 +1652,7 @@ export class Orchestrator {
    * work belongs, while the call goes on. The thread of the issue it names, when the agent works there,
    * otherwise the conversation the agent was called into the call from. Returns where it went.
    */
-  async fromCall({ agent, from = null, channelId, fromOrigin = false, callChannelId = "", speakerId, speakerName, said = "", task, callName = "", platform = "discord", announce = false, workId = "", ownerAuthorized = undefined }) {
+  async fromCall({ agent, from = null, fromAgentId = "", channelId, fromOrigin = false, callChannelId = "", speakerId, speakerName, said = "", task, callName = "", platform = "discord", announce = false, workId = "", ownerAuthorized = undefined }) {
     if (!agent?.id || !task || !speakerId) throw new Error("nothing to hand over");
     const listens = (id) => this.agentsFor(id).some((candidate) => candidate.id === agent.id);
     // Where the agent was called from, else the voice channel's own chat (or the agent's private chat for Meet).
@@ -1690,7 +1697,7 @@ export class Orchestrator {
       content: `@${agent.name} ${task}\n[chiesto a voce nella chiamata ${place}${via}${said ? `: «${String(said).slice(0, 600)}»` : ""}]`,
       others: [],
       ...(platform === "meet" && !isOwnerKind ? { meetUnauthenticated: true } : {}),
-      ...(announce && callChannelId ? { callWork: { callChannelId, agentId: agent.id, workId, task, platform } } : {}),
+      ...(announce && callChannelId ? { callWork: { callChannelId, agentId: agent.id, fromAgentId: fromAgentId || from?.id || agent.id, workId, task, platform } } : {}),
     };
     await this.ingest(state, item);
     return target;
@@ -2201,13 +2208,22 @@ export class Orchestrator {
       const result = occupied.value;
       if (result.text) {
         await this.postAs(agent, state, result.text, undefined, result.traceId, { ...this.replyDelivery(result.replyTo || replyTo), returnToAgentId: !result.stopped && !result.asked ? this.colleagueRequester(replyTo, state) : "", delegationAuthorized });
-        if (replyTo?.callWork && !result.stopped) this.callVoice?.workCompleted?.({ ...replyTo.callWork, summary: result.text }).catch(() => {});
+        if (replyTo?.callWork) {
+          const status = result.stopped ? "stopped" : result.asked ? "waiting" : "done";
+          this.callVoice?.workCompleted?.({ ...replyTo.callWork, status, summary: result.stopped ? "" : result.text }).catch(() => {});
+        }
       } else {
         this.returnSpokenResult(state, agent, replyTo, result, Date.parse(trace.startedAt));
-        if (replyTo?.callWork && !result.stopped) this.callVoice?.workCompleted?.({ ...replyTo.callWork, summary: lastCallSaid }).catch(() => {});
+        if (replyTo?.callWork) {
+          const status = result.stopped ? "stopped" : result.asked ? "waiting" : "done";
+          this.callVoice?.workCompleted?.({ ...replyTo.callWork, status, summary: result.stopped ? "" : lastCallSaid }).catch(() => {});
+        }
       }
       this.acknowledge(state, agent.id, result.handledMessageIds || []);
     } catch (error) {
+      if (replyTo?.callWork) {
+        this.callVoice?.workCompleted?.({ ...replyTo.callWork, status: "failed", summary: error.userMessage || error.message }).catch(() => {});
+      }
       if (error.handledMessageIds?.length) this.acknowledge(state, agent.id, error.handledMessageIds);
       const update = this.harnessUpdateFailure(agent, state, error, replyTo?.content || "");
       if (update) await this.postAs(agent, state, update.text, undefined, error.traceId, { ...this.replyDelivery(replyTo), action: update.action }).catch(() => {});

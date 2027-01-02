@@ -1646,6 +1646,7 @@ CREATE INDEX IF NOT EXISTS thread_sessions_channel ON thread_sessions(channel_id
     if (item.callWork?.callChannelId) meta.callWork = {
       callChannelId: String(item.callWork.callChannelId),
       agentId: String(item.callWork.agentId || ""),
+      ...(item.callWork.fromAgentId ? { fromAgentId: String(item.callWork.fromAgentId) } : {}),
       workId: String(item.callWork.workId || ""),
       task: String(item.callWork.task || ""),
       platform: String(item.callWork.platform || ""),

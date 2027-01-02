@@ -480,4 +480,10 @@ export default {
  "La persona ti ha interrotto mentre {0}: ha fatto solo un breve cenno, quindi continua in breve solo dalla parte mancante, senza ripetere ciò che hai già detto e senza chiedere di ripetere.": "Die Person hat dich unterbrochen, während {0}: Sie hat nur kurz genickt, also fahre kurz nur mit dem fehlenden Teil fort, ohne zu wiederholen, was du bereits gesagt hast, und ohne um Wiederholung zu bitten.",
  "La persona ti ha interrotto mentre {0}. Rispondi solo a quello che ha appena detto adesso; non ripetere ciò che stavi dicendo prima, a meno che non te lo chieda esplicitamente.": "Die Person hat dich unterbrochen, während {0}. Antworte nur auf das, was sie gerade gesagt hat; wiederhole nicht, was du vorher gesagt hast, es sei denn, sie bittet dich ausdrücklich darum.",
  "Hai appena detto ad alta voce prima di essere interrotto: «{0}». Non ripeterlo: rispondi solo all'ultima frase.": "Du hast kurz vor der Unterbrechung laut gesagt: «{0}». Wiederhole das nicht: antworte nur auf den letzten Satz.",
+  "{0} è stato interrotto poco fa mentre diceva: «{1}». Non ripetere ciò che ha già detto.": "{0} wurde kurz zuvor unterbrochen, während gesagt wurde: «{1}». Wiederhole nicht, was bereits gesagt wurde.",
+  "in corso": "läuft",
+  "completato": "abgeschlossen",
+  "in attesa di scelta in chat": "wartet auf Auswahl im Chat",
+  "fallito": "fehlgeschlagen",
+  "fermato": "gestoppt",
 };
